@@ -3,6 +3,9 @@ import {
 } from "@vera/project-authorization";
 import { ProjectDocumentError } from "@vera/project-documents";
 
+import { checkedStoredSettings } from "@vera/project-documents";
+import type { AuthoringProjectSettingsV2 } from "@vera/contracts/v2";
+
 import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { guardedAgentResponse } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
@@ -14,6 +17,8 @@ import { type ProjectBuildStatusService, type StageProgress } from "./status.js"
 const HEADERS = { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8",
   "X-Content-Type-Options": "nosniff" };
 const MAX_BODY = 64 * 1024;
+// The Research revision may be up to 4 MiB. This also leaves room for the handoff.
+const MAX_FROZEN_PAGE_RESPONSE = 5 * 1024 * 1024;
 
 function reply(status: number, value: unknown): Response {
   return new Response(JSON.stringify(value), { status, headers: HEADERS });
@@ -63,9 +68,13 @@ export interface BuildHttpDependencies {
   readonly authorization: ProjectAuthorizationService;
   readonly submissions: ProjectBuildSubmissionService;
   readonly requests?: ProjectBuildRequestService;
+  readonly withEditorsSettled?: <T>(projectId: string, principal: Parameters<ProjectBuildRequestService["send"]>[1],
+    send: () => Promise<T>) => Promise<T>;
   readonly status: ProjectBuildStatusService;
   readonly agents?: ProjectAgentAuthenticationService;
   readonly resolveInventory: ProjectResolveInventoryService;
+  readonly countdownBytes?: (projectId: string,
+    descriptor: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>, ordinal: number) => Uint8Array | null;
 }
 
 /** Private backend transport. No request path can grant native write permission. */
@@ -85,10 +94,10 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
       const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
       const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume)?$/u.exec(path);
-      const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review))?)?$/u.exec(path);
+      const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review|edit))?)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
-      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results)$/u.exec(path);
+      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|countdown\/(0|[1-9]\d*)|page-inputs\/([^/]+))$/u.exec(path);
       const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       if (requests && deps.requests) {
@@ -98,14 +107,20 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
           return reply(200, { request: await deps.requests.read(projectId!, principal, id) });
         }
         if (request.method === "POST") {
-          if (!id) return reply(201, await deps.requests.send(projectId!, principal, object(await body(request),
-            ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest"])));
+          if (!id) {
+            const raw = await body(request);
+            const input = object(raw, ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest",
+              ...(raw && typeof raw === "object" && Object.hasOwn(raw, "lockScript") ? ["lockScript"] : [])]);
+            const send = () => deps.requests!.send(projectId!, principal, input);
+            return reply(201, input.lockScript === true && deps.withEditorsSettled ?
+              await deps.withEditorsSettled(projectId!, principal, send) : await send());
+          }
           if (command === "start" || command === "start-new") {
             return reply(202, await deps.submissions.submit(projectId!, principal, await body(request),
               { id, buildNewTimeline: command === "start-new" }));
           }
-          if (command === "deliver" || command === "review") {
-            const field = command === "deliver" ? "videoUrl" : "outcome";
+          if (command === "deliver" || command === "review" || command === "edit") {
+            const field = command === "deliver" ? "videoUrl" : command === "review" ? "outcome" : "stage";
             return reply(200, await deps.requests.change(projectId!, principal, id, command,
               object(await body(request), [field])[field]));
           }
@@ -164,8 +179,32 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         const epoch = Number(agentLease[3]);
         if (!Number.isSafeInteger(epoch)) return invalid();
         const credential = machine(request, agentLease[1]!);
+        if (agentLease[5] !== undefined && request.method === "GET" && request.body === null) {
+          const ordinal = Number(agentLease[5]);
+          if (!Number.isSafeInteger(ordinal)) return invalid();
+          const frozen = await deps.status.frozenForAgent(credential, agentLease[2]!, epoch);
+          const settings = checkedStoredSettings(JSON.parse(frozen.settingsJson), frozen.projectId).settings;
+          const descriptor = settings.schemaVersion === "authoring-project-settings/v2" ? settings.wallOfTextCountdown : undefined;
+          const document = JSON.parse(frozen.documentJson) as { activeDraft: { blocks: { type: string; payload?: { pictureKind: string } }[] } };
+          const activeWall = document.activeDraft.blocks.some(row => row.type === "visual_only" && row.payload?.pictureKind === "wall_of_text");
+          const bytes = activeWall && descriptor && ordinal <= descriptor.frameCount
+            ? deps.countdownBytes?.(frozen.projectId, descriptor, ordinal) : null;
+          if (!bytes) return machineReply(credential, 404, { error: "countdown_unavailable" });
+          const response = new Response(new Uint8Array(bytes), { headers: {
+            ...HEADERS, "Content-Type": ordinal === 0 ? "application/json" : "image/png",
+          } });
+          return deps.authorization.sharedCatalog ? guardedAgentResponse(response, deps.agents!, credential) : response;
+        }
         if (agentLease[4] === "frozen" && request.method === "GET" && request.body === null) {
           return machineReply(credential, 200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
+        }
+        if (agentLease[6] !== undefined && request.method === "GET" && request.body === null) {
+          const result = await deps.status.frozenPageForAgent(credential, agentLease[2]!, epoch, agentLease[6], request.signal);
+          const json = JSON.stringify(result);
+          if (Buffer.byteLength(json) > MAX_FROZEN_PAGE_RESPONSE)
+            return machineReply(credential, 413, { error: "page_inputs_too_large" });
+          const response = new Response(json, { headers: HEADERS });
+          return deps.authorization.sharedCatalog ? guardedAgentResponse(response, deps.agents!, credential) : response;
         }
         if (agentLease[4] === "progress" && request.method === "POST") {
           const fields = object(await body(request), ["status", "stageKey", "receiptDigest", "reasonCode"]);

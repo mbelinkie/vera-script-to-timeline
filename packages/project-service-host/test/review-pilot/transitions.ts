@@ -38,12 +38,19 @@ export const transitionCases: Record<string, Case> = {
 export const T_KEYS = Object.keys(transitionCases);
 export const transitionDirections = (key: string) => key === "T6" ? ["outbound"] : ["inbound", "outbound"];
 export const transitionStates = (key: string) => transitionCases[key]?.states ?? [];
+const PICTURE_ONLY = "Picture only · narration timing unchanged";
 
 export function transitionReview(key: string, direction: string, state?: string) {
   const { name, summary, states, make } = transitionCases[key]!;
   const change = { id: key, name, summary, ...make(state ?? states?.[0] ?? "", direction) } as Record<string, unknown>;
   // T1 has nothing to decide, so it has no panel of its own: only the message above the rows.
   const panel = change.plain ? [{ type: "text", text: direction === "inbound" ? "The script and managed timeline already match." : "Timeline version 3 already matches the current script." },
-    { type: "text", text: "Picture only · narration timing unchanged" }] : undefined;
+    { type: "text", text: PICTURE_ONLY }] : undefined;
   return { direction, changes: [change], ...(panel ? { panel } : {}) };
+}
+
+export function combinedTransitions(direction: string) {
+  return T_KEYS.filter(key => transitionDirections(key).includes(direction)).map(key => ({
+    ...transitionReview(key, direction).changes[0], ...(key === "T1" ? { plainNote: PICTURE_ONLY } : {}),
+  }));
 }

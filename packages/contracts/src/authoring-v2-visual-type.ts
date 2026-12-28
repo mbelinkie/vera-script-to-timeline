@@ -1,5 +1,6 @@
 import type { ContentSlot, NarratedVisualPayloadV2 } from "./generated/contracts-v2.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { researchClipTitleV2 } from "./research-plain-clip.js";
 import type { DroppedVisualDetailV2, VisualTypeChangeV2 } from "./authoring-v2.js";
 
 /**
@@ -145,7 +146,7 @@ export function retypeVisualPayloadV2(old: RetypablePayload, to: RetypeTarget): 
       dropped.push({ what: "trim", message: "The trim (in and out points) was dropped with the footage it belonged to." });
     }
     if (previous.researchClip && !next?.researchClip) {
-      dropped.push({ what: "research_clip", message: `The link to the logged Research clip "${previous.researchClip.video.title}" was dropped.` });
+      dropped.push({ what: "research_clip", message: `The link to the logged Research clip "${researchClipTitleV2(previous.researchClip)}" was dropped.` });
     }
     if (previous.imageMotion && !next?.imageMotion) {
       dropped.push({ what: "image_motion", message: `The picture's zoom move was dropped, because a ${label} cannot hold one.` });

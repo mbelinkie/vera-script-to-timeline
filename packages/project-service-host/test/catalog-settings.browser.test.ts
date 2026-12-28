@@ -21,7 +21,8 @@ type Transfer = { targetUserId: string; expectedOwnerVersion: number; expectedTa
 const memberRoles = ["editor", "researcher", "viewer"] as const;
 const isProducer = (who: CatalogPerson) => who === "owner" || who === "administrator";
 
-function catalog(kind: Project["kind"] = "shared") {
+function catalog(kind: Project["kind"] = "shared",
+  settingsRoutes?: (page: Page, root: string, role: CatalogPerson) => Promise<void>) {
   const project: Project = { id: randomUUID(), name: "Synthetic", description: "Original description", version: 1,
     kind, visibility: kind === "shared" ? "invitation_only" : "private" };
   const writes: unknown[] = [];
@@ -36,7 +37,7 @@ function catalog(kind: Project["kind"] = "shared") {
   let refused = false, dropDescriptionReply = false;
   const descriptionReceipts = new Map<string, { body: Description; project: Project }>();
   async function open(who: CatalogPerson, sessionAs = who, sharedCatalog = true) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ timezoneId: "America/New_York" });
     page.setDefaultTimeout(10_000);
     try {
       await page.route(origin + "/**", route => reject(route, 404));
@@ -51,7 +52,9 @@ function catalog(kind: Project["kind"] = "shared") {
           })});
           attachSettingsGear(document.querySelector("#header"), settings, { title: "Synthetic", actorId: ${JSON.stringify(ids[who])} });
         </script>` }));
-      await page.route(url => url.origin === origin && /^\/next\/[\w.-]+\.(?:js|css)$/u.test(url.pathname),
+      await page.route(url => url.origin === origin &&
+        (["/member-controls.js", "/spellcheck-dictionary-key.js", "/spellcheck-preference.js"].includes(url.pathname) ||
+          /^\/next\/[\w.-]+\.(?:js|css)$/u.test(url.pathname)),
         route => route.fulfill({ path: fileURLToPath(new URL("../browser" + new URL(route.request().url()).pathname, import.meta.url)) }));
       await page.route("**/authoring/projects/**", route => route.fulfill({ json: {
         project: { projectId: project.id, title: project.name, projectVersion: project.version }, members: [],
@@ -114,6 +117,7 @@ function catalog(kind: Project["kind"] = "shared") {
           row === target ? { ...row, role: "owner", version: row.version + 1 } : row);
         await route.fulfill({ status: 204 });
       });
+      await settingsRoutes?.(page, "/api/projects/" + project.id, who);
       await page.goto(origin);
       return page;
     } catch (error) { await page.context().close(); throw error; }
@@ -432,4 +436,461 @@ it("offers no transfer to anyone except the owner and refuses requests from all 
     } finally { await page.context().close(); }
   }
   expect(fake.owners().map(person => person.userId)).toEqual([ids.owner]);
+}, 30_000);
+
+function projectSettingFake<T extends { version: number }>(initial: T) {
+  let saved = initial;
+  const writes: unknown[] = [];
+  return {
+    writes,
+    current: () => saved,
+    compete: (value: T) => { saved = value; },
+    async write(route: Route, role: CatalogPerson, method: string, fields: string[],
+      apply: (saved: T, body: Record<string, unknown>) => T, extra = {}) {
+      const request = route.request();
+      const body = request.postDataJSON() as Record<string, unknown>;
+      writes.push(body);
+      expect(request.method()).toBe(method);
+      expect(request.headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      expect(Object.keys(body).sort()).toEqual(["expectedVersion", ...fields].sort());
+      if (!isProducer(role)) return reject(route, 403);
+      if (body.expectedVersion !== saved.version) return reject(route, 409);
+      saved = { ...apply(saved, body), version: saved.version + 1 };
+      await route.fulfill({ json: { ...saved, ...extra } });
+    },
+  };
+}
+
+async function checkPaidReadOnly(fake: ReturnType<typeof catalog>, assertControls: (page: Page) => Promise<void>,
+  suffix: string, method: string, body: object) {
+  for (const role of memberRoles) {
+    const page = await fake.open(role);
+    try {
+      await section(page, "paid");
+      await assertControls(page);
+      const status = await page.evaluate(async ({ path, method, body }) => (await fetch(path, {
+        method, headers: { "X-VERA-CSRF": "synthetic-catalog-csrf", "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      })).status, { path: "/api/projects/" + fake.project.id + suffix, method, body });
+      expect(status).toBe(403);
+    } finally { await page.context().close(); }
+  }
+}
+
+it("#2259 saves and reloads capped and uncapped limits, validates dollars and refuses stale or non-Producer writes", async () => {
+  const limit = projectSettingFake({ limitMicros: null as number | null, version: 0 });
+  const fake = catalog("shared", async (page, root, role) => {
+    await page.route(origin + root + "/paid-services", route => route.fulfill({ json: {
+      canEdit: isProducer(role), monthlyLimit: { ...limit.current(), currency: "USD", canEdit: isProducer(role) },
+    } }));
+    await page.route(origin + root + "/paid-service-limit", route =>
+      limit.write(route, role, "PUT", ["limitMicros"],
+        (_, body) => ({ ...limit.current(), limitMicros: body.limitMicros as number | null }), { currency: "USD", canEdit: true }));
+  });
+  const capped = (page: Page) => page.getByRole("radio", { name: "Limit to", exact: true });
+  const uncapped = (page: Page) => page.getByRole("radio", { name: "No limit", exact: true });
+  const amount = (page: Page) => page.getByRole("textbox", { name: "Monthly limit in dollars" });
+  const status = (page: Page) => page.locator('[data-sub="limit"] [role="status"]');
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "paid");
+    expect(await capped(page).getAttribute("data-ps-na")).toBeNull();
+    await expect.poll(() => uncapped(page).isEnabled()).toBe(true);
+    expect(await uncapped(page).isChecked()).toBe(true);
+    await capped(page).check();
+    for (const invalid of ["", "-1", "1e3", "1.0123456", "9007199254.740992"]) {
+      await amount(page).fill(invalid);
+      await amount(page).press("Enter");
+      await expect.poll(() => status(page).textContent()).toContain("Enter");
+    }
+    expect(limit.writes).toEqual([]);
+    await amount(page).fill("12.34");
+    await page.getByRole("button", { name: "Save limit" }).click();
+    await expect.poll(limit.current).toEqual({ limitMicros: 12_340_000, version: 1 });
+    expect(limit.writes).toEqual([{ limitMicros: 12_340_000, expectedVersion: 0 }]);
+    await page.reload();
+    await section(page, "paid");
+    await expect.poll(() => amount(page).inputValue()).toBe("12.34");
+    expect(await capped(page).isChecked()).toBe(true);
+
+    limit.compete({ limitMicros: 0, version: 2 });
+    await amount(page).fill("25.12");
+    await amount(page).press("Enter");
+    await expect.poll(() => status(page).textContent()).toContain("changed");
+    expect(await amount(page).inputValue()).toBe("25.12");
+    expect(await page.locator('[data-sub="limit"]').innerText()).toContain("The monthly limit is $0.00.");
+    await page.locator('[data-sub="limit"]').getByRole("button", { name: "Cancel" }).click();
+    expect(await amount(page).inputValue()).toBe("0.00");
+
+    limit.compete({ limitMicros: 0, version: 3 });
+    await uncapped(page).click();
+    await expect.poll(() => status(page).textContent()).toContain("changed");
+    expect(await amount(page).inputValue()).toBe("0.00");
+    expect(await capped(page).isChecked()).toBe(true);
+    expect(limit.current()).toEqual({ limitMicros: 0, version: 3 });
+    await uncapped(page).click();
+    await expect.poll(limit.current).toEqual({ limitMicros: null, version: 4 });
+    await page.reload();
+    await section(page, "paid");
+    await expect.poll(() => uncapped(page).isEnabled()).toBe(true);
+    expect(await uncapped(page).isChecked()).toBe(true);
+    expect(await amount(page).isDisabled()).toBe(true);
+  } finally { await page.context().close(); }
+
+  limit.compete({ limitMicros: 12_345_678, version: 5 });
+  await checkPaidReadOnly(fake, async page => {
+    await expect.poll(() => amount(page).inputValue()).toBe("12.345678");
+    expect(await capped(page).isChecked()).toBe(true);
+    expect(await capped(page).isDisabled()).toBe(true);
+    expect(await uncapped(page).isDisabled()).toBe(true);
+    expect(await amount(page).isDisabled()).toBe(true);
+    expect(await page.getByRole("button", { name: "Save limit" }).count()).toBe(0);
+  }, "/paid-service-limit", "PUT", { limitMicros: null, expectedVersion: 5 });
+  expect(limit.current()).toEqual({ limitMicros: 12_345_678, version: 5 });
+}, 15_000);
+
+it.each([
+  ["transcription", "translation", "Online transcription"],
+  ["translation", "transcription", "Online translation"],
+])("#2258 saves and reloads %s policy independently and refuses stale or non-Producer writes", async (service, other, name) => {
+  const policy = projectSettingFake({ service, policy: "approval_required", version: 0 });
+  const suffix = "/paid-services/" + service;
+  let canWrite = true;
+  const fake = catalog("shared", async (page, root, role) => {
+    const services = () => [
+      policy.current(), { service: other, policy: "approval_required", version: 0 },
+      { service: "narration", policy: "producers_and_editors", version: 0 },
+    ].map(entry => ({ ...entry, provider: null, forYou: "not_set_up" }));
+    await page.route(origin + root + "/paid-services", route =>
+      route.fulfill({ json: { canEdit: canWrite && isProducer(role), services: services() } }));
+    await page.route(origin + root + suffix, route =>
+      policy.write(route, canWrite ? role : "viewer", "PUT", ["policy"],
+        (_, body) => ({ ...policy.current(), policy: String(body.policy) }), { provider: null, forYou: "not_set_up" }));
+  });
+  const selector = (page: Page) => page.getByRole("combobox", { name: "Who can start a job: " + name });
+  const row = (page: Page) => page.locator(service === "transcription" ? '[data-sub="svc-asr"]' : '[data-sub="svc-mt"]');
+  const page = await fake.open("owner");
+  try {
+    await section(page, "paid");
+    expect(await selector(page).getAttribute("data-ps-na")).toBeNull();
+    await expect.poll(() => selector(page).inputValue()).toBe("approval_required");
+    expect(await row(page).innerText()).toContain("Job approvals are unavailable");
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
+    const saveUrl = origin + "/api/projects/" + fake.project.id + suffix;
+    const holdSave = async (route: Route) => { await saveGate; await route.fallback(); };
+    await page.route(saveUrl, holdSave);
+    try {
+      const saveStarted = page.waitForRequest(saveUrl);
+      await selector(page).selectOption("producers");
+      await saveStarted;
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await section(page, "paid");
+      expect(await selector(page).isDisabled()).toBe(true);
+    } finally { releaseSave(); }
+    await expect.poll(policy.current).toEqual({ service, policy: "producers", version: 1 });
+    await expect.poll(() => selector(page).inputValue()).toBe("producers");
+    await page.unroute(saveUrl, holdSave);
+    expect(policy.writes).toEqual([{ policy: "producers", expectedVersion: 0 }]);
+    await page.reload();
+    await section(page, "paid");
+    await expect.poll(() => selector(page).inputValue()).toBe("producers");
+    const otherName = other === "transcription" ? "Online transcription" : "Online translation";
+    await expect.poll(() => page.getByRole("combobox", { name: "Who can start a job: " + otherName }).inputValue())
+      .toBe("approval_required");
+    expect(await page.getByRole("combobox", { name: "Who can start a job: Narration voices" }).getAttribute("data-ps-na")).toBe("");
+
+    policy.compete({ service, policy: "off", version: 2 });
+    await selector(page).selectOption("everyone_except_viewers");
+    const status = row(page).getByRole("status");
+    await expect.poll(() => status.textContent()).toContain("changed");
+    expect(await selector(page).inputValue()).toBe("off");
+    expect(policy.current()).toEqual({ service, policy: "off", version: 2 });
+
+    canWrite = false;
+    await selector(page).selectOption("producers_and_editors");
+    await expect.poll(() => status.textContent()).toContain("refused");
+    expect(await selector(page).isDisabled()).toBe(true);
+  } finally { await page.context().close(); }
+
+  canWrite = true;
+  await checkPaidReadOnly(fake, async page => {
+    await expect.poll(() => selector(page).inputValue()).toBe("off");
+    expect(await selector(page).isDisabled()).toBe(true);
+  }, suffix, "PUT", { policy: "everyone_except_viewers", expectedVersion: 2 });
+  expect(policy.current()).toEqual({ service, policy: "off", version: 2 });
+}, 15_000);
+it("#2260 keeps Prefer captions unavailable until Research intake honors the project preference", async () => {
+  const requests: string[] = [];
+  const fake = catalog("shared", async (page, root) => {
+    await page.route(origin + root + "/settings/source-captions", route => {
+      requests.push(route.request().method());
+      return route.fulfill({ json: { preferred: true, version: 1 } });
+    });
+  });
+  const page = await fake.open("owner");
+  try {
+    await section(page, "paid");
+    const checkbox = page.getByRole("checkbox", { name: "Prefer captions that come with the source" });
+    expect(await checkbox.getAttribute("data-ps-na")).toBe("");
+    expect(await checkbox.isDisabled()).toBe(true);
+    await checkbox.press("Space");
+    expect(await checkbox.isChecked()).toBe(true);
+    expect(requests).toEqual([]);
+  } finally { await page.context().close(); }
+}, 15_000);
+type Basis = "fair_use" | "licensed_or_public_domain" | "permission_on_file";
+type RightsWrite = { basis: Basis; expectedVersion: number; expectedExportsCovered: number; idempotencyKey: string };
+type Rights = { version: number; exportsCovered: number } & (
+  { state: "not_confirmed" } |
+  { state: "confirmed"; basis: Basis; confirmedBy: { userId: string; displayName: string }; confirmedAt: string });
+
+function rightsCatalog() {
+  let current: Rights = { version: 0, exportsCovered: 0, state: "not_confirmed" };
+  const writes: RightsWrite[] = [];
+  const receipts = new Map<string, { command: RightsWrite; value: Rights & { previousExportsCovered: number } }>();
+  let refused = false, archived = false, readFailed = false, replyLost = false;
+  function confirm(basis: Basis, who: CatalogPerson, exportsCovered = 0) {
+    current = { version: current.version + 1, exportsCovered, state: "confirmed", basis,
+      // 7:20 pm on December 27 in New York, already the next day in UTC.
+      confirmedAt: "2026-12-28T00:20:00.000Z", confirmedBy: { userId: ids[who], displayName: "Synthetic " + who } };
+  }
+  const fake = catalog("shared", async (page, root, who) => {
+    await page.route("**" + root + "/rights-basis", async route => {
+      const request = route.request();
+      if (request.method() === "GET") {
+        if (readFailed) return reject(route, 503);
+        return route.fulfill({ json: { ...current, projectId: fake.project.id } });
+      }
+      expect(request.method()).toBe("PUT");
+      expect(request.headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      const command = request.postDataJSON() as RightsWrite;
+      expect(command.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+      writes.push(command);
+      if (refused || !isProducer(who)) return reject(route, 403);
+      if (archived) return route.fulfill({ status: 409, json: { error: {
+        code: "project_archived", message: "This project is archived or deleted and cannot be changed.",
+      } } });
+      const receipt = receipts.get(command.idempotencyKey);
+      if (receipt) {
+        expect(command).toEqual(receipt.command);
+        return route.fulfill({ json: { ...receipt.value, projectId: fake.project.id } });
+      }
+      if (command.expectedVersion !== current.version || command.expectedExportsCovered !== current.exportsCovered) {
+        return reject(route, 409);
+      }
+      const previousExportsCovered = current.exportsCovered;
+      confirm(command.basis, who);
+      const value = { ...current, previousExportsCovered };
+      receipts.set(command.idempotencyKey, { command, value });
+      if (replyLost) {
+        replyLost = false;
+        return route.abort();
+      }
+      return route.fulfill({ json: { ...value, projectId: fake.project.id } });
+    });
+  });
+  return { open: fake.open, writes, confirm, refuse() { refused = true; },
+    archive() { archived = true; }, dropReply() { replyLost = true; },
+    failReads(value: boolean) { readFailed = value; }, recordExport() { current.exportsCovered += 1; } };
+}
+
+const rights = (page: Page) => page.locator('[data-sub="rights"]');
+
+it("explicitly confirms a rights basis, only changes it after asking, and reloads the saved basis", async () => {
+  const fake = rightsCatalog();
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "general");
+    const row = rights(page), radios = row.getByRole("radio");
+    const fair = row.getByRole("radio", { name: /Fair use/u });
+    const licensed = row.getByRole("radio", { name: /Licensed or public domain/u });
+    const confirm = row.getByRole("button", { name: "Confirm for this project" });
+    const startChange = row.getByRole("button", { name: "Change basis…" });
+    const change = row.getByRole("button", { name: "Change basis", exact: true });
+    await expect.poll(() => row.innerText()).toContain("Not confirmed");
+    expect(await radios.count()).toBe(3);
+    expect(await row.locator("input:checked").count()).toBe(0);
+    expect(await confirm.isDisabled()).toBe(true);
+    await fair.check();
+    expect(fake.writes).toEqual([]);
+    await confirm.click();
+    await expect.poll(() => row.innerText()).toContain("Confirmed by Synthetic administrator on 27 Dec 2026");
+    expect(await row.innerText()).toContain("Fair use (research and commentary)");
+    expect(fake.writes[0]).toMatchObject({ basis: "fair_use", expectedVersion: 0, expectedExportsCovered: 0 });
+
+    fake.recordExport();
+    await startChange.click();
+    await licensed.check();
+    expect(await row.innerText()).toContain("Change from Fair use (research and commentary) to Licensed or public domain?");
+    expect(await row.innerText()).toContain("1 earlier export keeps");
+    expect(fake.writes).toHaveLength(1);
+    await row.getByRole("button", { name: "Cancel" }).click();
+    expect(fake.writes).toHaveLength(1);
+    await startChange.click();
+    await licensed.waitFor();
+    expect(await row.locator("input:checked").count()).toBe(0);
+    await licensed.check();
+    await change.click();
+    await startChange.waitFor();
+    expect(await row.getByRole("status").textContent()).toBe(
+      "Saved 7:20 pm · new exports and paid online work run under Licensed or public domain. The 1 earlier export keeps Fair use (research and commentary).");
+    expect(fake.writes[1]).toMatchObject({ basis: "licensed_or_public_domain", expectedVersion: 1, expectedExportsCovered: 1 });
+    expect(fake.writes[1]!.idempotencyKey).not.toBe(fake.writes[0]!.idempotencyKey);
+
+    await page.reload();
+    await section(page, "general");
+    await expect.poll(() => row.innerText()).toContain("Licensed or public domain");
+    expect(await radios.count()).toBe(0);
+    expect(fake.writes).toHaveLength(2);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("refreshes a stale rights basis, then reports a refused write without presenting the draft as confirmed", async () => {
+  const fake = rightsCatalog();
+  fake.confirm("fair_use", "owner");
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "general");
+    const row = rights(page);
+    const startChange = row.getByRole("button", { name: "Change basis…" });
+    const change = row.getByRole("button", { name: "Change basis", exact: true });
+    const permission = row.getByRole("radio", { name: /Permission on file/u });
+    await startChange.click();
+    await permission.check();
+    fake.confirm("licensed_or_public_domain", "owner", 2);
+    await change.click();
+    await expect.poll(() => row.innerText()).toContain("Synthetic owner changed this while you had settings open.");
+    expect(await row.innerText()).toContain("Licensed or public domain");
+    expect(fake.writes[0]).toMatchObject({ basis: "permission_on_file", expectedVersion: 1 });
+
+    await startChange.click();
+    await permission.waitFor();
+    expect(await row.locator("input:checked").count()).toBe(0);
+    await permission.check();
+    fake.recordExport();
+    await change.click();
+    await expect.poll(() => row.innerText()).toContain("The export count changed");
+    expect(await row.innerText()).toContain("covers 3 exports so far");
+    expect(fake.writes[1]).toMatchObject({ expectedVersion: 2, expectedExportsCovered: 2 });
+
+    await startChange.click();
+    await permission.check();
+    fake.refuse();
+    fake.failReads(true);
+    await change.click();
+    const status = row.getByRole("status");
+    await expect.poll(() => status.textContent()).toBe("The catalog refused the save. Couldn’t read the project’s rights basis.");
+    expect(await startChange.count()).toBe(0);
+    fake.failReads(false);
+    await row.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => row.innerText()).toContain("Licensed or public domain");
+    expect(await status.textContent()).toContain("refused");
+    expect(await row.innerText()).not.toContain("Permission on file");
+    expect(await startChange.count()).toBe(0);
+    expect(fake.writes[2]).toMatchObject({ basis: "permission_on_file", expectedVersion: 2, expectedExportsCovered: 3 });
+    expect(fake.writes).toHaveLength(3);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("keeps the confirmed basis readable when the catalog refuses a change to an archived project", async () => {
+  const fake = rightsCatalog();
+  fake.confirm("fair_use", "owner");
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "general");
+    const row = rights(page), status = row.getByRole("status");
+    const startChange = row.getByRole("button", { name: "Change basis…" });
+    await startChange.click();
+    await row.getByRole("radio", { name: /Permission on file/u }).check();
+    fake.archive();
+    await row.getByRole("button", { name: "Change basis", exact: true }).click();
+    const refusal = "This project is archived or deleted and cannot be changed.";
+    await expect.poll(() => status.textContent()).toBe(refusal);
+    expect(await row.innerText()).toContain("Fair use (research and commentary)");
+    expect(await row.getByRole("button").count()).toBe(0);
+    expect(await row.getByRole("radio").count()).toBe(0);
+
+    await page.locator('[data-set-nav="members"]').click();
+    await page.locator('[data-set-nav="general"]').click();
+    await expect.poll(() => status.textContent()).toBe(refusal);
+    expect(await startChange.count()).toBe(0);
+    expect(fake.writes).toHaveLength(1);
+  } finally { await page.context().close(); }
+}, 20_000);
+
+it("replays the original rights command after a lost reply and rereads the current basis", async () => {
+  const fake = rightsCatalog();
+  fake.confirm("fair_use", "owner", 2);
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "general");
+    const row = rights(page), status = row.getByRole("status");
+    const startChange = row.getByRole("button", { name: "Change basis…" });
+    const retry = row.getByRole("button", { name: "Try again" });
+    await startChange.click();
+    await row.getByRole("radio", { name: /Permission on file/u }).check();
+    fake.dropReply();
+    await row.getByRole("button", { name: "Change basis", exact: true }).click();
+    const unverified = "VERA couldn’t confirm the save. Try again to check the result.";
+    await expect.poll(() => status.textContent()).toBe(unverified);
+    expect(await row.innerText()).toContain("Permission on file");
+    expect(await startChange.count()).toBe(0);
+    expect(fake.writes).toHaveLength(1);
+    expect(fake.writes[0]).toMatchObject({ basis: "permission_on_file", expectedVersion: 1, expectedExportsCovered: 2 });
+
+    // A newer catalog change may arrive before the Producer checks the saved command.
+    fake.confirm("licensed_or_public_domain", "owner", 1);
+    await page.locator('[data-set-nav="members"]').click();
+    await page.locator('[data-set-nav="general"]').click();
+    await expect.poll(() => status.textContent()).toBe(unverified);
+    fake.failReads(true);
+    await retry.click();
+    await expect.poll(() => status.textContent()).toBe("Couldn’t read the project’s rights basis.");
+    expect(fake.writes).toEqual([fake.writes[0], fake.writes[0]]);
+    expect(await startChange.count()).toBe(0);
+
+    fake.failReads(false);
+    await retry.click();
+    await expect.poll(() => status.textContent()).toBe(
+      "Saved 7:20 pm · Licensed or public domain is now in effect. The 2 earlier exports keep Fair use (research and commentary).");
+    expect(await row.locator(".ps-rights-current strong").textContent()).toBe("Licensed or public domain");
+    expect(fake.writes).toEqual([fake.writes[0], fake.writes[0]]);
+    expect(await retry.count()).toBe(0);
+    expect(await startChange.count()).toBe(1);
+  } finally { await page.context().close(); }
+}, 20_000);
+
+it("can retry reading the rights basis before offering a choice", async () => {
+  const fake = rightsCatalog();
+  fake.failReads(true);
+  const page = await fake.open("owner");
+  try {
+    await section(page, "general");
+    const row = rights(page);
+    await expect.poll(() => row.getByRole("status").textContent()).toBe("Couldn’t read the project’s rights basis.");
+    expect(await row.getByRole("radio").count()).toBe(0);
+    fake.failReads(false);
+    await row.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => row.getByRole("radio").count()).toBe(3);
+    expect(await row.locator("input:checked").count()).toBe(0);
+    expect(fake.writes).toEqual([]);
+  } finally { await page.context().close(); }
+}, 15_000);
+
+it("shows the confirmed rights basis to non-Producers without offering a write", async () => {
+  const fake = rightsCatalog();
+  fake.confirm("permission_on_file", "owner");
+  for (const who of memberRoles) {
+    const page = await fake.open(who);
+    try {
+      await section(page, "general");
+      const row = rights(page);
+      await expect.poll(() => row.innerText()).toContain("Permission on file");
+      expect(await row.innerText()).toContain("Only a Producer can change it.");
+      expect(await row.getByRole("radio").count()).toBe(0);
+      expect(await row.getByRole("button").count()).toBe(0);
+    } finally { await page.context().close(); }
+  }
+  expect(fake.writes).toEqual([]);
 }, 30_000);

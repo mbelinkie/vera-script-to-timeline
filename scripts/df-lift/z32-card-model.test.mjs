@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { URL } from "node:url";
 import { z32Rows, z32Kind, z32CardData, sameOriginImageURL } from "../../packages/project-service-host/browser/next/z32-card-model.js";
 
 const visual = (id, pictureKind, source, extra = {}) =>
@@ -81,9 +82,21 @@ test("standalone base and additions use payload identity and actual saved hold, 
       { payload: still("p3"), visualOnlyTiming: { kind: "visual_only", placementDuration: { numerator: 5, denominator: 2 } } },
       { payload: still("p4"), visualOnlyTiming: { kind: "visual_only", matchAudioDuration: { cueId: "c" }, durationOverrideMs: 3000 } },
       { payload: still("p5"), visualOnlyTiming: { kind: "visual_only" } },
+      { payload: still("p6"), visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: 0, durationFrames: 5 } } },
     ] }));
   assert.deepEqual(result[0].cards.map(c => [c.occurrenceId, c.ordinal, c.holdSeconds, c.placement]),
-    [["p1", 0, "1.25", "standalone"], ["p3", 2, "2.5", "standalone"], ["p4", 3, null, "standalone"], ["p5", 4, null, "standalone"]]);
+    [["p1", 0, "1.25", "standalone"], ["p3", 2, "2.5", "standalone"], ["p4", 3, null, "standalone"], ["p5", 4, null, "standalone"], ["p6", 5, null, "standalone"]]);
+  assert.deepEqual(result[0].cards.map(c => c.canEditHold), [true, true, false, true, false]);
+});
+
+test("a saved Wall of Text card retains its exact copy and hold", () => {
+  for (const text of ["", "First paragraph.\n\nSecond paragraph. "]) {
+    const [row] = z32Rows(doc({ type: "visual_only", id: "wall",
+      payload: visual("copy", "wall_of_text", { kind: "wall_of_text", text }),
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } }));
+    assert.deepEqual(row.cards.map(({ kind, copy, holdSeconds }) => [kind, copy, holdSeconds]),
+      [["wall-of-text", text, "4"]]);
+  }
 });
 
 test("rejects duplicate identities including sibling return collisions and missing owned payload IDs", () => {

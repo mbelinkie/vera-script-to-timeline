@@ -1,15 +1,20 @@
+import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
 // project-settings.js; a control with no data behind it goes through unwired().
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
+import { mountSpellcheckSettings } from "./spellcheck-settings.js";
 import { catalogNameLimit, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
+import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
+import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
 import { mountClosureButton } from "./project-closure.js";
+import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
 export const sections = [
@@ -20,7 +25,7 @@ export const sections = [
       ["limit", "Monthly limit"], ["transcripts", "Transcripts"]] },
   { id: "script", label: "Research & script", access: "Timing on each setting",
     subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["jumpcuts", "Allow jump cuts"],
-      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
+      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true], ["spellcheck", "Spell check"]] },
   { id: "video", label: "Video & audio", access: "Applies from the next build",
     subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
       ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
@@ -85,16 +90,7 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
   void settings.title.open();
 
   const releaseDescription = mountCatalogDescription({ h, add, settings, readOnly, drafts });
-  const basis = (label, about) => h("label", "ps-option", null,
-    unwired(h("input", "", { type: "radio", name: "ps-rights" })), h("span", "ps-option-text", null,
-      h("span", "ps-option-name", null, label), note(h, about)));
-  add(card(h, "rights", cardHead(h, "Rights basis"),
-    note(h, "The project’s one confirmation of the basis for using its footage. A Producer confirms it once, for the whole project."),
-    readOnly ? note(h, "Only a Producer can change it.") : h("div", "ps-stack", { role: "radiogroup", "aria-label": "Rights basis" },
-      basis("Fair use (research and commentary)", "Short excerpts used to research, comment on or criticize."),
-      basis("Licensed or public domain", "The footage is licensed for this use, or is in the public domain."),
-      basis("Permission on file", "The rights holder gave permission, and it’s kept on file."),
-      h("div", "ps-actions", null, unwired(button(h, "Confirm for this project", " ps-btn-gold"))))));
+  const releaseRightsBasis = mountCatalogRightsBasis({ h, add, settings, readOnly, drafts });
   // Only the VERA catalog can archive or delete a project (Research #286).
   const closure = settings.closure;
   const archive = add(card(h, "archive", cardTitle(h, "Archive"),
@@ -105,43 +101,56 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
     !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
-  return () => { setting.release(); releaseDescription?.(); };
+  return () => { setting.release(); releaseDescription?.(); releaseRightsBasis?.(); };
 }
 
 const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];
-function paid({ h, add, readOnly }) {
+function paid(context) {
+  const { h, add, readOnly, settings } = context;
+  const release = [];
+  const readServices = catalogPaidServicesReader(settings.catalogSettings);
   add(heading(h, "Paid services", "What this project may spend money on, and who can."));
   add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
   // No provider, price or spending figure: VERA has none to show yet.
-  const service = (sub, name, about, policy, meaning) => {
+  const service = (sub, name, about, policy, meaning, key) => {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
-    add(card(h, sub, cardHead(h, name), note(h, about),
-      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), unwired(who, readOnly)), note(h, meaning, " ps-light")));
+    const live = key && settings.catalogSettings;
+    const explanation = note(h, meaning, " ps-light");
+    const row = add(card(h, sub, cardHead(h, name), note(h, about),
+      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly)), explanation));
+    if (live) release.push(mountCatalogServicePolicy(context, row, { service: key, field: who, meaning: explanation, readServices }));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
-  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval);
-  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval);
+  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval, "transcription");
+  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval, "translation");
   service("svc-tts", "Narration voices", "Natural paid voices for the temporary narration. A free basic voice on this computer comes later.", 3,
     "Producers and Editors start jobs after seeing the estimate. Anyone else except Viewers can ask a Producer to approve one job.");
-  const limit = (label, checked) => h("label", "ps-limit", null,
-    unwired(h("input", "", { type: "radio", name: "ps-limit", checked }), readOnly), label);
-  add(card(h, "limit", cardTitle(h, "Monthly limit"),
+  const capped = h("input", "", { type: "radio", name: "ps-limit" });
+  const uncapped = h("input", "", { type: "radio", name: "ps-limit", checked: true });
+  const amount = h("input", "ps-number ps-dollars", {
+    type: "text", inputmode: "decimal", disabled: true, "aria-label": "Monthly limit in dollars",
+  });
+  const summary = h("span", "ps-about ps-light", null, "No monthly limit is set.");
+  const limit = (label, input) => h("label", "ps-limit", null,
+    settings.catalogSettings ? input : unwired(input, readOnly), label);
+  const limitCard = add(card(h, "limit", cardTitle(h, "Monthly limit"),
     note(h, "One limit for the whole project, across all three services. Running, queued and approved jobs hold their amount, so two people can’t both use the same dollars. At the limit, paid work pauses and VERA uses the free route wherever one exists; transcripts, translations and narration already made stay available."),
-    h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", true), limit("Limit to", false),
-      h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"),
-        h("input", "ps-number ps-dollars", { type: "text", disabled: true, "aria-label": "Monthly limit in dollars" }), note(h, "a month"))),
-    h("span", "ps-about ps-light", null, "No monthly limit is set.")));
+    h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", uncapped), limit("Limit to", capped),
+      h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
+    summary));
+  if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
   add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
     h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
     h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly), "Prefer captions that come with the source"),
     note(h, "When a source comes with captions, VERA reads them first.")));
+  return keep => { for (const dispose of release) dispose(keep); };
 }
 
 const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
-export function paceNow(document, pace) {
+export function paceNow(document, pace, localFiles) {
   if (!document || !pace) return "";
-  const { words, seconds, untimed } = runtimeParts(document);
+  const { words, seconds, untimed } = runtimeParts(document, localFiles);
   return words + (words === 1 ? " spoken word ÷ " : " spoken words ÷ ") + pace.wpm + " wpm = " + minutes(words * 60 / pace.wpm) + " of narration. Visual-only rows add " +
     minutes(seconds) + "." + (untimed ? " " + (untimed === 1 ? "1 visual-only row has no set length and adds" :
       untimed + " visual-only rows have no set length and add") + " nothing until timed." : "") +
@@ -154,7 +163,7 @@ const silhouettes = {
   Tight: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2229%22%20r%3D%2224%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M26%2090c0-23%2024-35%2054-35s54%2012%2054%2035z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E",
 };
 
-function script({ h, add, settings, readOnly, drafts }) {
+function script({ h, add, settings, readOnly, drafts, parent }) {
   add(heading(h, "Research & script", "What people see while they research and write. Each setting says when a change shows up."));
   add(card(h, "keywords", cardHead(h, "Keywords"),
     note(h, "VERA marks these words in transcripts in Research, so the team can focus on what matters. They aren’t Labels: Labels are what people put on Library items. Matching ignores capitals and finds whole words and phrases; a phrase set to one language only matches transcripts in that language."),
@@ -167,20 +176,14 @@ function script({ h, add, settings, readOnly, drafts }) {
     picture.style.backgroundImage = 'url("' + silhouettes[name] + '")';
     return h("div", "ps-crop", null, h("span", "ps-label", null, name), picture);
   };
-  let live = true;
   const crops = h("div", "ps-crops", null, frame("Wide"), frame("Tight"));
-  const photo = note(h, "Until there’s a photo, On Camera cards and the built video show these silhouettes.");
+  const photo = note(h, "The previews show neutral silhouettes until you add a photo.");
   crops.style.visibility = photo.style.visibility = "hidden";
-  settings.inUse().then(({ presenterPhoto }) => {
-    if (!live) return;
-    if (presenterPhoto) { crops.remove(); photo.textContent = "This project has a saved photo. It can’t be shown here yet."; }
-    crops.style.visibility = photo.style.visibility = "";
-  }).catch(() => { /* Unread: do not claim there is no photo. */ });
-  add(card(h, "presenter", cardTitle(h, "Presenter image"),
-    note(h, "One photo of the presenter, used for On Camera rows until real presenter footage exists."),
-    when(h, "Updates On Camera cards when it’s saved. Appears in the video from the next build."),
-    crops, photo,
-    !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
+  const presenter = add(card(h, "presenter", cardTitle(h, "Presenter image"),
+    note(h, "One photo of the presenter."),
+    when(h, "Updates the Wide and Tight previews when saved."),
+    crops, photo));
+  const releasePresenter = mountPresenterImage({ h, row: presenter, settings, readOnly, crops, emptyNote: photo });
 
   // Not in r7. Presenter takes (#90) will read it.
   const jumpCuts = h("input", "", { type: "checkbox", "data-ps-jump-cuts": "1" });
@@ -225,7 +228,7 @@ function script({ h, add, settings, readOnly, drafts }) {
       const pace = paceInUse(s.current?.value ?? null);
       inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
       inUse.hidden = !pace;
-      now.textContent = paceNow(settings.script?.(), pace);
+      now.textContent = paceNow(settings.script?.(), pace, settings.localFiles?.());
       manual.checked = value?.source === "manual"; footage.checked = value?.source === "measured";
       typed.draw(value ? String(value.manualWordsPerMinute) : "", s.writable);
       manual.disabled = wpm.disabled = !enabled;
@@ -238,7 +241,8 @@ function script({ h, add, settings, readOnly, drafts }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return keep => { live = false; typed.release(keep); setting.release(); jumpCutsSetting.release(); };
+  const releaseSpellcheck = mountSpellcheckSettings(parent, settings.dictionary);
+  return keep => { releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); releaseSpellcheck(); };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
@@ -391,18 +395,32 @@ const groups = [
 const roleNames = { producer: "Producer", editor: "Editor", researcher: "Researcher", viewer: "Viewer" };
 function members({ h, add, settings, actorId, readOnly }) {
   let live = true;
+  let readNumber = 0;
   const summary = h("span", "ps-about", { role: "status" }, readOnly ? "Only Producers manage members." : "");
   add(h("div", "ps-heading", null, h("span", "ps-section", null, "Members"), summary));
   const list = h("div", "ps-roster");
-  if (!readOnly) {
+  const feedback = h("span", "ps-note", { role: "status" });
+  const management = settings.canManageMembers ? createMemberControls({
+    feedback, changeMember: settings.changeMember,
+    classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
+  }) : null;
+  if (management) {
+    add(h("div", "ps-invite", null, cardTitle(h, "Manage access"), note(h, memberCodeNote), management.form, feedback));
+  } else if (!readOnly && settings.sharedCatalog) {
     add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
       h("div", "ps-actions", null,
         unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" })),
         unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" })),
         unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"))),
       note(h, "They get an email and show here as pending until they accept.")));
-    void settings.members().then(roster => {
-      if (!live) return;
+  }
+  async function loadRoster(pending) {
+    if (!live) return;
+    const read = ++readNumber;
+    try {
+      const roster = await (pending ?? settings.members());
+      if (!live || read !== readNumber) return;
+      list.replaceChildren();
       const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
       const writers = known.filter(member => canEditAuthoring(member.role)).length;
       summary.textContent = known.length + (known.length === 1 ? " member" : " members") + " · " + writers + " can write the script";
@@ -413,17 +431,27 @@ function members({ h, add, settings, actorId, readOnly }) {
           h("ul", "ps-people", { "aria-label": title + " · " + people.length }, people.map(member => {
             const name = member.displayName ?? "Member " + member.actorId.slice(0, 8);
             const initials = name.split(/\s+/u).map(word => word[0]).slice(0, 2).join("").toUpperCase();
-            return h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, initials),
-              h("span", "ps-person-name", null, name + (member.actorId === actorId ? " (you)" : "")),
-              unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
+            const label = name + (member.actorId === actorId ? " (you)" : "");
+            return h("li", "ps-person", management ? { "aria-label": label + " · " + member.actorId } : null,
+              h("span", "ps-initials", { "aria-hidden": "true" }, initials),
+              h("span", "ps-person-name", null, label, management && h("br"), management && h("code", "", null, member.actorId)),
+              management ? h("div", "ps-actions ps-member-actions", null, management.roleControls(member, roleNames[role])) :
+                unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
           })));
       }
-    }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
+    } catch {
+      if (!live || read !== readNumber) return;
+      list.replaceChildren();
+      summary.textContent = "Could not read the members.";
+    }
   }
+  const stop = management && settings.onRosterChange(loadRoster);
+  if (!readOnly) void loadRoster();
   add(list);
-  const releaseOwnership = mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
+  const releaseOwnership = management ? undefined :
+    mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
   const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; releaseOwnership?.(); join?.release(); };
+  return () => { live = false; stop?.(); releaseOwnership?.(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

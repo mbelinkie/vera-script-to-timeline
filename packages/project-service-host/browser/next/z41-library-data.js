@@ -1,5 +1,5 @@
 import { catalogJson, catalogResponse, retryLibraryRead } from "./library-read-retry.js";
-import { savedLibraryUses } from "./saved-research-uses.js";
+import { savedLibraryUses, matchesLibraryUse } from "./saved-research-uses.js";
 import { hasApproximateTimes } from "./approximate-times.js";
 export { savedLibraryUses } from "./saved-research-uses.js";
 
@@ -7,13 +7,25 @@ export { savedLibraryUses } from "./saved-research-uses.js";
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
 const key = value => value.toLowerCase();
 const text = value => typeof value === "string" ? value.trim() : "";
+// Optional catalog metadata is bounded independently of the core card identity.
+export function libraryLogger(id, name) {
+  const loggerId = validId(id) ? key(id) : null;
+  const clean = text(name);
+  return { loggerId, loggerName: loggerId && clean.length <= 80 && clean && !validId(clean) &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(name) ? clean : null };
+}
+export function libraryLabels(values, maxCount = 50, maxLength = 80) {
+  if (!Array.isArray(values) || values.length > maxCount || !values.every(value =>
+    text(value) && text(value).length <= maxLength && !/[\p{Cc}\p{Surrogate}]/u.test(value))) return [];
+  return [...new Set(values.map(text))];
+}
 const unavailable = () => ({ status: "unavailable", projectId: null, cards: null });
 /** Refresh counts from the committed document without expanding catalog authorization. */
 export function refreshLibraryUses(catalog, document) {
   if (catalog?.status !== "available") return catalog;
   const uses = savedLibraryUses(document);
   return { ...catalog, cards: catalog.cards.map(card => {
-    const matching = uses.filter(use => validId(use.projectId) && validId(use.clipId) && key(use.projectId) === card.projectId && key(use.clipId) === card.clipId);
+    const matching = uses.filter(use => matchesLibraryUse(use, card));
     return { ...card, scriptCount: matching.filter(use => use.surface === "script").length,
       stashCount: matching.filter(use => use.surface === "stash").length };
   }) };
@@ -37,8 +49,7 @@ export function footageCatalogCards(projectId, clips, uses = []) {
         !Number.isSafeInteger(clip.version) || clip.version < 1 || seen.has(key(clip.id))) return null;
     const clipId = key(clip.id);
     seen.add(clipId);
-    const matching = uses.filter(u => validId(u.projectId) && validId(u.clipId) &&
-      key(u.projectId) === key(projectId) && key(u.clipId) === clipId);
+    const matching = uses.filter(u => matchesLibraryUse(u, { projectId, clipId }));
     const { exportStartMs: start, exportEndMs: end } = clip.selection ?? {};
     const created = typeof clip.createdAt === "string" ? Date.parse(clip.createdAt) : NaN;
     const validRange = Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end > start;
@@ -48,7 +59,7 @@ export function footageCatalogCards(projectId, clips, uses = []) {
       transcript: text(clip.englishText) || text(clip.selection?.text) || "No saved transcript",
       startMs: validRange ? start : null, endMs: validRange ? end : null,
       loggedAt: Number.isFinite(created) ? new Date(created).toISOString() : null,
-      labels: Array.isArray(clip.tags) && clip.tags.every(tag => text(tag)) ? clip.tags.map(text) : [],
+      ...libraryLogger(clip.createdBy, clip.createdByName), labels: libraryLabels(clip.tags),
       scriptCount: matching.filter(u => u.surface === "script").length,
       stashCount: matching.filter(u => u.surface === "stash").length,
       approximateTimes: hasApproximateTimes(clip.selection), mediaUnavailable: true,
@@ -93,8 +104,8 @@ export async function readFootageCatalog(get, timelineId, document, current = ()
     if (!projectId) return unavailable();
     const clipsResponse = await catalogResponse(get, base + "/" + projectId + "/clips", current);
     if (!clipsResponse.ok) return unavailable();
-    const { clips } = await catalogJson(clipsResponse, current);
+    const { clips, labelWrites } = await catalogJson(clipsResponse, current);
     const cards = footageCatalogCards(projectId, clips, uses);
-    return cards === null || !current() ? unavailable() : { status: "available", projectId, cards };
+    return cards === null || !current() ? unavailable() : { status: "available", projectId, cards, ...(labelWrites === true ? { labelWrites: true } : {}) };
   }, unavailable, current);
 }

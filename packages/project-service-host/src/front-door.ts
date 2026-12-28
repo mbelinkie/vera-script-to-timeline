@@ -11,12 +11,16 @@ import { readPrivateFile, type VerifiedCatalogIdentityPort } from "./qa-identity
  */
 export const FRONT_DOOR_HEADER = "x-vera-front-door";
 export const FRONT_DOOR_SESSION_ENDED_PATH = "/front-door/session-ended";
+/** Research #1058: "does any script use this Library item?", with `?item=<id>`. */
+export const FRONT_DOOR_ITEM_USE_PATH = "/front-door/library-item-use";
+/** Research #1103: "who last changed the scripts this person may see?", with `?person=<id>`. */
+export const FRONT_DOOR_LAST_CHANGES_PATH = "/front-door/last-changes";
 export const FRONT_DOOR_WINDOW_MS = 30_000;
 
 /** Proves to Research that this really is Authoring answering, not another program on its port. */
 export const FRONT_DOOR_ANSWER_HEADER = "x-vera-front-door-answer";
 
-/** `asset` is a page file and `control` ends a session; neither speaks for a person. */
+/** `asset` is a page file and `control` is Research itself (a session ended, is an item used, or who changed what); neither speaks for a person. */
 export type HandoverKind = "http" | "upgrade" | "asset" | "control";
 export interface Handover {
   kind: HandoverKind;
@@ -37,6 +41,9 @@ const PERSON = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const SESSION = /^[A-Za-z0-9_-]{43,64}$/u;
 const CSRF = /^[A-Za-z0-9_-]{32,256}$/u;
 const HEADER = /^v1\.([A-Za-z0-9_-]{1,8192})\.([A-Za-z0-9_-]{43})$/u;
+const ITEM_USE = new RegExp(`^${FRONT_DOOR_ITEM_USE_PATH}\\?item=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`, "iu");
+const LAST_CHANGES = new RegExp(`^${FRONT_DOOR_LAST_CHANGES_PATH}\\?person=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$`, "u");
+const isQuestion = (path = "") => [FRONT_DOOR_ITEM_USE_PATH, FRONT_DOOR_LAST_CHANGES_PATH].some(known => path.startsWith(known + "?"));
 const KEYS = new Set(["kind", "method", "path", "issuedAt", "sessionId", "expiresAt", "personId", "csrfToken"]);
 
 export class FrontDoorRefusal extends Error {
@@ -93,6 +100,10 @@ export interface FrontDoor {
   answer(incoming: IncomingMessage): Record<string, string>;
   /** The session a signed control message ends, or undefined for anything else. */
   endedSession(request: Request): string | undefined;
+  /** The Library item a signed control message asks about, or undefined for anything else. */
+  askedItem(request: Request): string | undefined;
+  /** The person whose Home a signed control message asks for, or undefined for anything else. */
+  askedLastChanges(request: Request): string | undefined;
 }
 
 export function createFrontDoor(secret: string, now: () => number = Date.now): FrontDoor {
@@ -108,6 +119,11 @@ export function createFrontDoor(secret: string, now: () => number = Date.now): F
     if (!handover || !kinds.includes(handover.kind) || handover.method !== method || handover.path !== path ||
         Math.abs(now() - handover.issuedAt) > FRONT_DOOR_WINDOW_MS) return undefined;
     return handover;
+  };
+  const asked = (request: Request, question: RegExp) => {
+    const path = target(request), id = question.exec(path)?.[1];
+    return request.method === "POST" && id && current(request.headers.get(FRONT_DOOR_HEADER), ["control"], "POST", path)
+      ? id.toLowerCase() : undefined;
   };
   const target = (request: Request) => { const url = new URL(request.url); return url.pathname + url.search; };
   // A live connection asks again on every frame, long after its window. The
@@ -146,7 +162,7 @@ export function createFrontDoor(secret: string, now: () => number = Date.now): F
     admits: (incoming, kind, pageFile) => {
       const header = incoming.headers[FRONT_DOOR_HEADER];
       const kinds: HandoverKind[] = kind === "upgrade" ? ["upgrade"] :
-        incoming.url === FRONT_DOOR_SESSION_ENDED_PATH ? ["control"] : pageFile ? ["asset", "http"] : ["http"];
+        incoming.url === FRONT_DOOR_SESSION_ENDED_PATH || isQuestion(incoming.url) ? ["control"] : pageFile ? ["asset", "http"] : ["http"];
       const handover = typeof header === "string" ?
         current(header, kinds, incoming.method ?? "", incoming.url ?? "") : undefined;
       return handover !== undefined && (handover.kind === "control" || live(handover));
@@ -160,5 +176,7 @@ export function createFrontDoor(secret: string, now: () => number = Date.now): F
       ended.set(handover.sessionId, handover.expiresAt + FRONT_DOOR_WINDOW_MS);
       return handover.sessionId;
     },
+    askedItem: (request) => asked(request, ITEM_USE),
+    askedLastChanges: (request) => asked(request, LAST_CHANGES),
   };
 }

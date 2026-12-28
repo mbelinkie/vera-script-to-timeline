@@ -25,7 +25,7 @@ function createPanel(doc, settings) {
   function drawTitle() {
     const text = "Project settings · " + (project.title ?? "");
     title.textContent = text; title.setAttribute("title", project.title ?? ""); dialog.setAttribute("aria-label", text);
-    role.textContent = "You: " + (roleNames[project.role] ?? "Read only");
+    role.textContent = "You: " + (roleNames[settings.role] ?? "Read only");
   }
   function drawAccess() {
     readOnly = !settings.writable;
@@ -33,7 +33,7 @@ function createPanel(doc, settings) {
     about.textContent = (readOnly ?
       "Decisions for this project. Only a Producer can change project settings." :
       "Decisions for this project. Only Producers change them and manage members.") +
-      " Your own preferences and this computer are in Your settings, under your name.";
+      " Spell check here affects only you. Other personal preferences and this computer are in Your settings, under your name.";
   }
   function build() {
     title = h("span", "ps-dialog-title"); about = h("span", "ps-about"); role = h("span", "ps-role");
@@ -94,7 +94,7 @@ function createPanel(doc, settings) {
   function redrawAccess() {
     question?.done(false);
     const top = body.scrollTop;
-    drawAccess(); point(null);
+    drawAccess(); drawTitle(); point(null);
     release?.(true);
     moving = true;
     try { body.replaceChildren(); } finally { moving = false; }

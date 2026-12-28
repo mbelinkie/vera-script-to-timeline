@@ -33,17 +33,21 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   let projected, projectedFrom, watched;
   // #2046: the script as it was before the edits the host has not stored yet, and the
   // words of this person's that a lock refused. They are offered to copy, never sent again.
-  let settledBasis = null, lockRefusals = 0;
+  let settledBasis = null, lockRefusals = 0, updateRefusals = 0;
   const refusedWords = [];
+  const updateRefusedWords = [];
   const beforeOwnEdit = () => { if (!client.hasUnsyncedChanges) settledBasis = readDocument(); };
   const wordsIn = document => new Map([...(document?.activeDraft.blocks ?? []),
     ...(document?.extras ?? []).flatMap(bundle => bundle.rows ?? [])].map(row => [row.id, row.text ?? row.title ?? ""]));
   function keepRefusedWords() {
-    if (!(client.lockRefusals > lockRefusals)) return;
+    const byLock = client.lockRefusals > lockRefusals;
+    const byUpdate = client.updateRefusals > updateRefusals;
+    if (!byLock && !byUpdate) return;
     lockRefusals = client.lockRefusals;
+    if (byUpdate) updateRefusals = client.updateRefusals;
     const was = wordsIn(settledBasis);
     for (const [rowId, text] of wordsIn(client.retainedRestoreDrafts.at(-1).root.document))
-      if (text && was.get(rowId) !== text) refusedWords.push({ rowId, text });
+      if (text && was.get(rowId) !== text) (byLock ? refusedWords : updateRefusedWords).push({ rowId, text });
   }
   function keepWords(texts) {
     refusedWords.push(...texts.map(text => ({ text })));
@@ -157,6 +161,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     recoverableFailure: client.failure === "service_unavailable" || client.failure === "restore_draft_storage_failed",
     acknowledged: client.hasAcknowledgedDocument,
     scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
+    updateRefusals, updateRefusedWords,
     canUndo: client.undoManager.canUndo() || extrasUndo.length > 0,
     canRedo: client.undoManager.canRedo() || extrasRedo.length > 0,
   });
@@ -283,6 +288,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       documentsReplaced,
       keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
       scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
+      updateRefusals, updateRefusedWords,
     }),
     // Presence-only consumers need neither a document projection nor undo history.
     readPresence: () => ({ actorId: access.actorId, roster: held ? [] : client.roster, presence: presence() }),
@@ -413,6 +419,15 @@ export async function captureSavedCommentAnchor(access, head, anchor, signal) {
     const row = head.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
     const liveRow = client.read().document?.activeDraft.blocks.find(block => block.id === anchor.blockId);
     if (!row || !liveRow || !module.sameJson(row, liveRow)) return null;
+    if (anchor.kind === "card") {
+      const ids = row.type === "narration" ? [
+        ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => slot.id),
+        ...(row.unattachedVisuals ?? []).map(item => item.slotId),
+      ] : row.type === "visual_only" ? [row.payload.payloadId,
+        ...(row.additionalVisuals ?? []).map(item => item.payload.payloadId)] : [];
+      if (head.document.activeDraft.blocks.filter(block => block.id === row.id).length !== 1 ||
+          ids.filter(id => id === anchor.cardId).length !== 1) return null;
+    }
     const result = await module.captureLiveCommentAnchor(client.doc, status, anchor);
     return exact() ? result : null;
   } finally {

@@ -10,6 +10,7 @@ class Node {
   getAttribute(key) { return this.attrs[key] ?? null; }
   hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); } }
+  insertBefore(node, reference) { assert.ok(this.children.includes(reference)); node.remove(); node.parent = this; this.children.splice(this.children.indexOf(reference), 0, node); }
   remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = undefined; } }
   querySelectorAll(selector) {
     return this.children.flatMap(child => [
@@ -97,6 +98,8 @@ test("a loaded frame is painted only into the captured media slot, as r36 does",
       // r36 thumbAria: a shown picture is named by its clip's quoted words.
       assert.equal(painted[0].getAttribute("aria-label"), "“" + card.transcript + "”");
       assert.equal(node.getAttribute("data-z31-media"), "frame");
+      assert.equal(painted[0].getAttribute("data-view-thumbnail"), "frame");
+      assert.equal(plain.querySelector("[data-view-thumbnail]").getAttribute("data-view-thumbnail"), "unavailable");
       assert.equal(all(node).some(n => n.tag === "img"), false);
       assert.equal(node.textContent, plain.textContent);
     }
@@ -147,7 +150,10 @@ test("no loader means no request; a frame arriving after dispose is never painte
   mounted.dispose();
   release("data:image/png;base64,late");
   await tick();
-  for (const node of nodes) assert.equal(all(node).some(n => Object.keys(n.style).length), false);
+  for (const node of nodes) {
+    assert.equal(all(node).some(n => Object.keys(n.style).length), false);
+    assert.equal(node.querySelector("[data-view-thumbnail]").getAttribute("data-view-thumbnail"), "unavailable");
+  }
 });
 
 test("the region asks the shared loader for the research-media frame of each saved occurrence", async () => {

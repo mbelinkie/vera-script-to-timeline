@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { extname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarratedVisualPayloadV2, ResearchClipSnapshotV2, ResearchFrameBindingV2,
@@ -106,12 +107,12 @@ function placedOwner(document: ScriptDocumentV2, payloadId: string): Owner {
     if (payload.payloadId === payloadId) found.push({ payload, pin, binding, sourceIn });
   };
   const visual = (row: VisualOnlyBlockV2) => {
-    add(row.payload, row.researchClip, row.frameBinding, row.visualOnlyTiming.selectedSourceRange?.startFrame);
-    for (const item of row.additionalVisuals ?? []) add(item.payload, item.researchClip, item.frameBinding,
+    add(row.payload, transcriptResearchClipV2(row.researchClip), row.frameBinding, row.visualOnlyTiming.selectedSourceRange?.startFrame);
+    for (const item of row.additionalVisuals ?? []) add(item.payload, transcriptResearchClipV2(item.researchClip), item.frameBinding,
       item.visualOnlyTiming.selectedSourceRange?.startFrame);
   };
   const narrated = (p: NarratedVisualPayloadV2) =>
-    add(p, p.researchClip, p.frameBinding, p.selectedSourceRange?.startFrame ?? p.sourceUsage?.sourceInFrame);
+    add(p, transcriptResearchClipV2(p.researchClip), p.frameBinding, p.selectedSourceRange?.startFrame ?? p.sourceUsage?.sourceInFrame);
   for (const row of document.activeDraft.blocks) {
     if (document.stashGroups?.some(g => g.rowIds.includes(row.id))) continue;
     if (row.type === "visual_only") visual(row);
