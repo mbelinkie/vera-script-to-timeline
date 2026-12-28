@@ -19,8 +19,10 @@ export function articleCameraPresets(page: PresentationPage): { key: ArticlePres
 export function initialArticleHolds(wordCount: number): { first: number; last: number; preset: ArticlePresetKey }[] {
   if (!Number.isSafeInteger(wordCount) || wordCount < 1) return [];
   if (wordCount === 1) return [{ first: 0, last: 0, preset: "wide" }];
-  const last = Math.max(1, wordCount - 3);
-  return [{ first: 0, last: Math.min(1, last - 1), preset: "wide" },
+  // Preserve a real transition gap whenever there are at least three words.
+  // Two words can only support adjacent holds; a one-word shot stays wide.
+  const last = Math.min(wordCount - 1, Math.max(2, wordCount - 3));
+  return [{ first: 0, last: Math.max(0, Math.min(1, last - 2)), preset: "wide" },
     { first: last, last, preset: "top_center" }];
 }
 

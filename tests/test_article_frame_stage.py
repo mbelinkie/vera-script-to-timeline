@@ -97,6 +97,18 @@ def staging(tmp_path, monkeypatch):
     return snapshot, dependencies, base_dir / "article-frames", batches
 
 
+def test_retained_article_on_accepted_cut_does_not_require_render(staging):
+    snapshot, _, _, _ = staging
+    document = json.loads(snapshot.build_document.read_bytes())
+    block = document["activeDraft"]["blocks"][0]
+    block["resolveCut"] = {"clips": []}
+    snapshot.build_document.write_bytes(canonical_json(document))
+    assert not stage.has_article_intent(snapshot.build_document)
+    del block["resolveCut"]
+    snapshot.build_document.write_bytes(canonical_json(document))
+    assert stage.has_article_intent(snapshot.build_document)
+
+
 def test_stage_and_inspect_contiguous_frames(staging):
     snapshot, dependencies, directory, batches = staging
     assert stage.has_article_intent(snapshot.build_document)

@@ -36,6 +36,8 @@ def has_article_intent(document: Path) -> bool:
     # Parse JSON rather than searching the raw bytes (keys may be escaped).
     blocks = json.loads(document.read_bytes())["activeDraft"]["blocks"]
     for block in blocks:
+        if block.get("resolveCut"):
+            continue  # The accepted Resolve cut replaces these authored visuals.
         if block["type"] == "visual_only":
             visuals = [block, *block.get("additionalVisuals", [])]
         elif block["type"] == "narration" and block["state"] == "active":

@@ -17,6 +17,7 @@ describe("saved article framing", () => {
     for (const n of [2, 3, 4, 5]) {
       const [first, second] = initialArticleHolds(n);
       expect(first!.last).toBeLessThan(second!.first);
+      if (n >= 3) expect(second!.first - first!.last).toBeGreaterThan(1);
       expect(second!.last).toBeLessThan(n);
     }
     expect(initialArticleHolds(1)).toEqual([{ first: 0, last: 0, preset: "wide" }]);

@@ -209,3 +209,14 @@ it("uses the actual article page bounds for movement and centered resizing", () 
     .toEqual({ x: 400, y: 3855, width: 480 });
   expect(proposedCrop(articleCrop, "body", start, point(0, 20))).toBeNull();
 });
+
+it("can move and resize an all-highlights article crop wider than the YouTube limit", () => {
+  const page = { pageWidth: 1280, pageHeight: 4800, maxCameraWidth: 12800 };
+  const wide = { x: -2360, y: 0, width: 6000 };
+  expect(proposedCrop(wide, "body", start, point(0, 100), page))
+    .toEqual({ x: -2360, y: 100, width: 6000 });
+  expect(proposedCrop(wide, "se", start, point(100), page))
+    .toEqual({ x: -2360, y: 0, width: 6100 });
+  expect(proposedCrop(wide, "se", start, point(10000), page)?.width).toBe(12800);
+  expect(proposedCrop(wide, "body", start, point(0, 100))).toBeNull();
+});
