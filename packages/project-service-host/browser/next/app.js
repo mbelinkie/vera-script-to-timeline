@@ -24,6 +24,8 @@ import { mountBuildMessages } from "./build-messages.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { veraLogo } from "./vera-logo.js";
+import { mountClipBreaker } from "../clip-breaker.js";
+import { readRuntimePace } from "./footer.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -60,6 +62,8 @@ let sortTrial;
 let scriptWriter;
 let liveScript;
 let buildHandoff;
+let syncClipBreaker;
+const clipBreakerLifetime = new AbortController();
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
 let startSorting = () => null;
@@ -150,6 +154,7 @@ function leaveProject(left) {
     { kind: own.kind === "delete" ? "deleted" : "archived", name: left.name }));
   let stayed;
   leaving = new Promise(resolve => { stayed = resolve; });
+  clipBreakerLifetime.abort();
   const say = staying => {
     // Kept words follow this in the same narrow line, so nothing more goes in front of them.
     // They can also come back after this, so each redraw asks again.
@@ -206,6 +211,7 @@ function regionReceipt(project) {
     accessEnded() {
       // Leave the comment in place so any unposted text can still be copied.
       commentAccount?.dispose();
+      clipBreakerLifetime.abort();
       if (projectSettings?.canManageMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
       void explainEnd();
     },
@@ -412,6 +418,37 @@ async function showComments(project, event, detail) {
   frame.dispatchEvent(new CustomEvent(event, {detail}));
 }
 
+function startClipBreaker(projectId, initialHead) {
+  const read = (path, signal) => fetch(path, {
+    method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+    headers: requestHeaders, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  });
+  const game = mountClipBreaker({
+    dialog: document.getElementById("clip-breaker"), status: document.getElementById("clip-breaker-status"), heading: status,
+    async readBuild(id, signal) {
+      const response = await read(`/authoring/projects/${id}/builds/latest-display`, signal);
+      if (!response.ok) throw Object.assign(new Error("Build display unavailable"), { status: response.status });
+      return response.json();
+    },
+    readPace: (id, signal) => readRuntimePace(path => read(path, signal), id),
+    openResult(build, result) {
+      const where = build.mode === "studio" ? "Verified timeline. View it in Resolve." : "Verified import package. Import it in Resolve.";
+      result.textContent = `${where} Build ${build.jobId} · Target ${build.targetId}`;
+      result.hidden = false;
+      result.focus();
+    },
+  });
+  const snapshot = state => {
+    if (!liveScript && state && !state.settled) return null;
+    const head = liveScript ? liveScript.clipBreakerHead() : state ?? initialHead;
+    return head && { ...head, projectId };
+  };
+  const resume = () => game.start(snapshot(edits.state()), clipBreakerLifetime.signal);
+  addEventListener("pageshow", event => { if (event.persisted) resume(); }, { signal: clipBreakerLifetime.signal });
+  resume();
+  return state => game.setSaved(snapshot(state));
+}
+
 async function start() {
   const projectId = params.get("project");
   // A private launch link connects this browser on the home page, which then opens the script.
@@ -453,6 +490,7 @@ async function start() {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);
         frame.dataset.save = state.save;
+        syncClipBreaker?.(state);
         edits.changed();
       } });
     addEventListener("pagehide", event => { if (!event.persisted) scriptWriter?.dispose(); });
@@ -520,6 +558,7 @@ async function start() {
     // verified actor in this receipt, never from the address or a pending read.
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
+    syncClipBreaker = startClipBreaker(projectId, project.head);
     syncSpelling(project);
     if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
@@ -568,6 +607,7 @@ function signInButton() {
 }
 
 function failProject(reason, memberCode) {
+  clipBreakerLifetime.abort();
   buildHandoff?.stop();
   buildHandoff = undefined;
   spelling.setAccess(null);

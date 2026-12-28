@@ -737,7 +737,9 @@ it("keeps the denied project message on an account sign-in host", async () => {
     const page = await context.newPage();
     await page.goto(h.origin + "/next/?project=" + h.projectId);
     await page.locator('#next-frame[data-state="error"]').waitFor();
-    expect(await page.locator("#next-status").innerText()).toBe("Could not load the project. Open it in an authorized browser.");
+    expect(await page.locator("#next-status").innerText()).toBe(
+      `Could not load the project. Open it in an authorized browser.\nMember code: ${h.actors.outsider!.principalId}`,
+    );
   } finally { await context.close(); }
 }, 30_000);
 
@@ -910,6 +912,95 @@ it("refreshes the reopened Members section when its pending grant completes", as
     await context.close();
     await h.auth.changeMembership(h.projectId, h.actors.owner!, id, null);
   }
+}, 30_000);
+
+it.each(sizes)("explains a failed add after leaving Members at $width x $height", async size => {
+  const { context, page } = await open("owner", size);
+  const id = h.actors.outsider!.principalId;
+  const input = page.getByLabel("Member code", { exact: true });
+  const add = page.getByRole("button", { name: "Add member", exact: true });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await page.route("**" + memberPath("outsider"), async route => {
+      await held;
+      await route.fulfill({ status: 400, json: { error: "invalid_member" } });
+    }, { times: 1 });
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    await input.fill(id);
+    const started = page.waitForRequest(request => request.url().endsWith(memberPath("outsider")));
+    await add.click();
+    await started;
+    await section(page, "general");
+    await section(page, "members");
+    await input.fill(h.actors.researcher!.principalId);
+    expect(await add.isDisabled()).toBe(true);
+    await section(page, "general");
+    const failed = page.waitForResponse(response => response.url().endsWith(memberPath("outsider")));
+    release();
+    expect((await failed).status()).toBe(400);
+    await section(page, "members");
+    const body = page.locator("[data-set-body]");
+    await body.getByText("Couldn’t add this member. Ask them for their signed-in member code.", { exact: true }).waitFor();
+    expect(await add.isEnabled()).toBe(true);
+    await body.getByRole("list", { name: "Producers · 1", exact: true }).waitFor();
+    expect(await body.getByRole("listitem", { name: new RegExp(id, "u") }).count()).toBe(0);
+  } finally { release(); await context.close(); }
+}, 30_000);
+
+it.each(sizes)("shows the current member code when the account changes during project load at $width x $height", async size => {
+  const context = await signedInContext("viewer", size);
+  try {
+    const page = await context.newPage();
+    await page.route("**/authoring/account", async route => {
+      const previous = await h.request("/authoring/account", "viewer");
+      await context.addCookies([{ name: "qa_account", value: h.cookies.outsider!.slice(11),
+        url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+      await route.fulfill({ status: previous.status, body: await previous.text(), contentType: "application/json" });
+    }, { times: 1 });
+    let staleError: unknown;
+    await page.route(`**/authoring/projects/${h.projectId}/document`, async route => {
+      const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+      staleError = await response.json();
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.goto(h.origin + "/?project=" + h.projectId);
+    await page.locator('#next-frame[data-state="error"]').waitFor();
+    expect(staleError).toEqual({ error: "csrf_required" });
+    const status = await page.locator("#next-status").innerText();
+    expect(status).toContain(`Member code: ${h.actors.outsider!.principalId}`);
+    expect(status).not.toContain(h.actors.viewer!.principalId);
+  } finally { await context.close(); }
+}, 30_000);
+
+it.each(sizes)("shows a denied account's own member code, with sign-in required, at $width x $height", async size => {
+  const context = await signedInContext("outsider", size);
+  try {
+    const page = await context.newPage();
+    const url = h.origin + "/?project=" + h.projectId;
+    const failed = page.locator('#next-frame[data-state="error"]');
+    await page.goto(url);
+    await failed.waitFor();
+    expect(await page.getByText(`Member code: ${h.actors.outsider!.principalId}`, { exact: true }).isVisible()).toBe(true);
+    expect(await page.title()).toBe("VERA Authoring");
+    expect(await page.locator("[data-prose], [data-toptitle]").count()).toBe(0);
+
+    await page.route("**/authoring/account", async route => {
+      const response = await h.request("/authoring/account", "outsider");
+      const account = await response.json() as Record<string, unknown>;
+      await route.fulfill({ status: response.status, json: { ...account, membershipManagedByCatalog: true } });
+    }, { times: 1 });
+    await page.reload();
+    await failed.waitFor();
+    expect(await page.getByText(/^Member code: /u).count()).toBe(0);
+
+    await context.clearCookies();
+    await page.reload();
+    await failed.waitFor();
+    expect(await page.getByRole("button", { name: "Sign in", exact: true }).isVisible()).toBe(true);
+    expect(await page.getByText(/^Member code: /u).count()).toBe(0);
+  } finally { await context.close(); }
 }, 30_000);
 
 it("keeps local member controls off when the signed-in host reports catalog membership", async () => {
