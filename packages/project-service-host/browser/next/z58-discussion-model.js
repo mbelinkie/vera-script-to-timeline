@@ -41,10 +41,10 @@ function leavesBehind(thread, index) {
   return index ? "thread" : "replies";
 }
 
-function personEntry(message) {
+function personEntry(message, system = false) {
   const authorLabel = displayLabel(message.authorLabel);
   const timeLabel = displayLabel(message.timeLabel) ?? commentTime(message.postedAt);
-  return {system: false, body: message.body,
+  return {system, body: message.body,
     ...(authorLabel === undefined ? {} : {authorLabel}),
     ...(timeLabel === undefined ? {} : {timeLabel})};
 }
@@ -61,10 +61,9 @@ function messageFacts(message, index, type, actorId) {
   }))};
 }
 
-// r36 adds a system line when a thread is resolved or reopened (cmResolve). The
+// r36 adds a system line for resolution changes and explicit reattachments. The
 // saved history gives that order; if it does not account for every message, the
-// messages are shown alone. Reattachment lines need the target's name, which
-// the history does not keep, so they are left out.
+// messages are shown alone.
 function entries(thread, actorId) {
   const messages = thread.messages.map((message, index) => ({...personEntry(message), ...(message.deleted && {deleted: true}),
     ...(actorId !== undefined && {message: {...messageFacts(message, index, typeOf(thread), actorId),
@@ -78,6 +77,10 @@ function entries(thread, actorId) {
       result.push(messages[next++]);
     } else if (step?.kind === "resolve") result.push({system: true, body: "Resolved."});
     else if (step?.kind === "reopen") result.push({system: true, body: "Reopened."});
+    else if (step?.kind === "reattach") {
+      const label = displayLabel(step.targetLabel);
+      result.push(personEntry({...step, body: label ? "Reattached to " + label + "." : "Reattached."}, true));
+    }
   }
   return next === messages.length ? result : messages;
 }

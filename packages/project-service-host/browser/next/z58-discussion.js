@@ -23,8 +23,7 @@ function byAttribute(element, name) {
 
 const HINT = "⌘↵ posts · Esc closes and keeps your draft";
 
-// A message is r36's message with its body (`cmMsgs`) and only the display
-// labels supplied by the saved message. Omit the metadata row when absent.
+// r36's message body and any saved display labels.
 function message(document, viewport, entry, own = {}) {
   const template = entry.system ? system : person;
   const root = template.instantiate(document, viewport, {}, {shallow: true});
@@ -33,7 +32,7 @@ function message(document, viewport, entry, own = {}) {
     root.append(element(document, "p", {"data-cmt-deleted": entry.message?.id ?? "", tabindex: "-1"}, "Comment deleted"));
     return root;
   }
-  if (!entry.system && (entry.authorLabel || entry.timeLabel)) {
+  if (entry.authorLabel || entry.timeLabel) {
     const meta = template.instantiate(document, viewport, {}, {path: "0.0", shallow: true});
     if (entry.authorLabel) meta.append(template.instantiate(document, viewport,
       {"0.0.0.0.0:text": entry.authorLabel}, {path: "0.0.0"}));
