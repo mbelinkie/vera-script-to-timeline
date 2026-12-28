@@ -1324,7 +1324,9 @@ def run_review_stage(
                 source, stage, stage_root, bundles_root, cache_root.resolve()
             )
             if result is None:
-                attempt = Path(tempfile.mkdtemp(prefix=pending_prefix, dir=bundles_root))
+                attempt = Path(
+                    tempfile.mkdtemp(prefix=pending_prefix, dir=bundles_root)
+                )
                 artifact_name, evidence = _execute_stage(
                     source, stage, attempt, cache_root.resolve()
                 )
