@@ -11,11 +11,13 @@ const entriesOf = projection => projection?.sections.flatMap(section => section.
 const undoFocus = Object.freeze({ selector: "#next-z11-row2 [data-undo]" });
 const completed = entry => ["narration", "visual_only"].includes(entry.row.type) &&
   entry.row.stashChecklist?.completed === true;
+// The pin names this occurrence. Copying the row would assign it a new payload ID.
+const stashedPinnedPage = row => row.type === "visual_only" && row.payload?.pictureKind === "capture" && Boolean(row.payload.pagePin);
 
 export function placementKind(entry, copy = false) {
   if (!entry || entry.groupId) return null;
   // A stashed Research still only goes back onto a row with words, never in as a row of its own.
-  if (copy && stashedStill(entry.row)) return null;
+  if (copy && (stashedStill(entry.row) || stashedPinnedPage(entry.row))) return null;
   if (copy) return entry.kind === "row" ? "duplicate_stash_rows" : null;
   if (entry.kind === "row" && entry.parentRowId === null && !entry.hasChildren) return "restore_stash_rows";
   return ["row", "note", "clip"].includes(entry.kind) ? "place_stash_rows" : null;
@@ -95,7 +97,9 @@ export function stashMenuItems(model, rowId, writable = true) {
   }
   if (entry.kind === "row") {
     items.push(action("edit", "Edit row", "edit"));
-    if (writable) items.push(action("copy", "Copy into script…", placementKind(entry, true), "Copying an individual group member would break the saved group."));
+    if (writable && !stashedPinnedPage(entry.row)) {
+      items.push(action("copy", "Copy into script…", placementKind(entry, true), "Copying an individual group member would break the saved group."));
+    }
   }
   if (model.stashSections?.length || entry.sectionId !== null) items.push(action("move", "Move to section…", "move"));
   return items;

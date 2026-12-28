@@ -511,6 +511,7 @@ export {
   commentStatePartsV2,
   compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
+  isStashReturnCurrentV1,
   COMMENT_TYPES_V2, commentAnchorInDocumentV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   MAX_COMMENT_TARGET_LABEL_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
@@ -588,6 +589,7 @@ export {
   type StashFootageCommandV2,
   type StashGroupCommandV2,
   type RowEditResultV2,
+  type StashWordPlacementV2,
   type RowGapV2,
 } from "./authoring-v2-rows.js";
 export type { JoinRowsCommandV2, RowWordSelectionV2, SplitRowCommandV2 } from "./authoring-v2-row-split-join.js";

@@ -82,14 +82,17 @@ describe("forward-only checksum-pinned build schema", () => {
     await expect(applyProjectBuildsMigration(db)).rejects.toThrow();
     await applyProjectCommentsMigration(db);
     await applyProjectHistoryMigration(db);
-    await applyProjectBuildsMigration(db);
-    await applyProjectBuildsMigration(db);
-    const names = (await db.query<{ table_name: string }>(
+    const tableNames = async () => (await db.query<{ table_name: string }>(
       "SELECT table_name FROM information_schema.tables WHERE table_schema='public' " +
-        "AND table_type='BASE TABLE' ORDER BY table_name",
+        "AND table_type='BASE TABLE'",
     )).rows.map((row) => row.table_name);
-    for (const name of [
-      "vera_project_members", "stt_document_revisions",
+    const predecessorTables = await tableNames();
+    expect(predecessorTables).toEqual(expect.arrayContaining(["vera_project_members", "stt_document_revisions"]));
+    const predecessorReceipts = (await db.query("SELECT * FROM vera_schema_migrations")).rows.length;
+    await applyProjectBuildsMigration(db);
+    await applyProjectBuildsMigration(db);
+    expect((await tableNames()).sort()).toEqual([
+      ...predecessorTables,
       "stt_build_pairing_offers", "stt_project_build_agents", "stt_build_submissions",
       "stt_build_source_pins", "stt_build_dispatches", "stt_build_events",
       "stt_build_evidence",
@@ -98,8 +101,7 @@ describe("forward-only checksum-pinned build schema", () => {
       "stt_build_bar_results",
       "stt_resolve_checks", "stt_resolve_computers", "stt_resolve_items",
       "stt_build_requests",
-    ]) expect(names).toContain(name);
-    expect(names).toHaveLength(31); // 17 from the predecessors + 14 new
+    ].sort());
     const receipts = await db.query<{ checksum: string; version: number }>(
       "SELECT encode(checksum,'hex') AS checksum,schema_version AS version " +
         "FROM vera_schema_migrations WHERE migration_name=$1", [PROJECT_BUILDS_MIGRATION],
@@ -155,7 +157,7 @@ describe("forward-only checksum-pinned build schema", () => {
       [BUILD_REQUEST_EMAIL_MIGRATION],
     );
     expect(emailReceipt.rows[0]?.checksum).toBe(BUILD_REQUEST_EMAIL_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(19);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 11);
   });
 
   it("adds production notes to an existing database without touching old builds", async () => {
