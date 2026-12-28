@@ -16,6 +16,19 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from .presenter_setup import (
+    Composition,
+    Framings,
+    Json,
+    SetupError,
+    grade_status,
+    load_setup,
+    require_day,
+    require_id,
+    save_setup,
+)
+from .workflow_package import sha256 as hash_file
+
 EDIT_SIZE = (1920, 1080)
 UHD = (3840, 2160)
 AUDIO_RATE = 48_000
@@ -85,6 +98,7 @@ class Built:
     edit_size: tuple[int, int]
     tight_zoom: float
     pieces: tuple[Piece, ...]
+    setup: Json | None = None
 
 
 def _ffprobe(path: Path, stream: str, entries: str) -> dict[str, Any]:
@@ -294,6 +308,7 @@ def check_source(project: Any, recording: Recording, names: Names) -> Any:
         ok = ok and (
             clip is not None
             and clip.GetName() == names.source
+            and _media_id(clip) == _media_id(compound)
             and clip.GetClipProperty("Type") == "Compound"
             and clip.GetClipProperty("Resolution") == size
             and clip.GetClipProperty("Frames") == str(recording.frames)
@@ -308,61 +323,74 @@ def check_source(project: Any, recording: Recording, names: Names) -> Any:
     return compound
 
 
-def place_piece(
-    project: Any, timeline: Any, compound: Any, piece: Piece, zoom: float
-) -> Any:
-    """Cut one piece of the source into an edit timeline, framed tight or wide.
+def _media_id(clip: Any) -> str:
+    return require_id(getattr(clip, "GetMediaId", lambda: None)(), "source media")
 
-    Returns the clips Resolve placed: the picture and its linked sound.
-    """
-    _must(project.SetCurrentTimeline(timeline), "selecting the edit timeline")
-    placed = _append(
-        project.GetMediaPool(),
-        compound,
-        piece.start,
-        piece.end,
-        timeline.GetStartFrame() + piece.offset,
+
+def _uid(obj: Any, label: str) -> str:
+    return require_id(getattr(obj, "GetUniqueId", lambda: None)(), label)
+
+
+def matches_piece(item: Any, source_id: str, start: int, piece: Piece) -> bool:
+    return bool(
+        item.GetStart(False) - start == piece.offset
+        and item.GetDuration(False) == piece.end - piece.start
+        and item.GetLeftOffset(False) == piece.start
+        and _media_id(item.GetMediaPoolItem()) == source_id
     )
-    if piece.framing == "tight":
-        picture = [item for item in placed if item.GetProperty("ZoomX") is not False]
-        picture = picture or list(placed[:1])
-        _must(
-            picture[0].SetProperty("ZoomX", zoom)
-            and picture[0].SetProperty("ZoomY", zoom),
-            "the tight framing zoom",
-        )
-    return placed
 
 
-def check_pieces(
-    timeline: Any, names: Names, pieces: Sequence[Piece], zoom: float
-) -> None:
+def place_piece(
+    project: Any, timeline: Any, compound: Any, piece: Piece, framings: Framings
+) -> Any:
+    """Cut linked picture and sound; return the verified new V1 item."""
+    composition = framings.for_piece(piece.framing)
+    source_id = _media_id(compound)
+    _must(project.SetCurrentTimeline(timeline), "selecting the edit timeline")
     start = timeline.GetStartFrame()
+    before = {_uid(item, "timeline item") for item in _items(timeline, "video")}
+    _append(
+        project.GetMediaPool(), compound, piece.start, piece.end, start + piece.offset
+    )
+    picture = [
+        item
+        for item in _items(timeline, "video")
+        if _uid(item, "timeline item") not in before
+    ]
+    if len(picture) != 1 or not matches_piece(picture[0], source_id, start, piece):
+        raise SourceError(
+            "Could not identify the newly placed presenter picture on V1."
+        )
+    composition.apply(picture[0])
+    return picture[0]
+
+
+def _read_pieces(timeline: Any, compound: Any, pieces: Sequence[Piece]) -> list[Any]:
+    start = timeline.GetStartFrame()
+    source_id = _media_id(compound)
+    picture = []
     for kind in ("video", "audio"):
-        items = _items(timeline, kind)
+        items = sorted(_items(timeline, kind), key=lambda item: item.GetStart(False))
         if len(items) != len(pieces):
             raise SourceError(f"The edit has the wrong number of {kind} pieces.")
         for item, piece in zip(items, pieces, strict=True):
-            clip = item.GetMediaPoolItem()
-            # GetSourceStartFrame can be a frame out on nested media; the left
-            # offset is exact.
-            ok = (
-                clip is not None
-                and clip.GetName() == names.source
-                and item.GetStart(False) - start == piece.offset
-                and item.GetDuration(False) == piece.end - piece.start
-                and item.GetLeftOffset(False) == piece.start
-            )
-            if ok and kind == "video":
-                want = zoom if piece.framing == "tight" else 1.0
-                ok = all(
-                    isinstance(got, (int, float)) and abs(got - want) <= 1e-6
-                    for got in (item.GetProperty("ZoomX"), item.GetProperty("ZoomY"))
-                )
-            if not ok:
+            if not matches_piece(item, source_id, start, piece):
                 raise SourceError(
                     f"A {piece.framing} piece did not read back as placed."
                 )
+            if kind == "video":
+                picture.append(item)
+    return picture
+
+
+def check_pieces(
+    timeline: Any, compound: Any, pieces: Sequence[Piece], framings: Framings
+) -> None:
+    for item, piece in zip(
+        _read_pieces(timeline, compound, pieces), pieces, strict=True
+    ):
+        if not framings.for_piece(piece.framing).matches(item):
+            raise SourceError(f"A {piece.framing} piece did not read back as placed.")
 
 
 def sample_pieces(recording: Recording) -> tuple[Piece, ...]:
@@ -375,13 +403,183 @@ def sample_pieces(recording: Recording) -> tuple[Piece, ...]:
     )
 
 
-def _save_reopen(resolve: Any, name: str) -> Any:
+def _save_reopen(resolve: Any, name: str, project: Any) -> Any:
     manager = resolve.GetProjectManager()
+    expected = _uid(project, "project")
+    current = manager.GetCurrentProject()
+    if _uid(current, "project") != expected or current.GetName() != name:
+        raise SourceError("The current Resolve project changed before save.")
     _must(manager.SaveProject(), "saving the project")
-    _must(manager.CloseProject(manager.GetCurrentProject()), "closing the project")
-    project = manager.LoadProject(name)
-    _must(project, "reopening the project")
-    return project
+    _must(manager.CloseProject(current), "closing the project")
+    reopened = manager.LoadProject(name)
+    if _uid(reopened, "project") != expected:
+        raise SourceError("A different Resolve project opened after save.")
+    return reopened
+
+
+def _recording_identity(recording: Recording) -> Json:
+    try:
+        return {
+            "video": hash_file(recording.video),
+            "audio": hash_file(recording.audio),
+        }
+    except OSError as error:
+        raise SetupError(
+            "Cannot identify the recording and its cleaned audio."
+        ) from error
+
+
+def _context(project: Any, recording: Recording) -> Json:
+    return {
+        "source_size": [recording.width, recording.height],
+        "edit_size": list(_edit_size(project)),
+        "rate": str(recording.rate),
+    }
+
+
+def _require_edit_context(timeline: Any, context: Json) -> None:
+    if list(_edit_size(timeline)) != context["edit_size"]:
+        raise SetupError("The timeline's edit size differs from the recording setup.")
+
+
+def recording_setup(
+    project: Any, recording: Recording, setup_file: Path, compound: Any
+) -> Json:
+    data = load_setup(setup_file, _uid(project, "project"))
+    return _bound_profile(project, recording, data, compound)
+
+
+def _bound_profile(
+    project: Any, recording: Recording, data: Json, compound: Any
+) -> Json:
+    profile = data["recordings"].get(recording.stem)
+    if not isinstance(profile, dict):
+        raise SetupError(f"No saved setup for {recording.stem}.")
+    if profile.get("files") != _recording_identity(recording):
+        raise SetupError("The saved setup belongs to different recording files.")
+    validate_profile(project, recording, compound, profile)
+    return profile
+
+
+def validate_profile(
+    project: Any, recording: Recording, compound: Any, profile: Json
+) -> Framings:
+    if profile.get("project") != _uid(project, "project") or profile.get(
+        "source"
+    ) != _media_id(compound):
+        raise SetupError(
+            "The saved setup belongs to a different Resolve project or source."
+        )
+    if profile.get("context") != _context(project, recording):
+        raise SetupError("The recording and edit geometry differ from the saved setup.")
+    require_day(profile.get("day"))
+    grade_status(profile)
+    return Framings.parse(profile.get("framings"))
+
+
+def _initial_setup(
+    data: Json,
+    recording: Recording,
+    project: Any,
+    day: str,
+    new_day: bool,
+    zoom: float,
+    files: Json,
+) -> Json:
+    if recording.stem in data["recordings"]:
+        raise SetupError(f"Setup already exists for {recording.stem}.")
+    context = _context(project, recording)
+    default = data["days"].get(day)
+    grade_reference = None
+    if new_day:
+        if day in data["days"] or any(
+            isinstance(profile, dict) and profile.get("day") == day
+            for profile in data["recordings"].values()
+        ):
+            raise SetupError(
+                f"Shoot day {day} already has a recording. "
+                "Capture its day default first."
+            )
+        framings = Framings.neutral(zoom)
+    else:
+        if not isinstance(default, dict):
+            raise SetupError(
+                f"No captured default for shoot day {day}. "
+                "Use --new-shoot-day for its first recording."
+            )
+        if default.get("context") != context:
+            raise SetupError(
+                "The shoot-day default has different recording or edit geometry."
+            )
+        framings = Framings.parse(default.get("framings"))
+        if grade_status(default) == "confirmed":
+            grade_reference = default.get("grade_still")
+            if not isinstance(grade_reference, str) or not grade_reference.strip():
+                raise SetupError(
+                    "The shoot-day default is missing its Gallery still name."
+                )
+    return {
+        "day": day,
+        "files": files,
+        "project": data["project"],
+        "context": context,
+        "framings": framings.properties(),
+        "framing_default": not new_day,
+        "grade": "pending",
+        "grade_reference": grade_reference,
+    }
+
+
+def capture_setup(
+    resolve: Any,
+    recording: Recording,
+    *,
+    project_name: str,
+    setup_file: Path,
+    grade: str | None = None,
+    set_day_default: bool = False,
+    day_grade_still: str | None = None,
+) -> Json:
+    """Read a saved sample and publish both framings together, locally."""
+    project = _open_project(resolve, recording, project_name, existing=True)
+    data = load_setup(setup_file, _uid(project, "project"))
+    names = Names.of(recording.stem)
+    compound = check_source(project, recording, names)
+    profile = _bound_profile(project, recording, data, compound)
+    timeline = _timelines(project).get(names.sample)
+    if _uid(timeline, "sample timeline") != profile.get("sample"):
+        raise SetupError("The saved setup belongs to a different sample timeline.")
+    _require_edit_context(timeline, profile["context"])
+    pieces = sample_pieces(recording)
+    items = _read_pieces(timeline, compound, pieces)
+    captured = {
+        piece.framing: Composition.capture(item).properties()
+        for piece, item in zip(pieces, items, strict=True)
+    }
+    if captured != profile["framings"]:
+        profile["framing_default"] = False
+    profile["framings"] = captured
+    if grade is not None:
+        profile["grade"] = grade
+    status = grade_status(profile)
+    day_grade_still = day_grade_still.strip() if day_grade_still else None
+    if day_grade_still and (not set_day_default or status != "confirmed"):
+        raise SetupError(
+            "A day grade still requires a confirmed grade and --set-day-default."
+        )
+    if set_day_default:
+        if status == "confirmed" and not day_grade_still:
+            raise SetupError(
+                "Name the saved Resolve Gallery still with --day-grade-still."
+            )
+        data["days"][profile["day"]] = {
+            "context": profile["context"],
+            "framings": captured,
+            "grade_still": day_grade_still,
+            "grade": status,
+        }
+    save_setup(setup_file, data)
+    return profile
 
 
 def build_source(
@@ -391,7 +589,21 @@ def build_source(
     project_name: str,
     existing_project: bool = False,
     sample: bool = False,
+    setup_file: Path | None = None,
+    shoot_day: str | None = None,
+    new_shoot_day: bool = False,
 ) -> Built:
+    day = require_day(shoot_day) if setup_file is not None else None
+    if setup_file is None and (shoot_day is not None or new_shoot_day):
+        raise SetupError("Use a local setup file to identify a shoot day.")
+    if setup_file is not None and not existing_project:
+        if setup_file.exists() or not new_shoot_day:
+            raise SetupError(
+                "A new Resolve project requires a new setup file and --new-shoot-day."
+            )
+        if not setup_file.parent.is_dir():
+            raise SetupError("The setup file's parent folder is missing.")
+    files = _recording_identity(recording) if setup_file is not None else None
     names = Names.of(recording.stem)
     project = _open_project(resolve, recording, project_name, existing_project)
     taken = _timelines(project)
@@ -402,9 +614,26 @@ def build_source(
         or any(folder.GetName() == names.folder for folder in folders)
     ):
         raise SourceError(f'This project already has a source for "{recording.stem}".')
+    edit = _edit_size(project)
+    zoom = tight_zoom((recording.width, recording.height), edit)
+    data, profile = None, None
+    framings = Framings.neutral(zoom)
+    if setup_file is not None and day is not None and files is not None:
+        data = load_setup(setup_file, _uid(project, "project"), create=new_shoot_day)
+        profile = _initial_setup(
+            data, recording, project, day, new_shoot_day, zoom, files
+        )
+        framings = Framings.parse(profile["framings"])
+        sample = True
     try:
-        return _build(resolve, project, recording, names, project_name, sample)
-    except SourceError as error:
+        pieces = _build(
+            resolve, project, recording, names, project_name, sample, framings, profile
+        )
+        if setup_file is not None and data is not None:
+            data["recordings"][recording.stem] = profile
+            save_setup(setup_file, data)
+        return Built(project_name, names, recording, edit, zoom, pieces, profile)
+    except (SourceError, SetupError) as error:
         left = (
             f'Media folder "{names.folder}" and its timelines may be left unsaved '
             f'in "{project_name}"; remove them before trying again.'
@@ -422,27 +651,37 @@ def _build(
     names: Names,
     project_name: str,
     sample: bool,
-) -> Built:
-    edit = _edit_size(project)
-    zoom = tight_zoom((recording.width, recording.height), edit)
+    framings: Framings,
+    profile: Json | None,
+) -> tuple[Piece, ...]:
     _make_source(project, recording, names)
     compound = check_source(project, recording, names)
     pieces = sample_pieces(recording) if sample else ()
     if sample:
         timeline = project.GetMediaPool().CreateEmptyTimeline(names.sample)
         _must(timeline, "creating the framing sample timeline")
+        if profile is not None:
+            _require_edit_context(timeline, profile["context"])
+            profile["sample"] = _uid(timeline, "sample timeline")
+            profile["source"] = _media_id(compound)
         for piece in pieces:
-            place_piece(project, timeline, compound, piece, zoom)
+            place_piece(project, timeline, compound, piece, framings)
 
-    project = _save_reopen(resolve, project_name)
-    check_source(project, recording, names)
+    project = _save_reopen(resolve, project_name, project)
+    compound = check_source(project, recording, names)
+    if profile is not None:
+        validate_profile(project, recording, compound, profile)
     if sample:
         reopened = _timelines(project).get(names.sample)
         if reopened is None:
             raise SourceError(f'Timeline "{names.sample}" is missing after reopen.')
-        check_pieces(reopened, names, pieces, zoom)
+        if profile is not None:
+            if _uid(reopened, "sample timeline") != profile["sample"]:
+                raise SetupError("The framing sample changed identity after reopen.")
+            _require_edit_context(reopened, profile["context"])
+        check_pieces(reopened, compound, pieces, framings)
     project.SetCurrentTimeline(_timelines(project)[names.grade_timeline])
-    return Built(project_name, names, recording, edit, zoom, pieces)
+    return pieces
 
 
 def report(built: Built) -> str:
@@ -459,7 +698,9 @@ def report(built: Built) -> str:
         lines.append(
             f"This recording is {size}, not 4K, so the source is built at {size}."
         )
-    if built.tight_zoom == 1.0:
+    if built.setup is not None:
+        lines.extend(setup_report(built.setup))
+    elif built.tight_zoom == 1.0:
         lines.append(
             "It is no larger than the edit, so tight and wide are the same picture."
         )
@@ -478,6 +719,24 @@ def report(built: Built) -> str:
             f'Timeline "{names.sample}" holds a tight and a wide piece to try it on.'
         )
     return "\n".join(lines)
+
+
+def setup_report(profile: Json) -> list[str]:
+    framing = (
+        "copied from the shoot-day default"
+        if profile["framing_default"]
+        else "stored for this recording"
+    )
+    lines = [f"Shoot day {profile['day']}. Wide and tight framing {framing}."]
+    if grade_status(profile) == "confirmed":
+        lines.append("Grade confirmed by the operator.")
+    elif reference := profile.get("grade_reference"):
+        lines.append(
+            f'Grade pending. Apply the Gallery still "{reference}" in Resolve.'
+        )
+    else:
+        lines.append("Grade pending. Set it in Resolve.")
+    return lines
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -499,9 +758,44 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="also cut one tight and one wide piece into a sample timeline",
     )
+    parser.add_argument(
+        "--setup", type=Path, help="project's local recording setup file"
+    )
+    parser.add_argument("--shoot-day", help="explicit shoot date (YYYY-MM-DD)")
+    parser.add_argument(
+        "--new-shoot-day",
+        action="store_true",
+        help="start that day from neutral framing",
+    )
+    parser.add_argument(
+        "--capture",
+        action="store_true",
+        help="read the recording's saved framing sample",
+    )
+    parser.add_argument(
+        "--grade-status",
+        choices=("pending", "confirmed"),
+        help="record the operator's grade status during capture",
+    )
+    parser.add_argument(
+        "--set-day-default",
+        action="store_true",
+        help="use this capture for future ingests of the same shoot day",
+    )
+    parser.add_argument(
+        "--day-grade-still",
+        help="saved Resolve Gallery still used as the day grade reference",
+    )
     args = parser.parse_args(argv)
     if args.project and args.existing_project:
         parser.error("use --project or --existing-project, not both")
+    if args.capture:
+        if args.setup is None or not args.existing_project:
+            parser.error("--capture requires --setup and --existing-project")
+        if args.shoot_day or args.new_shoot_day or args.sample:
+            parser.error("--capture uses the recording's saved day and sample")
+    elif args.grade_status or args.set_day_default or args.day_grade_still:
+        parser.error("grade status and day default options require --capture")
     # Imported here so probing and tests need no Resolve installation.
     from .build_jobs import BuildJobError, NeedsAction, UncertainResult
     from .build_timeline_once import _external_resolve, exclusive_resolve_build
@@ -514,14 +808,36 @@ def main(argv: Sequence[str] | None = None) -> int:
             or f"{recording.stem} presenter source"
         )
         with exclusive_resolve_build():
+            resolve = _external_resolve(args.resolve_app)
+            if args.capture:
+                captured = capture_setup(
+                    resolve,
+                    recording,
+                    project_name=name,
+                    setup_file=args.setup,
+                    grade=args.grade_status,
+                    set_day_default=args.set_day_default,
+                    day_grade_still=args.day_grade_still,
+                )
+                print("\n".join(setup_report(captured)))
+                return 0
             built = build_source(
-                _external_resolve(args.resolve_app),
+                resolve,
                 recording,
                 project_name=name,
                 existing_project=args.existing_project is not None,
                 sample=args.sample,
+                setup_file=args.setup,
+                shoot_day=args.shoot_day,
+                new_shoot_day=args.new_shoot_day,
             )
-    except (SourceError, BuildJobError, NeedsAction, UncertainResult) as error:
+    except (
+        SourceError,
+        SetupError,
+        BuildJobError,
+        NeedsAction,
+        UncertainResult,
+    ) as error:
         parser.exit(1, f"Presenter source: {error}\n")
     print(report(built))
     return 0

@@ -7,12 +7,14 @@ sound although it works, and audio items answer False for picture properties.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import pytest
 from vera_timeline_agent import presenter_source as ps
+from vera_timeline_agent.presenter_setup import SetupError
 
 RATE = Fraction(30000, 1001)
 START = 108000
@@ -33,6 +35,9 @@ class Clip:
     def GetName(self) -> str:
         return self.name
 
+    def GetMediaId(self) -> str:
+        return str(id(self))
+
     def GetClipProperty(self, key: str) -> str:
         return self.props[key]
 
@@ -41,7 +46,22 @@ class Item:
     def __init__(self, clip: Clip, kind: str, start: int, end: int, record: int):
         self.clip, self.kind = clip, kind
         self.left, self.length, self.record = start, end - start, record
-        self.props: dict[str, float] = {"ZoomX": 1.0, "ZoomY": 1.0}
+        self.props = ps.Composition(1.0, 1.0).properties()
+
+    def GetUniqueId(self) -> str:
+        return str(id(self))
+
+    def GetProperties(self) -> dict[str, Any]:
+        assert self.kind == "video"
+        return {
+            "TransformEnabled": True,
+            "DynamicZoomEnabled": False,
+            "AnchorPointX": 0,
+            "AnchorPointY": 0,
+            "FlipX": False,
+            "FlipY": False,
+            **self.props,
+        }
 
     def GetStart(self, _subframe: bool) -> int:
         return self.record
@@ -71,6 +91,9 @@ class Timeline:
         self.settings = dict(project.settings)
         self.audio_types = ["stereo"]
         self.tracks: dict[str, list[Item]] = {"video": [], "audio": []}
+
+    def GetUniqueId(self) -> str:
+        return str(id(self))
 
     def GetName(self) -> str:
         return self.name
@@ -187,6 +210,9 @@ class Project:
         self.current: Timeline | None = None
         self.pool = Pool(self)
         self.fail = ""
+
+    def GetUniqueId(self) -> str:
+        return str(id(self))
 
     def GetName(self) -> str:
         return self.name
@@ -354,3 +380,220 @@ def test_existing_project_must_be_open_and_at_the_recording_rate() -> None:
     resolve.CreateProject("P")
     with pytest.raises(ps.SourceError, match=r"not 29\.97 fps"):
         ps.build_source(resolve, recording(), project_name="P", existing_project=True)
+
+
+DAY = "2026-12-23"
+WIDE = ps.Composition(1.06, 1.05, 9, -2, 1.5)
+TIGHT = ps.Composition(2, 2, -25, 14, -0.5)
+
+
+def _local_recording(folder: Path, stem: str) -> ps.Recording:
+    video, audio = folder / f"{stem}.mp4", folder / f"{stem}.wav"
+    video.write_text(f"test video {stem}")
+    audio.write_text(f"test audio {stem}")
+    return replace(recording(), video=video, audio=audio)
+
+
+def _first_setup(resolve: Resolve, setup: Path, first: ps.Recording) -> Timeline:
+    ps.build_source(
+        resolve,
+        first,
+        project_name="P",
+        setup_file=setup,
+        shoot_day=DAY,
+        new_shoot_day=True,
+    )
+    return resolve.projects["P"].timelines[-1]
+
+
+def test_captures_the_day_default_and_later_edits_belong_to_one_recording(
+    tmp_path: Path,
+) -> None:
+    resolve = Resolve()
+    setup = tmp_path / "setup.json"
+    first, second, third = [
+        _local_recording(tmp_path, stem) for stem in ("a", "b", "c")
+    ]
+    sample = _first_setup(resolve, setup, first)
+    tight, wide = sample.tracks["video"]
+    tight.props.update(TIGHT.properties())
+    wide.props.update(WIDE.properties())
+    got = ps.capture_setup(
+        resolve,
+        first,
+        project_name="P",
+        setup_file=setup,
+        grade="confirmed",
+        set_day_default=True,
+        day_grade_still="Dec 23 base",
+    )
+    assert got["framings"] == {"wide": WIDE.properties(), "tight": TIGHT.properties()}
+    assert (resolve.saved, resolve.closed) == (1, 1)  # Capture only reads Resolve.
+
+    inherited = ps.build_source(
+        resolve,
+        second,
+        project_name="P",
+        existing_project=True,
+        setup_file=setup,
+        shoot_day=DAY,
+    )
+    assert inherited.setup is not None
+    assert inherited.setup["framings"] == got["framings"]
+    assert inherited.setup["grade"] == "pending"
+    assert inherited.setup["grade_reference"] == "Dec 23 base"
+    assert "Grade pending" in ps.report(inherited)
+    sample_b = resolve.projects["P"].timelines[-1]
+    tight_b, wide_b = sample_b.tracks["video"]
+    assert tight_b.props == tight.props and wide_b.props == wide.props
+
+    wide_b.props["RotationAngle"] = -3
+    tight_b.props["Pan"] = 5
+    revised = ps.capture_setup(
+        resolve,
+        second,
+        project_name="P",
+        setup_file=setup,
+        grade="confirmed",
+    )
+    assert not revised["framing_default"]
+    assert revised["framings"]["wide"]["RotationAngle"] == -3
+    assert revised["framings"]["tight"]["Pan"] == 5
+    assert revised["grade"] == "confirmed"
+    third_built = ps.build_source(
+        resolve,
+        third,
+        project_name="P",
+        existing_project=True,
+        setup_file=setup,
+        shoot_day=DAY,
+    )
+    assert (
+        third_built.setup is not None
+        and third_built.setup["framings"] == got["framings"]
+    )
+    data = ps.load_setup(setup, resolve.projects["P"].GetUniqueId())
+    assert data["recordings"]["a"] == got
+    assert data["days"][DAY]["framings"] == got["framings"]
+    assert wide.props == WIDE.properties() and tight.props == TIGHT.properties()
+
+
+@pytest.mark.parametrize("day", [None, "2026-02-30", "2026-12-24"])
+def test_configured_ingest_refuses_missing_or_unrecognized_day(
+    tmp_path: Path, day: str | None
+) -> None:
+    resolve = Resolve()
+    setup = tmp_path / "setup.json"
+    _first_setup(resolve, setup, _local_recording(tmp_path, "a"))
+    with pytest.raises(SetupError, match="shoot day"):
+        ps.build_source(
+            resolve,
+            _local_recording(tmp_path, "b"),
+            project_name="P",
+            existing_project=True,
+            setup_file=setup,
+            shoot_day=day,
+        )
+    assert len(resolve.projects["P"].timelines) == 2
+
+
+@pytest.mark.parametrize("reading", [None, False, float("nan"), float("inf"), "1.5"])
+def test_missing_or_invalid_reading_leaves_recording_and_day_unchanged(
+    tmp_path: Path, reading: Any
+) -> None:
+    resolve = Resolve()
+    setup = tmp_path / "setup.json"
+    first = _local_recording(tmp_path, "a")
+    sample = _first_setup(resolve, setup, first)
+    prior = setup.read_bytes()
+    wide = sample.tracks["video"][1]
+    wide.props["RotationAngle"] = reading
+    with pytest.raises(SetupError, match="RotationAngle"):
+        ps.capture_setup(
+            resolve, first, project_name="P", setup_file=setup, set_day_default=True
+        )
+    assert setup.read_bytes() == prior
+
+
+@pytest.mark.parametrize(
+    "wrong", ["files", "sample source", "sample timeline", "anchor"]
+)
+def test_capture_refuses_wrong_identity_or_unsupported_transform(
+    tmp_path: Path, wrong: str
+) -> None:
+    resolve = Resolve()
+    setup = tmp_path / "setup.json"
+    first = _local_recording(tmp_path, "a")
+    sample = _first_setup(resolve, setup, first)
+    prior = setup.read_bytes()
+    wide = sample.tracks["video"][1]
+    message = {
+        "files": "different recording files",
+        "sample source": "wide piece did not read back",
+        "sample timeline": "different sample timeline",
+        "anchor": "neutral anchor",
+    }[wrong]
+    if wrong == "files":
+        first.video.write_text("different file under the same name")
+    elif wrong == "sample source":
+        wide.clip = Clip(wide.clip.name, "Compound", "3840x2160", first.frames)
+    elif wrong == "sample timeline":
+        resolve.projects["P"].timelines[-1] = Timeline(sample.name, sample.project)
+    else:
+        wide.props["AnchorPointX"] = 5
+    with pytest.raises((SetupError, ps.SourceError), match=message):
+        ps.capture_setup(resolve, first, project_name="P", setup_file=setup)
+    assert setup.read_bytes() == prior
+
+
+def test_cli_ingests_and_captures_from_the_fake_without_a_native_save(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+
+    from vera_timeline_agent import build_timeline_once as normal_build
+
+    resolve = Resolve()
+    first = _local_recording(tmp_path, "a")
+    setup = tmp_path / "setup.json"
+    monkeypatch.setattr(ps, "probe", lambda *args: first)
+    monkeypatch.setattr(normal_build, "_external_resolve", lambda _: resolve)
+    monkeypatch.setattr(normal_build, "exclusive_resolve_build", nullcontext)
+    args = [str(first.video), "--audio", str(first.audio), "--setup", str(setup)]
+    assert (
+        ps.main([*args, "--project", "P", "--shoot-day", DAY, "--new-shoot-day"]) == 0
+    )
+    sample = resolve.projects["P"].timelines[-1]
+    sample.tracks["video"][1].props.update(WIDE.properties())
+    assert (
+        ps.main([*args, "--existing-project", "P", "--capture", "--set-day-default"])
+        == 0
+    )
+    data = ps.load_setup(setup, resolve.projects["P"].GetUniqueId())
+    assert data["days"][DAY]["framings"]["wide"] == WIDE.properties()
+    assert (resolve.saved, resolve.closed) == (1, 1)
+
+
+def test_failed_setup_publication_preserves_the_previous_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve = Resolve()
+    setup = tmp_path / "setup.json"
+    first = _local_recording(tmp_path, "a")
+    sample = _first_setup(resolve, setup, first)
+    prior = setup.read_bytes()
+    sample.tracks["video"][1].props.update(WIDE.properties())
+
+    def refuse_replace(staged: Path, target: Path) -> Path:
+        assert staged.parent == target.parent and target == setup
+        raise PermissionError("fake replacement failure")
+
+    monkeypatch.setattr(Path, "replace", refuse_replace)
+    with pytest.raises(SetupError, match="Cannot save recording setup"):
+        ps.capture_setup(
+            resolve, first, project_name="P", setup_file=setup, set_day_default=True
+        )
+    assert setup.read_bytes() == prior
+    assert not list(tmp_path.glob(".presenter-setup-*"))

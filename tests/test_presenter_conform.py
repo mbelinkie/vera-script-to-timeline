@@ -176,6 +176,9 @@ class Clip:
     def GetName(self) -> str:
         return self.name
 
+    def GetMediaId(self) -> str:
+        return str(id(self))
+
     def GetClipProperty(self, key: str) -> str:
         return self.props[key]
 
@@ -189,7 +192,7 @@ class Item:
         self.clip, self.kind = clip, kind
         self.left, self.length, self.record = left, length, record
         self.name, self.color = clip.name, ""
-        self.props = {"ZoomX": 1.0, "ZoomY": 1.0}
+        self.props = ps.Composition(1.0, 1.0).properties()
 
     def GetUniqueId(self) -> str:
         return self.uid
@@ -234,6 +237,7 @@ class Timeline:
         self.settings = {
             "timelineResolutionWidth": str(size[0]),
             "timelineResolutionHeight": str(size[1]),
+            "timelineInputResMismatchBehavior": "scaleToFit",
         }
         self.tracks: dict[str, list[list[Item]]] = {"video": [[]], "audio": [[]]}
 
@@ -281,6 +285,12 @@ class Project:
 
     def GetName(self) -> str:
         return self.name
+
+    def GetUniqueId(self) -> str:
+        return str(id(self))
+
+    def GetSetting(self, key: str) -> str:
+        return self.timelines[1].GetSetting(key)
 
     def GetMediaPool(self) -> Project:
         return self
@@ -335,6 +345,9 @@ class Resolve:
         if project.lose == "zoom":
             for item in project.timelines[-1].tracks["video"][0]:
                 item.props.update(ZoomX=1.0, ZoomY=1.0)
+        if project.lose == "rotation":
+            for item in project.timelines[-1].tracks["video"][0]:
+                item.props["RotationAngle"] = 0.0
         if project.lose == "earlier":
             project.timelines[1].tracks["video"][0].pop()
         return project
@@ -507,3 +520,114 @@ def test_report_lists_takes_and_rows_left_on_the_temporary_voice() -> None:
     text = pc.report(pc.Conformed("P", "New cut", plan.takes, ("row-2",)))
     assert "row-3: recording frames 180-270 at timeline frame 180, tight" in text
     assert "Still on the temporary voice: row-2." in text
+
+
+@pytest.mark.parametrize("lose", ["", "rotation", "wrong compound", "wrong geometry"])
+def test_configured_conform_pins_recording_framings_before_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lose: str
+) -> None:
+    from contextlib import nullcontext
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from vera_timeline_agent import build_timeline_once as normal_build
+    from vera_timeline_agent.presenter_setup import SetupError
+
+    resolve, project, edit, row_map, recording = _built()
+    video, audio = tmp_path / recording.video.name, tmp_path / recording.audio.name
+    video.write_text("fake video")
+    audio.write_text("fake audio")
+    recording = replace(recording, video=video, audio=audio)
+    profile_path = tmp_path / "setup.json"
+    profile = {
+        "day": "2026-12-23",
+        "project": project.GetUniqueId(),
+        "source": project.timelines[0].tracks["video"][0][0].clip.GetMediaId(),
+        "files": {"video": ps.hash_file(video), "audio": ps.hash_file(audio)},
+        "context": {
+            "source_size": [3840, 2160],
+            "edit_size": [1920, 1080],
+            "rate": "30",
+        },
+        "framings": {
+            "wide": ps.Composition(1.1, 1.05, 5, -6, 2.5).properties(),
+            "tight": ps.Composition(2, 2, -50, 25, -1).properties(),
+        },
+        "grade": "confirmed",
+    }
+    setup = ps.load_setup(profile_path, project.GetUniqueId(), create=True)
+    setup["recordings"][recording.stem] = profile
+    ps.save_setup(profile_path, setup)
+    output = tmp_path / "out"
+
+    def prepare(*args: Path) -> pc.Inputs:
+        args[-1].mkdir(parents=True)
+        return pc.Inputs(SNAPSHOT, recording, args[-1])
+
+    def compile_build(*args: Any, **kwargs: Any) -> Any:
+        manifest = output / "manifest.json"
+        manifest.write_bytes(canonical_json(MANIFEST))
+        # A later capture changes the sidecar while this build compiles.
+        updated = copy.deepcopy(setup)
+        updated["recordings"][recording.stem]["framings"]["wide"]["RotationAngle"] = 9
+        ps.save_setup(profile_path, updated)
+        return SimpleNamespace(manifest=manifest)
+
+    def deliver(*args: Any, **kwargs: Any) -> Any:
+        project.timelines.append(edit)
+        build = output / "build"
+        build.mkdir()
+        (build / "row-timeline-map.json").write_bytes(canonical_json(row_map))
+        if lose == "wrong geometry":
+            edit.settings["timelineResolutionWidth"] = "1280"
+        return SimpleNamespace(timeline_name=edit.name)
+
+    project.timelines.remove(edit)
+
+    monkeypatch.setattr(pc, "prepare_inputs", prepare)
+    monkeypatch.setattr(normal_build, "_external_resolve", lambda _: resolve)
+    monkeypatch.setattr(normal_build, "exclusive_resolve_build", nullcontext)
+    monkeypatch.setattr(normal_build, "compile_prepared", compile_build)
+    monkeypatch.setattr(normal_build, "deliver_compiled", deliver)
+
+    if lose == "wrong compound":
+        grade = project.timelines[0]
+        replacement = Clip(NAMES.source)
+        for kind in ("video", "audio"):
+            grade.tracks[kind][0][0].clip = replacement
+        with pytest.raises(SetupError, match="different Resolve project or source"):
+            pc.build(
+                tmp_path, tmp_path, video, audio, output, "P", setup_file=profile_path
+            )
+        assert not output.exists()
+        assert edit not in project.timelines
+        return
+
+    project.lose = lose
+    if lose:
+        message = (
+            "row-1: the take did not read back"
+            if lose == "rotation"
+            else "edit size differs"
+        )
+        with pytest.raises(pc.ConformError, match=message):
+            pc.build(
+                tmp_path, tmp_path, video, audio, output, "P", setup_file=profile_path
+            )
+        if lose == "wrong geometry":
+            assert edit.tracks["video"][1][0].clip.name == "oc1"
+            assert resolve.saved == 0
+        return
+
+    pc.build(tmp_path, tmp_path, video, audio, output, "P", setup_file=profile_path)
+    assert (output / "presenter-recording-setup.json").read_bytes() == canonical_json(
+        profile
+    )
+    assert [item.props for item in edit.tracks["video"][0]] == [
+        profile["framings"]["wide"],
+        profile["framings"]["tight"],
+    ]
+    assert all(
+        item.props == ps.Composition(1.0, 1.0).properties()
+        for item in edit.tracks["audio"][0]
+    )
