@@ -3,7 +3,7 @@ import type { ArticlePresentationV2, ArticlePresentationHighlightV2, NarrationBl
   StandaloneVisualPayloadV2, WordInpointAnchor } from "@vera/contracts/v2";
 import type { PageRevision } from "@vera/contracts/page-revision";
 import { articleAnchorProblem, articlePin, articleWordAnchors } from "@vera/contracts/article-presentation";
-import { articlePage, articleCameraPresets, initialArticleHolds } from "@vera/contracts/article-presentation-framing";
+import { articlePage, articleCameraPresets, initialArticleHolds, matchArticleFraming } from "@vera/contracts/article-presentation-framing";
 import { evaluateYouTubePresentation, evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
 import { ProjectDocumentInputError } from "./model.js";
 
@@ -107,9 +107,13 @@ export function projectArticlePresentation(input: {
   const frameLabels = sorted.map((frame, i) => ({ id: frame.id, label: String(i + 1), status: "active" }));
   const groupLabels = groups.map((group, i) => ({ id: group.id, label: String(i + 1), status: group.off?.ordinal === group.on.ordinal ? "inactive" : "active" }));
   const preview = evaluateYouTubePresentation(resolved, 0);
+  const fit = (selected: typeof groups) => matchArticleFraming(page, raster.width, 1920, selected.flatMap(group => group.boxes));
+  const matchFramings = groups.map((group, i) => ({ id: group.id, label: "Highlight " + (i + 1),
+    crop: fit([group]), groupIds: [group.id] }));
+  if (groups.length) matchFramings.push({ id: "all", label: "All highlights", crop: fit(groups), groupIds: groups.map(group => group.id) });
   const pin = { captureId: state.captureId, revisionId: state.captureVersion, rasterDigest: state.rasterDigest };
   return {
-    kind: "article" as const, anchors, savedHighlights, maxCameraWidth: page.maxCameraWidth,
+    kind: "article" as const, anchors, savedHighlights, matchFramings, maxCameraWidth: page.maxCameraWidth,
     identity: { projectId: input.projectId, documentId: input.documentId, revision: input.revision, digest: input.digest,
       rowEditRevision: input.rowEditRevision, rowId: row.id, payloadId: payload.payloadId, placementId: payload.payloadId, rowVersion: row.version },
     // This adapter is ephemeral, for the existing shared editor only.

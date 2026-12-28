@@ -170,7 +170,7 @@ export function createEdits({ document, status, remount }) {
   };
   let restoreTyping, paintTyping;
   // Session-only selection survives the writer’s region remount.
-  let footage = null;
+  let footage = null, article = null;
   let audioCueId = null;
   // #1839: the one trim whose first save failed. Attaching a writer ends it.
   let unsavedTrim = null;
@@ -337,7 +337,7 @@ export function createEdits({ document, status, remount }) {
     const pending = pendingBlur;
     if (!pending) return;
     await writer.settled();
-    if (pending !== pendingBlur || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
+    if (pending !== pendingBlur || writing || blurHolds.size || footage || article || editableProse(document.activeElement) ||
         selectionControl(document.activeElement) || historyControl(document.activeElement) ||
         wallControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
@@ -520,10 +520,22 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, "Audio settings changed.");
       return result;
     },
+    get article() { return article; },
+    beginArticle() {
+      if (!writer || !edits.writable || article || footage) return null;
+      article = { owner: writer };
+      return article;
+    },
+    endArticle(token, changed = false) {
+      if (article !== token) return;
+      article = null;
+      if (changed && token.owner === writer) void redraw(null);
+      else if (writer?.live) writer.redrawSoon();
+    },
     get footage() { return footage; },
     closeFootage() { footage = null; },
     async openFootage(card, trim = false) {
-      if (!writer || !edits.writable) return;
+      if (!writer || !edits.writable || article) return;
       footage = { card, trim, editor: false };
       await writer.settled();
       if (footage?.card === card) await redraw();

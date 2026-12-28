@@ -2591,3 +2591,70 @@ test("article presentation uses exact saved word witnesses and one queued Page w
   assert.equal((await writer.redo()).ok, true);
   assert.deepEqual(writes[2].command, writes[0].command);
 });
+
+test("article shot preview samples eased motion, cuts and early highlight fade-out", async () => {
+  const { sampleArticle } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  const input = { page: { width: 1280 }, use: { startSeconds: 0, endSeconds: 5 },
+    frames: [
+      { crop: { x: -160, y: 0, width: 1600 }, hold: { startSeconds: 0, endSeconds: 1 }, outgoing: "ease" },
+      { crop: { x: 100, y: 50, width: 1000 }, hold: { startSeconds: 3, endSeconds: 5 } },
+    ], groups: [{ onSeconds: 1, offSeconds: 1.2, fadeInSeconds: .4, fadeOutSeconds: .4, boxes: [] }] };
+  assert.deepEqual(sampleArticle(input, 0).crop, input.frames[0].crop);
+  assert.deepEqual(sampleArticle(input, 2).crop, { x: -30, y: 25, width: 1300 });
+  assert.equal(sampleArticle(input, 1.5).crop.width, 1506.25);
+  assert.ok(Math.abs(sampleArticle(input, 1.4).groups[0].opacity - .25) < 1e-9);
+  assert.equal(sampleArticle(input, 2).dimOpacity, 0);
+  input.frames[0].outgoing = "cut";
+  assert.deepEqual(sampleArticle(input, 2).crop, input.frames[0].crop);
+  assert.deepEqual(sampleArticle(input, 3).crop, input.frames[1].crop);
+});
+
+test("article shared controller sends one matched framing and imports a Research highlight", async () => {
+  const { createPresentationEditorController } = await import("../../packages/project-service-host/browser/next/youtube-presentation-editor.js");
+  const track = { transcriptVersionId: "doc", trackId: "row", trackVersion: 1 };
+  const words = [0,1,2,3].map(i => ({ id: "word"+i, text: "word"+i, startSeconds: i, endSeconds: i+1 }));
+  const holds = words.map((word,i) => ({ ref: { ...track, tokenId: word.id }, text: word.text,
+    playerOnset: { numerator: i, denominator: 1 } }));
+  const anchor = i => ({ ref: holds[i].ref, text: holds[i].text, ordinal: i });
+  const pin = { captureId: "capture", revisionId: "version", rasterDigest: "hash" };
+  const frame = { id: "frame", first: anchor(0), last: anchor(0), crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease", preset: "wide", automatic: true };
+  const group = { id: "group", on: anchor(1), boxes: [{ id: "box", x: 10, y: 20, width: 50, height: 40 }], fadeInSeconds: .3, fadeOutSeconds: .3 };
+  const fit = { x: 0, y: 10, width: 640 }, use = { startSeconds: 0, endSeconds: 4 };
+  const projection = { kind: "article", identity: { revision: 1, rowEditRevision: 0 },
+    saved: { enabled: true, capture: pin, template: null, frames: [frame], groups: [group] },
+    capture: { pin, width: 1280, height: 1600 }, captureStatus: "ready", pageWidth: 1280, pageHeight: 1600,
+    timing: { status: "word", sourceBasis: { track, holds } },
+    resolution: { status: "ready", frames: [{ id: frame.id, label: "1", status: "active" }], groups: [{ id: group.id, label: "1", status: "active" }] },
+    timeline: { use, footage: use, words, holds: [{ id: frame.id, startSeconds: 0, endSeconds: 1 }],
+      highlights: [{ id: group.id, startSeconds: 1, endSeconds: 4, status: "active" }] },
+    matchFramings: [{ id: group.id, label: "Highlight 1", crop: fit, groupIds: [group.id] }],
+    savedHighlights: [{ id: "research", name: "Saved", boxes: group.boxes }], framings: [] };
+  const writes = [];
+  let nextId = 0;
+  const controller = createPresentationEditorController({ projection, current: () => true, publish: () => {}, intent: () => {}, close: () => {},
+    newId: () => "new-" + ++nextId,
+    commit: async (before, frames, groups, label) => {
+      writes.push({ frames, groups, label });
+      const next = { ...before, identity: { revision: before.identity.revision + 1, rowEditRevision: before.identity.rowEditRevision + 1 },
+        saved: { ...before.saved, frames, groups }, resolution: { ...before.resolution,
+          groups: groups.map(g => ({ id: g.id, label: "1", status: "active" })) },
+        timeline: { ...before.timeline, highlights: groups.map(g => ({ id: g.id, startSeconds: g.on.ordinal, endSeconds: 4, status: "active" })) } };
+      return { ok: true, projection: next };
+    } });
+  controller.capture("blob:synthetic");
+  controller.viewportCallbacks.onSelect({ kind: "frame", id: "frame" });
+  controller.matchFraming("group");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].frames[0].crop, fit);
+  assert.deepEqual(writes[0].frames[0].matchedGroupIds, ["group"]);
+  assert.equal(writes[0].frames[0].preset, undefined);
+  controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: "word2" });
+  controller.importHighlight("research");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 2);
+  const imported = writes[1].groups[1];
+  assert.deepEqual(imported.on, anchor(2));
+  assert.notEqual(imported.boxes[0].id, group.boxes[0].id);
+  assert.equal(imported.boxes[0].width, group.boxes[0].width);
+});

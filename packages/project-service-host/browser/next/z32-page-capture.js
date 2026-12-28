@@ -1,3 +1,5 @@
+import { mountArticlePlayer } from "./article-presentation-player.js";
+import { mountYouTubePresentationEditor } from "./youtube-presentation-editor.js";
 // S15 r3: add a page and follow its capture on the placement's own card. Every picture and
 // identity comes from the host's exact saved capture, never from a live webpage. The script
 // writer owns all durable changes; this file only asks for them.
@@ -92,7 +94,7 @@ function keepPicture(view) {
   return kept;
 }
 
-export function mountPageCapture(root, payload, edits, card = {}) {
+export function mountPageCapture(root, payload, edits, card = {}, frame) {
   const doc = root.ownerDocument;
   const local = payload.source.kind === "capture_revision" ? payload.source.identity : null;
   const research = payload.source.kind === "research_page_revision" ? payload.source : null;
@@ -102,6 +104,64 @@ export function mountPageCapture(root, payload, edits, card = {}) {
   panel.setAttribute("aria-label", "Page capture");
   root.append(panel);
   let disposed = false, dialog = null, observer = null;
+  const articleEligible = !!(frame && edits?.beginArticle && card.placement === "content" && card.rowWords && (local || research));
+  let articleSession = null, articleError = "";
+  function closeArticle(refresh = true) {
+    const session = articleSession;
+    if (!session) return;
+    articleSession = null;
+    session.abort.abort();
+    session.unsubscribe?.();
+    session.dispose?.();
+    edits.endArticle(session.token, refresh && session.changed);
+    if (!disposed && !session.changed) focus("presentation");
+  }
+  async function openArticle(play = false) {
+    if (!articleEligible || disposed || articleSession || state.busy || state.comparing) return;
+    const token = edits.beginArticle();
+    if (!token) return;
+    const session = { token, abort: new AbortController(), changed: false, working: true };
+    articleSession = session;
+    articleError = "";
+    const current = () => !disposed && articleSession === session && edits.article === token && edits.writable;
+    let projection;
+    try {
+      projection = await edits.articlePresentation(card, session.abort.signal);
+      if (!current()) { closeArticle(false); return; }
+      if (!projection) throw Error("The saved article or its narration is unavailable.");
+      const transact = async (before, action) => {
+        if (!current() || before !== projection || session.working) return { ok: false };
+        session.working = true;
+        try {
+          const result = await action();
+          if (!result.ok) return result;
+          session.changed = true;
+          const next = await edits.articlePresentation(card, session.abort.signal);
+          if (!current() || !next) return { ok: false, message: "Presentation saved; reopen to refresh." };
+          projection = next;
+          return { ...result, projection: next };
+        } finally { session.working = false; }
+      };
+      if (play) session.dispose = mountArticlePlayer(frame, projection, () => closeArticle());
+      else session.dispose = mountYouTubePresentationEditor({ frame, card: { ...card, title: card.detail ?? card.rowName ?? "Saved article" },
+        projection, current, onDone: () => closeArticle(),
+        commit: (before, frames, groups, label) => transact(before, () => edits.setArticlePresentation(card, before, frames, groups, label, null)),
+        history: (before, direction) => transact(before, () => edits.articleHistory(card, before, direction)),
+        historyAvailable: direction => edits.articleHistoryAvailable(card, direction) });
+      session.working = false;
+      session.unsubscribe = edits.subscribe(next => {
+        if (!current() || (!session.working && next?.revision !== projection.identity.revision)) {
+          articleError = "The script changed. Reopen Page presentation.";
+          closeArticle(); redraw();
+        }
+      });
+    } catch (error) {
+      if (articleSession === session) {
+        articleError = error.message || "Page presentation unavailable.";
+        closeArticle(); redraw();
+      }
+    }
+  }
 
   const el = (tag, className, text) => {
     const node = doc.createElement(tag);
@@ -403,6 +463,10 @@ export function mountPageCapture(root, payload, edits, card = {}) {
     dialog?.parentNode?.remove();
     dialog = null;
     panel.replaceChildren(...(local ? drawLocal() : research ? drawResearch() : drawAdd()));
+    if (articleEligible) {
+      panel.append(button("presentation", "Cues and framing", "z32-page-primary", () => openArticle(), state.busy));
+      if (articleError) panel.append(box("failed", articleError));
+    }
     if (state.comparing && state.candidate && local) {
       dialog = drawDialog();
       // Outside the card, which other parts of the page move and draw again: a moved
@@ -437,6 +501,16 @@ export function mountPageCapture(root, payload, edits, card = {}) {
     });
   }
   contain(panel);
+  const activateShot = event => {
+    if (!articleEligible || event.defaultPrevented || event.target.closest("button,input,a,[data-vmore],[data-cmt-marker]")) return;
+    if (event.type === "keydown" && (event.target !== root || !["Enter", " "].includes(event.key))) return;
+    event.preventDefault(); event.stopPropagation();
+    void openArticle(true);
+  };
+  if (articleEligible) {
+    root.addEventListener("click", activateShot);
+    root.addEventListener("keydown", activateShot);
+  }
 
   state.view = () => { draw(); };
   state.focused = () => heldHere() !== null;
@@ -461,6 +535,8 @@ export function mountPageCapture(root, payload, edits, card = {}) {
     observer?.disconnect();
     if (state.view === view) { state.view = null; state.held = heldHere(); }
     disposed = true;
+    closeArticle(false);
+    root.removeEventListener("click", activateShot); root.removeEventListener("keydown", activateShot);
     dialog?.parentNode?.remove();
     panel.remove();
   };

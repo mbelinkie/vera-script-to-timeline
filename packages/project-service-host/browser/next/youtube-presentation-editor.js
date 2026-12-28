@@ -123,7 +123,10 @@ export function createPresentationEditorController({ projection, current, publis
     const sourceResolution = cropResolution(liveRect, projection.pageWidth, projection.pageHeight,
       projection.capture, projection.outputRaster);
     return {
-      selection, item, pending, transition, framings: projection.framings ?? [], edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
+      selection, item, pending, transition, framings: projection.framings ?? [],
+      matchFramings: projection.kind === "article" ? projection.matchFramings ?? [] : [],
+      researchHighlights: projection.kind === "article" ? projection.savedHighlights ?? [] : [],
+      edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
       cropResolution: sourceResolution,
       canUndo: editable() && historyAvailable("undo"), canRedo: editable() && historyAvailable("redo"),
       selectedLabel,
@@ -219,8 +222,34 @@ export function createPresentationEditorController({ projection, current, publis
       const preset = presetFor(key);
       if (!preset || !active() || !editable() || !commit || selection?.kind !== "camera") return;
       cancel();
-      saveCamera(structuredClone(saved.frames).map(frame => frame.id === selection.id
-        ? { ...frame, crop: { ...preset.crop }, preset: key } : frame), "Change framing");
+      saveCamera(structuredClone(saved.frames).map(frame => {
+        if (frame.id !== selection.id) return frame;
+        if (projection.kind === "article") { delete frame.matchedGroupIds; delete frame.automatic; }
+        return { ...frame, crop: { ...preset.crop }, preset: key };
+      }), "Change framing");
+    },
+    matchFraming(id) {
+      if (projection.kind !== "article" || !active() || !editable() || !commit || selection?.kind !== "camera") return;
+      const match = projection.matchFramings?.find(item => item.id === id);
+      if (!match?.crop || !match.groupIds.length) return;
+      cancel();
+      saveCamera(structuredClone(saved.frames).map(frame => {
+        if (frame.id !== selection.id) return frame;
+        delete frame.preset; delete frame.automatic;
+        return { ...frame, crop: { ...match.crop }, matchedGroupIds: [...match.groupIds] };
+      }), "Match framing to " + match.label.toLowerCase());
+    },
+    importHighlight(id) {
+      if (projection.kind !== "article" || !active() || !editable() || !commit ||
+          pending?.kind !== "highlight" || !pending.anchor || !base()) return;
+      const source = projection.savedHighlights?.find(group => group.id === id);
+      if (!source?.boxes?.length || source.boxes.length > 100 || saved.groups.length >= 500 ||
+          saved.groups.reduce((total, group) => total + group.boxes.length, source.boxes.length) > 2000 ||
+          anchorIndex(base(), pending.anchor) === null) return;
+      const group = { id: newId(), on: structuredClone(pending.anchor), fadeInSeconds: .3, fadeOutSeconds: .3,
+        boxes: source.boxes.map(box => ({ ...box, id: newId() })) };
+      save({ groups: [...saved.groups, group], selection: { kind: "highlight", id: group.id, boxId: group.boxes[0].id } },
+        "Add saved Research highlight");
     },
     deleteCamera() {
       if (selection?.kind === "camera" && editable() && active()) {
@@ -381,11 +410,12 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     node.type = "button"; listen(node, "click", action); return node;
   };
   const shell = make("section", "yt-editor", frame);
-  shell.setAttribute("aria-label", "YouTube presentation editor");
+  const article = projection.kind === "article";
+  shell.setAttribute("aria-label", article ? "Page presentation editor" : "YouTube presentation editor");
   shell.setAttribute("role", "dialog");
   const header = make("header", "yt-editor__header", shell);
   const title = make("div", "yt-editor__identity", header);
-  make("h2", "yt-editor__title", title, "YouTube presentation");
+  make("h2", "yt-editor__title", title, article ? "Page presentation" : "YouTube presentation");
   make("p", "yt-editor__clip", title, card.title);
   const actions = make("div", "yt-editor__actions", header);
   const undo = button(actions, "Undo", () => controller.history("undo"));
@@ -413,7 +443,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   const shot = make("img", "yt-editor__shot", preview); shot.alt = "Static audience camera view"; shot.hidden = true;
   const previewStatus = make("p", "yt-editor__preview-status", preview, "Capture unavailable");
   previewStatus.setAttribute("role", "status");
-  make("p", "yt-editor__hint", inspector, "Static camera preview · playback not available");
+  make("p", "yt-editor__hint", inspector, article ? "Estimated narration timing · static camera preview" : "Static camera preview · playback not available");
   const cropWarning = make("p", "yt-editor__crop-warning", inspector);
   cropWarning.setAttribute("role", "status");
   cropWarning.setAttribute("aria-label", "Crop softness warning");
@@ -502,6 +532,13 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       if (state.pending.anchor) make("p", "", details, 'Starting at “' + state.pending.anchor.text + '”.');
       make("p", "yt-editor__hint", details, state.pending.kind === "highlight" && commit
         ? "Draw a box on the source page." : "Creating and saving geometry is not available yet.");
+      if (article && state.pending.kind === "highlight" && state.pending.anchor && state.researchHighlights.length) {
+        make("h4", "yt-editor__heading", details, "Saved in Research");
+        for (const group of state.researchHighlights) {
+          const choice = button(details, group.name, () => controller.importHighlight(group.id));
+          choice.disabled = !state.viewport.editable || group.boxes.length > 100;
+        }
+      }
       button(details, "Cancel", () => controller.cancel());
     } else if (state.selection?.kind === "transition" && state.transition) {
       // Connector controls are displayed above the preview.
@@ -531,6 +568,14 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         const reason = state.framings.find(preset => preset.reason)?.reason;
         if (reason) make("p", "yt-editor__hint", framings, reason);
         if (adjusted) framing(button(framings, "Reset to " + chosen.name, () => {}), chosen.key, "reset-preset");
+        if (article && state.matchFramings.length) {
+          make("p", "yt-editor__framing", framings, "Set framing to match");
+          for (const match of state.matchFramings) {
+            const choice = button(framings, match.label, () => controller.matchFraming(match.id));
+            choice.disabled = !state.viewport.editable || !match.crop;
+            choice.dataset.action = "match:" + match.id;
+          }
+        }
       }
       if (!state.selectedLabel) make("p", "", details, "Timing needs review");
       if (state.selectedLabel?.status === "inactive") {

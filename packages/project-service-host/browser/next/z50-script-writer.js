@@ -1166,8 +1166,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (receipt.revision !== originalRevision + 1 || !savedDigest.test(receipt.digest))
         return refuse("Page save could not be confirmed. Reload the saved script.", true);
       if (live) {
-        await live.arrived(receipt.revision);
-        document = latest();
+        const arrived = await live.arrived(receipt.revision);
+        if (command.kind === "article_presentation" || command.originalCommand?.kind === "article_presentation") {
+          const exact = arrived && await live.settledHead();
+          if (!exact || exact.revision !== receipt.revision || exact.digest !== receipt.digest)
+            return refuse("Page presentation save could not be confirmed. Reload the saved script.", true);
+          ({ document, revision, digest } = exact);
+        } else document = latest();
       } else if (!await adoptRange(receipt)) {
         return refuse("Page save could not be confirmed. Reload the saved script.", true);
       }
