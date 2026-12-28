@@ -864,7 +864,7 @@ it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, w
     // interaction default. Explicit assertion/poll deadlines stay unchanged.
     let openingPage: Page | undefined;
     let countRead = "not observed";
-    const page = await open("editor", "&panel=closed", async opening => {
+    const page = await open("editor", "&panel=closed", opening => {
       openingPage = opening;
       opening.setDefaultTimeout(75_000);
       opening.on("request", request => {
@@ -876,6 +876,7 @@ it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, w
       opening.on("requestfailed", request => {
         if (new URL(request.url()).pathname.endsWith("/library-counts")) countRead = request.failure()?.errorText ?? "failed";
       });
+      return Promise.resolve();
     }).catch(async (error: unknown) => {
       const state = await openingPage?.locator("#next-frame").getAttribute("data-state", { timeout: 1_000 }).catch(() => "unavailable");
       throw new Error(`Closed Library startup: frame=${state ?? "missing"}; count read=${countRead}; page errors=${JSON.stringify(errors)}`, { cause: error });
