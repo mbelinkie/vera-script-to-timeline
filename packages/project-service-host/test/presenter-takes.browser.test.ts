@@ -191,7 +191,7 @@ it("marks each change of framing before its first word and removes the labels on
   const page = await open(1280, 800);
   try {
     const prose = page.locator("#z20-script [data-prose]").first();
-    const words = await prose.textContent();
+    const markup = await prose.innerHTML();
     await opener(page).click();
     await panel(page).waitFor();
     const labels = prose.locator(".takes-framing");
@@ -200,7 +200,7 @@ it("marks each change of framing before its first word and removes the labels on
     ]);
     await page.getByRole("button", { name: "Done", exact: true }).click();
     expect(await labels.count()).toBe(0);
-    expect(await prose.textContent()).toBe(words);
+    expect(await prose.innerHTML()).toBe(markup);
   } finally { await page.context().close(); }
 });
 

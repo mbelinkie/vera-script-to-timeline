@@ -45,6 +45,7 @@ export default {
     const inert = new Set();
     const restoreProse = [];
     const framingLabels = [];
+    const framingSplits = [];
     const script = () => {
       const state = ctx.edits?.state();
       return state ? { ...state, ready: state.settled === true && state.save === "saved" && !state.restoreLocked }
@@ -71,6 +72,7 @@ export default {
       for (const node of inert) node.inert = false;
       inert.clear();
       for (const label of framingLabels.splice(0)) label.remove();
+      for (const undo of framingSplits.splice(0).reverse()) undo();
       for (const restore of restoreProse.splice(0)) restore();
       syncPresenterTakesToolbar(frame);
     }
@@ -139,7 +141,7 @@ export default {
         for (const picture of pictures) {
           const framing = picture.shows === "on_camera" ? picture.framing : null;
           if (framing && framing !== previous) {
-            const word = wordElement(prose, picture.startTokenId);
+            const word = wordElement(prose, picture.startTokenId, framingSplits);
             if (word) {
               const label = add("span", "takes-framing", framing === "tight" ? "Tight" : "Wide");
               word.before(label);

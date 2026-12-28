@@ -494,7 +494,10 @@ test("Z11 hidden mount and remount do not await counts; only the live badge chan
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
     headerContext: { role: "producer" },
   };
-  const frame = new EventTarget();
+  const frame = Object.assign(new EventTarget(), {
+    querySelector: () => null,
+    hasAttribute: () => false,
+  });
   let restoreLocked = false;
   const params = new URLSearchParams("panel=stash");
   let release, requests = 0;
