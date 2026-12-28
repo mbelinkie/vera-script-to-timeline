@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderSelectionToolbar, selectionActions, selectionPosition, readSelection, snapSelection, mountSelectionToolbar } from "../../packages/project-service-host/browser/next/z51-selection-toolbar.js";
 
-import { captureRowTransform, captureSelection, resolveRowTransform } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { captureRowTransform, captureSelection, resolveRowTransform, rowTransformRange } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 
 const row = { id: "r", type: "narration", state: "active", text: "one two one",
   tokens: [{ value: "one", startOffset: 0, endOffset: 3 }, { value: "two", startOffset: 4, endOffset: 7 },
@@ -429,8 +429,45 @@ test("#2251 split and join use exact edge IDs and pin the adjacent destination",
   model.activeDraft.id = "replacement-draft";
   assert.equal(plan(next), null);
   model.activeDraft.id = "draft";
+  const source = model.activeDraft.blocks.find(item => item.id === "r");
+  source.primaryVisualSequence.id = "replacement-sequence";
+  assert.equal(plan(next), null, "a replacement sequence cannot reuse a stale selection");
+  source.primaryVisualSequence.id = "r-seq";
+  const alternate = make("alternate");
+  model.activeDraft.blocks.splice(model.activeDraft.blocks.length - 1, 0, alternate);
+  assert.equal(plan(next), null, "the original destination must still be adjacent");
+  model.activeDraft.blocks.splice(model.activeDraft.blocks.indexOf(alternate), 1);
   model.activeDraft.blocks.find(item => item.id === "r").version++;
   assert.equal(plan(next), null, "even identical text cannot reuse a stale selection");
+});
+
+test("#2251 mixed stage directions stay with their first word at structural selection edges", () => {
+  const text = "[pause here] one two [look up]";
+  const source = { ...row, text, version: 1, primaryVisualSequence: { id: "seq", version: 1, slots: [] },
+    tokens: [...text.matchAll(/\w+/gu)].map((match, i) => ({ id: "t" + i, value: match[0],
+      startOffset: match.index, endOffset: match.index + match[0].length,
+      ...(i < 2 || i > 3 ? { spoken: false } : {}) })) };
+  const model = { id: "doc", projectId: "p", activeDraft: { id: "d", blocks: [source] } };
+  const selection = (start, end) => captureSelection(model, { rowId: source.id, text, selection: { start, end } });
+  const plan = (start, end) => resolveRowTransform(model, captureRowTransform(model, selection(start, end), "split"), () => "new");
+  const leading = plan(0, 16);
+  assert.deepEqual(leading.command.at, { startTokenId: "t0", endTokenId: "t2" });
+  assert.equal(leading.undoFocus.offset, 0);
+  const captured = captureRowTransform(model, selection(0, 16), "split");
+  source.tokens[0].id = "changed-direction-token";
+  assert.equal(resolveRowTransform(model, captured, () => "new"), null,
+    "a changed nonspoken identity cannot be mistaken for the same selection");
+  source.tokens[0].id = "t0";
+  assert.deepEqual(plan(17, 29).command.at, { startTokenId: "t3", endTokenId: "t5" });
+  // Starting inside the first direction excludes that direction entirely.
+  assert.equal(plan(7, 16), null);
+  const endingInside = rowTransformRange(source, { start: 17, end: 26 });
+  assert.deepEqual(endingInside, { first: false, last: true, startTokenId: "t3", endTokenId: "t5",
+    startOffset: 17, endOffset: 30 });
+  const middle = rowTransformRange(source, { start: 13, end: 20 });
+  assert.deepEqual(selectionActions([source], source.id, { startOffset: 13, endOffset: 20 },
+    { writable: true, structuralRange: middle, rowTransform: () => null }).map(item => item.key),
+    ["visual", "comment", "stash"]);
 });
 
 test("#2251 changed selection cannot trigger the original mounted transform", async () => {

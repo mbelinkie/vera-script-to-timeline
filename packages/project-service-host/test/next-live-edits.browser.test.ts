@@ -935,6 +935,20 @@ it("leaves someone where they went to write while another change was still being
   });
 }, 90_000);
 
+// #2251: a minimal browser red/green oracle, independent of the visual and
+// comment fixture below. On unwired main the click leaves the row unchanged.
+it("#2251 trailing selection really splits into the following row", async () => {
+  await studio(["one two three", "after row"], async ({ h, rows, open }) => {
+    const a = await open("owner");
+    await caret(a, rows[0]!, 8, 13);
+    await prose(a, rows[0]!).dispatchEvent("mouseup");
+    const button = a.locator('[data-cmt-selbtn="split"]');
+    await button.click();
+    await shows(a, ["one two", "three", "after row"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two", "three", "after row"]);
+  });
+}, 90_000);
+
 // #2251: real selected-word controls, not keyboard caret split/join, preserve
 // original token IDs and move their visual/comment through the shared writer.
 it("#2251 splits selected words and joins either edge with stable anchors, Undo/Redo and reload", async () => {

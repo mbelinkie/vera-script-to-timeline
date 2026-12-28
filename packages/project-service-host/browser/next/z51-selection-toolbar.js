@@ -1,6 +1,6 @@
 // DF-51: the selection toolbar has no persistence authority. The owner may
 // hand the immutable text/offset intent to the queued writer (phase 3).
-import { captureRowTransform, resolveSelection } from "./z51-selection-model.js";
+import { captureRowTransform, resolveSelection, rowTransformRange } from "./z51-selection-model.js";
 import { selectedSpokenWords } from "../visual-selection.js";
 import * as shell from "./z51-selection-shell.generated.js";
 import * as strip from "./z51-selection-strip.generated.js";
@@ -15,15 +15,15 @@ const action = (key, label, sectionBreak = false) => ({ key, label, sectionBreak
 
 // r36 group boundaries depend on the range, not on its sampled text. A whole
 // row can join but cannot split; a section break leaves the join visible.
-export function selectionActions(blocks, rowId, words, { viewer = false, writable = false, commentable = false, reattaching = false, rowTransform } = {}) {
+export function selectionActions(blocks, rowId, words, { viewer = false, writable = false, commentable = false, reattaching = false, rowTransform, structuralRange } = {}) {
   const index = blocks.findIndex(block => block.id === rowId);
   const row = blocks[index];
   const spoken = row?.tokens?.filter(token => token.spoken !== false) ?? [];
   if (!words || row?.type !== "narration" || row.state !== "active" || row.plainDirection || !spoken.length) return [];
   if (reattaching) return [{...action("comment", "Attach discussion here"), available: commentable, border: "next"}];
   if (viewer || !writable) return [{ ...action("comment", "Add comment"), available: commentable, border: "next" }];
-  const atStart = words.startOffset === spoken[0].startOffset;
-  const atEnd = words.endOffset === spoken.at(-1).endOffset;
+  const atStart = structuralRange ? structuralRange.first : words.startOffset === spoken[0].startOffset;
+  const atEnd = structuralRange ? structuralRange.last : words.endOffset === spoken.at(-1).endOffset;
   const structural = (key, label, sectionBreak = false) => {
     const item = action(key, label, sectionBreak);
     if (!rowTransform) return item;
@@ -186,11 +186,14 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     const words = writable && !viewer ? resolveSelection(model(), snapshot) :
       eligible && row.text === selected.target.text ? selectedSpokenWords(row, selected.target.selection) : null;
     const bad = selected.bad ?? (!words ? "Select narration words only" : undefined);
+    const structuralRange = onTransform && snapshot && !reattachIntent && transformable()
+      ? rowTransformRange(row, snapshot.selection) : null;
     const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable, reattaching: !!reattachIntent,
       commentable: commentable() && !!words?.startTokenId && !!words?.endTokenId,
-      rowTransform: onTransform && (kind => transformable() ? captureRowTransform(model(), snapshot, kind) : null) });
+      structuralRange, rowTransform: onTransform && (kind => transformable() ? captureRowTransform(model(), snapshot, kind) : null) });
     if (!bad && !actions.length) return;
-    if (words && snap) snapSelection(selected.prose, document.getSelection(), words);
+    if (words && snap) snapSelection(selected.prose, document.getSelection(),
+      actions.some(item => item.intent) ? structuralRange : words);
     if (reattachIntent?.mode === "text" && commentable() && !bad && words) {
       onReattachPreview?.({kind:"text", blockId:row.id, startTokenId:words.startTokenId, endTokenId:words.endTokenId});
       reattachIntent = reattaching();
@@ -213,9 +216,8 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
         const live = readSelection(root, document.getSelection());
         const row = model().activeDraft.blocks.find(r => r.id === snapshot.rowId);
         const selected = row && live?.target?.rowId === row.id && live.target.text === row.text &&
-          selectedSpokenWords(row, live.target.selection, true);
-        if (!selected || selected.startTokenId !== words.startTokenId || selected.endTokenId !== words.endTokenId ||
-            selected.startOffset !== words.startOffset || selected.endOffset !== words.endOffset) return;
+          rowTransformRange(row, live.target.selection);
+        if (!selected || JSON.stringify(selected) !== JSON.stringify(chosen.intent.range)) return;
         if (!onTransform(chosen.intent)) return;
         close();
         document.getSelection()?.removeAllRanges();
