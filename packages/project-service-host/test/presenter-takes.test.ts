@@ -41,7 +41,7 @@ it("reads the same saved edit for every member and refuses another project and s
 
     const stale = await h.request(path + "?expectedRevision=" + basis.revision, "viewer");
     expect(stale.status).toBe(409);
-    expect(await stale.json()).toMatchObject({ details: { reason: "stale_script", revision: head.revision } });
+    expect(await stale.json()).toMatchObject({ reason: "stale_script", expectedRevision: basis.revision, revision: head.revision });
     expect((await h.request(path + "?expectedRevision=0&expectedRevision=1", "viewer")).status).toBe(400);
     expect((await h.request(path, "outsider")).status).toBe(403);
     const otherId = randomUUID();
