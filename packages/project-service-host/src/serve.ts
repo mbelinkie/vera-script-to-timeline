@@ -435,7 +435,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     });
     const live = hub = new CollaborationHub(collaboration);
     const emailOptions = infrastructure.accountMode?.sessions && infrastructure.buildRequestEmail;
-    buildRequests = new ProjectBuildRequestService(auth, documents,
+    const requestService = buildRequests = new ProjectBuildRequestService(pool, auth, documents,
       (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId),
       emailOptions ? new BuildRequestEmailDelivery(pool, auth, emailOptions) : undefined);
     if (shared) await collaboration.resumePending();
@@ -619,6 +619,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
+      principal => requestService.listUnread(principal),
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The

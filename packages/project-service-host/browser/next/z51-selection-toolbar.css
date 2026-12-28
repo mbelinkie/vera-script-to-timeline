@@ -5,7 +5,8 @@
   outline: 2px solid #f4e1b9;
   outline-offset: -2px;
 }
-[data-cmt-selbar][data-df-lift] [data-z51-section-break] {
+[data-cmt-selbar][data-df-lift] [data-z51-section-break],
+[data-cmt-selbar][data-df-lift] [data-cmt-selbtn][aria-disabled="true"] {
   color: #7b828c;
   cursor: not-allowed;
 }

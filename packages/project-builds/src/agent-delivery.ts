@@ -5,7 +5,11 @@ const deliveries = new WeakMap<Response, Delivery>();
 
 export function guardedAgentResponse(response: Response, agents: ProjectAgentAuthenticationService,
   credential: AgentCredentialInput): Response {
-  deliveries.set(response, enqueue => agents.deliver(credential, enqueue));
+  return guardResponseDelivery(response, enqueue => agents.deliver(credential, enqueue));
+}
+
+export function guardResponseDelivery(response: Response, deliver: Delivery): Response {
+  deliveries.set(response, deliver);
   return response;
 }
 

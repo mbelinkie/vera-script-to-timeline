@@ -1,4 +1,5 @@
-const kinds = { rough_cut: "Rough cut", finished_video: "Finished video" };
+import { drawBuildMessage, kinds, producerOf } from "./build-messages.js";
+
 const phases = { sent: "Sent", building: "Building", polishing: "Polishing",
   exporting: "Exporting", ready_to_watch: "Ready to watch" };
 
@@ -32,7 +33,6 @@ function field(title, control) {
 }
 
 const editorOf = request => request.editorName ?? "the Editor";
-const producerOf = request => request.producerName ?? "the Producer";
 
 /** One project surface, independent of the script/tab redraws. All actions go through the signed-in API. */
 export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, onGuard }) {
@@ -44,7 +44,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   const alert = node("div", "", { role: "status", class: "handoff-notice" });
   const dialog = node("dialog", "", { class: "handoff-dialog", id: "r32-build", "aria-labelledby": "handoff-title" });
   const heading = node("h2", "", { id: "handoff-title", tabindex: "-1" });
-  const body = node("div", "", { class: "handoff-body" });
+  const body = node("fieldset", "", { class: "handoff-body" });
   const problem = node("p", "", { role: "alert", class: "handoff-problem" });
   const close = button("Close", () => dialog.close());
   dialog.append(row(heading, close), body, problem);
@@ -55,6 +55,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   let current, lastResult, confirmed, unavailable = false, busy = false, reading = false;
   let screen, shownBanner, source, submitKey, submittedId, focusReturn, historical;
   let linkedRequest = new URL(location.href).searchParams.get("buildRequest");
+  let openRequest = new URLSearchParams(location.hash.slice(1)).get("build-request");
   let mutation = 0;
   const producer = () => role() === "producer";
   const available = () => ["editor", "producer"].includes(role());
@@ -114,14 +115,12 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     banner.hidden = !incoming;
     drawBarVisibility();
     if (!incoming) { banner.replaceChildren(); return; }
-    const ready = producer();
-    banner.dataset.tone = ready ? "ready" : "incoming";
-    const title = ready ? incoming.kind === "rough_cut" ? "Your rough cut is ready to watch" : "Your video is ready to watch"
-      : producerOf(incoming) + " asked you for a " + kinds[incoming.kind].toLowerCase();
-    banner.replaceChildren(node("strong", title), button(ready ? "Watch" : "Open request", () => {
-      show("status");
-      void act(() => change(incoming, "seen"), { redraw: false });
-    }));
+    drawBuildMessage(banner, incoming, producer(), () => openMessage(incoming));
+  }
+
+  function openMessage(request) {
+    show("status");
+    if (request.unread) void act(async () => setRequest(await change(request, "seen")), { redraw: false });
   }
 
   function receive({ request, status }) {
@@ -143,6 +142,15 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
         lastResult = null;
         show("status");
       } else if (changed && screen === "status") renderStatus();
+      if (openRequest) {
+        const requestId = openRequest;
+        openRequest = null;
+        const address = new URL(location.href), fragment = new URLSearchParams(address.hash.slice(1));
+        fragment.delete("build-request");
+        address.hash = fragment.toString();
+        history.replaceState(history.state, "", address);
+        if (request?.id === requestId) openMessage(request);
+      }
     }
     drawBarVisibility();
   }
@@ -196,6 +204,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     busy = true;
     mutation++;
     problem.textContent = "";
+    body.disabled = true;
     dialog.setAttribute("aria-busy", "true");
     try {
       await work();
@@ -212,6 +221,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
         : "VERA couldn’t complete that action. Try again.";
     } finally {
       busy = false;
+      body.disabled = false;
       dialog.removeAttribute("aria-busy");
       void refresh();
     }
@@ -419,7 +429,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       const caption = request.reusesTimeline ? "Continue in Resolve" : request.updateFromJobId ? "Build new timeline" : "Build in Resolve";
       actions(button(caption, () => request.updateFromJobId ? show("new-timeline") : void start(request), { primary: true }));
     } else if (request.status === "building") {
-      if (request.reasonCode === "source_unverified" && request.jobStatus === "blocked") {
+      if (request.jobStatus === "blocked" && ["source_unverified", "countdown_unavailable"].includes(request.reasonCode)) {
         describe("A required file is unavailable. Get a copy, then try the build again.");
         actions(button("Try build again", () => void act(() => api("/builds/" + request.jobId + "/resume", "POST")), { primary: true }));
       } else describe("Building");
