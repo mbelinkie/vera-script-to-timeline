@@ -134,6 +134,8 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/spellcheck-input.js", "/spellcheck-menu.js", "/spellcheck-preference.js",
     "/clip-breaker.js", "/clip-breaker-model.js", "/clip-breaker-segments.js",
     "/clip-breaker-physics.js", "/clip-breaker-observer.js",
+    // Edit row on a Stash item opens the saved-row editor both shells use (#2229).
+    "/stash-row-editor.js", "/narration-editor.js", "/view.js",
   ]);
   const pending = new Set(["/next/app.js"]);
   const visited = new Set<string>();

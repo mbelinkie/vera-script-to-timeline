@@ -162,7 +162,8 @@ it("#896 authenticated saved History seam: three real roles, exclusive paging an
   }
 }, 120_000);
 
-const namedActors = { owner: "Synthetic Producer", editor: "Synthetic Editor", viewer: "Synthetic Viewer" };
+const namedActors = { owner: "Dana Producer", editor: "Synthetic Editor", viewer: "Synthetic Viewer" };
+const actorLabels = { ...namedActors, owner: "Dana" };
 const historyUrl = (h: Fixture, id: string = h.projectId) => h.origin + "/next/?project=" + id + "&float=history";
 const historyRoot = (page: Page) => page.locator("[data-z62-history]");
 const time = (iso: string) => new Intl.DateTimeFormat("en-GB", {
@@ -185,31 +186,33 @@ async function readMountedHistory(page: Page, h: Fixture, role: Actor, evidence:
   try {
     const responses = paths.map(path => page.waitForResponse(response =>
       plain(response.url()) === base + path && response.request().method() === "GET"));
-    const [first, last, cuts] = await Promise.all([...responses.map(async response => {
+    const [[first, last, cuts]] = await Promise.all([Promise.all(responses.map(async response => {
       const received = await response;
       expect(received.status()).toBe(200);
       expect(received.headers()["cache-control"]).toBe("no-store");
-      return await received.json() as unknown;
-    }), navigate()]);
+      return await received.json() as { authorLabelsVersion: string };
+    })), navigate()]);
     await root.waitFor({ state: "visible" });
     await expect.poll(() => root.getAttribute("data-z62-history")).toBe("available");
     expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(h.projectId);
     expect(await page.locator("#next-frame").getAttribute("data-revision")).toBe(String(evidence.head.revision));
     expect(observed).toEqual(paths.map(path => "GET " + path));
     const descending = [...evidence.details].reverse();
-    const actorNames = new Map(roles.map(role => [h.actors[role]!.principalId, namedActors[role]]));
+    const labels = new Map(roles.map(role => [h.actors[role]!.principalId, actorLabels[role]]));
     const expectedRows = descending.map(({ attribution }) => ({
       ...attribution,
       changeSummary: attribution.revision === 0 ? "Created script" : "Updated script title",
-      actorDisplayName: actorNames.get(attribution.actorId),
+      actorDisplayName: labels.get(attribution.actorId),
     }));
-    expect(first).toEqual({ projectId: h.projectId, revisions: expectedRows.slice(0, 20), nextBeforeRevision: 2 });
-    expect(last).toEqual({ projectId: h.projectId, revisions: expectedRows.slice(20), nextBeforeRevision: null });
+    const authorLabelsVersion = first?.authorLabelsVersion;
+    expect(authorLabelsVersion).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    expect(first).toEqual({ projectId: h.projectId, revisions: expectedRows.slice(0, 20), nextBeforeRevision: 2, authorLabelsVersion });
+    expect(last).toEqual({ projectId: h.projectId, revisions: expectedRows.slice(20), nextBeforeRevision: null, authorLabelsVersion });
     const { document, projectId, ...summary } = evidence.checkpoint;
     expect(document).toEqual(evidence.details[summary.sourceRevision]!.document);
     expect(cuts).toEqual({ projectId, checkpoints: [{
-      ...summary, createdByDisplayName: namedActors.editor, approvedByDisplayName: namedActors.owner,
-    }], nextBeforeCheckpointId: null });
+      ...summary, createdByDisplayName: actorLabels.editor, approvedByDisplayName: actorLabels.owner,
+    }], nextBeforeCheckpointId: null, authorLabelsVersion });
     const rows = root.locator("[data-z62-revision]");
     expect(await rows.evaluateAll(items => items.map(item => item.getAttribute("data-z62-revision"))))
       .toEqual(descending.map(row => String(row.revision)));
@@ -223,9 +226,12 @@ async function readMountedHistory(page: Page, h: Fixture, role: Actor, evidence:
       "Current: revision " + evidence.head.revision + " · " + namedActors.editor + " · " + time(expectedRows[0]!.createdAt));
     const card = root.locator('[data-r32cp="' + summary.checkpointId + '"]');
     expect(await card.getAttribute("data-z62-approved")).toBe("true");
+    expect(await card.locator('[data-df-node="0.4.2"]').evaluate(node => getComputedStyle(node).borderTopColor))
+      .toBe("rgb(31, 90, 51)");
     expect(await card.innerText()).toContain(summary.name);
-    expect(await card.innerText()).toContain("Revision " + summary.sourceRevision + " · " + namedActors.editor + " · " + time(summary.createdAt));
-    expect(await card.innerText()).toContain("Approved by " + namedActors.owner);
+    expect(await card.innerText()).toContain("Revision " + summary.sourceRevision + " · named by " + namedActors.editor + " · " +
+      (summary.createdAt.slice(0, 10) === new Date().toISOString().slice(0, 10) ? "Today, " : "") + time(summary.createdAt));
+    expect(await card.innerText()).toContain("Approved by " + actorLabels.owner);
     // Whoever may edit can name and restore; a read-only member has neither control.
     // Nobody is offered Approve on a checkpoint that is already approved.
     for (const control of [root.locator("#r32-cp-name"), root.locator("[data-r32cp-save]"), card.locator("[data-r32cp-restore]")]) {
@@ -482,7 +488,7 @@ it("#896 walkthrough: an Editor names a checkpoint, the Producer approves it, an
     await producer.keyboard.press("Enter");
     expect((await approving).status()).toBe(201);
     await historyRoot(producer).getByText("Approved “Cut for Dana”.").waitFor();
-    expect(await card(producer).innerText()).toContain("Approved by " + namedActors.owner);
+    expect(await card(producer).innerText()).toContain("Approved by " + actorLabels.owner);
     expect(await buttons(producer)).toEqual(["Compare with now", "Restore…"]);
     await capture(producer, "4-producer-approved");
     const checkpoint = await send<CheckpointView>(h, "viewer", path);
@@ -560,7 +566,7 @@ it("#896 walkthrough: an Editor names a checkpoint, the Producer approves it, an
       await settled(page, restored.revision);
       const newest = historyRoot(page).locator(`[data-z62-revision="${restored.revision}"]`);
       expect(await newest.innerText()).toContain("Restored from revision " + source.revision);
-      expect(await newest.innerText()).toContain(namedActors[actor]);
+      expect(await newest.innerText()).toContain(actorLabels[actor]);
       for (const other of [editor, producer, viewer]) await shows(other, cutTexts);
       const history = await send<DocumentHistoryPage>(h, "viewer", "/history?limit=100");
       expect(history.revisions.map(row => row.revision)).toEqual(Array.from({ length: restored.revision + 1 }, (_, i) => restored.revision - i));
@@ -591,7 +597,7 @@ it("#896 walkthrough: an Editor names a checkpoint, the Producer approves it, an
     await h.restart();
     const again = await open("owner", "&float=history");
     await settled(again, last.revision);
-    expect(await card(again).innerText()).toContain("Approved by " + namedActors.owner);
+    expect(await card(again).innerText()).toContain("Approved by " + actorLabels.owner);
     expect(await texts(again)).toEqual(cutTexts);
   }, started);
 }, 240_000);

@@ -1,3 +1,4 @@
+import { presentHistoryAuthors } from "./history-author-labels.js";
 import { createPresenterImageHandler } from "./presenter-image-authoring.js";
 import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
@@ -528,7 +529,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         }
         return response;
       }
-      return projects(request);
+      return await presentHistoryAuthors(request, await projects(request), auth, identity, infrastructure.historyAuthorNames);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
       try {

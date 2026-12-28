@@ -1,3 +1,4 @@
+import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
@@ -101,6 +102,13 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/spellcheck-worker.js", ["spellcheck-worker.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-vendor.js", ["spellcheck-vendor.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-dictionary-key.js", ["spellcheck-dictionary-key.js", "text/javascript; charset=utf-8"]],
+  // Edit row on a Stash item (#2229) opens this editor in both shells.
+  ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
+  ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
+  ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
+  ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
+  ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
+  ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
   // The browser tab icon. Behind the shared front door, Research serves the same address.
   ["/vera-icon.svg", ["vera-icon.svg", "image/svg+xml"]],
   ["/vera-icon-32.png", ["vera-icon-32.png", "image/png"]],
@@ -128,13 +136,7 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/account-panel.css", ["account-panel.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/stash-panel.js", ["stash-panel.js", "text/javascript; charset=utf-8"]],
-  ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
-  ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
-  ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
-  ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
-  ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
-  ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
 ]);
 /** Page files read from the checkout. They use no account, API or database, so
  * shared mode serves them without a maintenance lease. Anything not listed
@@ -994,9 +996,9 @@ export function createAuthoringHandler(
   // still enforces the same proof and all command/document authorization.
   const canReadLargeBody = (request: Request) => !trustedAccountBrowser &&
     sameOriginBrowser(request) && matchesProof(request.headers.get("x-vera-session"), browserProof);
-  const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string) =>
+  const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string, followUp = false) =>
     createHmac("sha256", authorization).update(JSON.stringify([
-      "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
+      followUp ? "vera-research-follow-up-undo" : "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
     ])).digest();
   // D124 is session history, not a property of the submitted document. Keep
   // exactly one server-owned split and require its opaque proof and *whole*
@@ -3034,6 +3036,7 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
+    if (historyRoute && request.headers.get(HISTORY_FIRST_NAMES) === "1") headers.set(HISTORY_FIRST_NAMES, "1");
     const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : [];
     for (const key of assetHeaders) {
       const value = request.headers.get(key);

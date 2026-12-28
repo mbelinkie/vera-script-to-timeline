@@ -15,7 +15,7 @@ export type ExtrasDuplicateCommand = {
   /** Roots of consecutive sibling subtrees, or one ordinary saved row. */
   rowIds: string[];
   destination: RowGapV2;
-};
+} | { kind: "duplicate_within_stash"; rowIds: string[] };
 
 const UUID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
 const fatal = new Set([
@@ -237,7 +237,7 @@ function safeAttachedMirror(row: SavedRow): boolean {
     isDeepStrictEqual(payload.sourceUsage, selected ? { sourceInFrame: selected.startFrame } : null);
 }
 
-/** One pure Draft insertion; the original Stash, groups, outline and provenance are unchanged. */
+/** Pure duplication, either into an exact Draft gap or beside the original Stash branch. */
 export function duplicateExtrasRows(
   document: ScriptDocumentV2,
   command: ExtrasDuplicateCommand,
@@ -251,12 +251,13 @@ export function duplicateExtrasRows(
   if (!Number.isSafeInteger(revision) || revision < 0 || revision === Number.MAX_SAFE_INTEGER) {
     return refusal(document, "ROW_REVISION_STALE", "The document row revision cannot advance.");
   }
-  const index = draftInsertion(document.activeDraft.blocks, command.destination);
-  if (index === null) return refusal(document, "ROW_DESTINATION_INVALID", "Choose an exact current Draft gap.");
+  const index = command.kind === "duplicate_stash_rows" ? draftInsertion(document.activeDraft.blocks, command.destination) : null;
+  if (command.kind === "duplicate_stash_rows" && index === null) return refusal(document, "ROW_DESTINATION_INVALID", "Choose an exact current Draft gap.");
 
   const saved = (document.stash ?? []).flatMap((bundle) => bundle.rows);
   const savedById = new Map(saved.map((row) => [row.id, row]));
-  const entries = document.stashOutline ?? saved.map((row) => ({ rowId: row.id, kind: "row" as const, parentRowId: null, sectionId: null }));
+  const entries = document.stashOutline ?? saved.map((row) => ({ rowId: row.id, kind: "row" as const, parentRowId: null,
+    sectionId: document.stashSections?.find(section => section.rowIds.includes(row.id))?.id ?? null }));
   const selected = new Set<string>();
   const roots = command.rowIds.map((id) => entries.find((entry) => entry.rowId === id));
   if (roots.length === 0 || roots.some((entry) => !entry)) return refusal(document, "ROW_SELECTION_INVALID", "Select existing saved rows.");
@@ -276,6 +277,10 @@ export function duplicateExtrasRows(
   if (command.rowIds.some((id) => entries.find((entry) => entry.rowId === id)?.parentRowId !== parent) ||
       (document.stashGroups ?? []).some((group) => group.rowIds.some((id) => selected.has(id)) && group.rowIds.some((id) => !selected.has(id)))) {
     return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "The selection crosses a saved group or branch boundary.");
+  }
+  if (command.kind === "duplicate_within_stash" && (document.stashResearchItems ?? []).some(item =>
+    item.noteRowId !== null && selected.has(item.noteRowId))) {
+    return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "Review the independent Research items under the selected note before duplicating.");
   }
   const originals = entries.filter((entry) => selected.has(entry.rowId)).map((entry) => savedById.get(entry.rowId));
   if (originals.length !== selected.size || originals.some((row) => !row)) {
@@ -335,14 +340,15 @@ export function duplicateExtrasRows(
     };
     collect(document);
     const mapping = new Map<string, string>();
-    for (const ref of owned) {
+    const collision = new Error("duplicate identity");
+    const freshId = () => {
       const next = allocateId();
-      if (typeof next !== "string" || !UUID.test(next) || existing.has(next)) {
-        return refusal(document, "EXTRAS_DUPLICATE_ID_COLLISION", "The trusted allocator returned an invalid or already-owned ID.");
-      }
+      if (typeof next !== "string" || !UUID.test(next) || existing.has(next)) throw collision;
       existing.add(next);
-      mapping.set(ref.id, next);
-    }
+      return next;
+    };
+    try { for (const ref of owned) mapping.set(ref.id, freshId()); }
+    catch (error) { if (error !== collision) throw error; return refusal(document, "EXTRAS_DUPLICATE_ID_COLLISION", "The trusted allocator returned an invalid or already-owned ID."); }
     if (!remapRefs(rows, items, mapping)) {
       return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "An internal anchor or slot edge cannot be resolved inside the selected branch.");
     }
@@ -356,8 +362,32 @@ export function duplicateExtrasRows(
       slot.payload.youtubePresentation = structuredClone(row.attachedFootage.clip.payload.youtubePresentation);
     }
     const working = structuredClone(document);
-    working.activeDraft.blocks.splice(index, 0, ...rows);
-    working.activeDraft.supportingItems.push(...items);
+    if (command.kind === "duplicate_stash_rows") {
+      working.activeDraft.blocks.splice(index!, 0, ...rows);
+      working.activeDraft.supportingItems.push(...items);
+    } else {
+      const clonedRows = new Map(rows.map(row => [row.id, row]));
+      const clonedItems = new Map(items.map(item => [item.id, item]));
+      const clonedOutline = entries.filter(entry => selected.has(entry.rowId)).map(entry => ({
+        ...entry, rowId: mapping.get(entry.rowId)!,
+        parentRowId: entry.parentRowId && selected.has(entry.parentRowId) ? mapping.get(entry.parentRowId)! : entry.parentRowId,
+      }));
+      const last = entries.findLastIndex(entry => selected.has(entry.rowId));
+      working.stashOutline = [...entries.slice(0, last + 1), ...clonedOutline, ...entries.slice(last + 1)];
+      for (const section of working.stashSections ?? []) section.rowIds = [];
+      for (const bundle of document.stash ?? []) {
+        const copies = bundle.rows.filter(row => selected.has(row.id)).map(row => clonedRows.get(mapping.get(row.id)!)!);
+        if (!copies.length) continue;
+        const supportingItems = bundle.supportingItems.filter(item => mapping.has(item.id)).map(item => clonedItems.get(mapping.get(item.id)!)!);
+        (working.stash ??= []).push({ id: freshId(), rows: copies as [SavedRow, ...SavedRow[]], supportingItems,
+          ...(bundle.originalGap ? { originalGap: structuredClone(bundle.originalGap) } : {}) });
+      }
+      for (const group of document.stashGroups ?? []) {
+        if (!group.rowIds.every(id => selected.has(id))) continue;
+        (working.stashGroups ??= []).push({ id: freshId(),
+          rowIds: group.rowIds.map(id => mapping.get(id)!) as [string, string, ...string[]] });
+      }
+    }
     working.rowEditRevision = revision + 1;
     // Canonical validator catches stale token quotes, visual mirrors, orphan anchors and ownership.
     const savedDocument = JSON.parse(serializeAuthoringDocumentV2(working)) as ScriptDocumentV2;

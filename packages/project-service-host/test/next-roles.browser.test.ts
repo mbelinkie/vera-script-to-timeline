@@ -70,8 +70,11 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             if (readOnly) expect(await note.innerText()).toContain("You can browse, preview and comment.");
             await noteIsStyled();
             if (readOnly) {
-              expect(await page.locator("[data-undo],[data-otosort],[data-cmt-stash]").count()).toBe(0);
-              expect(await page.locator("[data-stash-btn]").getAttribute("data-z11-unwired")).not.toBeNull();
+              // #2229: Stash opens to read, whatever role the address claims, with no control that changes the script.
+              expect(await page.locator("[data-undo],[data-otosort]").count()).toBe(0);
+              expect(await page.locator("[data-cmt-stash]").count()).toBe(1);
+              expect(await page.locator(["more", "done", "addsec", "addsplit", "secmorest", "secnote", "secclip", "xrestore"]
+                .map(name => `[data-cmt-stash] [data-${name}]`).join(",")).count()).toBe(0);
             }
             await page.locator("[data-r32hist-btn]").click();
             const history = page.locator('[data-z62-history="available"]');

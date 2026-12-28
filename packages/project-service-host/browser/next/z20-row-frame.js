@@ -15,7 +15,7 @@ const quoted = name => "“" + name + "”";
 const unwired = element => { element.setAttribute("data-z20-unwired", ""); return element; };
 
 // Role is supplied only from the verified receipt. Missing roles use read-only chrome.
-export function createZ20Block(document, block, viewport, role) {
+export function createZ20Block(document, block, viewport, role, comments) {
   const viewer = isAuthoringReadOnly(role);
   let element;
   if (block.kind === "heading") {
@@ -41,11 +41,18 @@ export function createZ20Block(document, block, viewport, role) {
     right.setAttribute("data-z20-mount", "right");
     // The row's comment marks come first in the left cell; the prose mounts after them.
     const marks = { "0:data-cmt-rowmarks": block.id };
-    left.append(viewer ? rowMarks(document, viewport, marks, { shallow: true }) : rowMarks(document, viewport, {
+    const commentable = comments ? comments.available() : !viewer;
+    left.append(!commentable ? rowMarks(document, viewport, marks, { shallow: true }) : rowMarks(document, viewport, {
       ...marks, "0.0:data-cmt-addrow": block.id,
       "0.0:aria-label": "Start a discussion on the whole row " + quoted(block.name), "0.0.0:text": "+ Comment on row",
     }));
-    if (!viewer) unwired(left.children[0].children[0]);
+    if (commentable) {
+      const button = left.children[0].children[0];
+      if (comments) button.addEventListener("click", () => {
+        if (comments.available()) comments.open(block.id);
+      });
+      else unwired(button); // Local design/preview has no account comment capability.
+    }
     const values = { "0:data-rowstrip": block.id };
     const rowStrip = viewer ? viewerStrip(document, viewport, values) : strip(document, viewport, {
       ...values, "0.1:data-rowmenu": block.id, "0.1:id": "rm-" + safeId(block.id),
@@ -60,7 +67,7 @@ export function createZ20Block(document, block, viewport, role) {
   return element;
 }
 
-export function mountZ20(frame, savedDocument, role, pageMedia) {
+export function mountZ20(frame, savedDocument, role, pageMedia, comments) {
   const document = frame.ownerDocument;
   const view = document.defaultView;
   const blocks = z20Blocks(savedDocument);
@@ -72,7 +79,7 @@ export function mountZ20(frame, savedDocument, role, pageMedia) {
   const root = document.createElement("div");
   root.id = "z20-script";
   const size = viewport();
-  root.append(...blocks.map((block) => createZ20Block(document, block, size, role)));
+  root.append(...blocks.map((block) => createZ20Block(document, block, size, role, comments)));
   // Both generated variants have identical trees and slots. Change the style
   // variant in place, preserving child mounts and any sibling-owned content.
   const resize = () => {

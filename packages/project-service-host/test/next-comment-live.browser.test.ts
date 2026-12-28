@@ -617,3 +617,52 @@ it("keeps an unsaved edit of a message when another thread's words are clicked o
     expect(await status(page)).toBe("");
   });
 }, 90_000);
+
+it("starts a whole-row discussion on the exact row, including read-only roles (#2250)", async () => {
+  await studio(["same words", "same words"], async ({h, rows, open}) => {
+    await h.addResearcher();
+    for (const [index, who] of ["owner", "viewer", "researcher"].entries()) {
+      const page = await open(who);
+      const rowId = rows[index % rows.length]!;
+      const button = page.locator(`[data-cmt-addrow="${rowId}"]`);
+      await button.waitFor();
+      if (who === "owner") await button.click();
+      else {
+        await button.focus();
+        await page.keyboard.press(who === "viewer" ? "Enter" : "Space");
+      }
+      const panel = page.locator('[data-cmt-panel="new"]');
+      await panel.waitFor(); // On main the owner's actual click is inert.
+      expect(await button.getAttribute("data-z20-unwired")).toBeNull();
+      expect(await panel.getAttribute("aria-label")).toContain("Whole row");
+      await expect.poll(() => composer(page).evaluate(node => node === document.activeElement)).toBe(true);
+      if (who === "researcher") await page.locator('[data-cmt-typeopt="productionNote"]').click();
+      await composer(page).fill("Whole row from " + who);
+      await page.locator("[data-cmt-post]").click();
+      const body = "Whole row from " + who;
+      const read = async () => (await (await h.request("/authoring/projects/" + h.projectId + "/comments")).json()) as {
+        threads: {id: string; attachment: {anchor: unknown; quotedText: string | null; status: string}; messages: {body: string}[]}[];
+      };
+      await expect.poll(async () => (await read()).threads.find(t => t.messages[0]?.body === body)?.attachment)
+        .toMatchObject({anchor:{kind:"block",blockId:rowId},quotedText:null,status:"attached"});
+      const threadId = (await read()).threads.find(t => t.messages[0]?.body === body)!.id;
+      await page.locator(`[data-cmt-panel="${threadId}"]`).waitFor();
+      await page.reload();
+      await openItem(page,threadId);
+      expect(await page.locator(`[data-cmt-panel="${threadId}"]`).innerText()).toContain(body);
+    }
+  });
+}, 120_000);
+
+it("does not claim a whole-row comment was posted when the operation is refused (#2250)", async () => {
+  await studio(["first row","other row"], async ({h,rows,open}) => {
+    const page = await open("viewer");
+    await page.locator(`[data-cmt-addrow="${rows[1]}"]`).click();
+    await composer(page).fill("Keep this refused draft");
+    await page.route("**/comments/operations", route => route.fulfill({status:403,json:{error:"action_not_allowed"}}));
+    await page.locator("[data-cmt-post]").click();
+    await page.locator("[data-z58-discussion]").getByText("Comment access changed. Reload before trying again.").waitFor();
+    expect(await composer(page).inputValue()).toBe("Keep this refused draft");
+    expect((await saved(h)).threads).toEqual([]);
+  });
+}, 90_000);
