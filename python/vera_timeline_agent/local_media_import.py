@@ -7,7 +7,6 @@ access. Only regular files below descriptor-pinned, no-symlink roots are read.
 
 from __future__ import annotations
 
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -24,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, cast
 
+from .atomic_rename import rename_no_replace
 from .local_media_import_model import (
     CompletedMode,
     DecodedMediaFacts,
@@ -406,35 +406,14 @@ def _platform_clone(source: int, target: int) -> bool:
 
 
 def _rename_exclusive(directory: int, source: str, target: str) -> None:
-    """Atomic no-replace rename; NEVER fall back to overwriting os.rename."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    src, dst = os.fsencode(source), os.fsencode(target)
-    if sys.platform == "linux":
-        function = getattr(libc, "renameat2", None)
-        flag = 1  # RENAME_NOREPLACE
-    elif sys.platform == "darwin":
-        function = getattr(libc, "renameatx_np", None)
-        flag = 4  # RENAME_EXCL
-    else:
-        function = None
-        flag = 0
-    if function is None:
-        raise ImportModelError("unsafe_filesystem")
-    function.argtypes = [
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_uint,
-    ]
-    function.restype = ctypes.c_int
-    if function(directory, src, directory, dst, flag) != 0:
-        code = ctypes.get_errno()
-        if code in (errno.EEXIST, errno.ENOTEMPTY):
-            raise ImportModelError("publication_conflict")
-        if code in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
-            raise ImportModelError("unsafe_filesystem")
-        raise OSError(code, "exclusive publication failed")
+    try:
+        rename_no_replace(directory, source, target)
+    except OSError as error:
+        if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+            raise ImportModelError("publication_conflict") from error
+        if error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+            raise ImportModelError("unsafe_filesystem") from error
+        raise
     os.fsync(directory)
 
 

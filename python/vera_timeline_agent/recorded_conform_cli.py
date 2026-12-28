@@ -7,6 +7,7 @@ media, deliver recorded sound or construct a native timeline.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from vera_timeline_agent.atomic_rename import rename_no_replace
 from vera_timeline_agent.presenter_approvals import (
     ApprovalError,
     load_approvals,
@@ -352,12 +354,17 @@ def build_saved_snapshot(
     ) as tmp:
         stage = Path(tmp)
         _save_stage(stage, "snapshot.json", snapshot)
-        output.mkdir()
+        directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            os.replace(stage, output)
-        except OSError:
-            output.rmdir()
+            rename_no_replace(directory, stage.name, output.name)
+        except OSError as error:
+            if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                raise ConformRefused(
+                    f"output already exists (immutable): {output}"
+                ) from error
             raise
+        finally:
+            os.close(directory)
 
 
 def main(argv: list[str] | None = None) -> int:

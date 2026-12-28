@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 from test_recorded_conform import EDITED_ROSTER, WORDS, edited_sample, sample
+from vera_timeline_agent import recorded_conform_cli
+from vera_timeline_agent.atomic_rename import rename_no_replace
 from vera_timeline_agent.recorded_conform import ConformRefused
 from vera_timeline_agent.recorded_conform_cli import build_preview, main
 from vera_timeline_agent.recorded_word_evidence import canonical_json
@@ -80,6 +82,60 @@ def test_freeze_saved_choices_cli(
     assert main([*args[:-2], "--out", str(refused)]) == 1
     assert "latest analysis" in capsys.readouterr().err
     assert not refused.exists()
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_saved_choices_publication_can_be_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
+    source, output = tmp_path / "input.json", tmp_path / "output"
+    source.write_text("{}")
+    snapshot = b'{"schemaVersion":"recorded-conform-snapshot/2"}\n'
+    monkeypatch.setattr(
+        recorded_conform_cli, "saved_choices_snapshot", lambda *_: snapshot
+    )
+
+    def interrupt(directory: int, stage: str, target: str) -> None:
+        if published:
+            rename_no_replace(directory, stage, target)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        # Interrupt at the publish operation, on either side of its commit point.
+        patch.setattr(recorded_conform_cli, "rename_no_replace", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            recorded_conform_cli.build_saved_snapshot(source, source, [], [], output)
+
+    assert not list(tmp_path.glob(".vera-saved-choices-*"))
+    if published:
+        assert (output / "snapshot.json").read_bytes() == snapshot
+        with pytest.raises(ConformRefused, match="output already exists"):
+            recorded_conform_cli.build_saved_snapshot(source, source, [], [], output)
+    else:
+        assert not output.exists()
+        recorded_conform_cli.build_saved_snapshot(source, source, [], [], output)
+        assert (output / "snapshot.json").read_bytes() == snapshot
+
+
+def test_saved_choices_publication_keeps_a_competing_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, output = tmp_path / "input.json", tmp_path / "output"
+    source.write_text("{}")
+    monkeypatch.setattr(
+        recorded_conform_cli, "saved_choices_snapshot", lambda *_: b"{}"
+    )
+
+    def compete(directory: int, stage: str, target: str) -> None:
+        output.mkdir()
+        rename_no_replace(directory, stage, target)
+
+    monkeypatch.setattr(recorded_conform_cli, "rename_no_replace", compete)
+    with pytest.raises(ConformRefused, match="output already exists"):
+        recorded_conform_cli.build_saved_snapshot(source, source, [], [], output)
+    assert output.is_dir()
+    assert not list(output.iterdir())
+    assert not list(tmp_path.glob(".vera-saved-choices-*"))
 
 
 def _case(tmp_path: Path) -> tuple[dict[str, Path], dict[str, Any]]:
