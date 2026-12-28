@@ -399,9 +399,11 @@ uv run --frozen python -m vera_timeline_agent.recorded_conform_cli \
 ```
 
 Supply the full published analysis for each recording's latest analysis ID
-with `--analysis`. For a saved reading absent from those analyses, pass its
-first-published record JSON with `--reading-record`, or supply the older full
-analysis as well. The command uses the pinned Node version in `.nvmrc`.
+with `--analysis`. For a saved reading absent from those analyses, also supply
+the analysis that published it. Its recording facts establish the clock for
+the saved reading. If a newer analysis corrected the sync of the same sound
+file, the snapshot moves the picture timing to preserve the audio in-point.
+The command uses the pinned Node version in `.nvmrc`.
 
 The new folder holds `snapshot.json` in `recorded-conform-snapshot/2`.
 Its ordered plays reference source hashes and use the main recording's clock.

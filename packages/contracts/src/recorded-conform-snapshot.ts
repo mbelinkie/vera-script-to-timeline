@@ -5,10 +5,9 @@ import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.
 import { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
 import { sha256CanonicalJson } from "./compiler-core.js";
 import type {
-  CatalogueRecording, NarrationBlockV2, PresenterAnalysisV1, PresenterReadingRecordV1, PresenterRecordingsV1,
+  CatalogueRecording, NarrationBlockV2, PresenterAnalysisV1, PresenterReadingRecordV1, PresenterRecordingsV1, PublishedReading,
   ScriptDocumentV2,
 } from "./generated/contracts-v2.js";
-import { presenterRunTokenIdsV2 } from "./presenter-choices.js";
 import {
   presenterEditWithSource, type PresenterEdge, type PresenterPicture, type PresenterPiece,
 } from "./presenter-edit.js";
@@ -21,7 +20,7 @@ const catalogueSchema = ajv.compile<PresenterRecordingsV1>({ $ref: recordingsSch
 const analysisSchema = ajv.compile<PresenterAnalysisV1>({ $ref: `${recordingsSchema.$id}#/$defs/PresenterAnalysisV1` });
 const recordSchema = ajv.compile<PresenterReadingRecordV1>({ $ref: `${recordingsSchema.$id}#/$defs/PresenterReadingRecordV1` });
 
-function frameRateOf(recording: CatalogueRecording) {
+function frameRateOf(recording: Pick<CatalogueRecording, "frameRate">) {
   const [numerator, denominator] = recording.frameRate.split("/").map(Number) as [number, number];
   return { numerator, denominator };
 }
@@ -45,7 +44,41 @@ function freezeSource(recording: CatalogueRecording) {
   };
 }
 
-type SourceFor = ReturnType<typeof presenterEditWithSource>["sourceFor"];
+type PieceTiming = ReturnType<ReturnType<typeof presenterEditWithSource>["sourceFor"]>;
+type PublishedRecording = PresenterAnalysisV1["recordings"][number];
+
+function soundClock(recording: PublishedRecording) {
+  const { sync, file, separateSound } = recording;
+  if (sync.state === "unsure") return null;
+  if (sync.state !== "paired") return { sha256: file.sha256, offsetMs: 0 };
+  return separateSound && sync.offsetMs !== null ? { sha256: separateSound.sha256, offsetMs: sync.offsetMs } : null;
+}
+
+function onCurrentClock(reading: PublishedReading, before: PublishedRecording, current: CatalogueRecording): PublishedReading {
+  const oldClock = soundClock(before);
+  const newClock = soundClock(current);
+  if (before.file.sha256 !== current.file.sha256 ||
+      frameRateKey(frameRateOf(before)) !== frameRateKey(frameRateOf(current)) ||
+      !oldClock || !newClock || oldClock.sha256 !== newClock.sha256) {
+    throw new Error(`Cannot reconcile recording clocks for reading ${reading.readingId}.`);
+  }
+  // Keep the same instants on the shared sound file while moving the picture to the corrected clock.
+  const shift = oldClock.offsetMs - newClock.offsetMs;
+  if (shift === 0) return reading;
+  const { numerator, denominator } = frameRateOf(current);
+  const frameMs = 1000 * denominator / numerator;
+  const move = ({ startMs, endMs }: { startMs: number; endMs: number }) => ({ startMs: startMs + shift, endMs: endMs + shift });
+  return {
+    ...reading,
+    cut: reading.cut && {
+      startFrame: Math.floor(reading.cut.startFrame + (shift + 0.001) / frameMs),
+      endFrame: Math.ceil(reading.cut.endFrame + (shift - 0.001) / frameMs),
+    },
+    words: reading.words.map((word) =>
+      word.timing === "missing" ? word : { ...word, ...move(word) }) as PublishedReading["words"],
+    quietGaps: reading.quietGaps.map(move),
+  };
+}
 
 /** Freeze the app's saved edit using the same catalogue and source clock as playback. */
 export function freezeRecordedConform(input: {
@@ -83,10 +116,19 @@ export function freezeRecordedConform(input: {
     }
     return record;
   });
-  const { edit, sourceFor } = presenterEditWithSource(document, { recordings: catalogue.recordings, analyses, records });
+  const recordings = new Map(catalogue.recordings.map((recording) => [recording.recordingId, recording]));
+  const publicationFacts = new Map(analyses.map(({ analysisId, recordings }) =>
+    [analysisId, new Map(recordings.map((recording) => [recording.recordingId, recording]))]));
+  const { edit, sourceFor } = presenterEditWithSource(document, { recordings: catalogue.recordings, analyses, records },
+    (recordingId, analysisId, reading) => {
+      const before = publicationFacts.get(analysisId)?.get(recordingId);
+      if (!before) throw new Error(`Missing recording facts for reading ${reading.readingId} from publication ${analysisId}.`);
+      return onCurrentClock(reading, before, recordings.get(recordingId)!);
+    });
   if (edit.rowsNotRead.length) throw new Error(`Cannot read stage directions in rows ${edit.rowsNotRead.join(", ")}.`);
 
-  const recordings = new Map(catalogue.recordings.map((recording) => [recording.recordingId, recording]));
+  // Continuous cuts in presenterEdit only occur where the take changes between rows.
+  const flaggedJoins = new Set(edit.flags.filter(({ playsOn }) => playsOn).map(({ into }) => into.rowId));
   const sources = new Map<string, ReturnType<typeof freezeSource>>();
   const rows = new Map(document.activeDraft.blocks.flatMap((row) =>
     row.type === "narration" ? [[row.id, row] as const] : []));
@@ -106,19 +148,33 @@ export function freezeRecordedConform(input: {
     const recording = recordings.get(play.recordingId)!;
     const source = freezeSource(recording);
     sources.set(source.sha256, source);
-    const { pieces, start, end } = play;
-    for (const [edge, piece, side] of [[start, pieces[0]!, "start"], [end, pieces.at(-1)!, "end"]] as const) {
+    const { pieces } = play;
+    const timings = pieces.map(sourceFor);
+    const start = timings[0]!.edge("start");
+    const end = timings.at(-1)!.edge("end");
+    for (const [edge, index, side] of [[start, 0, "start"], [end, pieces.length - 1, "end"]] as const) {
       if (edge.cannotCut) {
-        const timing = sourceFor(piece);
-        throw unmeasured(piece, timing.writtenWord(timing.edgeWordIndex(side)));
+        const timing = timings[index]!;
+        throw unmeasured(pieces[index]!, timing.writtenWord(timing.edgeWordIndex(side)));
       }
     }
     if (start.frame === null || end.frame === null || start.frame < 0 || end.frame <= start.frame ||
       end.frame > Math.ceil((source.durationMs - 0.001) * source.frameRate.numerator / (1000 * source.frameRate.denominator))) {
       throw new Error(`Invalid recorded range for reading ${pieces[0]!.readingId}.`);
     }
-    const parts = pieces.map((piece, index) => freezePiece(piece, rows.get(piece.rowId)!,
-      sentences.get(piece.rowId)![piece.sentence - 1]!.pictures, sourceFor, index === 0 ? start : null));
+    const parts = pieces.map((piece, index) => {
+      const timing = timings[index]!;
+      const part = freezePiece(piece, rows.get(piece.rowId)!,
+        sentences.get(piece.rowId)![piece.sentence - 1]!.pictures, timing, index === 0 ? start : null);
+      if (index > 0 && pieces[index - 1]!.rowId !== piece.rowId && flaggedJoins.has(piece.rowId)) {
+        const boundary = part.start.frame;
+        if (boundary === null) throw unmeasured(piece, timing.writtenWord(timing.edgeWordIndex("start")));
+        if (boundary <= start.frame! || boundary >= end.frame!) {
+          throw new Error(`Invalid flagged boundary in reading ${piece.readingId}.`);
+        }
+      }
+      return part;
+    });
     let previous: PresenterPicture | undefined;
     let frame = start.frame;
     for (const part of parts) {
@@ -167,18 +223,15 @@ function unmeasured(piece: PresenterPiece, word: string): Error {
 }
 
 function freezePiece(
-  piece: PresenterPiece, row: NarrationBlockV2, pictures: readonly PresenterPicture[], sourceFor: SourceFor,
+  piece: PresenterPiece, row: NarrationBlockV2, pictures: readonly PresenterPicture[], timing: PieceTiming,
   playStart: PresenterEdge | null,
 ) {
-  const timing = sourceFor(piece);
-  const choice = row.presenterReadings!.find(({ id }) => id === piece.choiceId)!;
-  const chosenTokens = presenterRunTokenIdsV2(row, choice.words);
   const places = new Map(row.tokens.map((token, index) => [token.id, index]));
   const left = places.get(piece.startTokenId)!;
   const right = places.get(piece.endTokenId)!;
   const words = timing.words.slice(piece.from, piece.to + 1).map((word, offset) => {
     const position = piece.from + offset;
-    const chosen = chosenTokens[position - choice.words.from] ?? null;
+    const chosen = timing.wordIds[offset] ?? null;
     const index = chosen === null ? undefined : places.get(chosen);
     const tokenId = index !== undefined && index >= left && index <= right ? chosen : null;
     return { position, tokenId, scriptWordId: word.scriptWordId, timing: word.timing, startMs: word.startMs, endMs: word.endMs };

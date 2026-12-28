@@ -105,6 +105,36 @@ describe("recorded-conform-snapshot/2", () => {
     }]);
   });
 
+  it.each([true, false])("requires a place for a flagged continuous join (measured: %s)", (measured) => {
+    const script = docOf(rowOf(1, "One two."), rowOf(2, "Three four."));
+    const takes = madeTakes(script, [
+      { row: 0, reads: "R" },
+      { row: 1, reads: "R", carriesOn: true, readings: { 1: { noCut: "runs_on_before", estimated: measured ? [] : [0] } } },
+    ]);
+    const incoming = narration(script)[1]!;
+    const reading = readingOf(takes, incoming, 1, 1);
+    const chosen = edit(choose(script, takes, 1, 1, 0, 1), { kind: "edit_presenter_choices", changes: [{
+      kind: "use_reading", id: fresh(), rowId: incoming.id, chosenBy: "editor", readingId: reading.readingId,
+      from: 0, to: 1, words: { startTokenId: incoming.tokens[0]!.id, endTokenId: incoming.tokens[1]!.id },
+    }] });
+    const cut = presenterEdit(chosen, takes).cuts[0]!;
+    expect(cut.playsOn).toBe(true);
+    expect(freeze(chosen, takes).plays).toHaveLength(1);
+    const flagged = edit(chosen, { kind: "edit_presenter_choices", changes: [{
+      kind: "set_cut", rowId: incoming.id, id: fresh(), at: cut.at, flag: { note: "Check the join", clearedTiming: false },
+    }] });
+    if (!measured) {
+      expect(() => freeze(flagged, takes)).toThrow(/Cannot cut at "Three".*no measured word time/u);
+      return;
+    }
+    const snapshot = freeze(flagged, takes);
+    expect(snapshot.flags).toMatchObject([{ at: cut.at, playsOn: true, note: "Check the join" }]);
+    expect(snapshot.plays).toMatchObject([{
+      kind: "take", pieces: [{ endFrame: 165 }, { start: { frame: 165, from: "word_time" } }],
+    }]);
+    expect(snapshot.plays[0]).toMatchObject({ durationFrames: 29 });
+  });
+
   it("uses temp narration only for the changed sentence between two good ones", () => {
     const script = docOf(rowOf(1, "One two. Three four. Five six."));
     const takes = madeTakes(script, [{ reads: "RRR" }]);
@@ -117,17 +147,22 @@ describe("recorded-conform-snapshot/2", () => {
     ]);
   });
 
-  it("takes Wide–Tight–Wide inside one reading from the On Camera slots", () => {
+  it("takes Wide–Tight–Wide from the On Camera slots after a restored word is saved and reloaded", () => {
     const script = docOf(rowOf(1, "One two three four five six."));
     const takes = madeTakes(script, [{ reads: "R", readings: { 1: { quietAfter: [1, 3] } } }]);
     const chosen = choose(script, takes, 1, 1, 0, 5);
-    const { id: blockId, tokens, primaryVisualSequence } = row(chosen);
-    const result = applyVisualSequenceEditV2(chosen, primaryVisualSequence!.version, {
+    const reloaded = JSON.parse(JSON.stringify(replace(replace(chosen, "three ", ""), "four", "three four"))) as ScriptDocumentV2;
+    const { id: blockId, tokens, primaryVisualSequence } = row(reloaded);
+    expect(tokens[2]!.id).not.toBe(row(chosen).tokens[2]!.id);
+    const result = applyVisualSequenceEditV2(reloaded, primaryVisualSequence!.version, {
       kind: "set_on_camera_framing_range", blockId, startTokenId: tokens[2]!.id, endTokenId: tokens[3]!.id, framing: "tight",
     });
     expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(presenterEdit(result.document, takes).plays).toMatchObject([{ kind: "take" }]);
     expect(freeze(result.document, takes).plays).toMatchObject([{
-      kind: "take", pieces: [{ pictures: [
+      kind: "take", pieces: [{ words: expect.arrayContaining([
+        expect.objectContaining({ position: 2, tokenId: tokens[2]!.id, startMs: 7000, timing: "measured" }),
+      ]), pictures: [
         { framing: "wide", startTokenId: tokens[0]!.id, endTokenId: tokens[1]!.id, sourceStart: { frame: 149 } },
         { framing: "tight", startTokenId: tokens[2]!.id, endTokenId: tokens[3]!.id, sourceStart: { frame: 169, from: "quiet_gap" } },
         { framing: "wide", startTokenId: tokens[4]!.id, endTokenId: tokens[5]!.id, sourceStart: { frame: 194, from: "quiet_gap" } },
@@ -170,7 +205,7 @@ describe("recorded-conform-snapshot/2", () => {
     expect(() => freeze(document, takes)).toThrow(/Mixed presenter frame rates/u);
   });
 
-  it("keeps a saved choice using its first-published record after a newer analysis", () => {
+  it("keeps a saved choice when its original publication is supplied after a newer analysis", () => {
     const script = docOf(rowOf(1, "One two."));
     const takes = madeTakes(script, [{ reads: "R" }]);
     const document = choose(script, takes, 1, 1, 0, 1);
@@ -185,9 +220,50 @@ describe("recorded-conform-snapshot/2", () => {
         sentence: original.sentences[0]!, reading: take.readings[0]!,
       }],
     });
-    expect(freezeRecordedConform({ ...input, analyses: [latest] }).plays).toMatchObject([{
+    expect(freezeRecordedConform(input).plays).toMatchObject([{
       kind: "take", durationFrames: 15, pieces: [{ readingId: take.readings[0]!.readingId }],
     }]);
+  });
+
+  it("keeps the same separate-sound in-point when an earlier reading's sync is corrected", () => {
+    const script = docOf(rowOf(1, "One two three four."));
+    const takes = madeTakes(script, [{ reads: "R", readings: { 1: { quietAfter: [1] } } }]);
+    const document = choose(script, takes, 1, 1, 0, 3);
+    const { id: blockId, tokens, primaryVisualSequence } = row(document);
+    const framed = applyVisualSequenceEditV2(document, primaryVisualSequence!.version, {
+      kind: "set_on_camera_framing_range", blockId, startTokenId: tokens[2]!.id, endTokenId: tokens[3]!.id, framing: "tight",
+    });
+    expect(framed.ok).toBe(true);
+    const original = takes.analyses[0]!;
+    const before = original.recordings[0];
+    before.separateSound = { name: "external.wav", sha256: `sha256:${"f".repeat(64)}`, byteSize: 1 };
+    before.sync = { state: "paired", offsetMs: 1000 };
+    const after: typeof before = { ...before, sync: { state: "paired", offsetMs: 800 } };
+    const latest: typeof original = { ...original, analysisId: fresh(), sequence: 2, recordings: [after], takes: [] };
+    const take = original.takes[0]!;
+    const input = inputs(framed.document, {
+      recordings: [{ ...after, importOrder: 1, latestAnalysisId: latest.analysisId }],
+      analyses: [original, latest],
+      records: [{
+        analysisId: original.analysisId, recordingId: take.recordingId, takeId: take.takeId,
+        sentence: original.sentences[0]!, reading: take.readings[0]!,
+      }],
+    });
+    const snapshot = freezeRecordedConform(input);
+    expect(snapshot.sources).toMatchObject([{ separateSound: { offsetMs: 800 } }]);
+    expect(snapshot.plays).toMatchObject([{
+      kind: "take", start: { frame: 154 }, end: { frame: 194 }, pieces: [{
+        words: [{ startMs: 6200 }, { startMs: 6500 }, { startMs: 7200 }, { startMs: 7500 }],
+        pictures: [{ sourceStart: { frame: 154 } }, { sourceStart: { frame: 174, from: "quiet_gap" } }],
+      }],
+    }]);
+    const play = snapshot.plays[0]!;
+    if (play.kind !== "take") throw new Error("Expected the earlier reading to remain in use.");
+    expect(play.start.frame! * 40 + snapshot.sources[0]!.separateSound!.offsetMs).toBe(6960);
+    expect(() => freezeRecordedConform({ ...input, analyses: [latest] })).toThrow(/recording facts.*publication/iu);
+    after.separateSound = { ...before.separateSound, sha256: `sha256:${"e".repeat(64)}` };
+    input.catalogue.recordings[0]!.separateSound = after.separateSound;
+    expect(() => freezeRecordedConform(input)).toThrow(/Cannot reconcile recording clocks/u);
   });
 
   it.each([
