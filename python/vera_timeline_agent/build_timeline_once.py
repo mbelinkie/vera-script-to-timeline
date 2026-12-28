@@ -39,7 +39,11 @@ from .music_input import (
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
 from .production_notes import omitted_note_warnings
-from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
+from .quote_box_inputs import (
+    freeze_lower_third_inputs,
+    freeze_quote_box_inputs,
+    freeze_table_inputs,
+)
 from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
 from .still_credit import freeze_still_credit_inputs
@@ -346,13 +350,20 @@ def compile_prepared(
         document, effective_deps, registry=options.quote_template_registry
     )
     has_lower_thirds = freeze_lower_third_inputs(document, effective_deps)
+    has_tables = freeze_table_inputs(document, effective_deps)
     has_still_credits = freeze_still_credit_inputs(document, effective_deps)
     if (
         hash_file(inputs.script) != source_hash
         or hash_file(inputs.dependencies) != original_deps_hash
     ):
         raise BuildJobError("compiler inputs changed during graphic resolution")
-    if has_quotes or has_lower_thirds or has_still_credits or music is not None:
+    if (
+        has_quotes
+        or has_lower_thirds
+        or has_tables
+        or has_still_credits
+        or music is not None
+    ):
         dependencies = output / "effective-compiler-dependencies.json"
         publish_immutable_output(
             dependencies,

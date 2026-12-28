@@ -36,11 +36,13 @@ from vera_timeline_agent.quote_template_registry import (
     validate_profile,
 )
 from vera_timeline_agent.still_credit import freeze_still_credit_inputs, render_credit
+from vera_timeline_agent.table_native import TABLE_TEMPLATE_REVISION
 from vera_timeline_agent.v2_package import (
     BUILD_DIRECTORY,
     DELIVERY_VIEW_FILENAME,
     OTIO_FILENAME,
     V2PackageError,
+    _validate_manifest_semantics,
     _validate_report_semantics,
     verify_v2_package,
 )
@@ -614,6 +616,145 @@ def test_lower_third_packages_a_source_free_editable_v4_title(quote_case: Any) -
     assert title["trackId"] == "quote-graphics"
     assert title["sourceId"] == title["id"]
     assert verified.event_count == len(view["events"])
+
+
+@pytest.mark.slow
+def test_table_packages_exact_source_free_title_and_refuses_tampering(
+    quote_case: Any,
+) -> None:
+    case = quote_case
+    document, deps, manifest, report = [
+        json.loads(path.read_text())
+        for path in (
+            case.document_path,
+            case.dependencies_path,
+            case.manifest_path,
+            case.report_path,
+        )
+    ]
+    row = document["activeDraft"]["blocks"][0]
+    row["overlayEvents"] = row["overlayEvents"][:1]
+    overlay = row["overlayEvents"][0]
+    del overlay["quoteBox"]
+    overlay["timing"]["durationMs"] = 3000
+    overlay["table"] = {
+        "templateRevision": TABLE_TEMPLATE_REVISION,
+        "values": {
+            "title": 'Café "Scores"',
+            "tableData": [
+                ["Country", "Votes", "Notes"],
+                ["España", "", ""],
+                ["日本", "12", 'a"b'],
+            ],
+            "layout": "single",
+            "highlightRows": [1, 2],
+            "tableTextSize": 56.5,
+            "shrinkToFit": True,
+            "columnWidths": [2, 1.5, 3],
+            "highlightWord": copy.deepcopy(overlay["timing"]["start"]["anchor"]),
+        },
+    }
+    deps["tableTemplateRevision"] = TABLE_TEMPLATE_REVISION
+    del deps["quoteBoxTemplateRevision"]
+    _refresh_document_closure(document, deps, manifest, report)
+    case.document_path.write_text(json.dumps(document))
+    case.dependencies_path.write_text(json.dumps(deps))
+    compiled = _compile_case(case)
+    manifest, report = compiled["manifest"], compiled["report"]
+    [table] = [item for item in manifest["events"] if item["kind"] == "table"]
+    event_id = table["eventId"]
+    assert table["recordRange"] == {"startFrame": 0, "endFrame": 72}
+    assert table["table"] == overlay["table"]
+    assert table["provenance"]["sourceId"] is None
+    [warning] = [
+        item
+        for item in report["diagnostics"]
+        if item["code"] == "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+    ]
+    assert warning["severity"] == "warning"
+    assert warning["entity"]["id"] == overlay["id"]
+    assert "not applied yet" in warning["message"]
+
+    built = case.build()
+    verified = verify_v2_package(built.project_root)
+    build_root = built.project_root / BUILD_DIRECTORY / built.build_id
+    view = json.loads((build_root / DELIVERY_VIEW_FILENAME).read_text())
+    [title] = [item for item in view["events"] if item["kind"] == "table"]
+    assert title["recordRange"] == {"startFrame": 0, "durationFrames": 72}
+    assert title["sourceRange"] == {"startFrame": 0, "durationFrames": 72}
+    assert title["v2Event"] == table
+    assert title["trackId"] == "quote-graphics"
+    assert title["sourceId"] == title["id"] == event_id
+    assert verified.event_count == len(view["events"])
+    [carrier] = [source for source in view["sources"] if source["id"] == event_id]
+    assert carrier["kind"] == "still"
+    assert carrier["path"] == f"Media/Resolved/{native_still_stem(event_id)}.png"
+    raw = (built.project_root / carrier["path"]).read_bytes()
+    assert raw == transparent_graphic_carrier(
+        manifest["timeline"]["width"], manifest["timeline"]["height"]
+    )
+    assert carrier["contentHash"] == "sha256:" + hashlib.sha256(raw).hexdigest()
+    transport = otio.adapters.read_from_file(str(build_root / OTIO_FILENAME))
+    assert len([track for track in transport.tracks if track.kind == "Video"]) == 4
+
+    # Exercise the independent semantic checks even with reclosed inputs.
+    for pin in (None, "sha256:" + "0" * 64):
+        wrong_deps = {**deps, "tableTemplateRevision": pin}
+        with pytest.raises(V2PackageError, match="no exact frozen EV24 revision"):
+            _validate_manifest_semantics(document, wrong_deps, manifest)
+    for key, value in (
+        ("title", "Forged"),
+        (
+            "tableData",
+            [["Country", "Votes", "Notes"], ["España", "9", ""], ["日本", "12", 'a"b']],
+        ),
+        ("columnWidths", [3, 2, 1]),
+        ("highlightRows", [2]),
+    ):
+        forged = copy.deepcopy(manifest)
+        event = next(item for item in forged["events"] if item["eventId"] == event_id)
+        event["table"]["values"][key] = value
+        with pytest.raises(V2PackageError, match="differs from its authored overlay"):
+            _validate_manifest_semantics(document, deps, forged)
+    for patch, message in (
+        ({"recordRange": {"startFrame": 0, "endFrame": 47}}, "at least 48 frames"),
+        (
+            {"trackId": deps["roles"]["primaryRootTrackId"]},
+            "outside a configured overlay track",
+        ),
+        ({"sourceRange": {"startFrame": 0, "endFrame": 72}}, "generated V4 graphic"),
+    ):
+        forged = copy.deepcopy(manifest)
+        next(item for item in forged["events"] if item["eventId"] == event_id).update(
+            patch
+        )
+        with pytest.raises(V2PackageError, match=message):
+            _validate_manifest_semantics(document, deps, forged)
+    missing = copy.deepcopy(manifest)
+    missing["events"] = [
+        item for item in missing["events"] if item["eventId"] != event_id
+    ]
+    with pytest.raises(V2PackageError, match="authored Table is absent"):
+        _validate_manifest_semantics(document, deps, missing)
+    duplicate = copy.deepcopy(manifest)
+    duplicate["events"].append({**table, "eventId": str(uuid4())})
+    with pytest.raises(V2PackageError, match="differs from its authored overlay"):
+        _validate_manifest_semantics(document, deps, duplicate)
+    forged_report = copy.deepcopy(report)
+    forged_report["diagnostics"].remove(warning)
+    forged_report["summary"]["diagnosticCount"] -= 1
+    with pytest.raises(V2PackageError, match="exactly one unapplied warning"):
+        _validate_report_semantics(manifest, forged_report, deps, set(), set())
+    forged_report = copy.deepcopy(report)
+    next(item for item in forged_report["eventResults"] if item["eventId"] == event_id)[
+        "kind"
+    ] = "lower_third"
+    with pytest.raises(V2PackageError, match="does not exactly cover event"):
+        _validate_report_semantics(manifest, forged_report, deps, set(), set())
+    # The carrier bytes in the actual package are also checked at verification.
+    (built.project_root / carrier["path"]).write_bytes(b"forged")
+    with pytest.raises(V2PackageError, match=r"hash|bytes|carrier"):
+        verify_v2_package(built.project_root)
 
 
 def test_still_credit_compiles_packages_and_verifies_real_graphic(

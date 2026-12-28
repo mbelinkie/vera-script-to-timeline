@@ -54,6 +54,12 @@ NARRATION_TRIM_OTHER_WARNING = (
     "The narration trim accepted from Resolve was made for another recording, so the "
     "new narration plays in full."
 )
+_TABLE_HIGHLIGHT = "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+_TABLE_HIGHLIGHT_MESSAGE = (
+    "The Table highlight word is not applied yet. "
+    "Highlighted rows remain lit for the whole clip."
+)
+_TABLE_HIGHLIGHT_PATH = "table/values/highlightWord"
 _SOFT_PAGE = "SAVED_PAGE_SHOT_SOFT"
 _PLAYER_REVIEW = "YOUTUBE_PLAYER_REVIEW_REQUIRED"
 _PLAYER_REVIEW_MESSAGE = (
@@ -690,6 +696,13 @@ def validate_temporary_presenter_report(
         blocks, events, manifest
     )
     expected_trims = _expected_narration_trim_warnings(blocks, events)
+    expected_table_highlights = {
+        _identity(overlay["id"])
+        for block in blocks
+        if block.get("type") == "narration" and block.get("state") == "active"
+        for overlay in block.get("overlayEvents", [])
+        if "highlightWord" in overlay.get("table", {}).get("values", {})
+    }
     seen_quotes: set[str] = set()
     presenter_diagnostics = []
     warned_speech_slots: set[str] = set()
@@ -785,6 +798,33 @@ def validate_temporary_presenter_report(
                 },
                 "build report contains a non-canonical transition cut warning",
             )
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _TABLE_HIGHLIGHT:
+            overlay_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = _TABLE_HIGHLIGHT_MESSAGE
+            _require(
+                overlay_id in expected_table_highlights
+                and diagnostic
+                == {
+                    "code": _TABLE_HIGHLIGHT,
+                    "id": _stable_compiler_id(
+                        f"{_TABLE_HIGHLIGHT}:overlay_event:{overlay_id}:"
+                        f"{_TABLE_HIGHLIGHT_PATH}:{message}"
+                    ),
+                    "entity": {
+                        "kind": "overlay_event",
+                        "id": overlay_id,
+                        "path": _TABLE_HIGHLIGHT_PATH,
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["none"],
+                },
+                "build report contains a non-canonical Table highlight warning",
+            )
+            expected_table_highlights.remove(overlay_id)
             recovery_diagnostics.append(diagnostic)
             continue
         if type(diagnostic) is dict and diagnostic.get("code") == _SOFT_PAGE:
@@ -888,6 +928,10 @@ def validate_temporary_presenter_report(
             ),
             "quote background warnings are not in canonical diagnostic order",
         )
+    _require(
+        not expected_table_highlights,
+        "Table highlight words must carry exactly one unapplied warning",
+    )
     diagnostic_values = presenter_diagnostics
     recovery_actions = _diagnostic_recovery_actions(recovery_diagnostics, manifest)
     if not diagnostic_values:

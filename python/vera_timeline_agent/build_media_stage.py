@@ -46,7 +46,11 @@ from .prep_media_inputs import (
     planned_still_backgrounds,
     prepare_still_media,
 )
-from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
+from .quote_box_inputs import (
+    freeze_lower_third_inputs,
+    freeze_quote_box_inputs,
+    freeze_table_inputs,
+)
 from .still_credit import freeze_still_credit_inputs
 from .wall_countdown import has_wall_of_text
 
@@ -150,6 +154,7 @@ class MediaStagePort:
         document = json.loads(snapshot.file("document").read_bytes())
         freeze_quote_box_inputs(document, result)
         freeze_lower_third_inputs(document, result)
+        freeze_table_inputs(document, result)
         freeze_still_credit_inputs(document, result)
         if "countdown:manifest.json" in snapshot.inputs:
             settings = json.loads(snapshot.file("settings").read_bytes())

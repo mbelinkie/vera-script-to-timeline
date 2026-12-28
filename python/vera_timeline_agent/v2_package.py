@@ -101,6 +101,12 @@ from vera_timeline_agent.still_credit import (
     credit_text,
     render_credit,
 )
+from vera_timeline_agent.table_native import (
+    TABLE_MINIMUM_FRAMES,
+    TABLE_TEMPLATE_REVISION,
+    TableNativeError,
+    validate_table_snapshot,
+)
 from vera_timeline_agent.text_plus_template import (
     TemplateValidationError,
     validate_text_plus_template,
@@ -1218,6 +1224,18 @@ def _validate_manifest_semantics(
         for overlay in block.get("overlayEvents", [])
         if "lowerThird" in overlay
     }
+    authored_tables = {
+        (block["id"], overlay["id"]): overlay["table"]
+        for block in document["activeDraft"]["blocks"]
+        if block.get("type") == "narration" and block.get("state") == "active"
+        for overlay in block.get("overlayEvents", [])
+        if "table" in overlay
+    }
+    if (
+        authored_tables
+        and dependencies.get("tableTemplateRevision") != TABLE_TEMPLATE_REVISION
+    ):
+        raise _error("Table has no exact frozen EV24 revision")
     music_matches: dict[str, tuple[str, str]] = {}
     for block in document["activeDraft"]["blocks"]:
         if block["type"] != "visual_only":
@@ -1278,13 +1296,14 @@ def _validate_manifest_semantics(
             "overlay_visual",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
         }:
             if track_id not in roles.get("overlayTrackIds", []) or role != "overlay":
                 raise _error(
                     f"overlay event {event_id} is outside a configured overlay track"
                 )
-            if event_kind in {"quote_box", "lower_third"} and (
+            if event_kind in {"quote_box", "lower_third", "table"} and (
                 event_track["index"] != 4
                 or any(
                     event.get(key) is not None
@@ -1321,6 +1340,22 @@ def _validate_manifest_semantics(
                 try:
                     lower_third_controls(title)
                 except StudioGraphicError as error:
+                    raise _error(str(error)) from error
+            if event_kind == "table":
+                owner = event["provenance"]
+                table = authored_tables.pop(
+                    (owner["blockId"], owner["overlayEventId"]), None
+                )
+                if table is None or table != event.get("table"):
+                    raise _error(f"Table {event_id} differs from its authored overlay")
+                if record_end - record_start < TABLE_MINIMUM_FRAMES:
+                    raise _error(
+                        f"Table {event_id} requires at least "
+                        f"{TABLE_MINIMUM_FRAMES} frames"
+                    )
+                try:
+                    validate_table_snapshot(table)
+                except TableNativeError as error:
                     raise _error(str(error)) from error
         elif event_kind == "placeholder":
             allowed = {
@@ -1420,6 +1455,7 @@ def _validate_manifest_semantics(
                 "placeholder",
                 "quote_box",
                 "lower_third",
+                "table",
                 "still_credit",
                 "wall_of_text",
             }
@@ -1748,6 +1784,8 @@ def _validate_manifest_semantics(
     if expected_credits:
         raise _error("an authored visible still credit is absent from the build")
 
+    if authored_tables:
+        raise _error("an authored Table is absent from the build")
     if authored_lower_thirds:
         raise _error("an authored lower third is absent from the build")
     if authored_walls:
@@ -2465,6 +2503,22 @@ def _validate_report_semantics(
             "build report event results do not cover the exact manifest event set"
         )
     diagnostics = cast(list[JsonObject], report.get("diagnostics"))
+    expected_table_warnings = sorted(
+        event["provenance"]["overlayEventId"]
+        for event in events.values()
+        if event["kind"] == "table" and "highlightWord" in event["table"]["values"]
+    )
+    table_warnings = [
+        diagnostic
+        for diagnostic in diagnostics
+        if diagnostic["code"] == "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+    ]
+    if sorted(
+        diagnostic["entity"]["id"] for diagnostic in table_warnings
+    ) != expected_table_warnings or any(
+        diagnostic["severity"] != "warning" for diagnostic in table_warnings
+    ):
+        raise _error("Table highlight words must carry exactly one unapplied warning")
     warned_speech = [
         diagnostic["entity"]["id"]
         for diagnostic in diagnostics
@@ -3839,7 +3893,7 @@ def _media_artifacts(
         composition = _page_composition_artifact(event, prepared, manifest["timeline"])
         artifacts[composition.key] = composition
     for event in events.values():
-        if event["kind"] in {"quote_box", "lower_third"}:
+        if event["kind"] in {"quote_box", "lower_third", "table"}:
             carrier = _fusion_title_carrier(event["eventId"], manifest["timeline"])
             artifacts[carrier.key] = carrier
         elif event["kind"] == "still_credit":
@@ -4139,6 +4193,7 @@ def _delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
         }:
@@ -4289,6 +4344,7 @@ def _delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "narration",
@@ -4430,6 +4486,7 @@ def _validate_delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "source_audio",
@@ -4457,7 +4514,8 @@ def _validate_delivery_view(
     quote_ids = {
         event["eventId"]
         for event in manifest["events"]
-        if event["kind"] in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
+        if event["kind"]
+        in {"quote_box", "lower_third", "table", "still_credit", "wall_of_text"}
     }
     pdf_artifacts = {
         cast(str, event["eventId"]): _pdf_artifact(event)
@@ -4590,7 +4648,7 @@ def _validate_delivery_view(
                 )
             artifact_map[credit.key] = credit
             continue
-        if event["kind"] in {"quote_box", "lower_third"}:
+        if event["kind"] in {"quote_box", "lower_third", "table"}:
             carrier = _fusion_title_carrier(event_id, manifest["timeline"])
             source = sources[event_id]
             if (
@@ -4778,6 +4836,7 @@ def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
         ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
+        ("table", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -6455,6 +6514,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         if event["kind"] in {
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "placeholder",
