@@ -480,3 +480,67 @@ def test_verified_article_inputs_reject_base_change_during_replan(staging, monke
     assert not build_compile_stage.CompileStagePort.article_input_paths(
         context, snapshot
     )["articleDependencies"].exists()
+
+
+def test_article_package_copies_and_rechecks_exact_frame_inventory(staging, tmp_path):
+    from vera_timeline_agent.article_frame_package import article_package_files
+    from vera_timeline_agent.v2_package import _copy_artifact, _InputArtifact
+
+    snapshot, base, directory, _ = staging
+    index = stage.stage_article_frames(
+        snapshot, base, directory, renew=lambda: None, verify_only=False
+    )
+    delivery = stage.verify_article_delivery(
+        snapshot, base, directory, renew=lambda: None
+    )
+    shot = delivery["shots"][0]
+    deps = {**json.loads(base.read_bytes()), "articleFrameDelivery": delivery}
+    event = {
+        "eventId": shot["eventId"],
+        "kind": "primary_visual",
+        "provenance": {"payloadId": shot["payloadId"], "sourceId": "source"},
+        "recordRange": shot["recordRange"],
+        "articleFrameComposite": {
+            "inventoryHash": delivery["inventoryHash"],
+            "shot": shot,
+        },
+    }
+    manifest = {
+        "buildId": "build",
+        "timeline": {"width": 32, "height": 18, "frameRate": shot["frameRate"]},
+        "sources": [{"id": "source", "mediaReferenceId": "asset"}],
+        "events": [event],
+    }
+    files = article_package_files(manifest, deps, index, base)
+    assert len(files) == 123
+    root = tmp_path / "package"
+    for key, (path, relative, digest) in files.items():
+        _copy_artifact(_InputArtifact(key, path, relative, digest, "article"), root)
+    packaged_index = root / "Builds/build/Article/inventory.json"
+    packaged_base = root / "Builds/build/Article/base-dependencies.json"
+    readback = article_package_files(
+        manifest, deps, packaged_index, packaged_base, package_root=root
+    )
+    assert {key: value[1:] for key, value in readback.items()} == {
+        key: value[1:] for key, value in files.items()
+    }
+    # Independent copy, not an alias to a source file.
+    frame = next(path for path, _, _ in readback.values() if path.suffix == ".png")
+    frame.write_bytes(frame.read_bytes() + b"changed")
+    with pytest.raises(BuildJobError, match="sequence file bytes differ"):
+        article_package_files(
+            manifest, deps, packaged_index, packaged_base, package_root=root
+        )
+    assert article_package_files(manifest, deps, index, base) == files
+
+    event["recordRange"] = {"startFrame": 18, "endFrame": 139}
+    with pytest.raises(BuildJobError, match="exact event"):
+        article_package_files(manifest, deps, index, base)
+    event["recordRange"] = shot["recordRange"]
+    event["provenance"]["sourceId"] = "unrelated"
+    with pytest.raises(BuildJobError, match="exact event"):
+        article_package_files(manifest, deps, index, base)
+    event["provenance"]["sourceId"] = "source"
+    manifest["events"].append(event)
+    with pytest.raises(BuildJobError, match="coverage"):
+        article_package_files(manifest, deps, index, base)

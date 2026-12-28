@@ -34,6 +34,15 @@ import opentimelineio as otio  # type: ignore[import-untyped]
 from referencing import Registry, Resource
 
 from vera_timeline_agent import cropdetect, native_image_motion
+from vera_timeline_agent.article_frame_package import (
+    BASE_KEY as ARTICLE_BASE_KEY,
+)
+from vera_timeline_agent.article_frame_package import (
+    INVENTORY_KEY as ARTICLE_INVENTORY_KEY,
+)
+from vera_timeline_agent.article_frame_package import (
+    article_package_files,
+)
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.ev24_fusion_spike import EV24_SETTING_PATH
 from vera_timeline_agent.lower_third_native import (
@@ -3803,6 +3812,21 @@ def _media_artifacts(
             expected_hashes[f"event:{event_id}"] = (expected, "Narration", "audio")
 
     fixed_paths: dict[str, str] = {}
+    if "articleFrameDelivery" in dependencies:
+        try:
+            article = article_package_files(
+                manifest,
+                dependencies,
+                media_paths[ARTICLE_INVENTORY_KEY],
+                media_paths[ARTICLE_BASE_KEY],
+            )
+        except (BuildJobError, KeyError) as error:
+            raise _error(f"article sequence files refused: {error}") from error
+        for key, (path, relative, digest) in article.items():
+            if media_paths.get(key) != path:
+                raise _error("article sequence media locator differs from inventory")
+            expected_hashes[key] = (digest, "Article", "article")
+            fixed_paths[key] = relative
     for event in filter(is_pdf_event, events.values()):
         for key, (digest, relative) in pdf_files(event).items():
             expected_hashes[key] = (digest, "Pdf", "pdf")
@@ -6366,12 +6390,17 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     )
     manifest, _ = _load_json(manifest_path, "packaged manifest")
     report, _ = _load_json(report_path, "packaged report")
-    document, _ = _load_json(document_path, "packaged document")
+    document, document_raw = _load_json(document_path, "packaged document")
     dependencies, _ = _load_json(dependencies_path, "packaged dependencies")
     view, view_raw = _load_json(view_path, "packaged delivery view")
     if _canonical_json(view) != view_raw:
         raise _error("delivery view is not canonical JSON")
     _validate_inputs(document, dependencies, manifest, report)
+    if "articleFrameDelivery" in dependencies and (
+        _hash_bytes(document_raw)
+        != dependencies["articleFrameDelivery"]["documentBytesHash"]
+    ):
+        raise _error("article sequence differs from exact frozen document bytes")
     try:
         badges = verify_packaged_badges(
             build_root, manifest["events"], receipt.get("lowerThirdBadgeHashes", {})
@@ -6483,6 +6512,27 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             raise _error(
                 f"delivery source {source_id} hash differs from package bytes/receipt"
             )
+    # Independently reconstruct article inventory from packaged original pins.
+    packaged_article: dict[str, str] = {}
+    if "articleFrameDelivery" in dependencies:
+        try:
+            article = article_package_files(
+                manifest,
+                dependencies,
+                build_root.absolute() / "Article/inventory.json",
+                build_root.absolute() / "Article/base-dependencies.json",
+                package_root=project_root.absolute(),
+            )
+        except BuildJobError as error:
+            raise _error(f"packaged article sequence refused: {error}") from error
+        packaged_article = {
+            relative: digest for _, relative, digest in article.values()
+        }
+        if any(
+            files_hashes.get(path) != digest
+            for path, digest in packaged_article.items()
+        ):
+            raise _error("packaged article sequence differs from inventory")
     # Every picture, mask and manifest again, from the package's own bytes.
     pdf_events = [event for event in manifest["events"] if is_pdf_event(event)]
     packaged_pdf = {
@@ -6670,6 +6720,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         expected_inventory.update(
             badge.path.relative_to(project_root).as_posix() for badge in badges.values()
         )
+    expected_inventory.update(packaged_article)
     expected_inventory.update(packaged_pdf.values())
     expected_inventory.update(pdf_fills)
     if any(event["kind"] == "wall_of_text" for event in manifest["events"]):
@@ -6855,6 +6906,11 @@ def _build_v2_package(
         report_raw,
     ) = _read_inputs(manifest_path, report_path, document_path, dependencies_path)
     _validate_inputs(document, dependencies, manifest, report)
+    if "articleFrameDelivery" in dependencies and (
+        _hash_bytes(document_raw)
+        != dependencies["articleFrameDelivery"]["documentBytesHash"]
+    ):
+        raise _error("article sequence differs from exact frozen document bytes")
     prepared = _validate_preparations(
         document, dependencies, manifest, report, preparation_paths
     )

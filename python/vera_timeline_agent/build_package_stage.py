@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from .article_frame_package import article_package_files
 from .build_compile_stage import CompileStagePort
 from .build_composition import (
     EffectState,
@@ -115,6 +116,21 @@ class PackageStagePort:
         result: dict[str, Path] = {
             key: snapshot.file(name) for key, name in self.extra_media.items()
         }
+        article = CompileStagePort.article_input_paths(context, snapshot)
+        if article:
+            inputs = package_inputs(context, snapshot)
+            dependencies = json.loads(inputs["dependencies"].read_bytes())
+            result.update(
+                {
+                    key: path
+                    for key, (path, _, _) in article_package_files(
+                        manifest,
+                        dependencies,
+                        article["articleFrameInventory"],
+                        inputs["baseDependencies"],
+                    ).items()
+                }
+            )
         needs_voice = any(
             source.get("narrationAudio") is not None for source in manifest["sources"]
         )
