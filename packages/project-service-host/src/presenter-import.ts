@@ -641,13 +641,11 @@ export class PresenterImport {
       file.hold = { state: CANT_READ.has(code) ? "cant_read" : "failed", reason: code };
     } finally {
       if (stage === "prepare" || stage === "find") file.workMs += Date.now() - running.startedAt;
-      if (running.cancelled) {
-        this.cleanFinding(projectId, file);
-        // The worker's close event has fired. Another host's attempt has a different prefix.
-        if (pendingPrefix) {
-          try { cleanPendingPreviews(join(this.root, projectId), (name) => name.startsWith(pendingPrefix)); }
-          catch { file.hold = { state: "cancelled", reason: "disk_unavailable" }; }
-        }
+      if (running.cancelled) this.cleanFinding(projectId, file);
+      if (pendingPrefix) {
+        // The worker has exited. Clear this attempt even if a failed preview let the import continue.
+        try { cleanPendingPreviews(join(this.root, projectId), (name) => name.startsWith(pendingPrefix)); }
+        catch { if (running.cancelled) file.hold = { state: "cancelled", reason: "disk_unavailable" }; }
       }
       this.running = undefined;
       try { this.save(projectId); }
