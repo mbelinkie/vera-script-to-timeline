@@ -292,9 +292,13 @@ export function mountLibrary(ctx) {
       setFilters({ kind: "quotes", query: "", use: "all", logger: "", label: "" });
     } else if (pick?.media !== "quote") lastQuotePick = undefined;
   };
-  ctx.document.addEventListener("vera:visual-picker", revealQuotePicker);
-  ctx.defer(() => ctx.document.removeEventListener("vera:visual-picker", revealQuotePicker));
-  revealQuotePicker();
+  // Like the picker itself, this subscription belongs only to a mount with
+  // a script writer. Read-only/catalog-only mounts have no picker intent.
+  if (ctx.edits) {
+    ctx.document.addEventListener("vera:visual-picker", revealQuotePicker);
+    ctx.defer(() => ctx.document.removeEventListener("vera:visual-picker", revealQuotePicker));
+    revealQuotePicker();
+  }
   mountVisualPicker(ctx, interior, footageList);
   ctx.onResize(render);
   // Z41 and Z42 mount their cards after this (Z42 once its read settles) and
