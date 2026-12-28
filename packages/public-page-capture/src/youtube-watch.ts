@@ -170,6 +170,8 @@ export interface YouTubeWatchBounds {
   readonly playerRect: OutputRect | null;
 }
 
+export type YouTubeWatchMeasurements = Pick<YouTubeWatchBounds, "playerRect" | "topComment" | "topCommentTextRight">;
+
 function refusal(code: string, message: string): CaptureDenied {
   return new CaptureDenied(code, message, "response", true);
 }
