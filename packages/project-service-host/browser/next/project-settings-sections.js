@@ -11,6 +11,7 @@ import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
+import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
 import { mountClosureButton } from "./project-closure.js";
 import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
@@ -88,16 +89,7 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
   void settings.title.open();
 
   const releaseDescription = mountCatalogDescription({ h, add, settings, readOnly, drafts });
-  const basis = (label, about) => h("label", "ps-option", null,
-    unwired(h("input", "", { type: "radio", name: "ps-rights" })), h("span", "ps-option-text", null,
-      h("span", "ps-option-name", null, label), note(h, about)));
-  add(card(h, "rights", cardHead(h, "Rights basis"),
-    note(h, "The project’s one confirmation of the basis for using its footage. A Producer confirms it once, for the whole project."),
-    readOnly ? note(h, "Only a Producer can change it.") : h("div", "ps-stack", { role: "radiogroup", "aria-label": "Rights basis" },
-      basis("Fair use (research and commentary)", "Short excerpts used to research, comment on or criticize."),
-      basis("Licensed or public domain", "The footage is licensed for this use, or is in the public domain."),
-      basis("Permission on file", "The rights holder gave permission, and it’s kept on file."),
-      h("div", "ps-actions", null, unwired(button(h, "Confirm for this project", " ps-btn-gold"))))));
+  const releaseRightsBasis = mountCatalogRightsBasis({ h, add, settings, readOnly, drafts });
   // Only the VERA catalog can archive or delete a project (Research #286).
   const closure = settings.closure;
   const archive = add(card(h, "archive", cardTitle(h, "Archive"),
@@ -108,7 +100,7 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
     !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
-  return () => { setting.release(); releaseDescription?.(); };
+  return () => { setting.release(); releaseDescription?.(); releaseRightsBasis?.(); };
 }
 
 const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];
@@ -155,9 +147,9 @@ function paid(context) {
 }
 
 const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
-export function paceNow(document, pace) {
+export function paceNow(document, pace, localFiles) {
   if (!document || !pace) return "";
-  const { words, seconds, untimed } = runtimeParts(document);
+  const { words, seconds, untimed } = runtimeParts(document, localFiles);
   return words + (words === 1 ? " spoken word ÷ " : " spoken words ÷ ") + pace.wpm + " wpm = " + minutes(words * 60 / pace.wpm) + " of narration. Visual-only rows add " +
     minutes(seconds) + "." + (untimed ? " " + (untimed === 1 ? "1 visual-only row has no set length and adds" :
       untimed + " visual-only rows have no set length and add") + " nothing until timed." : "") +
@@ -235,7 +227,7 @@ function script({ h, add, settings, readOnly, drafts }) {
       const pace = paceInUse(s.current?.value ?? null);
       inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
       inUse.hidden = !pace;
-      now.textContent = paceNow(settings.script?.(), pace);
+      now.textContent = paceNow(settings.script?.(), pace, settings.localFiles?.());
       manual.checked = value?.source === "manual"; footage.checked = value?.source === "measured";
       typed.draw(value ? String(value.manualWordsPerMinute) : "", s.writable);
       manual.disabled = wpm.disabled = !enabled;

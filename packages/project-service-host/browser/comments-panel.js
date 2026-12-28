@@ -60,6 +60,7 @@ const historyAction = {
   resolve: "Resolved",
   reopen: "Reopened",
   reattach: "Reattached",
+  reattach_history: "Reattachment changed",
 };
 
 /**

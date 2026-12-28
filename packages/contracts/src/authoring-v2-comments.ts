@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "./generated/contracts-v2.js";
 import { deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "./authoring-v2-rows.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
@@ -81,6 +82,13 @@ export function isCommentTypeV2(value: unknown): value is CommentTypeV2 {
 export interface CommentThreadV2 {
   id: string; type: CommentTypeV2; attachment: CommentAttachmentV2; resolved: boolean; messages: CommentMessageV2[];
 }
+/** Server-written proof; historical reattachments without it remain readable, not undoable. */
+export interface ReattachmentHistoryV2 {
+  before: CommentAttachmentV2;
+  after: CommentAttachmentV2;
+  /** Exact saved card occurrence, not just a source or payload ID. */
+  cardEvidence?: string;
+}
 type Attribution = { id: string; actorId: string };
 type Anchored = { anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 };
 type MessageInput = { messageId: string; body: string; mentionActorIds: string[] };
@@ -95,7 +103,8 @@ export type CommentOperationV2 = Attribution & (
   | { kind: "delete"; threadId: string; messageId: string }
   | { kind: "resolve"; threadId: string }
   | { kind: "reopen"; threadId: string }
-  | ({ kind: "reattach"; threadId: string } & Anchored)
+  | ({ kind: "reattach"; threadId: string; reattachHistory?: ReattachmentHistoryV2 } & Anchored)
+  | { kind: "reattach_history"; threadId: string; originalOperationId: string; direction: "undo" | "redo" }
   | { kind: "replace_document"; document: ScriptDocumentV2; replacedShot?: ReplacedShotV2 }
   | { kind: "undo_document"; document: ScriptDocumentV2; undoOfOperationId: string }
 );
@@ -191,6 +200,7 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
       : op.kind === "delete" ? "id actorId kind threadId messageId"
       : op.kind === "resolve" || op.kind === "reopen" ? "id actorId kind threadId"
         : op.kind === "reattach" ? "id actorId kind threadId anchor"
+          : op.kind === "reattach_history" ? "id actorId kind threadId originalOperationId direction"
           : op.kind === "replace_document" ? "id actorId kind document"
             : op.kind === "undo_document" ? "id actorId kind document undoOfOperationId" : "";
   const names = redacted ? allNames.replace(" body mentionActorIds", " redacted") : allNames;
@@ -198,14 +208,42 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
   const capture = (op.kind === "create" || op.kind === "reattach") && Object.hasOwn(op, "anchorCapture");
   const typed = op.kind === "create" && Object.hasOwn(op, "type");
   const replacement = op.kind === "replace_document" && Object.hasOwn(op, "replacedShot");
-  fields(op, names + (capture ? " anchorCapture" : "") + (typed ? " type" : "") + (replacement ? " replacedShot" : ""));
+  const history = op.kind === "reattach" && Object.hasOwn(op, "reattachHistory");
+  fields(op, names + (capture ? " anchorCapture" : "") + (typed ? " type" : "") +
+    (replacement ? " replacedShot" : "") + (history ? " reattachHistory" : ""));
   if (replacement) {
     const shot = record(op.replacedShot);
     fields(shot, "blockId slotId payloadId");
     if (![shot.blockId, shot.slotId, shot.payloadId].every(nonempty)) throw new Error("Invalid replaced shot.");
   }
+  if (history) {
+    const proof = record(op.reattachHistory);
+    fields(proof, "before after" + (Object.hasOwn(proof, "cardEvidence") ? " cardEvidence" : ""));
+    for (const target of [proof.before, proof.after]) {
+      const value = record(target);
+      const anchor = anchorInput(value.anchor);
+      const replaced = Object.hasOwn(value, "replacedShotPayloadId");
+      fields(value, "anchor status tokens quotedText" +
+        (Object.hasOwn(value, "anchorCapture") ? " anchorCapture" : "") +
+        (Object.hasOwn(value, "orphanedByDocumentOperationId") ? " orphanedByDocumentOperationId" : "") +
+        (replaced ? " replacedShotPayloadId" : ""));
+      if ((value.status !== "attached" && value.status !== "stale") || !Array.isArray(value.tokens) ||
+          value.quotedText !== null && typeof value.quotedText !== "string" ||
+          replaced && (value.status !== "stale" || anchor.kind !== "card" || !nonempty(value.replacedShotPayloadId)) ||
+          Object.hasOwn(value, "orphanedByDocumentOperationId") && !nonempty(value.orphanedByDocumentOperationId))
+        throw new Error("Invalid reattachment history evidence.");
+      for (const item of value.tokens) {
+        const token = record(item);
+        fields(token, "id value");
+        if (!nonempty(token.id) || typeof token.value !== "string") throw new Error("Invalid attachment token.");
+      }
+      if (Object.hasOwn(value, "anchorCapture")) validateCommentAnchorCaptureV2(value.anchorCapture, anchor);
+    }
+    if (Object.hasOwn(proof, "cardEvidence") && (typeof proof.cardEvidence !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(proof.cardEvidence))) throw new Error("Invalid card evidence.");
+  }
+  if (op.kind === "reattach_history" && op.direction !== "undo" && op.direction !== "redo") throw new Error("Invalid history direction.");
   if (typed && !isCommentTypeV2(op.type)) throw new Error("Unsupported comment type.");
-  for (const key of ["id", "actorId", "threadId", "messageId", "body", "undoOfOperationId"]) {
+  for (const key of ["id", "actorId", "threadId", "messageId", "body", "undoOfOperationId", "originalOperationId"]) {
     if (key in op && !nonempty(op[key])) throw new Error(`${key} must be nonempty.`);
   }
   if ("anchor" in op) {
@@ -263,6 +301,66 @@ function capturedAttachment(document: ScriptDocumentV2, op: Anchored): CommentAt
   const target = attachment(document, op.anchor);
   if (target && op.anchorCapture?.liveText) target.anchorCapture = structuredClone(op.anchorCapture);
   return target;
+}
+
+/** Compare the complete occurrence so replacing content in a retained slot is not the same card. */
+function cardEvidence(document: ScriptDocumentV2, anchor: CommentAnchorV2): string | undefined {
+  if (anchor.kind !== "card") return undefined;
+  const rows = document.activeDraft.blocks.filter(row => row.id === anchor.blockId);
+  const row = rows[0];
+  if (rows.length !== 1 || !row) return undefined;
+  const cards = row.type === "narration" ? [
+    ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content" && slot.id === anchor.cardId),
+    ...(row.unattachedVisuals ?? []).filter(item => item.slotId === anchor.cardId),
+  ] : row.type === "visual_only" ? [
+    ...(row.payload.payloadId === anchor.cardId ? [row.payload] : []),
+    ...(row.additionalVisuals ?? []).filter(item => item.payload.payloadId === anchor.cardId),
+  ] : [];
+  if (cards.length !== 1) return undefined;
+  const canonical = JSON.stringify(cards[0], (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value);
+  return "sha256:" + createHash("sha256").update(canonical).digest("hex");
+}
+
+type ReattachOperation = Extract<CommentOperationV2, { kind: "reattach" }>;
+type ReattachHistoryOperation = Extract<CommentOperationV2, { kind: "reattach_history" }>;
+
+/** Built from the locked state, never from a public request. */
+export function reattachmentProofV2(state: CommentStateV2, op: ReattachOperation): ReattachmentHistoryV2 | undefined {
+  const thread = state.threads.find(item => item.id === op.threadId);
+  const after = capturedAttachment(state.document, op);
+  const card = cardEvidence(state.document, op.anchor);
+  if (!thread || thread.resolved || !after || op.anchor.kind === "card" && !card) return undefined;
+  return { before: structuredClone(thread.attachment), after, ...(card !== undefined && { cardEvidence: card }) };
+}
+
+/** Only the original actor's latest effective attachment action is reversible.
+ * Replies and message edits do not alter attachment identity. A deletion or
+ * resolution/reopening ends the chain even when its final state looks equal. */
+function historyOrigin(operations: readonly CommentRecordV2[], op: ReattachHistoryOperation): ReattachOperation | undefined {
+  const original = operations.find(item => item.id === op.originalOperationId);
+  if (original?.kind !== "reattach" || !original.reattachHistory ||
+      original.actorId !== op.actorId || original.threadId !== op.threadId) return undefined;
+  const last = operations.findLast(item => "threadId" in item && item.threadId === op.threadId &&
+    ["create", "reattach", "reattach_history", "resolve", "reopen", "delete"].includes(item.kind));
+  if (op.direction === "undo" && last === original ||
+      last?.kind === "reattach_history" && last.originalOperationId === original.id &&
+      last.actorId === op.actorId && last.direction !== op.direction) return original;
+  return undefined;
+}
+
+/** Shared replay and commit proof. The service additionally verifies CRDT identity and authorization. */
+export function reattachmentHistoryProofV2(state: CommentStateV2, op: ReattachHistoryOperation): ReattachmentHistoryV2 | undefined {
+  const original = historyOrigin([...(state.compacted?.operations.map(entry => entry.operation) ?? []), ...state.history], op);
+  const proof = original?.reattachHistory;
+  const thread = state.threads.find(item => item.id === op.threadId);
+  if (!original || !proof || !thread || thread.resolved ||
+      !sameAuthoringJsonV2(thread.attachment, op.direction === "undo" ? proof.after : proof.before) ||
+      !sameAuthoringJsonV2(capturedAttachment(state.document, original), proof.after) ||
+      cardEvidence(state.document, original.anchor) !== proof.cardEvidence) return undefined;
+  return proof;
 }
 
 /** The same word or card anchor in the one other row that now holds its first word or its card. */
@@ -473,6 +571,10 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
         const resolved = op.kind === "resolve";
         if (thread.resolved === resolved) throw new Error("Thread already has that resolution state.");
         thread.resolved = resolved;
+      } else if (op.kind === "reattach_history") {
+        const proof = reattachmentHistoryProofV2(state, op);
+        if (!proof) throw new Error("Reattachment history no longer matches this discussion.");
+        thread.attachment = structuredClone(op.direction === "undo" ? proof.before : proof.after);
       } else {
         // The service proves staleness of live attachments at commit time.
         if (thread.attachment.status !== "stale" && !(thread.attachment.anchorCapture && op.anchorCapture)) {
@@ -480,6 +582,9 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
         }
         const target = capturedAttachment(next.document, op);
         if (!target) throw new Error("Missing or ambiguous reattachment target.");
+        if (op.reattachHistory && !sameAuthoringJsonV2(op.reattachHistory, reattachmentProofV2(state, op))) {
+          throw new Error("Reattachment history does not match the saved preimage.");
+        }
         thread.attachment = target;
       }
     }
@@ -550,6 +655,7 @@ function compactedInput(value: unknown): CompactedCommentsV2 {
   const threads: MessageThread[] = [];
   const ids = new Set<string>(), threadIds = new Set<string>(), messageIds = new Set<string>();
   let last = 0;
+  const priorOperations: CommentRecordV2[] = [];
   for (const item of saved.operations as unknown[]) {
     const entry = record(item);
     fields(entry, "revision digest operation");
@@ -570,7 +676,10 @@ function compactedInput(value: unknown): CompactedCommentsV2 {
       addMessage(thread!.messages, op);
     } else if (op.kind === "edit") editMessage(thread!.messages, op);
     else if (op.kind === "delete") removeMessage(threads, thread!, op, true);
-    else if (op.kind !== "reattach") thread!.resolved = op.kind === "resolve";
+    else if (op.kind === "reattach_history") {
+      if (thread!.resolved || !historyOrigin(priorOperations, op)) throw new Error("Invalid compacted reattachment history.");
+    } else if (op.kind !== "reattach") thread!.resolved = op.kind === "resolve";
+    priorOperations.push(op);
   }
   const kept = (saved.threads as unknown[]).map((item) => {
     const { attachment: target, ...thread } = record(item);
