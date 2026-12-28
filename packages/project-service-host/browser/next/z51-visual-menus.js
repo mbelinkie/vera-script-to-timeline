@@ -11,7 +11,7 @@ import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // Picks go through the page's one writer as the model's own commands, the same the
 // classic editor sends (view.js mountVisualCardMenus). Items the app cannot do yet
 // look as designed and say "Not available yet" on hover or focus (z51-visual-menus.css).
-import { footageCardForNode, footageSelector, footageCardIndex } from "./youtube-footage-entry.js";
+import { footageCardForNode, footageTrimSelector, footageCardIndex } from "./youtube-footage-entry.js";
 import { cardOwner, z32Kind } from "./z20-card-order.js";
 import { resolveSelection, selectionHeading, selectionTypeAvailable } from "./z51-selection-model.js";
 import * as shell from "./z51-menu.generated.js";
@@ -90,7 +90,8 @@ export function visualOf(savedDocument, rowId, slotId) {
 
 // The current host's delete and type-change commands address narration slots,
 // including waiting slots, not visual-only rows. Never manufacture such a command.
-const canDelete = visual => !!visual && visual.kind !== "oc" && visual.placement !== "standalone";
+// On Camera in the middle of a visual is a cutaway of it: deleting it gives the words back to that visual.
+const canDelete = visual => !!visual && (visual.kind !== "oc" || !!visual.cutaway) && visual.placement !== "standalone";
 // On Camera isn't a saved visual: a new type is a new visual on exactly its words, so only types with no source to pick.
 const CAMERA_TO = { capture: "web_capture", placeholder: "onscreen_placeholder", needfind: "need_to_find", undefined: "visual_undefined" };
 const canChange = (visual, type) => visual?.kind === "oc" ? !!visual.camera && Object.hasOwn(CAMERA_TO, type) : canDelete(visual) && !visual.pinned &&
@@ -100,18 +101,18 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
 
 /**
  * r36 "vmore": the card's ⋯. The model keeps On Camera as what fills uncovered
- * words, so it has no type to change and cannot be deleted; and a plain save may
+ * words, so it has no type to change, and it can only be deleted in the middle of a visual; and a plain save may
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, commentAnchor, camera }) {
-  const visual = canDelete({ kind, placement });
+export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, commentAnchor, camera }) {
+  const visual = canDelete({ kind, cutaway, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
   if (named) items.push(entry("Rename…", renameBasis ? "rename" : null, "this placement only; the source file keeps its name"));
   if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
-  items.push(entry("Change type…", (visual && !pinned) || (kind === "oc" && camera) ? "type" : null));
+  items.push(entry("Change type…", (kind === "oc" ? camera : visual && !pinned) ? "type" : null));
   if (stashBasis) items.push(entry("Stash", "stash"));
   if (commentAnchor !== null) items.push(entry("Comment", commentAnchor ? "comment" : null));
   items.push(entry("Delete", visual && !standalone ? "delete" : null));
@@ -218,7 +219,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const rowId = button.closest("[data-rowid]")?.getAttribute("data-rowid");
     const row = savedDocument.activeDraft.blocks.find(block => block.id === rowId);
     const footage = edits.openFootage && footageCardForNode(savedDocument, button.closest("[data-z31-footage]"), footageIndex ??= footageCardIndex(savedDocument));
-    const trim = !!footageSelector(footage);
+    const trim = !!footageTrimSelector(footage);
     let visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
     if (visual && onReselect && canReselect(savedDocument, rowId, visual.slotId)) visual = { ...visual, reselect: true };
     if (visual && trim) visual = { ...visual, trim: true };

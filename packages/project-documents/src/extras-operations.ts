@@ -9,7 +9,7 @@ import { duplicateExtrasRows, type ExtrasDuplicateCommand } from "./extras-dupli
 
 /** Extras currently uses the existing Stash backing store, NOT the reserved v2 extras field. */
 export type ExtrasStorageCommand = Extract<RowEditCommandV2, {
-  kind: "stash_rows" | "restore_stash" | "restore_stash_rows" | "place_stash_rows";
+  kind: "stash_rows" | "restore_stash" | "restore_stash_rows" | "place_stash_rows" | "place_stash_group";
 }>;
 
 const UUID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
@@ -59,9 +59,9 @@ function gap(value: unknown, stashDestination = false): boolean {
   return !stashDestination || (Object.hasOwn(value, "parentRowId") && uuidOrNull(value.parentRowId));
 }
 
-/** Strict JSON-shape allowlist for the four currently supported whole-row operations. */
+/** Strict JSON-shape allowlist for supported whole-row and atomic group operations. */
 export function parseExtrasStorageCommand(value: unknown): ExtrasStorageCommand | null {
-  if (!exactObject(value, ["kind"], ["rowIds", "bundleId", "destination", "includeDescendants"])) return null;
+  if (!exactObject(value, ["kind"], ["rowIds", "bundleId", "destination", "includeDescendants", "groupId"])) return null;
   switch (value.kind) {
     case "stash_rows":
       return exactObject(value, ["kind", "rowIds", "bundleId"], ["destination"]) &&
@@ -81,6 +81,10 @@ export function parseExtrasStorageCommand(value: unknown): ExtrasStorageCommand 
         rowIds(value.rowIds) && gap(value.destination) &&
         (!Object.hasOwn(value, "includeDescendants") || typeof value.includeDescendants === "boolean")
         ? value as ExtrasStorageCommand : null;
+    case "place_stash_group":
+      return exactObject(value, ["kind", "groupId", "destination"]) &&
+        typeof value.groupId === "string" && UUID.test(value.groupId) && gap(value.destination)
+        ? value as ExtrasStorageCommand : null;
     default:
       return null;
   }
@@ -92,7 +96,20 @@ export function parseExtrasOperationCommand(value: unknown): ExtrasStorageComman
       value.kind === "duplicate_stash_rows" && rowIds(value.rowIds) && gap(value.destination)) {
     return value as ExtrasDuplicateCommand;
   }
+  if (exactObject(value, ["kind", "rowIds"]) && value.kind === "duplicate_within_stash" && rowIds(value.rowIds)) return value as ExtrasDuplicateCommand;
   return parseExtrasStorageCommand(value);
+}
+
+/** History carries only the identity and exact operation of a saved revision. */
+export function parseExtrasHistoryCommand(value: unknown): {
+  direction: "undo" | "redo"; originalMutationId: string;
+  originalOperation: ExtrasStorageCommand | ExtrasDuplicateCommand;
+} | null {
+  if (!exactObject(value, ["kind", "direction", "originalMutationId", "originalOperation"]) ||
+      value.kind !== "extras_history" || (value.direction !== "undo" && value.direction !== "redo") ||
+      typeof value.originalMutationId !== "string" || !UUID.test(value.originalMutationId)) return null;
+  const originalOperation = parseExtrasOperationCommand(value.originalOperation);
+  return originalOperation ? { direction: value.direction, originalMutationId: value.originalMutationId, originalOperation } : null;
 }
 
 /** Pure adapter: the service layer will supply authorization and locked server-head CAS. */
@@ -109,7 +126,7 @@ export function applyExtrasStorageOperation(
     return refused("EXTRAS_COMMAND_INVALID", "Provide a plain JSON Extras operation without custom object behavior.");
   }
   if (!command) return refused("EXTRAS_COMMAND_INVALID", "Provide a supported whole-row Extras operation with exact identifiers and locations.");
-  if (command.kind === "duplicate_stash_rows") return duplicateExtrasRows(document, command, allocateId);
+  if (command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash") return duplicateExtrasRows(document, command, allocateId);
   try {
     const edited = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
     if (!edited.ok) return edited;

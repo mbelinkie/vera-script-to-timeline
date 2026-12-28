@@ -14,6 +14,7 @@
   color: #16181c;
 }
 #z20-script .z73-card[data-z73-selected] { box-shadow: 0 0 0 2px #9a3f7c; }
+#z20-script .z73-card[data-z73-open] { cursor: pointer; }
 .z73-card > div { display: flex; align-items: center; gap: 6px; }
 .z73-badge {
   padding: 2px 7px;

@@ -1147,3 +1147,27 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   assert.equal(press(editor), false);
   assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
 });
+
+test("locked shortcuts dispatch only the currently admitted comment inverse", () => {
+  const handlers={}, calls=[];
+  const doc={addEventListener:(name,fn)=>{handlers[name]=fn;},removeEventListener(){},querySelector:()=>null};
+  let state={commentUndo:false,commentRedo:false};
+  const edits={writable:false,state:()=>state,writingTarget:()=>null,
+    undo:from=>calls.push(["undo",from]),redo:()=>calls.push(["redo"])};
+  mountUndoKeys(doc,edits);
+  const target={closest:()=>null};
+  const press=shiftKey=>{
+    let prevented=false;
+    handlers.keydown({target,key:"z",ctrlKey:true,shiftKey,preventDefault:()=>{prevented=true;}});
+    return prevented;
+  };
+  assert.equal(press(false),false);
+  assert.equal(press(true),false);
+  state={commentUndo:true,commentRedo:false};
+  assert.equal(press(false),true);
+  assert.equal(press(true),false);
+  state={commentUndo:false,commentRedo:true};
+  assert.equal(press(false),false);
+  assert.equal(press(true),true);
+  assert.deepEqual(calls,[["undo","keyboard"],["redo"]]);
+});
