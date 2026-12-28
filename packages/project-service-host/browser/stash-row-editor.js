@@ -1,5 +1,5 @@
 import { documentStashSnapshot } from "./stash-actions.js";
-import { createBlankNarrationRow } from "./rows-editor.js";
+import { createBlankNarrationRow } from "./row-model.js";
 import { mountNarration } from "./narration-editor.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 

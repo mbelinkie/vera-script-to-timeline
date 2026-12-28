@@ -810,7 +810,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       } catch { continue; }
       if (response.ok) return { ok: true, value };
       const message = limited(response, value);
-      return { ok: false, failure: rangeFailure(response.status, value), ...(message && { message }) };
+      return { ok: false, failure: rangeFailure(response.status, value), ...(message && { message }),
+        ...(typeof value?.operationCode === "string" && { operationCode: value.operationCode }) };
     }
     return { ok: false, failure: "uncertain" };
   }
@@ -889,7 +890,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     }
     return { ok: false, failure: "stale" };
   }
-  /** Undo puts back the exact script from before, so only while nothing else has been saved since. */
+  // Undo of a choice saved with its Restore (`follow`) names that save, so the host can reverse only
+  // it and keep later edits. Any other puts back the exact script from before, so nothing may have been saved since.
+  const undoRange = range => rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
+    originalRevision: range.originalRevision, undoProof: range.undoProof, ...(range.follow && { savedDigest: range.digest }) });
   async function replayRange(entry) {
     const { range } = entry;
     if (!range.undoProof) {
@@ -897,10 +901,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (result.ok) entry.range = result.range;
       return result.ok ? result : { ...refuse(result.message ?? rangeRefusal(result.failure)), incompatible: result.failure === "stale" };
     }
-    if (!await takeSettledHead()) return refuse("Finish saving before undoing this range.");
-    if (digest !== range.digest) return { ok: false, incompatible: true };
-    const result = await rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
-      originalRevision: range.originalRevision, undoProof: range.undoProof });
+    let result, moved = false;
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      if (!await takeSettledHead()) return refuse("Finish saving before undoing this range.");
+      if (!range.follow && digest !== range.digest) return { ok: false, incompatible: true };
+      result = await undoRange(range);
+      // Someone else's save got in first: try again on it, unless the host says this very change was edited.
+      moved = !!range.follow && result.failure === "stale" && result.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE";
+      if (!moved) break;
+    }
+    if (moved) return refuse("Someone else is still changing the script. Try Undo again.");
     if (result.failure === "uncertain") return refuse(uncertainRange);
     if (!result.ok) return { ...refuse(result.message ?? "Couldn’t undo the range change. The script stays as it is."), incompatible: result.failure === "stale" };
     await live.arrived(result.value.revision);
@@ -934,8 +944,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!await acknowledged()) return refuse("Finish saving before undoing this range.");
     trustedPending = true; changed();
     try {
-      const result = await rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
-        originalRevision: range.originalRevision, undoProof: range.undoProof });
+      const result = await undoRange(range);
       if (result.failure === "uncertain") return refuse(uncertainRange, true);
       if (!result.ok) return refuse(result.message ?? "Couldn’t undo the range change. The script stays as it is.");
       if (!await adoptRange(result.value)) return refuse(uncertainRange, true);

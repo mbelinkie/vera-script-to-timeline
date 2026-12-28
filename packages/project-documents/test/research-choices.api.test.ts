@@ -735,6 +735,49 @@ describe("#2229: Use current and what it was chosen for, in one saved revision",
     expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(after);
   });
 
+  it("undoes only its own change around later edits, and never over an edit to the same row or clip", async () => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const response = await h.api(choiceRequest(h.projectId, use(h.different, 0,
+      { choices: [{ occurrenceId: h.first.id, researchProjectId: h.first.researchClip!.researchProjectId,
+        clipId: h.first.researchClip!.clipId, expectedClipVersion: 3, expectedLatestVersion: 4 }],
+      operations: [place(h.different.id, h.first.id, h.second.id)] })));
+    expect(response.status).toBe(200);
+    const after = await h.service.getDocument(h.projectId, h.owner);
+    const undo = async (savedDigest?: string) => {
+      const head = await h.service.getDocument(h.projectId, h.owner);
+      return await h.service.saveFootageReplacement(h.projectId, h.owner, { expectedRevision: head.revision, expectedDigest: head.digest,
+        clientMutationId: randomUUID(), edit: { kind: "undo", originalRevision: 0, ...(savedDigest && { savedDigest }) } });
+    };
+    const put = async (change: (rows: typeof after.document.activeDraft.blocks) => void, from = after.document) => {
+      const head = await h.service.getDocument(h.projectId, h.owner), document = structuredClone(from);
+      change(document.activeDraft.blocks);
+      await h.service.putDocument(h.projectId, h.owner, { expectedRevision: head.revision, clientMutationId: randomUUID(), document });
+    };
+    const incompatible = { status: 409, metadata: { operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" } };
+
+    // The same rows: new timing on the restored clip, then on the other clip it updated,
+    // which merged field by field would mix the old range with the new timing.
+    const timed = (id: string) => (rows: typeof after.document.activeDraft.blocks) => {
+      const row = rows.find((item) => item.id === id);
+      if (row?.type !== "visual_only") throw new Error("Expected a clip row");
+      row.visualOnlyTiming.durationOverrideMs = 1500;
+    };
+    for (const id of [h.different.id, h.first.id]) {
+      await put(timed(id));
+      await expect(undo(after.digest)).rejects.toMatchObject(incompatible);
+    }
+
+    // Another row: refused without the follow-up's own digest or with a wrong one, as #84's Undo always is.
+    await put(timed(h.second.id));
+    await expect(undo()).rejects.toMatchObject({ status: 409 });
+    await expect(undo(before.digest)).rejects.toMatchObject({ status: 409 });
+    const undone = (await undo(after.digest)).document;
+    const expected = structuredClone(before.document);
+    timed(h.second.id)(expected.activeDraft.blocks);
+    expect({ ...undone, rowEditRevision: 0 }).toEqual({ ...expected, rowEditRevision: 0 });
+  });
+
   it("puts the updated clip on chosen words", async () => {
     const h = await setup();
     const head = await h.service.getDocument(h.projectId, h.owner);

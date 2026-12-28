@@ -58,7 +58,7 @@ import { reconcileCommentsForDocumentRevision } from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
-import { applyExtrasHistory } from "./extras-history.js";
+import { applyExtrasHistory, undoResearchFollowUp } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand } from "./extras-operations.js";
 import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp } from "./research-follow-up.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
@@ -353,7 +353,9 @@ export interface FootageReplacementSave {
   expectedDigest: string;
   clientMutationId: string;
   edit: { kind: "replace"; request: FootageReplacementRequest; verified: VerifiedFootageReplacementV2 } |
-    { kind: "undo"; originalRevision: number };
+    /** `savedDigest`: the revision after the original, when it was saved with a `followUp` (#2229).
+     * Its Undo keeps what other people have saved since; without it, nothing else may have been. */
+    { kind: "undo"; originalRevision: number; savedDigest?: string };
 }
 /** Host port (#945): what the trusted import worker's private records prove about one pick. */
 export interface LocalFileRelinkVerifier {
@@ -2503,8 +2505,19 @@ export class ProjectDocumentService {
         const originalRevision = requireRevision(input.edit.originalRevision);
         if (originalRevision >= expected) throw conflict();
         const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
-        if (replacement.digest !== priorHead.digest) throw conflict();
-        nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+        const original = await this.selectRevision(db, projectId, originalRevision);
+        if (replacement.digest === priorHead.digest) nextDocument = original.document;
+        else if (replacement.digest !== input.edit.savedDigest) throw conflict();
+        else {
+          const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
+          const restored = await db.query("SELECT 1 FROM stt_document_restores WHERE project_id=$1 " +
+            "AND new_revision>$2 AND new_revision<=$3 LIMIT 1", [projectId, replacement.revision, expected]);
+          const reversed = restored.rows[0] ? null
+            : undoResearchFollowUp(replacement.document, original.document, priorHead.document);
+          if (!reversed) throw incompatible();
+          try { nextDocument = checkedDocument(reversed, projectId, current.document_id).document; }
+          catch (error) { throw error instanceof ProjectDocumentInputError ? incompatible() : error; }
+        }
       }
       const next = checkedDocument(nextDocument, projectId, current.document_id);
       const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,

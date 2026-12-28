@@ -543,6 +543,61 @@ it("#2229 elsewhere placement can be held, cancelled, discarded or accepted with
   });
 }, 90_000);
 
+it("#2229 undoes Restore with Use current around the other person's edit, and refuses once they change that row", async () => {
+  const f = await researchRangeFixture({ signedIn: true });
+  await opened(f.host, async ({ open }) => {
+    const [a, b] = await Promise.all([open("owner", "&panel=stash&stash-view=script"), open("editor")]);
+    const id = f.rowId, first = (await f.head()).document.activeDraft.blocks[0]!.id;
+    const restore = a.locator(`[data-xrestore="${id}"]`);
+    /** Whether the row is in Stash, its saved clip version, and the words of the first row and of this one. */
+    const saved = async () => {
+      const { document } = await f.head();
+      const stashed = (document.stash ?? []).flatMap(bundle => bundle.rows).find(row => row.id === id);
+      const row = stashed ?? document.activeDraft.blocks.find(block => block.id === id);
+      const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+      const pin = slot?.kind === "content" && slot.payload.kind === "visual" ? slot.payload.researchClip : undefined;
+      const words = [document.activeDraft.blocks[0], row].map(block => block?.type === "narration" ? block.text : null);
+      return [Boolean(stashed), pin?.clipVersion, ...words];
+    };
+    const [, , firstWords, words] = await saved() as [boolean, number, string, string];
+    await stashRow(a, id);
+    await restore.waitFor();
+    f.change();
+    await restore.click();
+    await a.locator('[data-z68-research-choice="update"]').click();
+    await expect.poll(saved).toEqual([false, 4, firstWords, words]);
+
+    // B's edit to another row is saved after the Restore. Undo reverses only the Restore, range included.
+    await prose(b, id).waitFor();
+    await caret(b, first, firstWords.length);
+    await b.keyboard.type(" B adds this.");
+    const theirs = firstWords + " B adds this.";
+    await expect.poll(saved).toEqual([false, 4, theirs, words]);
+    await expect.poll(() => prose(a, first).textContent()).toBe(theirs);
+    await a.locator("[data-undo]").click();
+    await expect.poll(saved).toEqual([true, 3, theirs, words]);
+    await restore.waitFor();
+    await prose(b, id).waitFor({ state: "detached" });
+    expect(await status(a)).toBe("");
+    expect(await prose(b, first).textContent()).toBe(theirs);
+
+    // Redo brings both back; once B has written in that row, Undo is refused and B's words stay.
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(saved).toEqual([false, 4, theirs, words]);
+    await prose(b, id).waitFor();
+    await caret(b, id, words.length);
+    await b.keyboard.type(" B kept.");
+    const kept = [false, 4, theirs, words + " B kept."];
+    await expect.poll(saved).toEqual(kept);
+    await expect.poll(() => prose(a, id).textContent()).toBe(words + " B kept.");
+    const head = await f.head();
+    await a.locator("[data-undo]").click();
+    await expect.poll(() => status(a)).toContain("could not be applied because the affected edit changed.");
+    expect(await saved()).toEqual(kept);
+    expect(await f.head()).toEqual(head);
+  });
+}, 120_000);
+
 it("#2229 changed Research in Stash offers Use, Keep and Cancel before Restore, with durable Undo and reload", async () => {
   const f = await researchRangeFixture({ signedIn: true });
   await opened(f.host, async ({ open }) => {

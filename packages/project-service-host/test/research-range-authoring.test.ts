@@ -98,6 +98,48 @@ describe("changed Research range routes", () => {
     await json(await f.browser(`${f.path}/undo`, { ...undo, expectedRevision: 3, clientMutationId: randomUUID() }), 409);
   });
 
+  it("signs a choice saved with its next move separately, and undoes it around a later save", async () => {
+    f.change();
+    const start = await f.head(), owner = f.host.actors.owner!, other = `${f.path}/${f.otherId}`;
+    const put = async (document: typeof start.document) => await f.host.documents.putDocument(f.host.projectId, owner,
+      { expectedRevision: (await f.head()).revision, clientMutationId: randomUUID(), document });
+    const parked = structuredClone(start.document), clip = parked.activeDraft.blocks.pop()!;
+    if (clip.type === "section") throw new Error("Expected the clip row");
+    parked.stash = [{ id: randomUUID(), rows: [clip], supportingItems: [] }];
+    await put(parked);
+    const before = await f.head();
+    const followUp = { choices: [], operations: [{ kind: "command", command: { kind: "place_stash_rows", rowIds: [clip.id],
+      destination: { sectionId: null, afterRowId: parked.activeDraft.blocks.at(-1)!.id, beforeRowId: null } } }] };
+    const used = await json<{ revision: number; digest: string; undoProof: string }>(
+      await f.browser(other, { ...choice("update", before.revision), followUp }));
+    const typed = structuredClone((await f.head()).document);
+    Object.assign(typed.activeDraft.blocks[0]!, { notes: ["Someone else's note"] });
+    await put(typed);
+    const head = await f.head();
+    const undo = { expectedRevision: head.revision, expectedDigest: head.digest, originalRevision: before.revision,
+      undoProof: used.undoProof, clientMutationId: randomUUID() };
+    // Its proof is for that saved digest only, and never works as a plain range Undo.
+    await json(await f.browser(`${f.path}/undo`, undo), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, expectedDigest: used.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: head.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: "x" }), 400);
+    expect(await f.head()).toEqual(head);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: used.digest }));
+    const undone = (await f.head()).document;
+    expect(undone.stash).toEqual(before.document.stash);
+    expect(undone.activeDraft.blocks[0]).toEqual(typed.activeDraft.blocks[0]);
+    expect(undone.activeDraft.blocks).toHaveLength(before.document.activeDraft.blocks.length);
+
+    // A plain choice's proof (#84) cannot be passed off as one saved with a move.
+    await put(start.document);
+    const { revision } = await f.head();
+    const plain = await json<typeof used>(await f.browser(other, choice("update", revision)));
+    const plainUndo = { expectedRevision: plain.revision, expectedDigest: plain.digest, originalRevision: revision,
+      undoProof: plain.undoProof, clientMutationId: randomUUID() };
+    await json(await f.browser(`${f.path}/undo`, { ...plainUndo, savedDigest: plain.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, plainUndo));
+  });
+
   it("prepares only the chosen version, without a revision, and names a cut a build refuses", async () => {
     f.change();
     const { revision } = await f.head();
