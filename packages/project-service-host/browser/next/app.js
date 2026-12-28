@@ -369,8 +369,10 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
   if (!showingComments()) {
     if (anchor?.kind === "block") rememberOpener("comments", "#z20-script [data-cmt-addrow=" + JSON.stringify(anchor.blockId) + "]");
-    else rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
-      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+    else rememberOpener(card ? "comments" : null, ...[["data-cmt-marker", card?.cardId], ["data-vmore", card?.cardId],
+      // The first card of a row without words has the row's own ID on its ⋯.
+      ["data-vmore", card?.blockId]].map(([name, id]) =>
+      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(id) + "]"));
   }
   openingComment = true;
   let project = savedProject;
