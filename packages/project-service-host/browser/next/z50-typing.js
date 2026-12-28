@@ -755,6 +755,7 @@ export function createEdits({ document, status, remount }) {
     stageStash: (...args) => writer?.stageStash(...args),
     stashProjection: current => writer?.stashProjection(current),
     stashClip: pin => writer?.stashClip(pin),
+    stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
     async stashCommand(resolve, label, focus, basis, research = false, after = focus) {
       if (!edits.writable) return { ok: false };
