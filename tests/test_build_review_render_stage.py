@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -50,6 +53,9 @@ class FakeResolve:
     format: str = "mp4"
     terminal_status: str = "Complete"
     refusal: str = ""
+    saved_preset: bytes = _PRESET_BYTES
+    loaded_preset: bytes = b""
+    temporary_presets: dict[str, bytes] = field(default_factory=dict)
     lose_power: bool = False
     add_count: int = 0
     starts: list[list[str]] = field(default_factory=list)
@@ -78,15 +84,19 @@ class FakeResolve:
         return _START + _FRAMES
 
     def GetRenderPresetList(self) -> list[str]:
-        return ["another preset"] if self.refusal == "missing" else [_PRESET.name]
+        saved = "another preset" if self.refusal == "missing" else _PRESET.name
+        return [saved, *self.temporary_presets]
 
     def ExportRenderPreset(self, name: str, target: str) -> bool:
-        assert name == _PRESET.name
         if self.refusal == "export":
             return False
-        Path(target).write_bytes(
-            b"<EditedPreset />" if self.refusal == "changed" else _PRESET_BYTES
-        )
+        if name == _PRESET.name:
+            content = (
+                b"<EditedPreset />" if self.refusal == "changed" else self.saved_preset
+            )
+        else:
+            content = self.temporary_presets[name]
+        Path(target).write_bytes(content)
         return True
 
     def GetRenderCodecs(self, format_name: str) -> dict[str, str]:
@@ -110,6 +120,18 @@ class FakeResolve:
             return False
         if self.refusal != "no-op":
             self.format = "mp4"
+            self.loaded_preset = self.saved_preset
+        return True
+
+    def SaveAsNewRenderPreset(self, name: str) -> bool:
+        if self.refusal == "no-proof":
+            return False
+        assert name != _PRESET.name and name not in self.temporary_presets
+        self.temporary_presets[name] = self.loaded_preset
+        return True
+
+    def DeleteRenderPreset(self, name: str) -> bool:
+        del self.temporary_presets[name]
         return True
 
     def GetCurrentRenderMode(self) -> int:
@@ -133,7 +155,9 @@ class FakeResolve:
         self.rows["ours"] = {
             "JobId": "ours",
             "TargetDir": (
-                "/elsewhere" if self.refusal == "folder" else self.settings["TargetDir"]
+                "/elsewhere"
+                if self.refusal in ("folder", "delete")
+                else self.settings["TargetDir"]
             ),
             "OutputFilename": (
                 "../review.mp4" if self.refusal == "filename" else "review.mp4"
@@ -146,6 +170,13 @@ class FakeResolve:
 
     def GetRenderJobList(self) -> list[dict[str, Any]]:
         return list(self.rows.values())
+
+    def DeleteRenderJob(self, job_id: str) -> bool:
+        assert job_id == "ours"
+        if self.refusal != "delete":
+            del self.rows[job_id]
+        # Even a successful return does not prove the row disappeared.
+        return True
 
     def StartRendering(self, jobs: list[str], interactive: bool) -> bool:
         assert jobs == ["ours"] and interactive is False
@@ -202,14 +233,21 @@ class Case:
         assert Path(stage["path"]).is_file()
         return status
 
-    def render_port(self, preset: review.SavedReviewPreset = _PRESET) -> None:
+    def render_port(
+        self,
+        preset: review.SavedReviewPreset = _PRESET,
+        *,
+        owner: Callable[[], AbstractContextManager[None]] = nullcontext,
+    ) -> None:
         self.composition.ports["rendering_mp4"] = review.RenderMp4StagePort(
-            lambda: self.resolve, preset, owner=nullcontext
+            lambda: self.resolve, preset, owner=owner
         )
 
 
 @pytest.fixture
-def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Case:
+def case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Case:
     clock = [0.0]
     store = BuildJobStore(tmp_path / "jobs", clock=lambda: clock[0])
     inputs = tmp_path / "inputs"
@@ -223,6 +261,10 @@ def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Case:
         live_head=lambda _: (1, "a" * 64, "rev"),
         live_settings=lambda _: "b" * 64,
     )
+    adapter_versions = {"fixture": "v1", review.VERIFY_ADAPTER: review.VERSION}
+    render_version = getattr(request, "param", review.VERSION)
+    if render_version is not None:
+        adapter_versions[review.RENDER_ADAPTER] = render_version
     snapshot = repo.freeze(
         project_id="project",
         mode="studio",
@@ -230,17 +272,13 @@ def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Case:
         build_class="preview",
         settings_hash="b" * 64,
         inputs={"document": source, "dependencies": source},
-        adapter_versions={
-            "fixture": "v1",
-            review.RENDER_ADAPTER: "v1",
-            review.VERIFY_ADAPTER: "v1",
-        },
+        adapter_versions=adapter_versions,
     )
-    request = BuildRequest(
+    build_request = BuildRequest(
         "project", snapshot.snapshot_id, "idempotency", "studio", render=True
     )
     # Exercise the durable stage graph directly, below the submission gate.
-    job = store.submit(request)
+    job = store.submit(build_request)
     root = snapshot.write_root / job
     root.mkdir()
 
@@ -303,7 +341,7 @@ def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Case:
     )
     composition.ports["verifying_mp4"] = review.VerifyMp4StagePort()
     prepared = Case(
-        store, composition, request, job, root, FakeResolve("Target"), clock
+        store, composition, build_request, job, root, FakeResolve("Target"), clock
     )
     prepared.render_port()
     for _ in _PREDECESSORS:
@@ -317,7 +355,13 @@ def test_public_submission_stays_disabled(case: Case) -> None:
 
 
 def _movie(
-    case: Case, frames: int, *, rate: int = 24, audio: bool = True, width: int = 64
+    case: Case,
+    frames: int,
+    *,
+    rate: int = 24,
+    audio: bool = True,
+    width: int = 64,
+    container: str = "mp4",
 ) -> bytes:
     path = case.root / "source.mp4"
     command = [
@@ -342,6 +386,8 @@ def _movie(
             str(frames),
             "-t",
             str(frames / rate),
+            "-f",
+            container,
             str(path),
         ],
         check=True,
@@ -364,6 +410,7 @@ def test_review_mp4_success_leaves_other_queue_entry_alone(case: Case) -> None:
         "settings",
     ]
     assert case.resolve.rows["someone-else"] == {"JobId": "someone-else"}
+    assert not case.resolve.temporary_presets
     assert case.resolve.add_count == 1 and case.resolve.starts == [["ours"]]
     result = case.root / "verifying_mp4/mp4-receipt.json"
     receipt = json.loads(result.read_bytes())
@@ -389,6 +436,7 @@ def test_review_mp4_success_leaves_other_queue_entry_alone(case: Case) -> None:
         ("load", "did not load", 0),
         ("no-op", "did not select", 0),
         ("clips", "single-clip", 0),
+        ("no-proof", "cannot prove the loaded preset fingerprint", 0),
         ("settings", "refused", 0),
         ("folder", "output folder differs", 1),
         ("filename", "not a local MP4 basename", 1),
@@ -397,11 +445,108 @@ def test_review_mp4_success_leaves_other_queue_entry_alone(case: Case) -> None:
 )
 def test_preset_refusals(case: Case, refusal: str, reason: str, queued: int) -> None:
     case.resolve.refusal = refusal
+    previous_rows = case.resolve.rows.copy()
     assert not case.step()
     state = case.status()
     assert state["status"] == "waiting"
     assert _PRESET.name in state["lastError"] and reason in state["lastError"]
     assert case.resolve.add_count == queued and not case.resolve.starts
+    assert case.resolve.rows == previous_rows
+
+
+def test_load_refuses_preset_edited_after_export_even_if_edit_is_reverted(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    switch = case.resolve.SetCurrentRenderFormatAndCodec
+    load = case.resolve.LoadRenderPreset
+
+    def switch_and_edit(format_name: str, codec: str) -> bool:
+        case.resolve.saved_preset = b"<EditedPreset />"
+        return switch(format_name, codec)
+
+    def load_and_revert(name: str) -> bool:
+        loaded = load(name)
+        case.resolve.saved_preset = _PRESET_BYTES
+        return loaded
+
+    monkeypatch.setattr(case.resolve, "SetCurrentRenderFormatAndCodec", switch_and_edit)
+    monkeypatch.setattr(case.resolve, "LoadRenderPreset", load_and_revert)
+    assert not case.step()
+    state = case.status()
+    assert state["status"] == "waiting"
+    assert (
+        _PRESET.name in state["lastError"]
+        and "loaded preset fingerprint" in state["lastError"]
+    )
+    assert case.resolve.add_count == 0 and not case.resolve.starts
+    assert not case.resolve.temporary_presets
+
+
+def test_refused_job_with_unconfirmed_removal_reports_id_on_resume(case: Case) -> None:
+    case.resolve.refusal = "delete"
+    assert not case.step()
+    state = case.status()
+    assert state["status"] == "waiting"
+    assert (
+        "removal unconfirmed" in state["lastError"] and "'ours'" in state["lastError"]
+    )
+    assert set(case.resolve.rows) == {"someone-else", "ours"}
+    case.store.resume("project", case.job)
+    assert not case.step()
+    assert "'ours'" in case.status()["lastError"]
+    assert case.resolve.add_count == 1 and not case.resolve.starts
+
+
+@pytest.mark.parametrize("case", [None, "v1"], indirect=True)
+def test_missing_or_stale_snapshot_render_pin_refuses_before_resolve_writes(
+    case: Case,
+) -> None:
+    assert not case.step()
+    assert "stale/unapproved stage adapter version" in case.status()["lastError"]
+    assert (
+        not case.resolve.events
+        and not case.resolve.starts
+        and case.resolve.add_count == 0
+    )
+
+
+def test_resume_reuses_reservation_after_settings_refusal(case: Case) -> None:
+    case.resolve.refusal = "settings"
+    assert not case.step()
+    assert case.status()["status"] == "waiting"
+    directory = case.root / "rendering_mp4"
+    assert (directory / "intent.json").is_file()
+    assert not (directory / "dispatch-started.json").exists()
+    assert case.resolve.add_count == 0
+    case.resolve.refusal = ""
+    case.store.resume("project", case.job)
+    case.render_port()
+    assert case.step()
+    assert (directory / "dispatch-started.json").is_file()
+    assert case.resolve.add_count == 1 and case.resolve.starts == [["ours"]]
+
+
+def test_interrupted_queue_dispatch_cannot_be_retried(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add = case.resolve.AddRenderJob
+    directory = case.root / "rendering_mp4"
+
+    def queue_then_lose_response() -> str:
+        assert (directory / "dispatch-started.json").is_file()
+        add()
+        raise OSError("Resolve disconnected before returning the job ID")
+
+    monkeypatch.setattr(case.resolve, "AddRenderJob", queue_then_lose_response)
+    assert not case.step()
+    assert case.status()["status"] == "waiting"
+    assert not (directory / "queued.json").exists()
+    monkeypatch.setattr(case.resolve, "AddRenderJob", add)
+    case.store.resume("project", case.job)
+    assert not case.step()
+    assert case.status()["status"] == "waiting"
+    assert set(case.resolve.rows) == {"someone-else", "ours"}
+    assert case.resolve.add_count == 1 and not case.resolve.starts
 
 
 @pytest.mark.parametrize(
@@ -432,15 +577,80 @@ def test_refuses_to_start_when_resolve_state_differs(case: Case, refusal: str) -
 def test_timeout_waits_and_resume_can_only_inspect(
     case: Case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(review, "_RENDER_LIMIT", 0)
+    clock = [0.0]
+    monkeypatch.setattr(review, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    status = case.resolve.GetRenderJobStatus
+
+    def late_poll(job_id: str) -> dict[str, str]:
+        clock[0] += review._RENDER_LIMIT + 1
+        return status(job_id)
+
+    monkeypatch.setattr(case.resolve, "GetRenderJobStatus", late_poll)
     case.resolve.terminal_status = "Rendering"
     assert not case.step()
     assert "timed out" in case.status()["lastError"]
     assert not case.step()
+    monkeypatch.setattr(case.resolve, "GetRenderJobStatus", status)
     case.store.resume("project", case.job)
     case.render_port()
     assert not case.step()
     assert case.status()["status"] == "waiting"
+    assert case.resolve.add_count == 1 and case.resolve.starts == [["ours"]]
+
+
+def test_complete_status_after_deadline_requires_reconciliation(
+    case: Case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(review, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    status = case.resolve.GetRenderJobStatus
+
+    def late_complete(job_id: str) -> dict[str, str]:
+        clock[0] += review._RENDER_LIMIT + 1
+        return status(job_id)
+
+    monkeypatch.setattr(case.resolve, "GetRenderJobStatus", late_complete)
+    assert not case.step()
+    assert "timed out" in case.status()["lastError"]
+    assert not (case.root / "rendering_mp4/result.json").exists()
+    monkeypatch.setattr(case.resolve, "GetRenderJobStatus", status)
+    case.store.resume("project", case.job)
+    assert case.step()
+    assert case.resolve.add_count == 1 and case.resolve.starts == [["ours"]]
+
+
+@pytest.mark.parametrize("method", ["StartRendering", "GetRenderJobStatus"])
+def test_stalled_native_call_times_out_while_retaining_resolve_owner(
+    case: Case, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    entered, unblock, released = Event(), Event(), Event()
+    native = getattr(case.resolve, method)
+
+    @contextmanager
+    def owner() -> Iterator[None]:
+        try:
+            yield
+        finally:
+            released.set()
+
+    def stalled(*args: Any) -> Any:
+        entered.set()
+        assert unblock.wait(5)
+        return native(*args)
+
+    monkeypatch.setattr(review, "_RENDER_LIMIT", 0.5)
+    monkeypatch.setattr(case.resolve, method, stalled)
+    case.render_port(owner=owner)
+    try:
+        assert not case.step()
+        assert entered.is_set() and not released.is_set()
+        state = case.status()
+        assert state["status"] == "waiting"
+        assert "timed out" in state["lastError"] and "'ours'" in state["lastError"]
+    finally:
+        unblock.set()
+        assert released.wait(5)
+    assert not (case.root / "rendering_mp4/result.json").exists()
     assert case.resolve.add_count == 1 and case.resolve.starts == [["ours"]]
 
 
@@ -514,6 +724,16 @@ def test_mp4_with_wrong_frame_count_rate_raster_or_audio_is_not_verified(
     assert not case.step()
     assert case.status()["status"] == "failed"
     assert "differs from the verified timeline" in case.status()["lastError"]
+    assert not (case.root / "verifying_mp4/mp4-receipt.json").exists()
+
+
+@pytest.mark.slow
+def test_3gp_with_mp4_filename_cannot_get_an_mp4_receipt(case: Case) -> None:
+    case.resolve.output = _movie(case, _FRAMES, container="3gp")
+    assert case.step()
+    assert not case.step()
+    assert case.status()["status"] == "failed"
+    assert "supported brand" in case.status()["lastError"]
     assert not (case.root / "verifying_mp4/mp4-receipt.json").exists()
 
 

@@ -8,12 +8,15 @@ import os
 import subprocess
 import time
 from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from threading import Event, Thread
+from typing import Any, TypeVar
+from uuid import uuid4
 
 from .build_composition import (
     EffectState,
@@ -42,11 +45,58 @@ from .workflow_v2 import (
 
 RENDER_ADAPTER = "resolve-review-render"
 VERIFY_ADAPTER = "ffprobe-review-mp4"
-VERSION = "v1"
+VERSION = "v2"
 _RENDER_STAGE = "rendering_mp4"
 _VERIFY_STAGE = "verifying_mp4"
 _TIMELINE_STAGE = "verifying_timeline"
 _RENDER_LIMIT = 120.0
+_MP4_BRAND = "isom"  # The MP4 major brand measured in #329.
+_T = TypeVar("_T")
+
+
+class _NativeDeadline:
+    def __init__(self) -> None:
+        self.end = time.monotonic() + _RENDER_LIMIT
+        self.expired = Event()
+        self.job_id: str | None = None
+
+    def _timeout(self) -> UncertainResult:
+        job = f"Resolve job {self.job_id!r}" if self.job_id else "Resolve render queue"
+        return UncertainResult(f"Resolve review render timed out; inspect {job}")
+
+    def check(self) -> None:
+        if self.expired.is_set() or self.remaining() <= 0:
+            raise self._timeout()
+
+    def remaining(self) -> float:
+        return max(0.0, self.end - time.monotonic())
+
+    def call(self, action: Callable[..., _T], *args: Any) -> _T:
+        self.check()
+        result = action(*args)
+        self.check()
+        return result
+
+    def run(self, action: Callable[[], _T]) -> _T:
+        result: Future[_T] = Future()
+
+        def work() -> None:
+            try:
+                result.set_result(self.call(action))
+            except BaseException as error:
+                result.set_exception(error)
+
+        # A native call may still be outstanding after the caller times out.
+        # The worker holds the Resolve owner until that call returns; call()
+        # then stops it from dispatching any follow-up native operations.
+        worker = Thread(target=work, name="vera-review-render", daemon=True)
+        worker.start()
+        worker.join(self.remaining())
+        if worker.is_alive():
+            self.expired.set()
+            raise self._timeout()
+        self.check()
+        return result.result()
 
 
 @dataclass(frozen=True)
@@ -70,6 +120,15 @@ class _Timeline:
     width: int
     height: int
     rate: Fraction
+
+
+def _require_adapter(
+    context: StageContext, snapshot: FrozenBuildSnapshot, stage: str, adapter: str
+) -> None:
+    if context.stage != stage:
+        raise BuildJobError(f"wrong review stage for {adapter}")
+    if snapshot.adapter_versions.get(adapter) != VERSION:
+        raise BuildJobError("stale/unapproved stage adapter version")
 
 
 def _timeline(context: StageContext, snapshot: FrozenBuildSnapshot) -> _Timeline:
@@ -193,21 +252,21 @@ def _output_facts(path: Path) -> dict[str, Any]:
     return {"sha256": digest, "sizeBytes": size}
 
 
-def _job_rows(project: Any) -> dict[str, dict[str, Any]]:
-    rows = project.GetRenderJobList()
+def _job_rows(deadline: _NativeDeadline, project: Any) -> dict[str, dict[str, Any]]:
+    rows = deadline.call(project.GetRenderJobList)
     if not isinstance(rows, (list, tuple)):
-        raise NeedsAction("Resolve render queue is unreadable")
+        raise UncertainResult("Resolve render queue is unreadable")
     result: dict[str, dict[str, Any]] = {}
     for row in rows:
         job_id = row.get("JobId") if isinstance(row, dict) else None
         if not isinstance(job_id, str) or not job_id or job_id in result:
-            raise NeedsAction("Resolve render queue has an ambiguous job ID")
+            raise UncertainResult("Resolve render queue has an ambiguous job ID")
         result[job_id] = row
     return result
 
 
-def _status(project: Any, job_id: str) -> object:
-    answer = project.GetRenderJobStatus(job_id)
+def _status(deadline: _NativeDeadline, project: Any, job_id: str) -> object:
+    answer = deadline.call(project.GetRenderJobStatus, job_id)
     return answer.get("JobStatus") if isinstance(answer, dict) else None
 
 
@@ -226,65 +285,132 @@ class RenderMp4StagePort:
     def _refuse(self, reason: str) -> NeedsAction:
         return NeedsAction(f"Render preset {self.preset.name!r}: {reason}")
 
-    def _selection(self, resolve: Any, timeline: _Timeline) -> tuple[Any, Any]:
-        manager = resolve.GetProjectManager()
+    def _selection(
+        self, deadline: _NativeDeadline, resolve: Any, timeline: _Timeline
+    ) -> tuple[Any, Any]:
+        manager = deadline.call(resolve.GetProjectManager)
         try:
-            _assert_readback_target(
-                manager, timeline.project_uid, timeline.timeline_uid
+            deadline.call(
+                _assert_readback_target,
+                manager,
+                timeline.project_uid,
+                timeline.timeline_uid,
             )
         except WorkflowV2Error as error:
             raise NeedsAction(
                 "open the previously verified timeline in Resolve"
             ) from error
-        project = manager.GetCurrentProject()
-        selected = project.GetCurrentTimeline()
-        if (selected.GetStartFrame(), selected.GetEndFrame()) != (
+        project = deadline.call(manager.GetCurrentProject)
+        selected = deadline.call(project.GetCurrentTimeline)
+        if (
+            deadline.call(selected.GetStartFrame),
+            deadline.call(selected.GetEndFrame),
+        ) != (
             timeline.start,
             timeline.start + timeline.frames,
         ):
             raise NeedsAction("current Resolve timeline bounds differ from the receipt")
         return manager, project
 
-    def _load(self, resolve: Any, project: Any, root: Path) -> None:
+    def _export_fingerprint(
+        self, deadline: _NativeDeadline, resolve: Any, name: str, target: Path
+    ) -> str:
+        if deadline.call(resolve.ExportRenderPreset, name, str(target)) is not True:
+            raise self._refuse("preset settings could not be exported")
+        try:
+            if target.is_dir() and not target.is_symlink():
+                (target,) = target.iterdir()
+            return hash_file(target)
+        except (OSError, BuildJobError, ValueError) as error:
+            raise self._refuse("preset export is unreadable") from error
+
+    def _load(
+        self, deadline: _NativeDeadline, resolve: Any, project: Any, root: Path
+    ) -> None:
         preset = self.preset
         if preset.local_only is not True or _SHARING.search(preset.name):
             raise self._refuse("may upload or has no verified local-only settings")
         require_hash(preset.fingerprint, f"render preset {preset.name!r} fingerprint")
-        names = project.GetRenderPresetList()
+        names = deadline.call(project.GetRenderPresetList)
         if not isinstance(names, (list, tuple)) or names.count(preset.name) != 1:
             raise self._refuse("saved preset is missing or ambiguous")
         with TemporaryDirectory(dir=root, prefix="preset-") as scratch:
-            export = Path(scratch) / "preset.xml"
-            if resolve.ExportRenderPreset(preset.name, str(export)) is not True:
-                raise self._refuse("saved preset could not be exported")
-            try:
-                fingerprint = hash_file(export)
-            except (OSError, BuildJobError) as error:
-                raise self._refuse("saved preset export is unreadable") from error
-        if fingerprint != preset.fingerprint:
-            raise self._refuse("saved preset fingerprint changed")
+            if (
+                self._export_fingerprint(
+                    deadline, resolve, preset.name, Path(scratch) / "saved.xml"
+                )
+                != preset.fingerprint
+            ):
+                raise self._refuse("saved preset fingerprint changed")
 
-        codecs = project.GetRenderCodecs("mov")
-        if not isinstance(codecs, dict) or not codecs:
-            raise self._refuse("Resolve did not offer a MOV codec for the load check")
-        project.SetCurrentRenderFormatAndCodec("mov", next(iter(codecs.values())))
-        current = project.GetCurrentRenderFormatAndCodec()
-        if not isinstance(current, dict) or current.get("format") != "mov":
-            raise self._refuse("Resolve did not switch to MOV for the load check")
-        if project.LoadRenderPreset(preset.name) is not True:
-            raise self._refuse("Resolve did not load the saved preset")
-        current = project.GetCurrentRenderFormatAndCodec()
-        if (
-            not isinstance(current, dict)
-            or current.get("format") != "mp4"
-            or project.GetCurrentRenderMode() != 1
-        ):
-            raise self._refuse("loading did not select single-clip MP4")
+            codecs = deadline.call(project.GetRenderCodecs, "mov")
+            if not isinstance(codecs, dict) or not codecs:
+                raise self._refuse(
+                    "Resolve did not offer a MOV codec for the load check"
+                )
+            deadline.call(
+                project.SetCurrentRenderFormatAndCodec,
+                "mov",
+                next(iter(codecs.values())),
+            )
+            current = deadline.call(project.GetCurrentRenderFormatAndCodec)
+            if not isinstance(current, dict) or current.get("format") != "mov":
+                raise self._refuse("Resolve did not switch to MOV for the load check")
+            if deadline.call(project.LoadRenderPreset, preset.name) is not True:
+                raise self._refuse("Resolve did not load the saved preset")
+            current = deadline.call(project.GetCurrentRenderFormatAndCodec)
+            if not isinstance(current, dict) or current.get("format") != "mp4":
+                raise self._refuse("loading did not select single-clip MP4")
+            if deadline.call(project.GetCurrentRenderMode) != 1:
+                raise self._refuse("loading did not select single-clip MP4")
+            self._confirm_loaded(deadline, resolve, project, Path(scratch))
+
+    def _confirm_loaded(
+        self, deadline: _NativeDeadline, resolve: Any, project: Any, scratch: Path
+    ) -> None:
+        # Exporting the original name again only reads the library. Save the
+        # active settings under a fresh name and require an exact byte match.
+        name = f"VERA-review-{uuid4().hex}"
+        names = deadline.call(project.GetRenderPresetList)
+        if not isinstance(names, (list, tuple)) or name in names:
+            raise self._refuse("Resolve cannot prove the loaded preset fingerprint")
+        if deadline.call(project.SaveAsNewRenderPreset, name) is not True:
+            raise self._refuse("Resolve cannot prove the loaded preset fingerprint")
+        try:
+            if (
+                self._export_fingerprint(
+                    deadline, resolve, name, scratch / "loaded.xml"
+                )
+                != self.preset.fingerprint
+            ):
+                raise self._refuse(
+                    "loaded preset fingerprint differs from the approved bytes"
+                )
+        finally:
+            try:
+                deadline.call(project.DeleteRenderPreset, name)
+                remaining = deadline.call(project.GetRenderPresetList)
+                if not isinstance(remaining, (list, tuple)) or name in remaining:
+                    raise UncertainResult(
+                        "temporary preset is still present or unreadable"
+                    )
+            except Exception as error:
+                raise UncertainResult(
+                    f"Render preset {self.preset.name!r}: "
+                    f"inspect temporary preset {name!r}"
+                ) from error
 
     def _check_row(
-        self, project: Any, job_id: str, folder: Path, timeline: _Timeline
+        self,
+        deadline: _NativeDeadline,
+        project: Any,
+        job_id: str,
+        folder: Path,
+        timeline: _Timeline,
     ) -> str:
-        row = _job_rows(project).get(job_id, {})
+        row = _job_rows(deadline, project).get(job_id)
+        if row is None:
+            raise UncertainResult(f"Resolve queue did not show job {job_id!r}")
         if row.get("TargetDir") != str(folder):
             raise self._refuse(
                 "queued output folder differs from VERA's private folder"
@@ -307,6 +433,17 @@ class RenderMp4StagePort:
             "presetFingerprint": self.preset.fingerprint,
         }
 
+    def _reservation(self, directory: Path, intent: dict[str, str]) -> bool:
+        folder = directory / "output"
+        return (
+            set(directory.iterdir()) == {folder, directory / "intent.json"}
+            and _record(directory / "intent.json") == intent
+            and folder.is_dir()
+            and folder.resolve() == folder
+            and folder.stat().st_mode & 0o777 == 0o700
+            and not any(folder.iterdir())
+        )
+
     def _complete(
         self, context: StageContext, directory: Path, dispatch: dict[str, Any]
     ) -> None:
@@ -317,42 +454,72 @@ class RenderMp4StagePort:
             canonical_json({**dispatch, **_output_facts(path)}),
         )
 
+    def _reconcile_render(
+        self,
+        deadline: _NativeDeadline,
+        timeline: _Timeline,
+        folder: Path,
+        job_id: str,
+        filename: str,
+    ) -> bool:
+        with self.owner():
+            _, project = self._selection(
+                deadline, deadline.call(self.resolve), timeline
+            )
+            return (
+                self._check_row(deadline, project, job_id, folder, timeline) == filename
+                and _status(deadline, project, job_id) == "Complete"
+            )
+
     def inspect(
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> Inspection:
-        if context.stage != _RENDER_STAGE:
-            raise BuildJobError("wrong review render stage")
+        _require_adapter(context, snapshot, _RENDER_STAGE, RENDER_ADAPTER)
         timeline = _timeline(context, snapshot)
         directory = _stage_dir(context, snapshot, _RENDER_STAGE)
         if not directory.exists():
             return Inspection(EffectState.ABSENT)
 
-        reason = (
-            f"Render preset {self.preset.name!r}: inspect the existing Resolve render"
-        )
+        reason = f"Render preset {self.preset.name!r}: inspect the Resolve render queue"
         try:
+            intent = self._intent(timeline)
+            if self._reservation(directory, intent):
+                return Inspection(EffectState.ABSENT)
+            job_id = _record(directory / "queued.json")["resolveJobId"]
+            if not isinstance(job_id, str) or not job_id:
+                return Inspection(EffectState.UNCERTAIN, reason=reason)
+            reason = (
+                f"Render preset {self.preset.name!r}: inspect Resolve job {job_id!r}"
+            )
             dispatch = _record(directory / "dispatch.json")
-            intent = _record(directory / "intent.json")
-            if dispatch.get("intent") != intent or intent != self._intent(timeline):
+            if (
+                dispatch.get("intent") != intent
+                or _record(directory / "intent.json") != intent
+                or _record(directory / "dispatch-started.json") != intent
+                or dispatch.get("resolveJobId") != job_id
+            ):
                 return Inspection(EffectState.UNCERTAIN, reason=reason)
             result_path = directory / "result.json"
             if not result_path.exists() and not result_path.is_symlink():
-                with self.owner():
-                    _, project = self._selection(self.resolve(), timeline)
-                    job_id = dispatch["resolveJobId"]
-                    filename = self._check_row(
-                        project, job_id, directory / "output", timeline
+                deadline = _NativeDeadline()
+                deadline.job_id = job_id
+                if not deadline.run(
+                    lambda: self._reconcile_render(
+                        deadline,
+                        timeline,
+                        directory / "output",
+                        job_id,
+                        dispatch["filename"],
                     )
-                    if (
-                        filename != dispatch["filename"]
-                        or _status(project, job_id) != "Complete"
-                    ):
-                        return Inspection(EffectState.UNCERTAIN, reason=reason)
-                    self._complete(context, directory, dispatch)
+                ):
+                    return Inspection(EffectState.UNCERTAIN, reason=reason)
+                self._complete(context, directory, dispatch)
             result = _record(result_path)
             path = _mp4(directory / "output", dispatch["filename"])
             if result != {**dispatch, **_output_facts(path)}:
                 return Inspection(EffectState.UNCERTAIN, reason=reason)
+        except UncertainResult as error:
+            return Inspection(EffectState.UNCERTAIN, reason=f"{reason}. {error}")
         except Exception:
             return Inspection(EffectState.UNCERTAIN, reason=reason)
         return Inspection(
@@ -366,57 +533,90 @@ class RenderMp4StagePort:
         )
 
     def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
-        if context.stage != _RENDER_STAGE:
-            raise BuildJobError("wrong review render stage")
+        _require_adapter(context, snapshot, _RENDER_STAGE, RENDER_ADAPTER)
         timeline = _timeline(context, snapshot)
         directory = _stage_dir(context, snapshot, _RENDER_STAGE)
+        deadline = _NativeDeadline()
+        dispatch = deadline.run(
+            lambda: self._render(deadline, context, snapshot, timeline, directory)
+        )
+        self._complete(context, directory, dispatch)
+
+    def _render(
+        self,
+        deadline: _NativeDeadline,
+        context: StageContext,
+        snapshot: FrozenBuildSnapshot,
+        timeline: _Timeline,
+        directory: Path,
+    ) -> dict[str, Any]:
+        intent = self._intent(timeline)
         folder = directory / "output"
         with self.owner():
-            if directory.exists():
+            reserved = directory.exists()
+            if reserved and not self._reservation(directory, intent):
                 raise UncertainResult(
-                    "review render already reserved; inspect in Resolve"
+                    "review render already dispatched or reservation is unsafe"
                 )
-            resolve = self.resolve()
-            manager, project = self._selection(resolve, timeline)
-            if project.IsRenderingInProgress() is not False:
+            resolve = deadline.call(self.resolve)
+            manager, project = self._selection(deadline, resolve, timeline)
+            if deadline.call(project.IsRenderingInProgress) is not False:
                 raise NeedsAction("Resolve is rendering or its render state is unknown")
             try:
-                self._load(resolve, project, snapshot.write_root)
-            except (BuildJobError, NeedsAction):
+                self._load(deadline, resolve, project, snapshot.write_root)
+            except (BuildJobError, NeedsAction, UncertainResult):
                 raise
             except Exception as error:
                 raise self._refuse(
                     "Resolve could not read or load the preset"
                 ) from error
             context.renew_lease()
-            directory.mkdir(mode=0o700, parents=True)
-            folder.mkdir(mode=0o700)
-            publish_immutable_output(
-                directory / "intent.json", canonical_json(self._intent(timeline))
-            )
-            parent_fd = os.open(directory.parent, os.O_RDONLY)
-            try:
-                os.fsync(parent_fd)
-            finally:
-                os.close(parent_fd)
+            if not reserved:
+                directory.mkdir(mode=0o700, parents=True)
+                folder.mkdir(mode=0o700)
+                publish_immutable_output(
+                    directory / "intent.json", canonical_json(intent)
+                )
+                parent_fd = os.open(directory.parent, os.O_RDONLY)
+                try:
+                    os.fsync(parent_fd)
+                finally:
+                    os.close(parent_fd)
             if (
-                project.SetRenderSettings(
-                    {"TargetDir": str(folder), "SelectAllFrames": True}
+                deadline.call(
+                    project.SetRenderSettings,
+                    {"TargetDir": str(folder), "SelectAllFrames": True},
                 )
                 is not True
             ):
                 raise self._refuse("Resolve refused VERA's output folder or full range")
-            _assert_readback_target(
-                manager, timeline.project_uid, timeline.timeline_uid
+            deadline.call(
+                _assert_readback_target,
+                manager,
+                timeline.project_uid,
+                timeline.timeline_uid,
             )
-            existing = _job_rows(project)
+            existing = _job_rows(deadline, project)
+            context.renew_lease()
+            publish_immutable_output(
+                directory / "dispatch-started.json", canonical_json(intent)
+            )
             try:
+                # Retain a returned job ID even if this particular call ran late.
+                deadline.check()
                 job_id = project.AddRenderJob()
                 if not isinstance(job_id, str) or not job_id or job_id in existing:
                     raise UncertainResult("Resolve did not identify a new render job")
-                filename = self._check_row(project, job_id, folder, timeline)
+                deadline.job_id = job_id
+                publish_immutable_output(
+                    directory / "queued.json", canonical_json({"resolveJobId": job_id})
+                )
+                deadline.check()
+                filename = self._ready_to_start(
+                    deadline, manager, project, timeline, folder, job_id
+                )
                 dispatch = {
-                    "intent": self._intent(timeline),
+                    "intent": intent,
                     "resolveJobId": job_id,
                     "filename": filename,
                 }
@@ -424,45 +624,75 @@ class RenderMp4StagePort:
                     directory / "dispatch.json", canonical_json(dispatch)
                 )
                 context.renew_lease()
-                _assert_readback_target(
-                    manager, timeline.project_uid, timeline.timeline_uid
-                )
-                if (
-                    project.IsRenderingInProgress() is not False
-                    or folder.resolve() != folder
-                    or any(folder.iterdir())
-                    or self._check_row(project, job_id, folder, timeline) != filename
-                ):
+                if deadline.call(project.StartRendering, [job_id], False) is not True:
                     raise UncertainResult(
-                        "Resolve or the private render folder changed before start"
+                        f"Resolve did not confirm starting job {job_id!r}"
                     )
-                if project.StartRendering([job_id], False) is not True:
-                    raise UncertainResult(
-                        "Resolve did not confirm starting the selected job"
-                    )
-                deadline = time.monotonic() + _RENDER_LIMIT
-                while time.monotonic() < deadline:
-                    status = _status(project, job_id)
+                while True:
+                    status = _status(deadline, project, job_id)
                     if status == "Complete":
-                        self._complete(context, directory, dispatch)
-                        return
+                        return dispatch
                     if status in ("Failed", "Cancelled"):
                         break
                     context.renew_lease()
-                    time.sleep(min(0.5, max(0, deadline - time.monotonic())))
-                else:
-                    # StopRendering is a global command. Leave the existing job
-                    # for inspection and never start another one on restart.
-                    raise UncertainResult(
-                        "Resolve review render timed out; inspect the existing job"
-                    )
+                    deadline.expired.wait(min(0.5, deadline.remaining()))
             except (NeedsAction, UncertainResult):
                 raise
             except Exception as error:
+                job = (
+                    f"job {deadline.job_id!r}"
+                    if deadline.job_id
+                    else "the render queue"
+                )
                 raise UncertainResult(
-                    "Resolve render outcome is uncertain; inspect the existing job"
+                    f"Resolve render outcome is uncertain; inspect {job}"
                 ) from error
             raise BuildJobError(f"Resolve review render ended with {status}")
+
+    def _ready_to_start(
+        self,
+        deadline: _NativeDeadline,
+        manager: Any,
+        project: Any,
+        timeline: _Timeline,
+        folder: Path,
+        job_id: str,
+    ) -> str:
+        try:
+            filename = self._check_row(deadline, project, job_id, folder, timeline)
+            deadline.call(
+                _assert_readback_target,
+                manager,
+                timeline.project_uid,
+                timeline.timeline_uid,
+            )
+            if deadline.call(project.IsRenderingInProgress) is not False:
+                raise UncertainResult(f"Resolve became busy; inspect job {job_id!r}")
+            if folder.resolve() != folder or any(folder.iterdir()):
+                raise self._refuse("private render folder changed before start")
+            if self._check_row(deadline, project, job_id, folder, timeline) != filename:
+                raise UncertainResult(
+                    f"Resolve changed the filename for job {job_id!r}"
+                )
+            return filename
+        except NeedsAction as refusal:
+            try:
+                deadline.call(
+                    _assert_readback_target,
+                    manager,
+                    timeline.project_uid,
+                    timeline.timeline_uid,
+                )
+                if deadline.call(project.IsRenderingInProgress) is not False:
+                    raise UncertainResult("Resolve render state changed")
+                deadline.call(project.DeleteRenderJob, job_id)
+                if job_id in _job_rows(deadline, project):
+                    raise UncertainResult("refused job is still in the queue")
+            except Exception as error:
+                raise UncertainResult(
+                    f"{refusal}; removal unconfirmed, inspect Resolve job {job_id!r}"
+                ) from error
+            raise
 
 
 def _check_mp4(path: Path, timeline: _Timeline, size: int) -> None:
@@ -504,13 +734,13 @@ def _check_mp4(path: Path, timeline: _Timeline, size: int) -> None:
         )
         if (
             "mp4" not in container["format_name"].split(",")
-            or not brand
-            or brand.strip() == "qt"
+            or brand != _MP4_BRAND
             or int(container["size"]) != size
             or len(videos) != 1
         ):
             raise BuildJobError(
-                "review output is not one nonempty MP4 with one video stream"
+                "review output is not one nonempty MP4 with the supported brand "
+                "and one video stream"
             )
         video = videos[0]
         if (
@@ -534,8 +764,7 @@ class VerifyMp4StagePort:
     def _expected(
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> tuple[_Timeline, Path, Path, dict[str, Any]]:
-        if context.stage != _VERIFY_STAGE:
-            raise BuildJobError("wrong review MP4 verification stage")
+        _require_adapter(context, snapshot, _VERIFY_STAGE, VERIFY_ADAPTER)
         timeline = _timeline(context, snapshot)
         render = _stage_dir(context, snapshot, _RENDER_STAGE)
         result_path = render / "result.json"
