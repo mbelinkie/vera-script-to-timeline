@@ -202,10 +202,16 @@ class BadgeBuildCopy:
 def verify_graphic_badges(
     root: Path, graphics: Sequence[JsonObject]
 ) -> dict[str, BadgeBuildCopy]:
+    return verify_badge_copies(root / "Templates", graphic_badge_pins(graphics))
+
+
+def verify_badge_copies(
+    templates: Path, pins: Mapping[str, str]
+) -> dict[str, BadgeBuildCopy]:
     copies: dict[str, BadgeBuildCopy] = {}
-    for asset_id, content_hash in graphic_badge_pins(graphics).items():
+    for asset_id, content_hash in pins.items():
         candidates = [
-            BadgeBuildCopy(root / "Templates", asset_id, content_hash, suffix)
+            BadgeBuildCopy(templates, asset_id, content_hash, suffix)
             for suffix in BADGE_SIGNATURES
         ]
         present = [

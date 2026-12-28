@@ -9,6 +9,7 @@ from typing import Any, cast
 import pytest
 import vera_timeline_agent.studio_graphics as graphics
 import vera_timeline_agent.studio_graphics_runtime as runtime
+from PIL import Image
 from test_local_media_import import DATA as SYNTHETIC_PNG
 from vera_timeline_agent import lower_third_native
 from vera_timeline_agent.resolve_import_package.package import _canonical_json
@@ -353,10 +354,11 @@ def test_studio_adapter_checks_the_badge_bytes_and_loader_after_reopen(
 
 
 @pytest.mark.parametrize(
-    "failure", [None, "wrong group", "wrong type", "duplicate", "wrong clip"]
+    "failure",
+    [None, "wrong group", "wrong type", "duplicate", "wrong clip", "wrong digest"],
 )
 def test_native_badge_targets_only_the_pinned_loader(
-    tmp_path: Path, failure: str | None
+    tmp_path: Path, failure: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     template = tmp_path / runtime.TEMPLATE_REL
     template.mkdir(parents=True)
@@ -368,11 +370,15 @@ def test_native_badge_targets_only_the_pinned_loader(
         )
         shutil.copyfile(source, template / name)
     setting = template / runtime.SETTING
+    blue = tmp_path / "blue.png"
+    Image.new("RGB", (2, 2), "blue").save(blue)
+    blue_bytes = blue.read_bytes()
     badge = runtime.BadgeBuildCopy(
-        tmp_path / "Templates", "asset_fixture", graphics._hash(SYNTHETIC_PNG), ".png"
+        tmp_path / "Templates", "asset_fixture", graphics._hash(blue_bytes), ".png"
     )
     badge.path.parent.mkdir(parents=True)
-    badge.path.write_bytes(SYNTHETIC_PNG)
+    badge.path.write_bytes(blue_bytes)
+    badge_pin = (badge.asset_id, badge.content_hash)
     snapshot = {
         "templateRevision": lower_third_native.LOWER_THIRD_TEMPLATE_REVISION,
         "values": {
@@ -398,29 +404,50 @@ def test_native_badge_targets_only_the_pinned_loader(
 
     with pytest.raises(graphics.StudioGraphicError, match="verified project badge"):
         lower_third_native.configure_lower_third(item, setting, snapshot)
+    if failure == "wrong digest":
+        red = tmp_path / "red.png"
+        Image.new("RGB", (2, 2), "red").save(red)
+        red_pin = (badge.asset_id, graphics._hash(red.read_bytes()))
+
+        def unexpected_import(_: str) -> None:
+            pytest.fail("a mismatched badge must stop before composition import")
+
+        monkeypatch.setattr(item, "ImportFusionComp", unexpected_import)
+        with pytest.raises(graphics.StudioGraphicError, match="digest differs"):
+            lower_third_native.configure_lower_third(
+                item, setting, snapshot, badge=badge, badge_pin=red_pin
+            )
+        assert "Clip" not in loader.values
+        assert "Clip" not in other.values
+        return
     if failure in {"wrong group", "wrong type", "duplicate"}:
         with pytest.raises(
             graphics.StudioGraphicError, match="pinned Badge Override Loader"
         ):
             lower_third_native.configure_lower_third(
-                item, setting, snapshot, badge=badge
+                item, setting, snapshot, badge=badge, badge_pin=badge_pin
             )
         assert "Clip" not in loader.values
         assert "Clip" not in other.values
         return
-    lower_third_native.configure_lower_third(item, setting, snapshot, badge=badge)
+    lower_third_native.configure_lower_third(
+        item, setting, snapshot, badge=badge, badge_pin=badge_pin
+    )
     assert loader.GetInput("Clip") == badge.fusion_reference
     assert "Clip" not in other.values
     assert root.GetInput("BadgeOverride") == ""
-    assert "Year" not in lower_third_native.lower_third_controls(snapshot, badge=badge)
+    assert "Year" not in lower_third_native.lower_third_controls(
+        snapshot, badge_asset_id=badge.asset_id
+    )
     if failure == "wrong clip":
         loader.SetInput("Clip", runtime.ATLAS_REFERENCE)
         with pytest.raises(graphics.StudioGraphicError, match="clip differs"):
             lower_third_native.verify_lower_third(
                 item,
                 setting,
-                lower_third_native.lower_third_controls(snapshot, badge=badge),
+                snapshot,
                 badge=badge,
+                badge_pin=badge_pin,
             )
 
 

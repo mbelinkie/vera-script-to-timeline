@@ -38,6 +38,7 @@ from .studio_assembly import StudioAssemblyResult, run_studio_assembly
 from .studio_graphics_runtime import (
     ATLAS,
     ATLAS_REFERENCE,
+    BADGE_SIGNATURES,
     FILE_HASHES,
     SETTING,
     TEMPLATE_REL,
@@ -88,7 +89,11 @@ class StudioBadgeImports:
     decoder: Decoder = field(default_factory=FFmpegDecoder)
 
     def materialize(
-        self, templates: Path, project_id: str, asset_id: str, content_hash: str
+        self,
+        templates: Path,
+        project_id: str,
+        asset_id: str,
+        content_hash: str | None = None,
     ) -> BadgeBuildCopy:
         """Stage one approved badge in a private build directory."""
         approval = self.approvals.get(asset_id.removeprefix("asset_"))
@@ -102,16 +107,13 @@ class StudioBadgeImports:
             raise StudioGraphicError(
                 "Project badge import is not authorized for this use"
             )
-        if approval.expected_content_hash != content_hash:
+        if content_hash is not None and approval.expected_content_hash != content_hash:
             raise StudioGraphicError("Project badge digest differs from the import")
-        suffix = Path(approval.display_name).suffix.lower()
-        badge = BadgeBuildCopy(
-            templates, asset_id, content_hash, ".jpg" if suffix == ".jpeg" else suffix
-        )
+        content_hash = approval.expected_content_hash
         try:
-            badge.path.parent.mkdir(parents=True, exist_ok=True)
-            with badge.path.open("x+b") as target:
-                try:
+            with tempfile.TemporaryDirectory(prefix=".badge-", dir=templates) as work:
+                staged = Path(work) / "badge"
+                with staged.open("x+b") as target:
                     copy_verified_materialized_source(
                         approval,
                         target,
@@ -119,9 +121,24 @@ class StudioBadgeImports:
                         authorize=self.authorize,
                         decoder=self.decoder,
                     )
+                    target.seek(0)
+                    header = target.read(max(map(len, BADGE_SIGNATURES.values())))
                     os.fchmod(target.fileno(), 0o444)
+                suffix = next(
+                    (
+                        ext
+                        for ext, magic in BADGE_SIGNATURES.items()
+                        if header.startswith(magic)
+                    ),
+                    "",
+                )
+                badge = BadgeBuildCopy(templates, asset_id, content_hash, suffix)
+                badge.path.parent.mkdir(parents=True, exist_ok=True)
+                os.link(staged, badge.path)
+                try:
+                    staged.unlink()
                     badge.verify()
-                except (ImportModelError, OSError, StudioGraphicError):
+                except (OSError, StudioGraphicError):
                     badge.path.unlink()
                     raise
         except ImportModelError as error:

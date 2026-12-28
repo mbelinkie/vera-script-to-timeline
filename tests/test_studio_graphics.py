@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from PIL import Image
 from test_local_media_import import DATA as SYNTHETIC_PNG
 from test_local_media_import import FakeDecoder
-from vera_timeline_agent.local_media_import import import_local_media
+from vera_timeline_agent.local_media_import import FFmpegDecoder, import_local_media
 from vera_timeline_agent.local_media_import_model import LocalImportApproval
 from vera_timeline_agent.resolve_import_package.package import _canonical_json
 from vera_timeline_agent.studio_graphics import (
@@ -286,8 +287,12 @@ def test_custom_badge_package_requires_verified_project_image(
     state = tmp_path / "private-state"
     for folder in (source, project, state):
         folder.mkdir(mode=0o700)
-    badge_file = source / "private-filename.png"
-    badge_file.write_bytes(SYNTHETIC_PNG)
+    badge_file = source / ("private-filename.png" if failure else "private-filename")
+    if failure:
+        badge_file.write_bytes(SYNTHETIC_PNG)
+    else:
+        Image.new("RGB", (4, 4), "blue").save(badge_file, format="PNG")
+    badge_bytes = badge_file.read_bytes()
     approval = LocalImportApproval(
         project_id=str(uuid.uuid4())
         if failure == "wrong project"
@@ -299,13 +304,13 @@ def test_custom_badge_package_requires_verified_project_image(
         source_root=source,
         project_root=project,
         source_segments=(badge_file.name,),
-        expected_content_hash=_hash(SYNTHETIC_PNG),
-        expected_size_bytes=len(SYNTHETIC_PNG),
-        max_size_bytes=len(SYNTHETIC_PNG),
+        expected_content_hash=_hash(badge_bytes),
+        expected_size_bytes=len(badge_bytes),
+        max_size_bytes=len(badge_bytes),
         minimum_free_bytes=0,
         kind="image",
     )
-    decoder = FakeDecoder()
+    decoder = FakeDecoder() if failure else FFmpegDecoder()
     import_local_media(
         approval, state_root=state, authorize=lambda _: True, decoder=decoder
     )
@@ -360,13 +365,14 @@ def test_custom_badge_package_requires_verified_project_image(
     package = verify_studio_graphic_package(output)
     badge = verify_graphic_badges(output, validate_graphics(package.manifest))[asset_id]
     assert (output / manifest_path.name).read_bytes() == raw
-    assert badge.path.read_bytes() == SYNTHETIC_PNG
+    assert badge.path.read_bytes() == badge_bytes
+    assert badge.path.suffix == ".png"
     assert badge.path.stat().st_ino != project_copy.stat().st_ino
     assert badge.path.stat().st_mode & 0o222 == 0
     assert badge_file.name not in badge.fusion_reference
     assert str(tmp_path) not in badge.fusion_reference
     badge.path.chmod(0o600)
-    badge.path.write_bytes(SYNTHETIC_PNG[:-1] + b"x")
+    badge.path.write_bytes(badge_bytes[:-1] + b"x")
     with pytest.raises(StudioGraphicError, match="build copy digest differs"):
         verify_studio_graphic_package(output)
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from .studio_graphics_runtime import (
     BadgeBuildCopy,
     graphic_controls,
     map_badge_loader,
+    verify_badge_copies,
 )
 from .studio_graphics_runtime import (
     StudioGraphicError as StudioGraphicError,
@@ -32,6 +33,7 @@ from .studio_graphics_runtime import (
 
 LOWER_THIRD_TEMPLATE_REVISION = "sha256:" + EV24_SETTING_SHA256
 TITLE = "EV24 Lower Third"
+SETTING_REL = TEMPLATE_REL / SETTING
 
 
 def verify_installed_lower_third() -> Path:
@@ -63,7 +65,7 @@ def _verify_pinned_template(setting: Path) -> None:
 
 
 def lower_third_controls(
-    snapshot: Mapping[str, Any], *, badge: BadgeBuildCopy | None = None
+    snapshot: Mapping[str, Any], *, badge_asset_id: str | None = None
 ) -> dict[str, str | int]:
     if snapshot.get("templateRevision") != LOWER_THIRD_TEMPLATE_REVISION:
         raise StudioGraphicError(
@@ -72,16 +74,72 @@ def lower_third_controls(
     values = snapshot.get("values")
     if not isinstance(values, Mapping):
         raise StudioGraphicError("The Lower Third fields are missing.")
-    return graphic_controls(values, badge_asset_id=badge.asset_id if badge else None)
+    return graphic_controls(values, badge_asset_id=badge_asset_id)
+
+
+def lower_third_badge_ids(events: Sequence[Mapping[str, Any]]) -> set[str]:
+    ids: set[str] = set()
+    for event in events:
+        if event.get("kind") == "lower_third":
+            snapshot = event["lowerThird"]
+            values = snapshot.get("values")
+            if not isinstance(values, Mapping):
+                raise StudioGraphicError("The Lower Third fields are missing.")
+            asset_id = values.get("badgeOverrideAssetId")
+            lower_third_controls(snapshot, badge_asset_id=asset_id)
+            if asset_id is not None:
+                if not isinstance(asset_id, str):
+                    raise StudioGraphicError("Invalid project badge identity")
+                ids.add(asset_id)
+    return ids
+
+
+def verify_packaged_badges(
+    build: Path, events: Sequence[Mapping[str, Any]], pins: Mapping[str, str]
+) -> dict[str, BadgeBuildCopy]:
+    if not isinstance(pins, Mapping) or set(pins) != lower_third_badge_ids(events):
+        raise StudioGraphicError(
+            "Lower Third badge pins differ from the saved selections"
+        )
+    if pins:
+        _verify_pinned_template(build / SETTING_REL)
+    return verify_badge_copies(build / "Templates", pins)
+
+
+def _bound_controls(
+    snapshot: Mapping[str, Any],
+    setting: Path,
+    badge: BadgeBuildCopy | None,
+    badge_pin: tuple[str, str] | None,
+) -> dict[str, str | int]:
+    values = lower_third_controls(
+        snapshot, badge_asset_id=badge_pin[0] if badge_pin else None
+    )
+    if badge_pin is None and badge is None:
+        return values
+    if badge is None or badge_pin != (badge.asset_id, badge.content_hash):
+        raise StudioGraphicError(
+            "Project badge ID or digest differs from the build pin"
+        )
+    if (
+        setting.absolute()
+        != (badge.templates / SETTING_REL.relative_to("Templates")).absolute()
+    ):
+        raise StudioGraphicError("The project badge belongs to another build")
+    _verify_pinned_template(setting)
+    badge.verify()
+    return values
 
 
 def verify_lower_third(
     item: Any,
     setting: Path,
-    values: Mapping[str, str | int],
+    snapshot: Mapping[str, Any],
     *,
     badge: BadgeBuildCopy | None = None,
+    badge_pin: tuple[str, str] | None = None,
 ) -> None:
+    values = _bound_controls(snapshot, setting, badge, badge_pin)
     try:
         if item.GetName() != TITLE:
             raise StudioGraphicError("The EV24 Lower Third title name differs.")
@@ -116,16 +174,9 @@ def configure_lower_third(
     snapshot: Mapping[str, Any],
     *,
     badge: BadgeBuildCopy | None = None,
+    badge_pin: tuple[str, str] | None = None,
 ) -> None:
-    values = lower_third_controls(snapshot, badge=badge)
-    if badge is not None:
-        expected_setting = (
-            badge.templates / TEMPLATE_REL.relative_to("Templates") / SETTING
-        )
-        if setting.absolute() != expected_setting.absolute():
-            raise StudioGraphicError("The project badge belongs to another build")
-        _verify_pinned_template(setting)
-        badge.verify()
+    values = _bound_controls(snapshot, setting, badge, badge_pin)
     try:
         if item.ImportFusionComp(str(setting)) is None:
             raise StudioGraphicError(
@@ -146,4 +197,4 @@ def configure_lower_third(
         raise StudioGraphicError(
             f"EV24 Lower Third configuration failed: {error}"
         ) from error
-    verify_lower_third(item, setting, values, badge=badge)
+    verify_lower_third(item, setting, snapshot, badge=badge, badge_pin=badge_pin)
