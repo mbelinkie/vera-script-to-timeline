@@ -145,7 +145,8 @@ export function mountLibrary(ctx) {
     // Z43 supplies positive evidence of a wholly empty authorized catalog.
     // Retain the real list slots and hide only their chrome; a search with
     // zero matches or an unread catalog is not a Library-wide empty state.
-    const empty = !audio.length && confirmedEmptyLibrary(ctx.savedProject?.libraryStatus, quoteList, footageList);
+    // An imported sound is something to filter; the approved r36 empty card covers clips and quotes only.
+    const empty = !(imports && audio.length) && confirmedEmptyLibrary(ctx.savedProject?.libraryStatus, quoteList, footageList);
     const nothingYet = interior.querySelector('[data-z43-status="empty"]');
     if (nothingYet) toggle(nothingYet, !empty);
     toggle(filterBlock, empty);

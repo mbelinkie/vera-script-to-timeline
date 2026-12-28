@@ -994,7 +994,7 @@ test("r3 controls stay the same nodes, with nothing lost, while a redraw reloads
   library.dispose();
 });
 
-test("a Library with only sounds is not shown as empty", () => {
+test("a Library with only an imported sound is not shown as empty", () => {
   const library = importLibrary({ role: "viewer", status: "empty" }), { panel, slots } = library;
   const list = slots.get("libraryFootage"), card = document.createElementNS("", "div"), item = document.createElementNS("", "div");
   const hidden = () => [card, walk(panel).find(node => node.listeners?.has("keydown"))].map(node => node.hasAttribute("data-z40-hidden"));
@@ -1003,8 +1003,11 @@ test("a Library with only sounds is not shown as empty", () => {
   library.apply();
   assert.deepEqual(hidden(), [false, true]);
   item.setAttribute("data-z71-audio-item", "Ferry horn");
-  audioMarks.set(item, { originProjectId: "ferry", originProjectName: "Ferry" });
+  audioMarks.set(item, null);
   list.parentElement.insertBefore(item, list);
+  library.apply();
+  assert.deepEqual(hidden(), [false, true], "this project's own sound keeps the approved empty card");
+  audioMarks.set(item, { originProjectId: "ferry", originProjectName: "Ferry" });
   library.apply();
   assert.deepEqual(hidden(), [true, false]);
   assert.ok(panel.querySelector("[data-fp-from]"));
