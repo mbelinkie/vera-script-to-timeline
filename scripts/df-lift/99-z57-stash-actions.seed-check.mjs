@@ -377,13 +377,13 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const button = next.locator(`#z20-script [data-rowmenu="${row.id}"]`);
     const rowMenuId = "rm-" + row.id.replace(/[^A-Za-z0-9_-]/gu, "_");
 
-    // The ⋯ opens r36's menu: Stash first and focused; only audio remains unwired.
+    // The ⋯ opens r36's menu with Stash first and focused.
     await button.focus();
     await next.keyboard.press("Enter");
     assert.equal(await button.getAttribute("aria-expanded"), "true");
     assert.deepEqual(await menuItems(next), [
       ["stash", "Stash", "Leaves the script and build. Returns as a row (edited).", false],
-      ["music", "Add audio bed starting in this row", "", true],
+      ["music", "Add audio bed starting in this row", "", false],
       ["delete", "Delete row", "Asks first.", false],
       ["range", "Select range", "This row starts the range; the next row you choose in this section ends it.", false],
     ]);
@@ -393,17 +393,24 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     await next.keyboard.press("ArrowDown");
     assert.equal(await focused(next), "stash");
 
-    // Native activation of the still-unwired audio action must not mutate or dismiss.
-    const unavailable = next.locator('[data-cmt-rm-item="music"]');
-    await next.keyboard.press("ArrowDown");
-    assert.equal(await focused(next), "music");
-    assert.equal(await unavailable.and(next.getByRole("menuitem", { name: /Add audio bed starting in this row/u })).count(), 1);
-    await next.keyboard.press("Enter");
-    await next.keyboard.press("Space");
-    assert.equal(await next.locator("[data-cmt-rm]").count(), 1);
+    // Keyboard and pointer both open the picker. Cancelling restores the row trigger.
+    const picker = next.getByRole("dialog", { name: /Add audio bed at the start of/u });
+    const audio = next.getByRole("menuitem", { name: /Add audio bed starting in this row/u });
+    for (const activation of ["Enter", "Space", "pointer"]) {
+      if (activation !== "Enter") await button.click();
+      await next.keyboard.press("ArrowDown");
+      assert.equal(await focused(next), "music");
+      assert.equal(await audio.count(), 1);
+      if (activation === "pointer") await audio.click();
+      else await next.keyboard.press(activation);
+      await picker.waitFor();
+      assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
+      await next.keyboard.press("Escape");
+      await picker.waitFor({ state: "detached" });
+      assert.equal(await focused(next), rowMenuId);
+    }
     assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), original);
-    await unavailable.click();
-    assert.equal(await next.locator("[data-cmt-rm]").count(), 1);
+    await button.click();
     await next.keyboard.press("Escape");
     assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
     assert.equal(await button.getAttribute("aria-expanded"), "false");
