@@ -187,16 +187,18 @@ test("#2248 a pending or refused hold cannot create a second write, and the defa
   input.value = "4";
   const commit = input.events.change();
   assert.equal(input.readOnly, true);
-  await input.events.change();
+  const duplicate = input.events.change();
   assert.equal(calls.length, 1);
+  await duplicate;
   resolve({ ok: false });
   await commit;
   assert.equal(input.value, "");
   assert.equal(input.readOnly, false);
   root.isConnected = false;
   input.value = "7";
-  await input.events.change();
+  const detached = input.events.change();
   assert.equal(calls.length, 1);
+  await detached;
 });
 
 const named = node => elements(node).find(n => n.attrs.role === "img");
