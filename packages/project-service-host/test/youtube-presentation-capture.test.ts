@@ -20,7 +20,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function savedWatchCapture() {
+async function savedWatchCapture(mode: "account" | "qa" = "account") {
   const root = await mkdtemp(join(tmpdir(), "vera-authoring-watch-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const candidate = researchCandidate();
@@ -34,8 +34,10 @@ async function savedWatchCapture() {
   cleanup.push(() => stored.db.close());
   const { service } = stored;
   // Supply the capture infrastructure only. Authoring selects and reads the page itself.
-  const h = await accountFixture(false, undefined, undefined, undefined, undefined, { capture: service }, undefined,
-    undefined, false, undefined, undefined, { researchMedia: researchMedia!, accountResearchCatalog: () => researchCatalog }, document);
+  const h = await accountFixture(false, undefined, undefined,
+    mode === "qa" ? { catalog: researchCatalog, media: () => researchMedia! } : undefined,
+    undefined, { capture: service }, undefined, undefined, false, undefined, undefined,
+    mode === "account" ? { researchMedia: researchMedia!, accountResearchCatalog: () => researchCatalog } : undefined, document);
   cleanup.push(h.stop);
   const principal = h.actors.editor!;
   const writeSession = await h.auth.openWriteSession(h.projectId, principal);
@@ -69,8 +71,23 @@ async function savedWatchCapture() {
       expectedRowVersion: view.document.activeDraft.blocks.find(block => block.id === row.id)!.version,
       expectedSequenceVersion: null, expectedSlotVersion: null, edit: { kind: "set_enabled", enabled } },
   } satisfies Omit<YouTubePresentationSave, "evidence"> & { timelineProjectId: string });
+  const authoringSession = async (): Promise<Record<string, string>> => {
+    if (mode === "account") return {};
+    const response = await h.request("/authoring/session", "editor", {
+      method: "POST", headers: { "x-vera-launch": h.host.authoringLaunchCode! },
+    });
+    expect(response.status).toBe(200);
+    const { sessionProof } = await response.json() as { sessionProof: string };
+    return { "x-vera-session": sessionProof };
+  };
+  let sessionHeaders = await authoringSession();
+  const restart = async () => {
+    await h.restart();
+    sessionHeaders = await authoringSession();
+  };
   const post = (route: string, input: object, actor = "editor") => h.request(`/authoring/${route}`, actor,
-    { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": writeSession }, body: JSON.stringify(input) });
+    { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": writeSession, ...sessionHeaders },
+      body: JSON.stringify(input) });
   const project = async (actor = "editor") => post("research-media",
     { ...basis(await head()), rowId: row.id, payloadId, action: "presentation" }, actor);
   const projection = async () => {
@@ -83,17 +100,17 @@ async function savedWatchCapture() {
     const response = await post("youtube-presentation", gesture(await head(), enabled));
     expect(response.status, await response.text()).toBe(200);
   };
-  return { h, initial, head, row, capture, reference, service, principal, gesture, project, projection, enable };
+  return { h, initial, head, row, capture, reference, service, principal, gesture, project, projection, enable, restart };
 }
 
-it("enables and reopens the editor from a selected synthetic worker capture through Authoring", async () => {
-  const f = await savedWatchCapture();
-  expect((await f.project("viewer")).status).toBe(403);
+it.each(["account", "qa"] as const)("enables and reopens the editor from a selected synthetic worker capture in %s Authoring", async mode => {
+  const f = await savedWatchCapture(mode);
+  if (mode === "account") expect((await f.project("viewer")).status).toBe(403);
   expect(await f.projection()).toMatchObject({ canEnable: true, saved: null });
   const measurements = await f.service.readYouTubeWatchMeasurements(f.capture, f.reference, f.principal);
   expect(measurements?.measuredComment?.textRight).toBeGreaterThan(0);
   await f.enable(true);
-  await f.h.restart();
+  await f.restart();
   const reopened = await f.projection();
   expect(reopened).toMatchObject({ captureStatus: "ready", capture: { pin: f.capture, width: 1920, height: 4320 },
     saved: { enabled: true, capture: f.capture, player: { measured: {
@@ -127,10 +144,16 @@ it("recovers measurements on re-enable after a script edit changes the selection
   off.document.liveContentHash = sha256("changed script");
   await f.h.documents.putDocument(f.h.projectId, f.principal,
     { expectedRevision: off.revision, document: off.document, clientMutationId: randomUUID() });
-  expect((await f.head()).document.liveContentHash).not.toBe(f.reference.resourceVersionDigest);
+  const currentReference = { ...f.reference, resourceVersionDigest: (await f.head()).document.liveContentHash };
+  expect(currentReference.resourceVersionDigest).not.toBe(f.reference.resourceVersionDigest);
+  await expect(f.service.readYouTubeWatchMeasurements(f.capture, currentReference, f.principal))
+    .rejects.toMatchObject({ code: "resource_not_found" });
   await expect(f.service.readYouTubeWatchMeasurements(f.capture, f.reference, f.principal))
     .resolves.toMatchObject({ measuredPlayer: { height: 720 }, measuredComment: { revisionId: f.capture.revisionId } });
   await f.enable(true);
-  expect(await f.projection()).toMatchObject({ saved: { enabled: true, capture: f.capture,
-    player: { measured: { x: 144, width: 960 } }, topComment: { revisionId: f.capture.revisionId } }, videoCenterY: 560 });
+  const reenabled = await f.projection();
+  expect(reenabled).toMatchObject({ captureStatus: "ready", capture: { pin: f.capture },
+    saved: { enabled: true, capture: f.capture, player: { measured: { x: 144, width: 960 } },
+      topComment: { revisionId: f.capture.revisionId } }, videoCenterY: 560 });
+  expect(reenabled.framings.find(preset => preset.key === "top_comment")?.crop).toBeTruthy();
 }, 120_000);
