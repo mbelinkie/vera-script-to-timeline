@@ -82,7 +82,7 @@ describe("recording status of the saved script", () => {
       startOffset: 0, endOffset: row.text.indexOf("It cost"), insertedText: "" }] });
     expect(removal.touched).toMatchObject([{ effect: "removed", sentence: { choice: "none" } }]);
     expect(removal.retainedRemovals).toMatchObject([{ rowId: row.id, entry: { readings: [],
-      recordedEvidence: { readings: [{ readingId: expect.any(String) }] } } }]);
+      recordedEvidence: { readings: [{ readingId: status.sentences[0]!.readings[0]!.readingId }] } } }]);
     expect(removal.retainedDigest).not.toBe(removal.proposalDigest);
     await expect(h.recordings.previewEdit(PROJECT, h.viewer, request)).rejects.toMatchObject({ status: 403 });
     for (const script of [{ ...status.script, revision: status.script.revision + 1 },

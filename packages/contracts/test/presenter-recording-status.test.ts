@@ -854,7 +854,8 @@ describe("prospective edit and removed recording provenance (#1930)", () => {
   it("augments rather than duplicates a removed chosen reading and keeps its exact choice", () => {
     const { document, readings } = twoTakes();
     const proposed = retype(document, "a b c d e. ", "");
-    const chosen = rowAt(proposed).presenterRemoved![0]!;
+    const chosen = rowAt(proposed).presenterRemoved?.[0];
+    if (!chosen) throw new Error("missing removed chosen reading");
     const { retention } = prospectiveRecordedEditV2({ document, readings, recordings: RECORDINGS }, proposed);
     if (!retention.ok) throw new Error(retention.diagnostic.message);
     expect(rowAt(retention.document).presenterRemoved).toHaveLength(1);

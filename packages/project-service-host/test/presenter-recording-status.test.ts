@@ -53,8 +53,8 @@ it("gives every member the same recording status, refuses everyone else, and nob
     expect(new Set(answers).size).toBe(1);
     const status = JSON.parse(answers[0]!) as PresenterStatusView;
     expect(status.nothingRecorded).toBe(false);
-    expect(status.sentences.find(({ startTokenId }) => startTokenId === first.startTokenId))
-      .toMatchObject({ state: "recorded", choice: "none", availability: "unknown", shotOn: "2026-12-14" });
+    const recorded = status.sentences.find(({ startTokenId }) => startTokenId === first.startTokenId)!;
+    expect(recorded).toMatchObject({ state: "recorded", choice: "none", availability: "unknown", shotOn: "2026-12-14" });
     // The same answer with a token instead of the page's session.
     expect(await (await fetch(`${h.origin}/v1/projects/${h.projectId}/presenter-recordings/status`,
       { headers: { authorization: h.bearers.viewer! } })).text()).toBe(answers[0]);
@@ -69,7 +69,7 @@ it("gives every member the same recording status, refuses everyone else, and nob
     const preview = await h.request(previewPage, "editor", request);
     expect(preview.status, await preview.clone().text()).toBe(200);
     expect(await preview.json()).toMatchObject({ script: status.script, touched: [{ effect: "removed" }],
-      retainedRemovals: [{ entry: { readings: [], recordedEvidence: { readings: [{ readingId: expect.any(String) }] } } }] });
+      retainedRemovals: [{ entry: { readings: [], recordedEvidence: { readings: [{ readingId: recorded.readings[0]!.readingId }] } } }] });
     for (const who of ["viewer", "researcher", "outsider"]) expect((await h.request(previewPage, who, request)).status, who).toBe(403);
     expect((await h.request(previewPage, "editor", { ...request, headers: { "content-type": "application/json" } })).status).toBe(403);
     expect((await h.request(previewPage, "editor")).status).toBe(404);
