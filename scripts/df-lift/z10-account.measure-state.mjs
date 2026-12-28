@@ -37,7 +37,7 @@ export const stateHook = {
   matches: accountFixtureFor,
   plan(region) {
     if (!accountFixtureFor(region)) return null;
-    return { query: {}, label: "synthetic Administrator account menu on saved seed",
+    return { query: {}, label: "synthetic Account popup on saved seed",
       setup: setupAccount, restore: restoreAccount,
       verify: args => verifyTemplate({ ...args, selector: region.app.selector, template: "z10-account" }) };
   },
