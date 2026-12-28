@@ -439,6 +439,17 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       const add = page.locator('[data-addvisual="' + rowId + '"]');
       const menu = page.locator("[data-menu-pop]");
       const picker = page.locator("[data-z51-library-picker]");
+      // #2227: + Visual opened the Library, so closing it goes back to + Visual and drops the picker.
+      const close = page.locator("#next-side-panel [data-cmt-side-close]");
+      await close.click();
+      await close.waitFor({ state: "hidden" });
+      await add.click();
+      await menu.locator('[data-z51-action="pick:clip"]').click();
+      await picker.waitFor();
+      await close.press("Enter");
+      await close.waitFor({ state: "hidden" });
+      await expect.poll(() => add.evaluate(node => node === document.activeElement), poll).toBe(true);
+      expect(await picker.count()).toBe(0);
       await add.click();
       await menu.waitFor();
       await capture(page, "09-row-add");
@@ -770,6 +781,13 @@ it("#2226 a visuals-only card can be renamed, commented on and stashed, each sav
       await undo(page);
       await expect.poll(row, poll).toMatchObject({ payload: { displayName: "Wordless alias" } });
 
+      // #2227: closed without posting, the card has no marker yet, so focus goes back to its ⋯.
+      await action(page, rowId, "comment");
+      await page.locator("[data-cmt-composer]").waitFor();
+      const close = page.locator("#next-side-panel [data-cmt-side-close]");
+      await close.click();
+      await close.waitFor({ state: "hidden" });
+      await expect.poll(() => card.locator("[data-vmore]").evaluate(node => node === document.activeElement), poll).toBe(true);
       await action(page, rowId, "comment");
       await page.locator("[data-cmt-composer]").fill("About this picture");
       await page.locator("[data-cmt-post]").click();
