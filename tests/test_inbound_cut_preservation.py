@@ -755,6 +755,7 @@ def test_combine_drops_a_clip_the_script_removed() -> None:
         ("added", "added a clip"),
         ("restyled", "look, sound or media"),
         ("on its page", "look, sound or media"),
+        ("highlight moved", "look, sound or media"),
         ("resounded", "look, sound or media"),
         ("sound in point", "look, sound or media"),
         ("earlier", "more source than"),
@@ -774,6 +775,11 @@ def test_combine_refuses_what_it_cannot_identify(problem: str, message: str) -> 
     elif problem == "on its page":
         # #165: a native cut has only the bare clip, not its YouTube page.
         graphic["youtubePageComposite"] = {"version": 1}
+    elif problem == "highlight moved":
+        event(case, "baselineManifest", GRAPHIC_2)["pageSpotlight"] = {
+            "cues": [{"frame": 1}]
+        }
+        graphic["pageSpotlight"] = {"cues": [{"frame": 2}]}
     elif problem == "resounded":
         graphic["audio"] = {"audioPolicy": "full", "gainDb": 0}
     elif problem == "sound in point":

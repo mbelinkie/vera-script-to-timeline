@@ -1,7 +1,9 @@
 // DF-58 (#1165): one saved discussion in r36's discussion view (S03 Comment
 // Discussion r32, `cmPanel`), from the saved comment view only.
+import { z20Blocks, rowCommentAnchor } from "./z20-model.js";
 import { sameCommentAnchor } from "../comment-model.js";
 import { cardAnchorPayload, cardDiscussionTitle, commentTargets, firstLast } from "./z45-comments-model.js";
+import { canEditAuthoring, isAuthoringRole } from "./authoring-role.js";
 import { textAttachmentRange } from "./z22-data.js";
 import { COMMENT_TYPES, TYPE_ORDER, commentTime, typeName, typeOf } from "./comment-types.js";
 import { footageOccurrences, footageFrameRequest } from "./z31-footage-model.js";
@@ -17,6 +19,15 @@ function threadsOf(view, head) {
 
 export function openableThreads(view, head) {
   return new Set(threadsOf(view, head).keys());
+}
+
+/** Navigation reads the current saved projection, not a historical display basis.
+ * Stash is not a Viewer/Researcher panel. No command here changes the document. */
+export function commentDestination(view, head, threadId, role) {
+  if (!isAuthoringRole(role) || view?.waiting) return null;
+  const target = threadsOf(view, head).get(threadId)?.destination;
+  if (!target || target.kind === "stash" && !canEditAuthoring(role)) return null;
+  return { ...target, projectId: head.projectId, documentRevision: head.revision, threadId };
 }
 
 // Display labels, when supplied, belong to the saved message itself. The
@@ -113,7 +124,7 @@ function alsoOn(view, head, range, blockId, exceptId) {
 export function discussionView(view, head, threadId, actorId) {
   const found = threadsOf(view, head).get(threadId);
   if (!found) return null;
-  const {thread, target, attached, why, rowState, position, next, card, rowName, nextName} = found;
+  const {thread, target, attached, why, rowState, destination, position, next, card, rowName, nextName} = found;
   const {anchor, quotedText} = thread.attachment;
   const rowWords = words(position?.row.text);
   let context = "", contextLines;
@@ -145,7 +156,7 @@ export function discussionView(view, head, threadId, actorId) {
   if (contextLines) result.contextLines = contextLines;
   if (card) result.cardAnchor = {blockId: anchor.blockId, cardId: anchor.cardId};
   if (!attached) {
-    result.location = {reason: why, key: locationKeys[why] ?? "detached", rowState, rowName,
+    result.location = {reason: why, key: locationKeys[why] ?? "detached", rowState, rowName, destination,
       title: thread.resolved ? "No longer in the script" : "Not attached to the script",
       explanation: explanations[why],
       row: rowState === "active" ? "Its row now begins " + quote(rowName) + "." :
@@ -215,6 +226,8 @@ export function createRequest(view, capture, draft, makeId = () => crypto.random
   if (a?.kind === "text") {
     if (![a.blockId,a.startTokenId,a.endTokenId,live?.startRelative,live?.endRelative,live?.quote].every(id) ||
         !/^[a-f0-9]{64}$/u.test(live?.characterDigest)) return null;
+  } else if (a?.kind === "block") {
+    if (!id(a.blockId) || Object.keys(a).length !== 2 || live !== undefined) return null;
   } else if (a?.kind !== "card" || !id(a.blockId) || !id(a.cardId) || live !== undefined) return null;
   const anchorCapture = structuredClone(capture);
   Object.freeze(anchorCapture.anchor); Object.freeze(anchorCapture.liveText); Object.freeze(anchorCapture);
@@ -227,19 +240,22 @@ export function createRequest(view, capture, draft, makeId = () => crypto.random
 export function newDiscussionView(capture, head, type = "ordinary", view = null, basis = head) {
   const row = head.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId);
   const card = cardAnchorPayload(head.document, capture.anchor);
+  const wholeRow = capture.anchor.kind === "block";
+  const rowName = wholeRow && rowCommentAnchor(head.document, capture.anchor.blockId) &&
+    z20Blocks(head.document).find(block => block.id === capture.anchor.blockId)?.name;
   const kindLabel = capture.anchor.kind === "card" ? "Visual · " + (cardDiscussionTitle(head.document, capture.anchor) ?? "Visual") :
-    "Words in " + quote(firstLast(row?.text));
+    wholeRow ? "Whole row · " + quote(rowName || "Removed row") : "Words in " + quote(firstLast(row?.text));
   const taken = takenTypes(view, basis, capture.anchor);
   const tokens = basis.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId)?.tokens ?? [];
   const first = tokens.find(token => token.id === capture.anchor.startTokenId);
   const last = tokens.find(token => token.id === capture.anchor.endTokenId);
   const also = alsoOn(view, basis, first && last && {start: first.startOffset, end: last.endOffset}, capture.anchor.blockId);
   return {id:"new", aria:"New thread · " + kindLabel, kindLabel, resolved:false,
-    statusLabel:"", ...(card && {cardAnchor:{blockId:capture.anchor.blockId,cardId:capture.anchor.cardId}}), context:card ? kindLabel : capture.liveText ? quote(capture.liveText.quote) : "", entries:[], placeholder:COMMENT_TYPES[type].placeholder,
+    statusLabel:"", ...(card && {cardAnchor:{blockId:capture.anchor.blockId,cardId:capture.anchor.cardId}}), context:card ? kindLabel : wholeRow ? (row?.text ? quote(firstLast(row.text)) : "Empty row") : capture.liveText ? quote(capture.liveText.quote) : "", entries:[], placeholder:COMMENT_TYPES[type].placeholder,
     resolveLabel:"Resolve", creating:true, ...(also.length && {also}),
     choice: {type, taken, options: TYPE_ORDER.map(key => ({type: key, label: typeName(key), on: key === type, taken: taken.includes(key)})),
       help: "You can’t change the type after posting. Citations don’t take replies." +
-        (taken.length ? (card ? " Already on this visual: " : " Already on these words: ") + taken.map(typeName).join(", ") + "." : "")}};
+        (taken.length ? (card ? " Already on this visual: " : wholeRow ? " Already on this row: " : " Already on these words: ") + taken.map(typeName).join(", ") + "." : "")}};
 }
 
 // Only deliberate opening chooses a default; redraws restore the reader's place.
@@ -248,4 +264,50 @@ export function initialDiscussionFocus(view, draft = "", canReopen = false) {
   if (view.noReply) return view.resolved && canReopen ? "data-cmt-resolve" : "data-cmt-close";
   return view.resolved && !view.creating && !draft.trim() && canReopen
     ? "data-cmt-resolve" : "data-cmt-composer";
+}
+
+/** Enumerate actual saved card occurrences; labels are presentation, never identity. */
+export function reattachCards(head) {
+  const rows = head?.document?.activeDraft?.blocks ?? [];
+  return rows.flatMap(row => {
+    if (rows.filter(other => other.id === row.id).length !== 1) return [];
+    const cards = row.type === "narration" ? [
+      ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => [slot.id, slot.payload]),
+      ...(row.unattachedVisuals ?? []).map(item => [item.slotId, item.payload]),
+    ] : row.type === "visual_only" ? [[row.payload.payloadId, row.payload],
+      ...(row.additionalVisuals ?? []).map(item => [item.payload.payloadId, item.payload])] : [];
+    return cards.filter(([id]) => id && cards.filter(([other]) => other === id).length === 1)
+      .map(([cardId]) => ({kind: "card", blockId: row.id, cardId}))
+      .map(anchor => ({anchor, label: (cardDiscussionTitle(head.document, anchor) ?? "Visual") +
+        " · in " + quote(firstLast(row.text) || "visual row")}));
+  });
+}
+
+export function beginReattach(view, head, threadId) {
+  const facts = !view?.waiting && threadsOf(view, head).get(threadId);
+  if (!facts || facts.attached || facts.thread.resolved || !Number.isSafeInteger(view.commentRevision) || view.commentRevision < 0 || view.commentRevision === Number.MAX_SAFE_INTEGER) return null;
+  return {threadId, projectId: head.projectId, documentRevision: head.revision,
+    expectedCommentRevision: view.commentRevision, mode: facts.thread.attachment.anchor.kind === "card" ? "card" : "text"};
+}
+
+export function reattachCurrent(intent, view, head) {
+  const current = intent && beginReattach(view, head, intent.threadId);
+  return !!current && current.projectId === intent.projectId && current.documentRevision === intent.documentRevision &&
+    current.expectedCommentRevision === intent.expectedCommentRevision;
+}
+
+/** Frozen CAS, exact captured proof, no recapture or revision rebasing at confirmation. */
+export function reattachRequest(intent, view, head, capture, makeId = () => crypto.randomUUID()) {
+  if (!reattachCurrent(intent, view, head) || capture?.projectId !== intent.projectId ||
+      capture.documentRevision !== intent.documentRevision || !Number.isSafeInteger(capture.liveSequence) ||
+      capture.liveSequence <= 0 || capture.anchor?.kind !== intent.mode) return null;
+  if (capture.anchor.kind === "text") {
+    if (!createRequest(view, capture, "reattach", () => "validation")) return null;
+  } else if (!reattachCards(head).some(card => sameCommentAnchor(card.anchor, capture.anchor))) return null;
+  const anchorCapture = structuredClone(capture);
+  Object.freeze(anchorCapture.anchor);
+  if (anchorCapture.liveText) Object.freeze(anchorCapture.liveText);
+  Object.freeze(anchorCapture);
+  return Object.freeze({expectedCommentRevision: intent.expectedCommentRevision, clientMutationId: makeId(),
+    operation: Object.freeze({kind: "reattach", threadId: intent.threadId, anchor: anchorCapture.anchor, anchorCapture})});
 }

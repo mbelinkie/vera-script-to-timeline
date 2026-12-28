@@ -7,8 +7,11 @@ import json
 import os
 from dataclasses import dataclass, field
 from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
+from threading import Thread
+from time import sleep
 from typing import Any, cast
 from urllib.request import Request
 from urllib.response import addinfourl
@@ -688,6 +691,66 @@ def test_loopback_bar_results_uses_scoped_route(
             f"/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1/bar-results",
             report,
         )
+    ]
+
+
+@pytest.mark.slow
+def test_loopback_retries_one_slow_large_frozen_page() -> None:
+    lease = f"/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1"
+    page_route = f"{lease}/page-inputs/{TARGET}"
+    page = {
+        "snapshotDigest": SNAPSHOT,
+        "pageInputs": {"handoff": {"captures": ["x" * (2_200_000)]}},
+    }
+    frozen = manifest()
+    calls: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, status: int, value: dict[str, Any]) -> None:
+            raw = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            calls.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.reply(202, {"eventId": "renewed"})
+
+        def do_GET(self) -> None:
+            calls.append(self.path)
+            if self.path == f"{lease}/frozen":
+                self.reply(200, frozen)
+            elif self.path == page_route and calls.count(page_route) == 2:
+                sleep(8.3)
+                self.reply(200, page)
+            else:
+                self.reply(503, {})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            transport = LoopbackBuildTransport(
+                f"http://127.0.0.1:{server.server_port}",
+                AgentCredentials(PROJECT, "sttag_" + "A" * 43),
+            )
+            assert transport.frozen(JOB, 1) == frozen
+            assert transport.frozen_page_inputs(JOB, 1, TARGET) == page
+            assert transport.frozen(JOB, 1) == frozen
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+    assert calls == [
+        f"{lease}/frozen",
+        f"{lease}/progress",
+        page_route,
+        f"{lease}/progress",
+        page_route,
+        f"{lease}/frozen",
     ]
 
 

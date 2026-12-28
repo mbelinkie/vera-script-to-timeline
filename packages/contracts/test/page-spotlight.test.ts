@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { cuedPageGroups } from "../src/authoring-v2-page.js";
-import type { NarrationBlockV2, PageSpotlightInputV1, StandaloneVisualPayloadV2 } from "../src/generated/contracts-v2.js";
+import { compileTimelineV2 } from "../src/compiler-core-v2.js";
+import type { CompilerDependenciesV2, NarrationBlockV2, PageSpotlightInputV1, ScriptDocumentV2, StandaloneVisualPayloadV2 } from "../src/generated/contracts-v2.js";
 import { applyPageEdit, pageHead, pinNewPlacement } from "../src/page-revision.js";
 import { pageSpotlight, type PageSpotlightPlacement } from "../src/page-spotlight.js";
 import { pageSource } from "../src/research-clip-client.js";
@@ -27,10 +29,77 @@ function placement(cues: [word: number, ...Change[]][], change: Partial<PageSpot
     pagePin: pinNewPlacement(history, { placementId: id(902), cuedGroupIds: cuedPageGroups(pageCues as never) }),
   } as unknown as StandaloneVisualPayloadV2;
   return { payload, projectId: PROJECT, row, wordFrames: new Map([100, 112, 116, 180].map((frame, i) => [id(910 + i), frame])),
-    recordRange: { startFrame: 100, endFrame: 200 }, frameRate: { numerator: 24000, denominator: 1001 }, ...change };
+    pictures: [{ recordRange: { startFrame: 100, endFrame: 200 } }], frameRate: { numerator: 24000, denominator: 1001 }, ...change };
 }
 const input: PageSpotlightInputV1 = { payloadId: id(902), revision: { ...revision }, appearance: { dimPercent: 55, featherPageUnits: 5 } };
 const { revenue, qualification } = ids;
+
+function fixture(name: string) {
+  const bytes = readFileSync(new URL(`../../../tests/data/authoring_v2/issue_173/compiler/${name}.input.golden.json`, import.meta.url), "utf8");
+  return JSON.parse(bytes) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+}
+
+function compilePage(scenario: "ready" | "colored background" | "several shots" | "without its own narration") {
+  const still = fixture("narrated-image-still-holds");
+  const { document, dependencies } = scenario === "several shots" ? fixture("root-child-overlay-return")
+    : scenario === "without its own narration" ? fixture("visual-only-capture-still-25fps-default") : still;
+  const block = document.activeDraft.blocks[0]!;
+  const slot = block.type === "narration" ? block.primaryVisualSequence?.slots[0] : undefined;
+  const payload = block.type === "visual_only" ? block.payload : slot?.kind === "content" && slot.payload.kind === "visual" ? slot.payload : undefined;
+  if (!payload) throw new Error("Missing page placement");
+  const saved = placement([[0, [revenue, "on"]]]).payload;
+  const source = pageSource(document.projectId, revision);
+  const word = block.type === "narration" ? block.tokens[0]! : row.tokens[0]!;
+  const anchor = { ...saved.pageCues![0]!.anchor, blockId: block.type === "narration" ? block.id : row.id,
+    tokenId: word.id, quotedWord: word.value };
+  Object.assign(payload, { pictureKind: "capture", source, pageFraming: saved.pageFraming,
+    pagePin: { ...saved.pagePin, placementId: payload.payloadId }, pageCues: [{ ...saved.pageCues![0], anchor }] });
+  if ("sourceUsage" in payload) payload.sourceUsage = null;
+  if (block.type === "narration") block.overlayEvents = [];
+  const descriptor = { ...still.dependencies.occurrenceResolutions[0]!, owner: dependencies.occurrenceResolutions[0]!.owner,
+    payloadId: payload.payloadId, selectedPage: source };
+  descriptor.sourceSnapshot = { ...descriptor.sourceSnapshot, contentHash: source.rasterDigest };
+  descriptor.logicalSourceBounds = { ...descriptor.logicalSourceBounds, endFrame: 1 };
+  descriptor.sourceFrameMap = { ...descriptor.sourceFrameMap, decodedPackageFrameCount: 1 };
+  const binding = structuredClone(still.dependencies.preparedMedia[0]!);
+  if (block.type === "visual_only") {
+    binding.targetRate = binding.timeMapping.deliveredRate = binding.verification.decodedFrameRate = dependencies.timeline.frameRate;
+  }
+  binding.selectedPage = source;
+  binding.originalSource.contentHash = source.rasterDigest;
+  if (binding.derivation) binding.derivation.sourceHash = source.rasterDigest;
+  binding.timeMapping.sourceFrameMap = descriptor.sourceFrameMap;
+  dependencies.occurrenceResolutions = [descriptor];
+  dependencies.preparedMedia = [binding];
+  dependencies.pageSpotlights = [{ ...input, payloadId: payload.payloadId }];
+  if (scenario === "colored background") {
+    const background = { mode: "solid", color: "#224466" } as const;
+    dependencies.authoringDefaults.imageBackground = background;
+    binding.stillBackground = { ...background, width: dependencies.timeline.width, height: dependencies.timeline.height };
+  }
+  return compileTimelineV2(document, dependencies);
+}
+
+describe("compiler Spotlight refusals", () => {
+  it("builds a single unpadded shot over its narration with the saved cues", () => {
+    const result = compilePage("ready");
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status, JSON.stringify(result.report.diagnostics)).toBe("ready");
+    expect(result.manifest.events.some(event => event.pageSpotlight?.cues.length === 1)).toBe(true);
+  });
+
+  it.each([
+    ["colored background", /colored background/u],
+    ["several shots", /one uninterrupted shot/u],
+    ["without its own narration", /over its own narration/u],
+  ] as const)("blocks an authored page (%s)", (scenario, reason) => {
+    const result = compilePage(scenario);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status, JSON.stringify(result.report.diagnostics)).toBe("blocked");
+    const refusal = result.report.diagnostics.find(item => item.code === "PAGE_SPOTLIGHT_UNAVAILABLE");
+    expect(refusal?.message).toMatch(reason);
+  });
+});
 
 describe("page highlights", () => {
   it("starts each fade on its word and names everything bright after it", () => {
@@ -62,10 +131,25 @@ describe("page highlights", () => {
     expect(() => pageSpotlight(saved, { ...input, revision: moved })).toThrow("hash does not match");
   });
 
+  it("refuses a colored background, multiple shots, or a page without its own narration", () => {
+    const saved = placement([[0, [revenue, "on"]]]);
+    expect(typeof pageSpotlight(saved, input)).toBe("object");
+    expect(pageSpotlight({ ...saved, pictures: [{
+      recordRange: { startFrame: 100, endFrame: 200 },
+      pictureTreatment: { kind: "still_frame", pictureKind: "capture", framingPolicy: "contain",
+        background: { mode: "solid", color: "#224466" } },
+    }] }, input)).toMatch(/colored background/u);
+    expect(pageSpotlight({ ...saved, pictures: [
+      { recordRange: { startFrame: 100, endFrame: 140 } },
+      { recordRange: { startFrame: 160, endFrame: 200 } },
+    ] }, input)).toMatch(/one uninterrupted shot/u);
+    expect(pageSpotlight({ ...saved, row: undefined }, input)).toMatch(/over its own narration/u);
+  });
+
   it("refuses a cue whose word changed or is spoken while the page is away", () => {
     const cues: Parameters<typeof placement>[0] = [[3, [revenue, "on"]]];
-    expect(pageSpotlight(placement(cues, { recordRange: { startFrame: 100, endFrame: 180 } }), input)).toMatch(/not on screen/);
-    expect(pageSpotlight(placement(cues, { recordRange: { startFrame: 181, endFrame: 200 } }), input)).toMatch(/not on screen/);
+    expect(pageSpotlight(placement(cues, { pictures: [{ recordRange: { startFrame: 100, endFrame: 180 } }] }), input)).toMatch(/not on screen/);
+    expect(pageSpotlight(placement(cues, { pictures: [{ recordRange: { startFrame: 181, endFrame: 200 } }] }), input)).toMatch(/not on screen/);
     const reworded = { ...row, tokens: row.tokens.slice(0, 3) };
     expect(pageSpotlight(placement(cues, { row: reworded }), input)).toMatch(/no longer matches/);
   });
