@@ -32,7 +32,8 @@ it.each(["saved", "missing", "denied", "off"] as const)("prepares the %s watch p
   const root = await mkdtemp(join(tmpdir(), "vera-watch-build-test-"));
   const principal = { principalKind: "user", principalId: head.document.id } as const;
   const researchFor = vi.fn(() => Promise.resolve({
-    catalog: { projects: () => Promise.resolve([]), clip: () => Promise.resolve(researchCandidate()) },
+    catalog: { projects: () => Promise.resolve([]), clips: () => Promise.resolve([]),
+      clip: () => Promise.resolve(researchCandidate()) },
     authorizeTimelineProject: () => Promise.resolve(),
   }));
   const prepare = frozenPageInputPreparer({}, () => Promise.resolve(root), frozenWatchPagePreparer({
