@@ -249,7 +249,7 @@ function mountDiscussion(ctx) {
   const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
     work.sending, work.reattach, saved.commentAccount?.active, saved.commentAccount?.readOnly, statusAvailable(), navigation(), [...versions], failedReplies.get(openId)?.text,
     ...[work.editing, work.deleting].map(own => own && [own.messageId, own.status, own.denied])],
-    (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
+    (key, value) => ["statusTimeLabel", "timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
   // Opened by a click in words being edited, the discussion leaves focus and caret there.
