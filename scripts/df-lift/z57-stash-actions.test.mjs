@@ -127,6 +127,20 @@ function savedFixture() {
   };
 }
 
+test("#2430 shared player derives each saved occurrence's own range without modifying the catalog clip", async () => {
+  const { playedClip } = await import("../../packages/project-service-host/browser/next/z57-stash-placement.js");
+  const clip = { id: "source", selection: { exportStartMs: 24000, exportEndMs: 32000, transcriptStartMs: 24000 } };
+  const before = structuredClone(clip);
+  const row = { researchClip: { loggedSelection: clip.selection },
+    frameBinding: { loggedStartFrame: 0, loggedEndFrame: 192 } };
+  for (const [startFrame, durationFrames, start, end] of [[48, 96, 26000, 30000], [96, 72, 28000, 31000]]) {
+    const result = playedClip(clip, { ...row, visualOnlyTiming: { selectedSourceRange: { startFrame, durationFrames } } });
+    assert.deepEqual(result.selection, { ...clip.selection, exportStartMs: start, exportEndMs: end });
+  }
+  assert.deepEqual(playedClip(clip, row), before);
+  assert.deepEqual(clip, before);
+});
+
 test("#2430 resolves exact saved preview occurrences and rejects stale or unverified targets", () => {
   const model = savedFixture();
   const rows = model.stash[0].rows;

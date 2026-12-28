@@ -197,6 +197,35 @@ async function assertPopulated(next, saved, viewport) {
   assert.equal(await root.locator("[data-hidedone]").isChecked(), false);
   assert.equal(await root.locator("[data-strel]").inputValue(), "100");
   assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-pressed"), "true");
+  // Preview controls are no longer unfinished. The seed may have an
+  // unverified clip; that is a real disabled state, not outstanding UI debt.
+  // Do not load external playback in this request-free seed check.
+  const previews = root.locator("button[data-clipopen], button[data-footthumb], button[data-foottitle]");
+  assert.equal(await previews.count(), 4);
+  for (const control of await previews.all()) {
+    const intent = await control.evaluate(node => {
+      const marker = ["data-clipopen", "data-footthumb", "data-foottitle"].find(key => node.hasAttribute(key));
+      return { marker, owner: node.getAttribute(marker), occurrence: node.getAttribute("data-z44-preview-row"),
+        identity: node.getAttribute("data-z44-preview-identity") };
+    });
+    const owner = byId.get(intent.owner);
+    const clip = intent.marker === "data-clipopen" ? owner : owner?.attachedFootage?.clip;
+    const pin = clip?.researchClip;
+    const verified = !!pin && [pin.researchProjectId, pin.clipId].every(id =>
+      typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(id)) &&
+      Number.isSafeInteger(pin.clipVersion) && pin.clipVersion >= 1;
+    assert.equal(await control.getAttribute("data-z44-unwired"), null);
+    assert.equal(await control.getAttribute("type"), "button");
+    assert.equal(await control.isEnabled(), verified);
+    assert.equal(intent.occurrence, verified ? clip.id : null);
+    assert.equal(Boolean(intent.identity), verified);
+    if (verified) {
+      await control.hover();
+      assert.notEqual(await note(control), '"Not available yet"');
+      await control.focus();
+      assert.notEqual(await note(control), '"Not available yet"');
+    } else assert.match(await control.getAttribute("title"), /no verified Research version/);
+  }
   await assertHeader(next, viewport);
   await assertInert(root, next);
   await assertLiveSize(root, next);
