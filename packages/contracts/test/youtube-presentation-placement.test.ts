@@ -4,7 +4,7 @@ import type { ScriptDocumentV2, YouTubePresentationV2 } from "../src/generated/c
 import type { ResearchWordEvidence } from "../src/research-clip-client.js";
 import { presentationTimeBase, type ResearchPresentationTiming } from "../src/research-presentation-timing.js";
 import { evaluateYouTubePresentation } from "../src/youtube-presentation-evaluator.js";
-import { boundPrimaryFixture, researchId, researchMirroredNote, researchNestedNote, researchOccurrence, researchStashFixture } from "./issue-367-fixture.js";
+import { boundPrimaryFixture, plainOccurrence, researchId, researchMirroredNote, researchNestedNote, researchOccurrence, researchStashFixture } from "./issue-367-fixture.js";
 
 const hash = `sha256:${"a".repeat(64)}`;
 function word(index: number) {
@@ -171,6 +171,14 @@ describe("saved YouTube presentation per placement", () => {
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
     mirror.frames[0]!.crop.x = 20;
     expectRejected(doc);
+  });
+  it("rejects a clip without transcript evidence, though an unresolved transcript clip may keep its page", () => {
+    const { doc } = fixture();
+    for (const [row, codes] of [[researchOccurrence(900600, false), []], [plainOccurrence(900600), ["RESEARCH_CLIP_INVALID"]]] as const) {
+      Object.assign(row.payload, { youtubePresentation: presentation() });
+      doc.activeDraft.blocks = [row];
+      expect(validateScriptDocumentV2(doc).diagnostics.map(({ code }) => code)).toEqual(codes);
+    }
   });
   it("rejects an ordinary non-Research clip owner", () => {
     const { doc, row } = fixture();

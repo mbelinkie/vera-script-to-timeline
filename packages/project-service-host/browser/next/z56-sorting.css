@@ -139,3 +139,6 @@
   min-height: 10px;
 }
 #next-sort-body [data-obody][aria-disabled="true"] { cursor: default; }
+/* The words cannot be scrolled in here, so the box grows to hold all of them. */
+#next-sort-body [data-z56-detail] [data-z32-kind="wall-of-text"] textarea { field-sizing: content; resize: none; }
+#next-sort-body [data-z56-detail] [data-z32-kind="wall-of-text"] summary { display: none; }

@@ -7,6 +7,7 @@ import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { trackTypedDrafts } from "./typed-drafts.js";
 import { mountScriptLock } from "./next/z59-script-lock.js";
+import { mountBuildMessages } from "./next/build-messages.js";
 import { readRuntimePace } from "./next/footer.js";
 import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
@@ -48,7 +49,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match", "edit_presenter_choices",
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match", "edit_presenter_choices", "rename_visual_placement",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
@@ -4972,7 +4973,10 @@ function protectDraft(event) {
 window.addEventListener("beforeunload", protectDraft);
 async function connectBrowser() {
   await accountPanel.connect();
-  if (accountPanel.accountMode()) return;
+  if (accountPanel.accountMode()) {
+    mountBuildMessages(document.body);
+    return;
+  }
   try { sessionProof = localStorage.getItem(sessionKey) ?? ""; } catch { /* The current page can still connect. */ }
   const launchCode = new URLSearchParams(location.hash.slice(1)).get("launch");
   if (!launchCode) return;
@@ -5047,7 +5051,7 @@ occurrenceFootage = mountOccurrenceFootage({
 element("script-rows").addEventListener("click", event => {
   const card = event.target.closest("[data-footage-placement]");
   if (!card || (event.target.closest("button,input,a") && !event.target.closest("[data-inspect-footage]"))) return;
-  if (sortingTrial || pendingExtras) return;
+  if (sortingTrial || pendingExtras || !card.querySelector("[data-inspect-footage]")) return;
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);

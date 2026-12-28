@@ -17,7 +17,7 @@ import shutil
 import stat
 import tempfile
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -27,7 +27,7 @@ from json import encoder as json_encoder
 from json.encoder import encode_basestring, encode_basestring_ascii
 from pathlib import Path, PurePosixPath
 from time import perf_counter
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import jsonschema  # type: ignore[import-untyped]
 import opentimelineio as otio  # type: ignore[import-untyped]
@@ -35,9 +35,13 @@ from referencing import Registry, Resource
 
 from vera_timeline_agent import cropdetect, native_image_motion
 from vera_timeline_agent.build_jobs import BuildJobError
+from vera_timeline_agent.ev24_fusion_spike import EV24_SETTING_PATH
 from vera_timeline_agent.lower_third_native import (
+    SETTING_REL,
     StudioGraphicError,
+    lower_third_badge_ids,
     lower_third_controls,
+    verify_packaged_badges,
 )
 from vera_timeline_agent.media_preparation_support import (
     sound_ends_too_early,
@@ -101,10 +105,16 @@ from vera_timeline_agent.still_credit import (
     credit_text,
     render_credit,
 )
+from vera_timeline_agent.studio_graphics_runtime import ATLAS
+from vera_timeline_agent.text_plus_template import (
+    TemplateValidationError,
+    validate_text_plus_template,
+)
 from vera_timeline_agent.transition_delivery_v2 import (
     TransitionRefusal,
     validate_signed_transitions,
 )
+from vera_timeline_agent.wall_countdown import MAX_MANIFEST_BYTES, countdown_frames
 from vera_timeline_agent.youtube_page_package import (
     PagePackageError,
     check_page_events,
@@ -115,6 +125,9 @@ from vera_timeline_agent.youtube_page_package import (
     page_key,
     page_paths,
 )
+
+if TYPE_CHECKING:
+    from vera_timeline_agent.studio_graphics import StudioBadgeImports
 
 BUILD_DIRECTORY = "Builds"
 MEDIA_DIRECTORY = "Media"
@@ -1169,6 +1182,12 @@ def _validate_manifest_semantics(
     events_by_track: defaultdict[str, list[JsonObject]] = defaultdict(list)
     root_events: list[JsonObject] = []
     visual_source_ids: set[str] = set()
+    authored_walls = {
+        (block["id"], block["payload"]["payloadId"]): block["payload"]["source"]["text"]
+        for block in document["activeDraft"]["blocks"]
+        if block["type"] == "visual_only"
+        and block["payload"]["pictureKind"] == "wall_of_text"
+    }
     authored_quotes = {
         (block["id"], overlay["id"]): overlay["quoteBox"]
         for block in document["activeDraft"]["blocks"]
@@ -1251,6 +1270,18 @@ def _validate_manifest_semantics(
                 raise _error(
                     f"primary visual event {event_id} is outside a root or child track"
                 )
+        elif event_kind == "wall_of_text":
+            owner = event["provenance"]
+            text = authored_walls.pop((owner["blockId"], owner["payloadId"]), None)
+            if (
+                text is None
+                or text != event["wallOfText"]["text"]
+                or track_id != root_id
+            ):
+                raise _error(
+                    f"Wall of Text {event_id} differs from its authored placement"
+                )
+            root_events.append(event)
         elif event_kind in {
             "overlay_visual",
             "quote_box",
@@ -1296,7 +1327,9 @@ def _validate_manifest_semantics(
                 if record_end - record_start < 64:
                     raise _error(f"lower third {event_id} requires at least 64 frames")
                 try:
-                    lower_third_controls(title)
+                    lower_third_controls(
+                        title, badge_asset_id=title["values"]["badgeOverrideAssetId"]
+                    )
                 except StudioGraphicError as error:
                     raise _error(str(error)) from error
         elif event_kind == "placeholder":
@@ -1392,7 +1425,14 @@ def _validate_manifest_semantics(
             if event_kind in {"primary_visual", "overlay_visual"}:
                 visual_source_ids.add(source_id)
         elif (
-            event_kind in {"placeholder", "quote_box", "lower_third", "still_credit"}
+            event_kind
+            in {
+                "placeholder",
+                "quote_box",
+                "lower_third",
+                "still_credit",
+                "wall_of_text",
+            }
             and source_id is not None
         ):
             raise _error(
@@ -1635,6 +1675,10 @@ def _validate_manifest_semantics(
 
         events_by_track[track_id].append(event)
 
+    _validate_row_audio_ducking(
+        events.values(), rate, dependencies.get("rowAudioDucking") == "speech-v1"
+    )
+
     # Reconstruct all topmost credited picture intervals independently from the
     # frozen authored occurrence and the verified picture inventory.
     credit_events = [
@@ -1720,6 +1764,12 @@ def _validate_manifest_semantics(
 
     if authored_lower_thirds:
         raise _error("an authored lower third is absent from the build")
+    if authored_walls:
+        raise _error("an authored Wall of Text is absent from the build")
+    if dependencies.get("wallOfTextCountdown"):
+        _validate_wall_countdowns(events, tracks, dependencies, authored_visuals)
+    elif any(event.get("wallOfText", {}).get("countdown") for event in events.values()):
+        raise _error("Wall of Text countdown has no frozen project setting")
     if authored_quotes:
         raise _error("an authored quote box is absent from the build")
     if music_matches:
@@ -2413,6 +2463,56 @@ def _validate_music_event(
         raise _error(
             f"music event {event_id} duration, gain or fades differ from signed span"
         )
+
+
+def _validate_row_audio_ducking(
+    events: Collection[JsonObject], rate: Fraction, enabled: bool
+) -> None:
+    ramp = max(1, (rate.numerator + rate.denominator - 1) // (2 * rate.denominator))
+    holds: list[tuple[int, int]] = []
+    if enabled:
+        voices = sorted(
+            _range(event["recordRange"], "voice record range")
+            for event in events
+            if event["kind"] == "narration"
+            or (event["kind"] == "row_audio" and event["trackRole"] == "dialogue")
+        )
+        for start, end in voices:
+            if holds:
+                previous_start, previous_end = holds[-1]
+                gap = start - previous_end
+                if gap < rate or gap < 2 * ramp:
+                    holds[-1] = (previous_start, max(previous_end, end))
+                    continue
+            holds.append((start, end))
+
+    for event in events:
+        if event["kind"] not in {"music", "row_audio"}:
+            continue
+        music = event["music"]
+        base = round(music["gainDb"] * 1_000)
+        target = {"music": -18_000, "ambience": -24_000}.get(event["trackRole"], base)
+        expected: list[JsonObject] = []
+        if base > target:
+            cue_start, cue_end = _range(event["recordRange"], "cue record range")
+            for start, end in holds:
+                first = max(cue_start, start - ramp)
+                last = min(cue_end, end + ramp)
+                if first >= last:
+                    continue
+                for frame in (first, start, end, last):
+                    offset = frame - cue_start
+                    if not first <= frame <= last or (
+                        expected and expected[-1]["frameOffset"] == offset
+                    ):
+                        continue
+                    distance = max(start - frame, frame - end, 0)
+                    gain = target + ((base - target) * distance + ramp // 2) // ramp
+                    expected.append({"frameOffset": offset, "gainMilliDb": gain})
+        if music.get("levelPoints") != (expected or None):
+            raise _error(
+                f"event {event['eventId']} level points differ from frozen ducking"
+            )
 
 
 def _validate_report_semantics(
@@ -3268,10 +3368,139 @@ def _source_sound_samples(
     return sum(cast(list[int], counts))
 
 
-def _fusion_title_carrier(event_id: str, timeline: JsonObject) -> _InputArtifact:
+def _validate_wall_countdowns(
+    events: Mapping[str, JsonObject],
+    tracks: Mapping[str, JsonObject],
+    dependencies: JsonObject,
+    authored_visuals: Mapping[str, JsonObject],
+) -> None:
+    asset = dependencies.get("wallOfTextCountdown")
+    pictures = [
+        event
+        for event in events.values()
+        if event["kind"] in {"primary_visual", "overlay_visual", "placeholder"}
+    ]
+    for title in (
+        event for event in events.values() if event["kind"] == "wall_of_text"
+    ):
+        cut = title["recordRange"]["startFrame"]
+        plan = title["wallOfText"].get("countdown")
+        visible = sorted(
+            (
+                e
+                for e in pictures
+                if e["recordRange"]["startFrame"] < cut <= e["recordRange"]["endFrame"]
+            ),
+            key=lambda e: tracks[e["trackId"]]["index"],
+            reverse=True,
+        )
+        expected = None
+        if asset and visible:
+            predecessor = visible[0]
+            owner = authored_visuals.get(predecessor["provenance"]["payloadId"], {})
+            if (
+                predecessor["recordRange"]["endFrame"] == cut
+                and predecessor["kind"] != "placeholder"
+                and predecessor["sourceRange"] is not None
+                and owner.get("pictureKind") == "clip"
+            ):
+                index = tracks[predecessor["trackId"]]["index"]
+                start = max(
+                    predecessor["recordRange"]["startFrame"],
+                    max(
+                        (
+                            e["recordRange"]["endFrame"]
+                            for e in pictures
+                            if tracks[e["trackId"]]["index"] > index
+                            and e["recordRange"]["endFrame"] <= cut
+                        ),
+                        default=0,
+                    ),
+                )
+                duration = min(cut - start, asset["frameCount"])
+                expected = {
+                    "predecessorEventId": predecessor["eventId"],
+                    "recordRange": {"startFrame": cut - duration, "endFrame": cut},
+                    "sourceRange": {
+                        "startFrame": asset["frameCount"] - duration,
+                        "endFrame": asset["frameCount"],
+                    },
+                    "trackIndex": max(
+                        t["index"] for t in tracks.values() if t["kind"] == "video"
+                    )
+                    + 1,
+                }
+        if plan != expected:
+            raise _error(
+                "Wall of Text countdown differs from the frozen clip tail placement"
+            )
+
+
+def _wall_countdown_paths(
+    manifest: JsonObject,
+    dependencies: JsonObject,
+    media_paths: Mapping[str, Path],
+) -> dict[str, tuple[str, str]]:
+    if not any(e.get("wallOfText", {}).get("countdown") for e in manifest["events"]):
+        return {}
+    asset = dependencies["wallOfTextCountdown"]
+    directory = f"Media/Countdown/{_id_component(asset['assetId'], 'countdown asset')}"
+    key = "countdown:manifest.json"
+    path = media_paths.get(key)
+    if path is None:
+        raise _error("Frozen countdown sequence is missing from the package inputs")
+    _require_path_components_no_symlink(path, "countdown manifest")
+    _require_regular(path, "countdown manifest")
+    try:
+        with path.open("rb") as stream:
+            frames = countdown_frames(
+                stream.read(MAX_MANIFEST_BYTES + 1),
+                asset,
+                manifest["document"]["projectId"],
+            )
+    except (OSError, ValueError) as error:
+        raise _error(f"Invalid frozen countdown sequence: {error}") from error
+    files = {key: (asset["contentHash"], f"{directory}/manifest.json")}
+    for name, length, digest in frames:
+        key = f"countdown:{name}"
+        frame = media_paths.get(key)
+        if frame is None:
+            raise _error(f"Frozen countdown lacks frame {name}")
+        _require_path_components_no_symlink(frame, f"countdown frame {name}")
+        _require_regular(frame, f"countdown frame {name}")
+        if frame.stat().st_size != length:
+            raise _error(f"Frozen countdown frame {name} has a different length")
+        files[key] = (digest, f"{directory}/{name}")
+    return files
+
+
+def _wall_title_template() -> _InputArtifact:
+    try:
+        template = validate_text_plus_template()
+    except TemplateValidationError as error:
+        raise _error(
+            f"Wall of Text needs the pinned editable Text+ template: {error}"
+        ) from error
+    return _InputArtifact(
+        "wall-title:template",
+        template.asset_path,
+        "Media/WallOfText/TextPlus.drb",
+        "sha256:" + template.sha256,
+        "template",
+    )
+
+
+def _fusion_title_carrier(
+    event_id: str,
+    timeline: JsonObject,
+    *,
+    opaque: bool = False,
+) -> _InputArtifact:
     try:
         name = native_image_motion.native_still_stem(event_id)
-        raw = transparent_graphic_carrier(timeline["width"], timeline["height"])
+        raw = transparent_graphic_carrier(
+            timeline["width"], timeline["height"], opaque=opaque
+        )
     except ValueError as error:
         raise _error(f"invalid Fusion title carrier: {error}") from error
     return _InputArtifact(
@@ -3377,6 +3606,7 @@ def _verify_background_asset(
 
 def _media_artifacts(
     manifest: JsonObject,
+    dependencies: JsonObject,
     prepared: Mapping[str, _Preparation],
     media_paths: Mapping[str, Path],
     timing: _PackageSubtimings | None = None,
@@ -3550,11 +3780,16 @@ def _media_artifacts(
                 raise _error(f"source audio {event_id} must use the #174 WAV sidecar")
             expected_hashes[f"event:{event_id}"] = (expected, "Narration", "audio")
 
-    pdf_paths: dict[str, str] = {}
+    fixed_paths: dict[str, str] = {}
     for event in filter(is_pdf_event, events.values()):
         for key, (digest, relative) in pdf_files(event).items():
             expected_hashes[key] = (digest, "Pdf", "pdf")
-            pdf_paths[key] = relative
+            fixed_paths[key] = relative
+    for key, (digest, relative) in _wall_countdown_paths(
+        manifest, dependencies, media_paths
+    ).items():
+        expected_hashes[key] = (digest, "Countdown", "countdown")
+        fixed_paths[key] = relative
     page_events = [event for event in events.values() if is_page_event(event)]
     for event in page_events:
         expected_hashes[page_key(event)] = (page_digest(event), "Page", "page")
@@ -3578,8 +3813,8 @@ def _media_artifacts(
             )
         if actual != expected_hash:
             raise _error(f"media hash mismatch for {key}: {expected_hash} != {actual}")
-        if key in pdf_paths:
-            relative = pdf_paths[key]
+        if key in fixed_paths:
+            relative = fixed_paths[key]
             artifacts[key] = _InputArtifact(key, source_path, relative, actual, kind)
             continue
         if kind == "page":
@@ -3674,6 +3909,14 @@ def _media_artifacts(
         elif event["kind"] == "still_credit":
             credit = _still_credit_artifact(event, manifest["timeline"])
             artifacts[credit.key] = credit
+        elif event["kind"] == "wall_of_text":
+            carrier = _fusion_title_carrier(
+                event["eventId"], manifest["timeline"], opaque=True
+            )
+            artifacts[carrier.key] = carrier
+    if any(event["kind"] == "wall_of_text" for event in events.values()):
+        template = _wall_title_template()
+        artifacts[template.key] = template
     by_binding = {
         _compiler_hash(item.record["binding"]): item for item in prepared.values()
     }
@@ -3956,7 +4199,13 @@ def _delivery_view(
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = PICTURES_KIND
-        elif kind in {"placeholder", "quote_box", "lower_third", "still_credit"}:
+        elif kind in {
+            "placeholder",
+            "quote_box",
+            "lower_third",
+            "still_credit",
+            "wall_of_text",
+        }:
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = "still"
@@ -4105,6 +4354,7 @@ def _delivery_view(
             "quote_box",
             "lower_third",
             "still_credit",
+            "wall_of_text",
             "narration",
         }:
             source_range = {
@@ -4240,7 +4490,14 @@ def _validate_delivery_view(
         event["eventId"]
         if is_pdf_event(event)
         or event["kind"]
-        in {"placeholder", "quote_box", "lower_third", "still_credit", "source_audio"}
+        in {
+            "placeholder",
+            "quote_box",
+            "lower_third",
+            "still_credit",
+            "wall_of_text",
+            "source_audio",
+        }
         else cast(JsonObject, event["provenance"])["sourceId"]
         for event in cast(list[JsonObject], manifest["events"])
         if event["kind"] != "script_marker"
@@ -4264,7 +4521,7 @@ def _validate_delivery_view(
     quote_ids = {
         event["eventId"]
         for event in manifest["events"]
-        if event["kind"] in {"quote_box", "lower_third", "still_credit"}
+        if event["kind"] in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
     }
     pdf_artifacts = {
         cast(str, event["eventId"]): _pdf_artifact(event)
@@ -4374,7 +4631,18 @@ def _validate_delivery_view(
     }
     for event in cast(list[JsonObject], manifest["events"]):
         event_id = cast(str, event["eventId"])
-        if event["kind"] == "still_credit":
+        if event["kind"] == "wall_of_text":
+            carrier = _fusion_title_carrier(event_id, manifest["timeline"], opaque=True)
+            source = sources[event_id]
+            if (
+                source["contentHash"] != carrier.content_hash
+                or source["path"] != carrier.relative_path
+            ):
+                raise _error(
+                    "Wall of Text carrier differs from its full-frame black background"
+                )
+            artifact_map[carrier.key] = carrier
+        elif event["kind"] == "still_credit":
             credit = _still_credit_artifact(event, manifest["timeline"])
             source = sources[event_id]
             if (
@@ -4727,7 +4995,11 @@ def _native_motion_for_event(
             binding,
             proof,
             framing=framing,
-            version=proof.version if proof is not None else "21.1.1.10",
+            version=(
+                proof.version
+                if proof is not None
+                else native_image_motion.IMAGE_MOTION_PROOF_VERSION
+            ),
         )
         return native_image_motion.native_effect_records(
             motion, qualified
@@ -5846,9 +6118,11 @@ def _spotlight_artifacts(
 
 
 def _package_status(manifest: JsonObject) -> str:
-    """The interchange file leaves these compositions out, so it is not ready."""
+    """Wait when the interchange file lacks a composition or ducking curve."""
     waits = any(
-        is_page_event(event) or is_spotlight_event(event)
+        is_page_event(event)
+        or is_spotlight_event(event)
+        or "levelPoints" in (event.get("music") or {})
         for event in manifest["events"]
     )
     return AWAITING_RESOLVE_CHECK if waits else "ready_to_import"
@@ -5871,6 +6145,7 @@ def _build_staging(
     encoded_bars_evidence: JsonObject | None = None,
     timing: _PackageSubtimings | None = None,
     cache: _MediaCacheSession | None = None,
+    badge_imports: StudioBadgeImports | None = None,
 ) -> JsonObject:
     build_id = _id_component(cast(str, manifest["buildId"]), "build id")
     build_root = staging / BUILD_DIRECTORY / build_id
@@ -5889,6 +6164,21 @@ def _build_staging(
         )
     for item in prepared.values():
         _write_exclusive(staging / item.relative_path, item.raw)
+    badge_hashes: dict[str, str] = {}
+    badge_ids = lower_third_badge_ids(manifest["events"])
+    if badge_ids:
+        if badge_imports is None:
+            raise _error("Missing authorized Lower Third badge imports")
+        for name in (SETTING_REL.name, ATLAS):
+            _write_exclusive(
+                build_root / SETTING_REL.with_name(name),
+                EV24_SETTING_PATH.with_name(name).read_bytes(),
+            )
+        for asset_id in sorted(badge_ids):
+            badge = badge_imports.materialize(
+                build_root / "Templates", document["projectId"], asset_id
+            )
+            badge_hashes[asset_id] = badge.content_hash
     for artifact in artifacts.values():
         stage = (
             "audio"
@@ -5932,6 +6222,8 @@ def _build_staging(
         "sourceHashes": {source["id"]: source["contentHash"] for source in sources},
         "preparations": _receipt_preparations(prepared),
     }
+    if badge_hashes:
+        receipt["lowerThirdBadgeHashes"] = badge_hashes
     if (
         dep_build.get("buildId") != build_id
         or dep_build.get("manifestId") != manifest["id"]
@@ -6005,7 +6297,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         "preparations",
     }
     if (
-        set(receipt) != receipt_keys
+        set(receipt) - {"lowerThirdBadgeHashes"} != receipt_keys
         or receipt.get("schemaVersion") != VERIFICATION_SCHEMA_VERSION
         or receipt.get("status") not in {"ready_to_import", AWAITING_RESOLVE_CHECK}
     ):
@@ -6058,6 +6350,12 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     if _canonical_json(view) != view_raw:
         raise _error("delivery view is not canonical JSON")
     _validate_inputs(document, dependencies, manifest, report)
+    try:
+        badges = verify_packaged_badges(
+            build_root, manifest["events"], receipt.get("lowerThirdBadgeHashes", {})
+        )
+    except StudioGraphicError as error:
+        raise _error(str(error)) from error
     if receipt["status"] != _package_status(manifest):
         raise _error("package status differs from what the package can deliver")
     if (
@@ -6248,7 +6546,13 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             )
     for event in cast(list[JsonObject], manifest.get("events", [])):
         event_id = cast(str, event["eventId"])
-        if event["kind"] in {"quote_box", "lower_third", "still_credit", "placeholder"}:
+        if event["kind"] in {
+            "quote_box",
+            "lower_third",
+            "still_credit",
+            "wall_of_text",
+            "placeholder",
+        }:
             view_source = sources.get(event_id)
             if view_source is None:
                 raise _error(
@@ -6334,8 +6638,43 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         expected_inventory.add(f"{BUILD_DIRECTORY}/{build_id}/{ENCODED_BARS_FILENAME}")
     expected_inventory.update(item.relative_path for item in prepared.values())
     expected_inventory.update(source["path"] for source in sources.values())
+    if badges:
+        expected_inventory.update(
+            (build_root / SETTING_REL.with_name(name))
+            .relative_to(project_root)
+            .as_posix()
+            for name in (SETTING_REL.name, ATLAS)
+        )
+        expected_inventory.update(
+            badge.path.relative_to(project_root).as_posix() for badge in badges.values()
+        )
     expected_inventory.update(packaged_pdf.values())
     expected_inventory.update(pdf_fills)
+    if any(event["kind"] == "wall_of_text" for event in manifest["events"]):
+        template = _wall_title_template()
+        expected_inventory.add(template.relative_path)
+        if files_hashes.get(template.relative_path) != template.content_hash:
+            raise _error(
+                "The packaged Text+ template differs from the pinned editable title"
+            )
+    if any(
+        event.get("wallOfText", {}).get("countdown") for event in manifest["events"]
+    ):
+        asset = dependencies["wallOfTextCountdown"]
+        directory = f"Media/Countdown/{asset['assetId']}"
+        countdown_paths = {
+            f"countdown:{PurePosixPath(path).name}": project_root / path
+            for path in files_hashes
+            if str(PurePosixPath(path).parent) == directory
+        }
+        for digest, relative in _wall_countdown_paths(
+            manifest, dependencies, countdown_paths
+        ).values():
+            expected_inventory.add(relative)
+            if files_hashes.get(relative) != digest:
+                raise _error(
+                    "A packaged countdown frame differs from the frozen sequence"
+                )
     expected_inventory.update(packaged_pages)
     expected_inventory.update(packaged_highlights)
     expected_inventory.update(
@@ -6469,6 +6808,7 @@ def _build_v2_package(
     preparation_paths: Mapping[str, Path],
     timing: _PackageSubtimings | None = None,
     cache: _MediaCacheSession | None = None,
+    badge_imports: StudioBadgeImports | None = None,
 ) -> V2PackageResult:
     """Create one immutable verified v2 package under a fresh project root."""
     paths = (manifest_path, report_path, document_path, dependencies_path, project_root)
@@ -6496,7 +6836,9 @@ def _build_v2_package(
     prepared = _validate_preparations(
         document, dependencies, manifest, report, preparation_paths
     )
-    artifacts = _media_artifacts(manifest, prepared, media_paths, timing, cache)
+    artifacts = _media_artifacts(
+        manifest, dependencies, prepared, media_paths, timing, cache
+    )
     pages = {
         key.removeprefix("source:"): item.origin
         for key, item in artifacts.items()
@@ -6560,6 +6902,7 @@ def _build_v2_package(
             encoded_bars_evidence=encoded_bars_evidence,
             timing=timing,
             cache=cache,
+            badge_imports=badge_imports,
         )
         with _measure(timing, "verification"):
             try:
@@ -6672,6 +7015,7 @@ def build_v2_package(
     stage_observer: Callable[[str, float, bool], None] | None = None,
     package_cache: Path | None = None,
     cache_observer: Callable[[int, int], None] | None = None,
+    badge_imports: StudioBadgeImports | None = None,
 ) -> V2PackageResult:
     """Build a v2 package, optionally reporting non-overlapping substep timings.
 
@@ -6705,6 +7049,7 @@ def build_v2_package(
                     preparation_paths=preparation_paths,
                     timing=timing,
                     cache=cache,
+                    badge_imports=badge_imports,
                 )
             except _CachedIntegrityFailure:
                 if attempt or cache is None:

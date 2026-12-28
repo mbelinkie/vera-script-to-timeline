@@ -28,6 +28,11 @@ type FrameRangeV2 = compiler_dependencies_v2_schema.FrameRangeV2
 type RationalTime = compiler_dependencies_v2_schema.RationalTime
 
 
+class RowAudioLevelPointV2(TypedDict):
+    frameOffset: compiler_dependencies_v2_schema.NonNegativeSafeInteger
+    gainMilliDb: int
+
+
 class Page(TypedDict):
     capture: script_document_v2_schema.YouTubePresentationCapturePinV2
     raster: compiler_dependencies_v2_schema.PixelSizeV1
@@ -200,9 +205,17 @@ class MusicEventV2(TypedDict):
     endRowId: compiler_dependencies_v2_schema.EntityId
     audioHash: ContentHash
     gainDb: float
+    levelPoints: NotRequired[list[RowAudioLevelPointV2]]
     fadeInFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     fadeOutFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger
+
+
+class WallOfTextCountdownPlacementV2(TypedDict):
+    predecessorEventId: compiler_dependencies_v2_schema.EntityId
+    recordRange: FrameRangeV2
+    sourceRange: FrameRangeV2
+    trackIndex: int
 
 
 class StillCredit(TypedDict):
@@ -301,6 +314,11 @@ class MusicManifestSourceV2(TypedDict):
     musicAudio: compiler_dependencies_v2_schema.ReadyMusicBindingV2
 
 
+class WallOfTextTitleV2(TypedDict):
+    text: str
+    countdown: NotRequired[WallOfTextCountdownPlacementV2]
+
+
 type PictureTreatmentV2 = (
     StillPictureTreatmentV2 | SlatePictureTreatmentV2 | StillFramePictureTreatmentV2
 )
@@ -322,6 +340,7 @@ class TimelineEventV2(TypedDict):
         "quote_box",
         "lower_third",
         "still_credit",
+        "wall_of_text",
         "source_audio",
         "music",
         "row_audio",
@@ -350,6 +369,7 @@ class TimelineEventV2(TypedDict):
     sourceTimeMapping: compiler_dependencies_v2_schema.PreparationTimeMappingV1 | None
     preparationBindingHash: ContentHash | None
     audio: SourceAudioEventV2 | None
+    wallOfText: NotRequired[WallOfTextTitleV2]
     encodedBars: NotRequired[EncodedBarsIntentV1]
     ordinaryPdfComposite: NotRequired[OrdinaryPdfCompositeV1]
     pageSpotlight: NotRequired[PageSpotlightV1]

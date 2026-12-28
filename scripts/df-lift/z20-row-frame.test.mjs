@@ -380,3 +380,40 @@ test("Z20 region mounts read-only Reader chrome and preserves Writer controls at
     }
   }
 });
+
+test("whole-row control follows comment authority, independently of script edit role", async () => {
+  const { createZ20Block } = await import("../../packages/project-service-host/browser/next/z20-row-frame.js");
+  const { rowCommentAnchor } = await import("../../packages/project-service-host/browser/next/z20-model.js");
+  const document = {
+    createTextNode: text => ({ text }),
+    createElementNS: (_ns, tag) => ({ tag, attrs: {}, children: [], listeners: {},
+      setAttribute(key, value) { this.attrs[key] = value; },
+      append(...children) { this.children.push(...children); },
+      addEventListener(name, callback) { this.listeners[name] = callback; } }),
+  };
+  const block = {kind:"row", id:"second", type:"narration", sectionId:null, name:"Same words"};
+  const first = {id:"first", type:"narration", text:"Same words"};
+  const second = {...first,id:"second"};
+  const saved = {activeDraft:{blocks:[first,second,{id:"heading",type:"section"}]}};
+  assert.deepEqual(rowCommentAnchor(saved,"second"),{kind:"block",blockId:"second"});
+  assert.equal(rowCommentAnchor(saved,"heading"),null);
+  assert.equal(rowCommentAnchor(saved,"missing"),null);
+  assert.equal(rowCommentAnchor({activeDraft:{blocks:[second,second]}},"second"),null);
+  for (const viewport of ["1280x800","1024x768"]) {
+    for (const role of ["producer","editor","viewer","researcher"]) {
+      let available = true;
+      const opened = [];
+      const comments = {available:()=>available,open:id=>opened.push(rowCommentAnchor(saved,id))};
+      const band = createZ20Block(document,block,viewport,role,comments);
+      const button = band.children[0].children[0].children[0];
+      assert.equal(button.tag,"button");
+      assert.equal(button.attrs["data-cmt-addrow"],"second");
+      assert.equal(button.attrs["data-z20-unwired"],undefined);
+      button.listeners.click();
+      available = false;
+      button.listeners.click();
+      assert.deepEqual(opened,[{kind:"block",blockId:"second"}]);
+      assert.equal(createZ20Block(document,block,viewport,role,comments).children[0].children[0].children.length,0);
+    }
+  }
+});

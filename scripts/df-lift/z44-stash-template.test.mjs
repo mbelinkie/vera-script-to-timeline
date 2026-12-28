@@ -11,14 +11,17 @@ import { orderedStyles } from "../../packages/project-service-host/browser/next/
 import { assertSeedOwners } from "./seed-dispatch.mjs";
 
 class Element {
-  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; }
+  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.style = {}; this.events = new Map(); }
   get textContent() { return this.text + this.nodes.map(child => child.textContent).join(""); }
+  set textContent(value) { this.text = value; this.nodes = []; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
   removeAttribute(name) { delete this.attrs[name]; }
   get localName() { return this.tag; }
-  addEventListener() {}
+  addEventListener(name, fn) { this.events.set(name, fn); }
+  fire(name) { this.events.get(name)?.({ preventDefault() {}, stopPropagation() {} }); }
+  focus() { dom.activeElement = this; }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
   remove() { if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = undefined; } }
   querySelectorAll(selector) {
@@ -62,7 +65,7 @@ test("both settled family variants expose full reusable control, tree, section a
   }
 });
 
-test("shell binds actual count or true empty state, not prototype data; controls are inert", () => {
+test("shell binds actual count or true empty state, not prototype data; only unrelated controls are inert", () => {
   for (const viewport of sizes) {
     const saved = receipt(rows);
     const original = JSON.stringify(saved);
@@ -83,7 +86,7 @@ test("shell binds actual count or true empty state, not prototype data; controls
     }
     for (const input of root.querySelectorAll("input")) {
       assert.equal(input.getAttribute("disabled"), null);
-      assert.ok(input.hasAttribute("data-z44-unwired"));
+      assert.equal(input.hasAttribute("data-z44-unwired"), !input.hasAttribute("data-strel"));
     }
     const slider = root.querySelectorAll("[data-strel]")[0];
     assert.equal(slider.getAttribute("type"), "range");
@@ -98,7 +101,16 @@ test("shell binds actual count or true empty state, not prototype data; controls
   }
   assert.equal(z44Template(receipt(rows), "default"), null);
   assert.equal(z44Template(receipt(rows), "comments"), null);
-  for (const role of ["viewer", "researcher", null, "unknown", "owner", "administrator"]) {
+  for (const role of ["viewer", "researcher"]) {
+    const saved = receipt(rows, role);
+    assert.equal(z44Template(saved, "stash"), populated);
+    const root = renderZ44Shell(dom, sizes[0], saved, populated, true);
+    assert.equal(root.querySelectorAll("[data-sitem]").length, 2);
+    assert.match(root.textContent, /First saved text/);
+    for (const marker of ["data-more", "data-open", "data-addsplit", "data-addsec", "data-done"])
+      assert.equal(root.querySelectorAll("[" + marker + "]").length, 0);
+  }
+  for (const role of [null, "unknown", "owner", "administrator"]) {
     assert.equal(z44Template(receipt(rows, role), "stash"), null);
   }
   assert.equal(z44Template(null, "stash"), null);
@@ -125,7 +137,7 @@ test("descriptor owns only its two mounted siblings; resize follows sidePanel an
   assert.equal(oldTitle.getAttribute("data-df-lift"), "z40-library-header");
   assert.match(oldTitle.textContent, /Stash/);
   const close = oldTitle.querySelectorAll("[data-cmt-side-close]")[0];
-  assert.equal(close.getAttribute("data-z40-unwired"), "");
+  assert.equal(close.getAttribute("data-z40-unwired"), null);
   assert.equal(close.getAttribute("data-z40-side-close"), "1");
   assert.equal(close.getAttribute("disabled"), null);
   assert.equal(close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");
@@ -218,4 +230,56 @@ test("only writable Stash item triggers are connected; saved row provenance come
     const readonly = renderZ44Shell(dom, viewport, saved, populated, false);
     assert.ok(readonly.querySelectorAll("[data-more]")[0].hasAttribute("data-z44-unwired"));
   }
+});
+
+test("group folding is personal, retains focus and survives viewport redraw without editing the saved model", async () => {
+  const saved = receipt(rows);
+  saved.head.document.stashOutline = rows.map(row => ({ rowId: row.id, kind: "row", parentRowId: null, sectionId: null }));
+  saved.head.document.stashGroups = [{ id: "group", rowIds: rows.map(row => row.id) }];
+  const before = JSON.stringify(saved), slot = new Element("aside");
+  let viewport = sizes[0], resize, cleanup;
+  const ctx = { document: dom, savedProject: saved, edits: { writable: true }, params: new URLSearchParams("panel=stash"),
+    viewport: () => viewport, requireSlot: () => slot, onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
+  await region.mount(ctx);
+  const fold = () => slot.querySelectorAll("[data-z44-group-fold]")[0];
+  assert.equal(fold().getAttribute("aria-expanded"), "true");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
+  fold().fire("click");
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 1);
+  assert.equal(dom.activeElement, fold());
+  viewport = sizes[1]; resize();
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  cleanup(); await region.mount(ctx);
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  fold().fire("click");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
+  assert.equal(dom.activeElement, fold());
+  assert.equal(JSON.stringify(saved), before);
+  cleanup();
+});
+
+test("named section folds independently, keeps focus through resize, and never writes the saved model", async () => {
+  const saved = receipt(rows);
+  saved.head.document.stashSections = [{ id: "ending", title: "Ending ideas", rowIds: [] }];
+  saved.head.document.stashOutline = rows.map((row, index) => ({ rowId: row.id, kind: "row",
+    parentRowId: null, sectionId: index ? null : "ending" }));
+  const before = JSON.stringify(saved), slot = new Element("aside");
+  let viewport = sizes[0], resize, cleanup;
+  const ctx = { document: dom, savedProject: saved, edits: { writable: true }, params: new URLSearchParams("panel=stash"),
+    viewport: () => viewport, requireSlot: () => slot, onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
+  await region.mount(ctx);
+  const fold = () => slot.querySelectorAll("[data-z44-section-fold]")[0];
+  assert.equal(fold().getAttribute("aria-expanded"), "true");
+  assert.equal(fold().hasAttribute("data-z44-unwired"), false);
+  fold().fire("click");
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 1);
+  assert.equal(dom.activeElement, fold());
+  viewport = sizes[1]; resize();
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  fold().fire("click");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
+  assert.equal(JSON.stringify(saved), before);
+  cleanup();
 });

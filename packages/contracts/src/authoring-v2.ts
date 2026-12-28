@@ -336,7 +336,15 @@ export type VisualSequenceEditCommandV2 =
       payloadId: string;
       startTokenId: string;
       endTokenId: string;
-      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture";
+      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture" | "on_camera";
+    }
+  | {
+      /** Add a source-free picture waiting for an explicit word range. */
+      kind: "add_waiting_visual";
+      blockId: string;
+      slotId: string;
+      payloadId: string;
+      visualType: "onscreen_placeholder" | "need_to_find" | "web_capture";
     }
   | {
       /** Attach to words (D113): give a waiting visual the whole selection; neighbours make room as for a range change. */
@@ -491,6 +499,7 @@ export {
   type ResearchOverlapSurfaceV2,
   type ResearchClipOverlapUsageV2,
   listSavedResearchClipOccurrencesV2,
+  hasTranscriptSnapshotV2,
   type SavedResearchClipOccurrenceV2,
   type SavedResearchClipSurfaceV2,
   type ResearchClipLocationKindV2,
@@ -498,11 +507,12 @@ export {
   type ResearchClipUsageV2,
 } from "./research-clip-usage-v2.js";
 export {
-  commentOperationCountV2,
+  commentOperationCountV2, reattachmentProofV2, reattachmentHistoryProofV2,
   commentStatePartsV2,
   compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
   COMMENT_TYPES_V2, commentAnchorInDocumentV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  MAX_COMMENT_TARGET_LABEL_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
   type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2, type CommentTypeV2,
   redactCommentOperationV2, isRedactedCommentOperationV2, type RedactedCommentOperationV2, type CommentRecordV2,
@@ -515,7 +525,7 @@ export {
   type NarrationTextIdentityV2,
   type NarrationTextSpliceResultV2,
 } from "./authoring-v2-narration-text.js";
-export { defaultWordlessHoldV2, LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
+export { defaultWordlessHoldV2, LEGACY_VISUAL_HOLD_MS, stashedResearchStillV2 } from "./authoring-v2-wordless.js";
 export { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 export {
   prepareResearchQuotePlacementV2,

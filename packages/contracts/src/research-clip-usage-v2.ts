@@ -9,6 +9,7 @@ import type {
 } from "./generated/contracts-v2.js";
 import type { ResearchLoggedCandidateInputV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { isPlainResearchClipV2, type ResearchClipRecordV2 } from "./research-plain-clip.js";
 
 type Row = Exclude<ScriptDocumentV2["activeDraft"]["blocks"][number], { type: "section" }>;
 type ClipIdentity = Pick<ResearchClipSnapshotV2, "researchProjectId" | "clipId">;
@@ -35,15 +36,22 @@ export interface ResearchClipUsageV2 extends ClipIdentity {
 }
 
 /** Read-only view of one saved occurrence; snapshot and trim data belong to the saved document. */
-export interface SavedResearchClipOccurrenceV2 {
+export interface SavedResearchClipOccurrenceV2<Snapshot extends ResearchClipRecordV2 = ResearchClipRecordV2> {
   readonly surface: SavedResearchClipSurfaceV2;
   readonly location: ResearchClipUseLocationV2;
-  readonly snapshot: ResearchClipSnapshotV2;
+  readonly snapshot: Snapshot;
   readonly payloadId: string;
   readonly pictureKind: OwnerPayload["pictureKind"];
   readonly mediaReferenceId: string | undefined;
   readonly frameBinding: ResearchFrameBindingV2 | undefined;
   readonly selectedSourceRange: SelectedRange | undefined;
+}
+
+/** Source-range overlap compares YouTube video times, so a clip without that evidence is no match. */
+export function hasTranscriptSnapshotV2(
+  occurrence: SavedResearchClipOccurrenceV2,
+): occurrence is SavedResearchClipOccurrenceV2<ResearchClipSnapshotV2> {
+  return !isPlainResearchClipV2(occurrence.snapshot);
 }
 
 /** Use the authored row text, not transcript text or the spoken-only projection. */
@@ -92,7 +100,7 @@ export function listSavedResearchClipOccurrencesV2(
   const visit = (row: Row, surface: SavedResearchClipSurfaceV2): void => {
     const excerpt = rowExcerpt(row);
     const add = (
-      snapshot: ResearchClipSnapshotV2 | undefined,
+      snapshot: ResearchClipRecordV2 | undefined,
       kind: ResearchClipLocationKindV2,
       placementId: string,
       payload: Pick<StandaloneVisualPayloadV2, "payloadId" | "source" | "pictureKind">,
@@ -239,7 +247,7 @@ export interface ResearchClipOverlapUsageV2 {
 
 /** Scope verified source-clock evidence to the exact saved owner and head. */
 export function savedResearchTrimEvidenceKeyV2(
-  document: ScriptDocumentV2, occurrence: SavedResearchClipOccurrenceV2,
+  document: ScriptDocumentV2, occurrence: SavedResearchClipOccurrenceV2<ResearchClipSnapshotV2>,
 ): string {
   const { surface, location: l, snapshot: s, payloadId, pictureKind,
     mediaReferenceId, frameBinding: b, selectedSourceRange: r } = occurrence;
@@ -314,7 +322,7 @@ export function deriveResearchClipOverlapUsageV2(
   const result: ResearchClipOverlapUsageV2 = {
     script: { count: 0, confirmedUses: [] }, stash: { count: 0, confirmedUses: [] },
   };
-  for (const o of listSavedResearchClipOccurrencesV2(document)) {
+  for (const o of listSavedResearchClipOccurrencesV2(document).filter(hasTranscriptSnapshotV2)) {
     const s = o.snapshot;
     if (s.researchProjectId !== candidate.projectId || s.clipId !== candidate.id ||
         s.catalogVideoId !== candidate.catalogVideoId ||

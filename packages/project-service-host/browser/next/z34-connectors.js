@@ -1,4 +1,5 @@
 import { isAuthoringReadOnly } from "./authoring-role.js";
+import { cssZoom } from "./css-zoom.js";
 import { wordElement } from "./narration-region.js";
 import { fullCardTarget, insertRightChrome } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
@@ -195,10 +196,6 @@ function paint(node, g) {
   px(port, { left: g.track, top: g.nudge + 8 + g.elbow, width: Math.max(0, g.dot + 7 - g.track) });
   px(dot, { left: g.dot, top: g.nudge + 5 + g.elbow });
 }
-// r36 text-small zooms the script (k = 0.8). offsetWidth is a whole number, so
-// the ratio alone would skew every rounding; Chromium reports the zoom itself.
-export const cssZoom = (element, box) => typeof element.currentCSSZoom === "number" && element.currentCSSZoom > 0
-  ? element.currentCSSZoom : Math.round(box.width / element.offsetWidth * 100) / 100;
 const usable = box => [box.top, box.left, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0;
 
 // Z52 can move a cap while the saved document and mounted cards stay intact.
