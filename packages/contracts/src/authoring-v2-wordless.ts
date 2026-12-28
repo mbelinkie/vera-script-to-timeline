@@ -1,4 +1,5 @@
 import type { NarratedVisualPayloadV2, NarrationBlockV2, VisualOnlyBlockV2 } from "./generated/contracts-v2.js";
+import { derivedCoverageIdV2 } from "./authoring-v2-coverage.js";
 import { hasPresenterChoicesV2 } from "./presenter-choices.js";
 
 /** A whole wordless placement: trim, source snapshot and frame binding travel together. */
@@ -77,6 +78,36 @@ export function toWordlessPlacementV2(payload: NarratedVisualPayloadV2): Convert
     ...(researchClip ? { researchClip } : {}),
     ...(frameBinding ? { frameBinding } : {}),
   } };
+}
+
+/**
+ * One Research still set aside by Stash (#2343). A visual-only row cannot carry
+ * the still's kept-copy record, so Stash keeps it as the one picture of an
+ * empty plain note, whose slot holds the whole narrated payload. Every version
+ * of VERA already accepts that shape. It is only ever placed back onto words.
+ */
+export function stashedResearchStillRowV2(id: string, orderKey: string, slotId: string, payload: NarratedVisualPayloadV2): NarrationBlockV2 {
+  return {
+    type: "narration", id, orderKey, text: "", tokens: [], plainDirection: true,
+    primaryVisualSequence: { id: derivedCoverageIdV2(`${id}:stashed-still`), version: 1, slots: [{
+      id: slotId, kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload, playoutPolicy: "match_structural_interval", version: 1,
+    }] },
+    overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1,
+  };
+}
+
+/** The still in such a row, or null when the row holds anything a move onto words would lose. */
+export function stashedResearchStillV2(row: { type: string } | undefined): NarratedVisualPayloadV2 | null {
+  if (row?.type !== "narration") return null;
+  const saved = row as NarrationBlockV2;
+  const slots = saved.primaryVisualSequence?.slots;
+  const only = slots?.length === 1 ? slots[0] : undefined;
+  if (saved.text !== "" || saved.tokens.length || !saved.plainDirection || saved.attachedFootage || saved.notes.length ||
+      saved.overlayEvents.length || saved.annotations?.length || saved.performanceBeats?.length ||
+      saved.unattachedVisuals?.length || hasPresenterChoicesV2(saved) ||
+      only?.kind !== "content" || only.payload.kind !== "visual" || !only.payload.researchStill) return null;
+  return only.payload;
 }
 
 /** A narrated waiting visual has no fixed hold or music-match semantics. */

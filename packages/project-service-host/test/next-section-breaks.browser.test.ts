@@ -619,10 +619,15 @@ it.each(sizes)("a click goes through a message that stays up at $width", async s
   }, rowIds[8]!);
   try {
     // A real failed save, retried once and refused again, so its message stays.
+    let finishedWrites = 0;
+    page.on("requestfinished", request => {
+      if (request.method() === "PUT" && request.url().endsWith("/document")) finishedWrites += 1;
+    });
     await page.route("**/authoring/projects/*/document", route => route.request().method() === "PUT"
       ? route.fulfill({ status: 503, contentType: "application/json", body: "{}" }) : route.continue());
     await page.locator(`[data-prose="${rowIds[0]!}"]`).click();
     await page.keyboard.type("x");
+    await expect.poll(() => finishedWrites).toBe(2);
     await expect.poll(() => message.innerText()).toContain("Your unsaved changes are still here.");
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     const at = await under();
