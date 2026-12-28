@@ -83,7 +83,7 @@ describe("project render presets through the account host", () => {
     const response = await save([entry], null, revision);
     expect([response.status, await response.json()]).toEqual([409, expect.objectContaining({
       error: "version_conflict", operationCode: "RENDER_PRESET_UNAVAILABLE", reason: code,
-      message: expect.any(String),
+      message: expect.any(String) as unknown,
     })]);
   }
 
