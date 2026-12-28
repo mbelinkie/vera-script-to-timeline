@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
@@ -17,7 +18,7 @@ const settingsPath = () => "/authoring/projects/" + h.projectId + "/settings";
 const stored = async () => (await (await h.request(settingsPath())).json() as { settings: Record<string, unknown> | null }).settings ?? {};
 const title = async () => (await (await h.request("/authoring/projects/" + h.projectId)).json() as { project: { title: string } }).project.title;
 async function signedInContext(who: string, viewport: typeof sizes[number]) {
-  const context = await browser.newContext({ viewport });
+  const context = await browser.newContext({ viewport, timezoneId: "UTC" });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
   return context;
 }
@@ -43,6 +44,212 @@ async function capture(page: Page, name: string) {
   const size = page.viewportSize()!;
   await page.screenshot({ path: join(folder, `settings-${size.width}x${size.height}-${name}.png`) });
 }
+
+async function mockResearchSession(page: Page, who: string, session: Record<string, unknown>) {
+  await page.route("**/authoring/account", async route => {
+    const response = await h.request("/authoring/account", who);
+    const account = await response.json() as Record<string, unknown>;
+    await route.fulfill({ status: response.status,
+      json: { ...account, membershipManagedByCatalog: true, scriptPresence: false } });
+  });
+  const accessPath = `/authoring/projects/${h.projectId}/access`;
+  await page.route("**" + accessPath, async route => {
+    const response = await h.request(accessPath, who);
+    const access = await response.json() as Record<string, unknown>;
+    await route.fulfill({ status: response.status, json: { ...access, admissionGeneration: "1" } });
+  });
+  await page.route("**/api/session", route => route.fulfill({ json: {
+    authenticated: true, registered: true, csrfToken: "research-test", ...session,
+  } }));
+}
+
+it.each(sizes)("shows the signed-in account and only its available email at $width x $height (#2324)", async size => {
+  for (const [who, displayName, accountFields, canManage] of [
+    ["owner", "Alex Rivera", { email: "alex@example.test" }, true],
+    ["editor", "Sam Lee", { email: null }, false],
+    ["editor", "Sam Lee", {}, false],
+  ] as const) {
+    const { context, page } = await open(who, size, page => mockResearchSession(page, who, {
+      user: { id: h.actors[who]!.principalId, displayName, ...accountFields },
+      plannedDowntime: { canManage, notice: null },
+    }));
+    try {
+      await page.locator("[data-acct-btn]").click();
+      const menu = page.getByRole("menu", { name: displayName });
+      expect(await menu.getByText(displayName, { exact: true }).isVisible()).toBe(true);
+      const emailLine = menu.locator('[data-df-node="0.0.1"]');
+      if (accountFields.email) expect(await emailLine.innerText()).toBe(accountFields.email);
+      else expect(await emailLine.count()).toBe(0);
+      expect(await menu.getByText("Planned downtime notice…").count()).toBe(0);
+      expect(await menu.getByRole("menuitem", { name: /Sign out/ }).isVisible()).toBe(true);
+      const bounds = (await menu.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(size.height);
+      await capture(page, `account-${who}`);
+    } finally { await context.close(); }
+  }
+}, 60_000);
+
+it.each(sizes)("opens Research’s downtime editor only for an Administrator at $width x $height (#2324)", async size => {
+  const editorPath = "/?plannedDowntime=edit";
+  for (const [who, plannedDowntime, canOpen] of [
+    ["owner", { canManage: true, notice: null, editorPath }, true],
+    ["owner", { canManage: true, notice: null }, false],
+    ["owner", { canManage: true, notice: null, editorPath, unavailable: true }, false],
+    ["editor", { canManage: false, notice: null, editorPath }, false],
+  ] as const) {
+    const { context, page } = await open(who, size, page => mockResearchSession(page, who, {
+      user: { id: h.actors[who]!.principalId, displayName: "Synthetic member" }, plannedDowntime,
+    }));
+    try {
+      await context.route(h.origin + editorPath, route => route.fulfill({ body: "Research downtime editor entry" }));
+      await page.locator("[data-acct-btn]").click();
+      const item = page.getByRole("menuitem", { name: /Planned downtime notice/ });
+      if (!canOpen) expect(await item.count()).toBe(0);
+      else {
+        expect(await item.isVisible()).toBe(true);
+        const signOut = page.getByRole("menuitem", { name: /Sign out/ });
+        const outline = (el: Element) => {
+          const { outlineColor, outlineStyle, outlineWidth } = el.ownerDocument.defaultView!.getComputedStyle(el);
+          return { outlineColor, outlineStyle, outlineWidth };
+        };
+        await page.keyboard.press("ArrowDown");
+        expect(await signOut.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        const ring = await signOut.evaluate(outline);
+        expect(ring).toEqual({ outlineColor: "rgb(196, 155, 80)", outlineStyle: "solid", outlineWidth: "2px" });
+        expect((await item.evaluate(outline)).outlineStyle).toBe("none");
+        const opened = context.waitForEvent("page");
+        await page.keyboard.press("Home");
+        expect(await item.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        expect(await item.evaluate(outline)).toEqual(ring);
+        expect((await signOut.evaluate(outline)).outlineStyle).toBe("none");
+        await page.keyboard.press("Enter");
+        const editor = await opened;
+        await editor.waitForURL(h.origin + editorPath);
+        expect(await editor.locator("body").innerText()).toBe("Research downtime editor entry");
+        expect(new URL(page.url()).pathname).toBe("/next/");
+      }
+    } finally { await context.close(); }
+  }
+}, 60_000);
+
+it.each(sizes.flatMap(size => [true, false].map(named => ({ size, named }))))(
+  "shows Research rename attribution at $size.width x $size.height (named: $named, #2325)", async ({ size, named }) => {
+  const path = `/authoring/projects/${h.projectId}`;
+  let renamed = false;
+  const { context, page } = await open("owner", size, async page => {
+    await mockResearchSession(page, "owner", { user: { id: h.actors.owner!.principalId, displayName: "Alex Rivera" } });
+    await page.route("**" + path, async route => {
+      const response = await h.request(path);
+      const { project } = await response.json() as { project: Record<string, unknown> };
+      await route.fulfill({ json: { project: { ...project, title: renamed ? "Their new name" : "Original name",
+        projectVersion: renamed ? 5 : 4 } } });
+    });
+    await page.route(`**/api/projects/${h.projectId}`, async route => {
+      expect(route.request().method()).toBe("PATCH");
+      expect(route.request().postDataJSON()).toMatchObject({ expectedVersion: 4, name: "My new name" });
+      renamed = true;
+      await route.fulfill({ status: 409, json: { error: { code: "stale_change", message: "The project version is stale.",
+        current: { name: "Their new name", version: 5, changedBy: named ? "Sam Lee" : null, changedAt: "2026-12-27T15:04:00.000Z" } } } });
+    });
+  });
+  try {
+    await page.locator("[data-gear]").click();
+    const name = card(page, "name");
+    const input = name.locator("input");
+    await expect.poll(() => input.inputValue()).toBe("Original name");
+    await input.fill("My new name");
+    await name.locator("[data-ps-name-save]").click();
+    const conflict = name.locator("[data-ps-conflict]");
+    await conflict.waitFor();
+    const attribution = named ? "saved by Sam Lee at 3:04 pm" : "saved at 3:04 pm";
+    expect(await conflict.innerText()).toContain(`Now in effect: “Their new name”, ${attribution}.`);
+    await capture(page, named ? "shared-name-conflict" : "shared-name-conflict-unknown");
+  } finally { await context.close(); }
+}, 60_000);
+
+it.each(sizes)("shows who saved the current setting until they leave, at $width x $height (#2325)", async size => {
+  const currentRevision = async () => (await (await h.request(settingsPath())).json() as { settingsRevision: number }).settingsRevision;
+  const patch = (who: string, baseSettingsRevision: number, setting: string, value: unknown) =>
+    h.request(settingsPath(), who, { method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseSettingsRevision, setting, value, clientMutationId: randomUUID() }) });
+  const stillKey = "visualOnlyStillDurationMs";
+  const editor = h.actors.editor!.principalId, owner = h.actors.owner!;
+  const { context, page } = await open("owner", size);
+  try {
+    await h.db.exec("ALTER TABLE stt_settings_revisions ALTER COLUMN created_at SET DEFAULT TIMESTAMPTZ '2026-12-27T15:04:00Z'");
+    await h.auth.changeMembership(h.projectId, owner, editor, "producer");
+    expect((await patch("owner", await currentRevision(), stillKey, 5000)).status).toBe(200);
+    await page.locator("[data-gear]").click();
+    await section(page, "video");
+    const still = card(page, "still"), input = still.locator("input");
+    const conflict = still.locator("[data-ps-conflict]");
+    await expect.poll(() => input.inputValue()).toBe("5");
+    const base = await currentRevision();
+    expect((await patch("editor", base, stillKey, 6000)).status).toBe(200);
+    // A newer save to a different field must not get credit for the 6 s.
+    await h.db.exec("ALTER TABLE stt_settings_revisions ALTER COLUMN created_at SET DEFAULT TIMESTAMPTZ '2026-12-27T15:05:00Z'");
+    expect((await patch("owner", base, "hideEncodedBars", true)).status).toBe(200);
+    const denied = await patch("outsider", base, stillKey, 8000);
+    expect(denied.status).toBe(403);
+    expect(Object.keys(await denied.json() as object)).toEqual(["error"]);
+    const refused = await patch("owner", base, stillKey, 8000);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ currentValue: 6000, currentChangedBy: "Sam Lee",
+      currentChangedAt: "2026-12-27T15:04:00.000Z" });
+
+    let delivered = false;
+    const duringReadback = async (route: Route) => {
+      if (route.request().method() !== "PATCH") { await route.fallback(); return; }
+      const response = await h.request(settingsPath(), "owner", { method: "PATCH",
+        headers: { "Content-Type": "application/json" }, body: route.request().postData() });
+      expect(response.status).toBe(409);
+      // Advance the whole settings revision after the refusal, without changing the still setting.
+      expect((await patch("owner", await currentRevision(), "hideEncodedBars", false)).status).toBe(200);
+      delivered = true;
+      if (size.width === 1280) await route.fulfill({ status: response.status, json: await response.json() as unknown });
+      else await route.abort("failed");
+    };
+    const writePath = "**" + settingsPath();
+    await page.route(writePath, duringReadback);
+    await input.fill("8"); await input.press("Enter");
+    await conflict.waitFor();
+    expect(delivered).toBe(true);
+    await page.unroute(writePath, duringReadback);
+    expect(await conflict.innerText()).toContain("Sam Lee changed this while you had settings open");
+    expect(await conflict.innerText()).toContain("Now in effect: 6 s, saved by Sam Lee at 3:04 pm.");
+    const attributedRead = settingsPath() + `?setting=${stillKey}&baseSettingsRevision=${base}`;
+    const deniedRead = await h.request(attributedRead, "outsider");
+    expect(deniedRead.status).toBe(403);
+    expect(Object.keys(await deniedRead.json() as object)).toEqual(["error"]);
+    await conflict.scrollIntoViewIfNeeded();
+    const bounds = (await conflict.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(size.height);
+    await capture(page, "still-conflict");
+    await conflict.getByRole("button", { name: "Keep 6 s" }).click();
+
+    expect((await patch("editor", await currentRevision(), stillKey, 7000)).status).toBe(200);
+    await h.auth.changeMembership(h.projectId, owner, editor, null);
+    await input.fill("8"); await input.press("Enter");
+    await conflict.waitFor();
+    expect(await conflict.innerText()).toContain("This changed while you had settings open");
+    expect(await conflict.innerText()).toContain("Now in effect: 7 s, saved at 3:05 pm.");
+    expect(await conflict.innerText()).not.toContain("Sam Lee");
+    await conflict.getByRole("button", { name: "Apply 8 s again" }).click();
+    await saved(page, "still");
+    expect((await stored())[stillKey]).toBe(8000);
+  } finally {
+    await h.db.exec("ALTER TABLE stt_settings_revisions ALTER COLUMN created_at SET DEFAULT now()");
+    await h.auth.changeMembership(h.projectId, owner, editor, "editor");
+    await h.documents.patchSetting(h.projectId, owner, { baseSettingsRevision: await currentRevision(),
+      setting: "hideEncodedBars", value: null, clientMutationId: randomUUID() });
+    await context.close();
+  }
+}, 60_000);
 
 it.each(sizes)("a Producer saves every setting that has data, at $width x $height", async size => {
   const { context, page, errors } = await open("owner", size);
