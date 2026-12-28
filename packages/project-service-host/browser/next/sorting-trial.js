@@ -54,12 +54,12 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
   if (!lease) return null;
   const proof = { ...headers };
   const path = `/authoring/projects/${projectId}`;
-  let operations = [], held = new Map(), transfers = new Map(), outgoing = new Map(), document = copy(basis.document), movedRowIds = [], undoDepth = 0;
+  let operations = [], steps = [], held = new Map(), transfers = new Map(), outgoing = new Map(), document = copy(basis.document), movedRowIds = [], undoDepth = 0;
   let busy = false, disposed = false, accepted = false, abandoned = false, acceptance = null, message = "", stale = false;
   const listeners = new Set();
   const current = () => !disposed && !accepted && !abandoned && lease.current();
   const pending = () => held.size > 0 || undoDepth > 0 || !!acceptance || !same(content(document), content(basis.document));
-  const read = () => ({ document: copy(document), held: copy([...held.values()]), placed: [...transfers.keys()], placedSources: copy([...transfers.values()].map(entry => entry.source)), pendingOut: copy([...outgoing.values()].map(({ origin, op }) => ({ ...origin, bundleId: op.command.bundleId }))), movedRowIds: [...movedRowIds], undoDepth, busy,
+  const read = () => ({ document: copy(document), held: copy([...held.values()]), placed: [...transfers.keys()], placedSources: copy([...transfers.values()].map(entry => entry.source)), pendingOut: copy([...outgoing.values()].map(({ origin, remaining, op }) => ({ ...origin, rowIds: remaining, bundleId: op.command.bundleId }))), movedRowIds: [...movedRowIds], undoDepth, busy,
     pending: pending() && !accepted && !abandoned, uncertain: !!acceptance, accepted, abandoned, stale, message,
     writable: current() && !stale && !acceptance });
   const notify = () => { for (const listener of listeners) listener(read()); };
@@ -178,7 +178,8 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       } else if (c?.kind === "place_stash_group") {
         for (const id of basis.document.stashGroups?.find(group => group.id === c.groupId)?.rowIds ?? []) selected.add(id);
       } else if (c?.kind === "restore_stash") {
-        for (const id of expected.outgoingBundles.get(c.bundleId) ?? []) selected.add(id);
+        for (const id of (flatten(history).find(item => item.command?.kind === "stash_rows" &&
+          item.command.bundleId === c.bundleId)?.command.rowIds ?? basis.document.stash?.find(bundle => bundle.id === c.bundleId)?.rows.map(row => row.id) ?? [])) selected.add(id);
       }
     }
     if (result.movedRowIds.some(id => !selected.has(id) ||
@@ -197,6 +198,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     if (!response.ok || result?.ok === false) {
       const error = new Error(result?.diagnostics?.[0]?.message || "Sorting request was refused.");
       error.status = response.status;
+      error.code = result?.diagnostics?.[0]?.code;
       throw error;
     }
     return result;
@@ -285,21 +287,112 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
         if (!live || error.status !== 409 || attempt === followAttempts) throw error;
         const before = basis.document;
         await onCurrentScript();
-        if (history.some(item => item.kind === "batch" || !["move_rows", "move_section"].includes(item.command?.kind)) &&
+        if (history !== operations && history.some(item => item.kind === "batch" || !["move_rows", "move_section"].includes(item.command?.kind)) &&
             !sameScript(before, basis.document)) throw Error("The script changed. Choose the saved item and destination again.");
       }
     }
   }
-  const preview = (history, after, validate, verify) => run(async () => {
-    if (validate && !validate()) throw Error("The saved item or destination changed. Choose again.");
-    const result = await replayCurrent("preview", history);
-    if (verify && !verify(result.document)) throw Error("The Sorting preview could not be verified.");
+  // Logical gestures are separate from replay commands: a targeted cancellation
+  // may remove a command or append a restore, but Undo must reverse the gesture.
+  const checkpoint = () => ({ operations, transfers: new Map(transfers), outgoing: new Map(outgoing), basis: basis.document });
+  const install = (history, result, after, undo = false) => {
+    if (!undo) steps.push(checkpoint());
     operations = history;
     document = copy(result.document);
     movedRowIds = [...result.movedRowIds];
-    undoDepth = history.length;
     after?.();
+    undoDepth = steps.length;
+    for (const [id, source] of held) if (!sameExtraSource(document, source)) held.delete(id);
     return { ok: true };
+  };
+  const preview = (history, after, validate, verify) => run(async () => {
+    if (steps.length >= 1000) throw Error("Finish this bounded trial before adding more actions.");
+    if (validate && !validate()) throw Error("The saved item or destination changed. Choose again.");
+    const result = await replayCurrent("preview", history);
+    if (verify && !verify(result.document)) throw Error("The Sorting preview could not be verified.");
+    return install(history, result, after);
+  });
+  // The original run is immutable; already returned siblings participate in
+  // its anchors. Prefer the nearest surviving predecessor in the same section.
+  const returnPlan = (entry, ids) => {
+    const { origin } = entry;
+    const section = rowSections(document.activeDraft.blocks).find(part => part.sectionId === origin.sectionId);
+    if (!section) return null;
+    const start = origin.rowIds.indexOf(ids[0]);
+    if (start < 0 || !ids.every((id, i) => origin.rowIds[start + i] === id)) return null;
+    const rows = section.rows.map(row => row.id);
+    const before = [...origin.before, ...origin.rowIds.slice(0, start)];
+    const after = [...origin.rowIds.slice(start + ids.length), ...origin.after];
+    const prev = before.findLast(id => rows.includes(id));
+    const next = after.find(id => rows.includes(id));
+    const index = prev !== undefined ? rows.indexOf(prev) + 1 : next !== undefined ? rows.indexOf(next) : 0;
+    const destination = { sectionId: origin.sectionId, afterRowId: rows[index - 1] ?? null, beforeRowId: rows[index] ?? null };
+    const expected = rowSections(document.activeDraft.blocks).flatMap(part => {
+      const list = part.rows.map(row => row.id);
+      if (part.sectionId === origin.sectionId) list.splice(index, 0, ...ids);
+      return part.sectionId === null ? list : [part.sectionId, ...list];
+    });
+    return { destination, expected };
+  };
+  const returnRows = async (entry, ids) => {
+    const { op, remaining, returns, originalRows } = entry;
+    const plan = returnPlan(entry, ids);
+    if (!plan) throw Error("Choose a pending row or a complete linked run in its original section.");
+    const snapshot = document;
+    const oldBasis = basis.document;
+    const support = supportIds(snapshot);
+    const verify = next => support !== null && same(next.activeDraft.blocks.map(block => block.id), plan.expected) &&
+      same(supportIds(next), support) &&
+      ids.every(rowId => same(next.activeDraft.blocks.find(row => row.id === rowId), originalRows.find(row => row.id === rowId)));
+    const left = remaining.filter(rowId => !ids.includes(rowId));
+    const update = (extra) => {
+      if (left.length) outgoing.set(op.command.bundleId, { ...entry, remaining: left, returns: [...returns, ...extra] });
+      else outgoing.delete(op.command.bundleId);
+    };
+    // Cancellation is preferable: it preserves the exact authored row,
+    // supporting-item order and metadata, and a sole stash+return is a no-op.
+    if (!left.length) {
+      const history = operations.filter(item => item !== op && !returns.includes(item));
+      let result;
+      try { result = await replayCurrent("preview", history); }
+      catch (error) {
+        // Only an ordinary host command refusal permits a different replay.
+        // Unknown, corrupt or stale replies must not trigger another action.
+        if (error.status !== 200) throw error;
+      }
+      if (result && verify(result.document)) {
+        install(history, result, () => update([]));
+        return { ok: true, restoredRowIds: [...ids] };
+      }
+    }
+    // Later commands may have used the gap while these rows were absent.
+    // Preserve those commands and use the row engine's guarded partial restore.
+    if (basis.document !== oldBasis) throw Error("The script changed. Choose the row again.");
+    if (operationCount(operations) >= 1000) throw Error("Finish this bounded trial before adding more operations.");
+    const restore = { kind: "command", command: { kind: "restore_stash_rows", rowIds: [...ids], destination: plan.destination } };
+    const history = [...operations, restore];
+    const result = await replayCurrent("preview", history);
+    if (!verify(result.document)) throw Error("Putting these rows back would change other pending work or their original content. Undo the stash instead.");
+    install(history, result, () => update([restore]));
+    return { ok: true, restoredRowIds: [...ids] };
+  };
+  const putBack = id => run(async () => {
+    if (steps.length >= 1000) throw Error("Finish this bounded trial before adding more actions.");
+    const entry = outgoing.get(id) ?? [...outgoing.values()].find(item => item.remaining.includes(id));
+    if (!entry) throw Error("This row is no longer pending in Stash.");
+    const ids = id === entry.op.command.bundleId ? entry.remaining : [id];
+    const oldBasis = basis.document;
+    try { return await returnRows(entry, ids); }
+    catch (error) {
+      // The row engine, not a UI heuristic, determines inseparable items.
+      // A refusal to split a relationship is not permission to bypass it:
+      // try the entire pending run as one verified gesture, or leave it intact.
+      if (ids.length === entry.remaining.length || basis.document !== oldBasis || error.status !== 200 ||
+          !["ROW_REFERENCE_REVIEW_REQUIRED", "AUDIO_REVIEW_REQUIRED"].includes(error.code)) throw error;
+      const result = await returnRows(entry, entry.remaining);
+      message = "Linked rows were put back together.";
+      return result;
+    }
   });
   // #2229: Accept when a placed item uses the range now in Research. The host updates the
   // chosen ranges and makes the same moves in one revision; until then nothing is written.
@@ -324,7 +417,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       if (!lease.adopt(copy(saved))) throw new Error("The saved writer is no longer current.");
       document = copy(saved.document);
     } else document = sorted ?? copy(basis.document);
-    operations = [];
+    operations = []; steps = [];
     held.clear(); transfers.clear(); outgoing.clear();
     movedRowIds = [];
     undoDepth = 0;
@@ -338,6 +431,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     for (let attempt = 0; !applied; attempt++) {
       const result = await replayCurrent("accept", operations);
       if (!same(content(result.document), content(document))) throw new Error("The accepted Sorting document could not be verified.");
+      if (result.changed !== !same(content(result.document), content(basis.document))) throw Error("The accepted Sorting document could not be verified.");
       if (!result.changed) return finish(null);
       applied = lease.commit(source, shared(result.document));
       if (!applied && attempt === followAttempts) throw new Error(unsettled);
@@ -348,6 +442,18 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     if (!await lease.acknowledged()) throw new Error("Not saved yet.");
     return finish(null, document);
   }, { retry: true });
+  function cancelExtra(id) {
+    if (!current() || busy || stale || acceptance) return Promise.resolve(refusal("Sorting is not available."));
+    if (held.delete(id)) { notify(); return Promise.resolve({ ok: true }); }
+    const transfer = transfers.get(id);
+    if (!transfer) return Promise.resolve(refusal("This placement is no longer pending."));
+    const command = transfer.op.command;
+    const ids = command?.kind === "place_stash_group"
+      ? basis.document.stashGroups?.find(group => group.id === command.groupId)?.rowIds : command?.rowIds;
+    const before = document.activeDraft.blocks.filter(row => !ids?.includes(row.id)).map(row => row.id);
+    return preview(operations.filter(op => op !== transfer.op), () => transfers.delete(id), undefined,
+      next => !ids || same(next.activeDraft.blocks.map(row => row.id), before));
+  }
   return {
     read, sync,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
@@ -355,15 +461,26 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       if (!["move_rows", "move_section"].includes(command?.kind) || operationCount(operations) >= 1000) return Promise.resolve(refusal("Invalid Sorting move."));
       return preview([...operations, { kind: "command", command: copy(command) }]);
     },
+    putBack,
     stageStash(rowIds) {
       if (!current() || busy || stale || acceptance || operationCount(operations) >= 1000)
         return Promise.resolve(refusal("Sorting is not available for this action."));
       const sections = rowSections(document.activeDraft.blocks).map(({ sectionId, rows }) => ({ id: sectionId, rows }));
       const origin = stashRunOrigin(sections, rowIds);
-      // Incoming placements have their own cancellation path. Do not turn
-      // them into a newly created outgoing bundle or lose their provenance.
-      if (!origin || origin.rowIds.some(id => !blockTypes.has(id) || blockTypes.get(id) === "section"))
-        return Promise.resolve(refusal("Select rows from the script, or cancel their pending placement."));
+      if (!origin) return Promise.resolve(refusal("Select a contiguous run of rows."));
+      // A just-placed incoming run belongs to its original Stash source, not
+      // a newly manufactured bundle. A mixed selection is refused atomically.
+      if (origin.rowIds.some(id => !blockTypes.has(id))) {
+        const match = [...transfers.entries()].find(([, { op }]) => {
+          const c = op.command;
+          const ids = c?.kind === "place_stash_group"
+            ? basis.document.stashGroups?.find(group => group.id === c.groupId)?.rowIds : c?.rowIds;
+          return same(ids, origin.rowIds);
+        });
+        return match ? cancelExtra(match[0]) : Promise.resolve(refusal("Cancel the incoming placement separately before stashing script rows."));
+      }
+      if (origin.rowIds.some(id => blockTypes.get(id) === "section"))
+        return Promise.resolve(refusal("Select rows from the script."));
       const destination = rootStashGap(document);
       const command = stashRowsCommand(sections, origin.rowIds, newId(), destination);
       if (!command || (document.stash ?? []).some(bundle => bundle.id === command.bundleId))
@@ -372,7 +489,8 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       const originalGap = { sectionId: origin.sectionId, afterRowId: origin.before.at(-1) ?? null,
         beforeRowId: origin.after[0] ?? null };
       const snapshot = copy(document);
-      return preview([...operations, op], () => outgoing.set(command.bundleId, { origin, op }),
+      return preview([...operations, op], () => outgoing.set(command.bundleId, { origin, op,
+        remaining: origin.rowIds, returns: [], originalRows: snapshot.activeDraft.blocks.filter(row => origin.rowIds.includes(row.id)) }),
         () => sameScript(document, snapshot),
         next => {
           const bundle = next.stash.find(bundle => bundle.id === command.bundleId);
@@ -387,7 +505,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     },
     holdExtra(source) {
       if (!current() || busy || stale || acceptance || transfers.has(source?.id) ||
-          [...outgoing.values()].some(({ origin }) => origin.rowIds.includes(source?.id)) ||
+          [...outgoing.values()].some(({ remaining }) => remaining.includes(source?.id)) ||
           !sameExtraSource(document, source)) return false;
       held.set(source.id, copy(source));
       notify();
@@ -407,31 +525,29 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     /** The ranges the writer now wants for a placed item, reviewed again just before Accept. */
     useRanges(id, updates) {
       const transfer = transfers.get(id);
-      if (transfer) transfer.source = { ...transfer.source, updates: copy(updates) };
+      if (transfer) transfers.set(id, { ...transfer, source: { ...transfer.source, updates: copy(updates) } });
     },
-    cancelExtra(id) {
-      if (!current() || busy || stale || acceptance) return Promise.resolve(refusal("Sorting is not available."));
-      if (held.delete(id)) { notify(); return Promise.resolve({ ok: true }); }
-      const transfer = transfers.get(id);
-      if (!transfer) return Promise.resolve(refusal("This placement is no longer pending."));
-      return preview(operations.filter(op => op !== transfer.op), () => transfers.delete(id));
-    },
+    cancelExtra,
     undo() {
       if (!undoDepth) return Promise.resolve(refusal("Nothing to undo."));
-      // Replay the surviving move commands, rather than recording Undo as
-      // another operation (which advances the trial row revision and consumes
-      // its bounded history even when every move has been undone).
-      const last = operations.at(-1);
-      return preview(operations.slice(0, -1), () => {
-        for (const [id, transfer] of transfers) if (transfer.op === last) transfers.delete(id);
-        for (const [id, entry] of outgoing) if (entry.op === last) outgoing.delete(id);
+      return run(async () => {
+        const previous = steps.at(-1);
+        if (sortingConflict(previous.basis, basis.document, previous.operations) ||
+            [...previous.transfers.values()].some(({ source }) => !sameExtraSource(basis.document, source)))
+          throw Error("Someone else changed the source of that previous Sorting action.");
+        const result = await replayCurrent("preview", previous.operations);
+        return install(previous.operations, result, () => {
+          steps.pop();
+          transfers = new Map(previous.transfers);
+          outgoing = new Map(previous.outgoing);
+        }, true);
       });
     },
     discard() {
       return run(async () => {
         const result = await replayCurrent("discard", operations);
         if (result.changed !== false || !sameScript(result.document, basis.document)) throw new Error("The discarded Sorting basis could not be verified.");
-        operations = [];
+        operations = []; steps = [];
         held.clear(); transfers.clear(); outgoing.clear();
         document = copy(basis.document);
         movedRowIds = [];
@@ -445,7 +561,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     abandon() {
       if (!current() || busy || acceptance || !stale) return false;
       abandoned = true;
-      operations = [];
+      operations = []; steps = [];
       held.clear(); transfers.clear(); outgoing.clear();
       undoDepth = 0;
       movedRowIds = [];

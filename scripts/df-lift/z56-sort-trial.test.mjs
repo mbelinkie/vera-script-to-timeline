@@ -501,3 +501,278 @@ test("corrupt outgoing replies never expose pending items or write", async () =>
     assert.ok(calls.every(call => call.method === "POST"));
   }
 });
+
+// A small strict replay double: exact pre-removal gaps, ordinary root Stash
+// membership, and linked supporting items. The contract suite exercises the
+// real row engine for those same commands; this suite drives client history.
+function pendingScenario({ linked = false, incoming = false, liveMode = false, intercept } = {}) {
+  const rows = ["a", "b", "c", "d", "e"].map(id => ({ id, type: "narration", text: id }));
+  const initial = { ...structuredClone(baseline), activeDraft: { blocks: rows,
+    supportingItems: linked ? [{ id: "link", rowIds: ["b", "c"] }] : [] },
+    ...(incoming ? { stash: [{ id: "saved", rows: [{ id: "extra", type: "narration", text: "Extra" }],
+      supportingItems: [], originalGap: { sectionId: null, afterRowId: "d", beforeRowId: "e" } }],
+      stashOutline: [{ rowId: "extra", kind: "row", sectionId: null, parentRowId: null }] } : {}) };
+  const at = { ...head, document: initial }, calls = [], commits = [];
+  const auth = liveMode ? { "X-VERA-Authoring": "1", "X-VERA-CSRF": "token" } : headers;
+  const live = liveMode ? {
+    document: () => at.document, state: () => ({ revision: at.revision, digest: at.digest, settled: true, save: "saved", writable: true }),
+    labels: () => [], settledHead: async () => ({ ...at }), acknowledged: async () => true,
+    commit(prior, next, entry) {
+      if (prior !== at.document) return false;
+      at.document = next; commits.push(entry.label); return true;
+    },
+  } : undefined;
+  const peer = change => {
+    at.document = structuredClone(at.document);
+    change(at.document);
+    at.document.rowEditRevision++;
+    at.revision++;
+    at.digest = nextDigest;
+  };
+  const request = async (_path, init) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ method: init.method, body });
+    await intercept?.(body, peer);
+    if (init.method === "GET") return response(at);
+    if (init.method === "PUT") {
+      Object.assign(at, { document: body.document, revision: at.revision + 1, digest: nextDigest });
+      return response({ projectId, revision: at.revision, digest: at.digest, clientMutationId: body.clientMutationId });
+    }
+    if (body.expectedRevision !== at.revision || body.expectedDigest !== at.digest) return response({ ok: false }, 409);
+    const document = structuredClone(at.document), blocks = document.activeDraft.blocks, marks = new Set();
+    const invalid = (message, code) => response({ ok: false, diagnostics: [{ message, code }] });
+    const gapIndex = (items, gap) => {
+      if (gap.sectionId !== null) return -1;
+      const i = gap.afterRowId === null ? 0 : items.findIndex(item => item.id === gap.afterRowId) + 1;
+      return (gap.afterRowId === null || i > 0) && (items[i]?.id ?? null) === gap.beforeRowId ? i : -1;
+    };
+    if (body.action === "discard") return response({ ok: true, document, changed: false });
+    for (const { command: c } of body.operations) {
+      const ids = c.rowIds;
+      if (c.kind === "move_rows" || c.kind === "stash_rows") {
+        const start = blocks.findIndex(row => row.id === ids[0]);
+        if (start < 0 || ids.some((id, i) => blocks[start + i]?.id !== id)) return invalid("Invalid contiguous selection");
+        if (c.kind === "move_rows") {
+          const index = gapIndex(blocks, c.destination);
+          if (index < 0 || ids.includes(c.destination.afterRowId) || ids.includes(c.destination.beforeRowId)) return invalid("Invalid exact gap");
+          const removed = blocks.splice(start, ids.length);
+          blocks.splice(index > start ? index - ids.length : index, 0, ...removed);
+        } else {
+          const last = document.stashOutline?.at(-1)?.rowId ?? null;
+          if (c.destination.afterRowId !== last || c.destination.beforeRowId !== null) return invalid("Invalid Stash gap");
+          const originalGap = { sectionId: null, afterRowId: blocks[start - 1]?.id ?? null, beforeRowId: blocks[start + ids.length]?.id ?? null };
+          const support = document.activeDraft.supportingItems.filter(item => item.rowIds.some(id => ids.includes(id)));
+          if (support.some(item => item.rowIds.some(id => !ids.includes(id)))) return invalid("Linked rows", "ROW_REFERENCE_REVIEW_REQUIRED");
+          document.activeDraft.supportingItems = document.activeDraft.supportingItems.filter(item => !support.includes(item));
+          (document.stash ??= []).push({ id: c.bundleId, rows: blocks.splice(start, ids.length), supportingItems: support, originalGap });
+          (document.stashOutline ??= []).push(...ids.map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+        }
+      } else if (c.kind === "restore_stash_rows") {
+        const index = gapIndex(blocks, c.destination);
+        const bundle = document.stash?.find(bundle => ids.every(id => bundle.rows.some(row => row.id === id)));
+        if (index < 0 || !bundle) return invalid("Invalid return");
+        const support = bundle.supportingItems.filter(item => item.rowIds.some(id => ids.includes(id)));
+        if (support.some(item => item.rowIds.some(id => !ids.includes(id)))) return invalid("Linked rows", "ROW_REFERENCE_REVIEW_REQUIRED");
+        const returned = bundle.rows.filter(row => ids.includes(row.id));
+        bundle.rows = bundle.rows.filter(row => !ids.includes(row.id));
+        bundle.supportingItems = bundle.supportingItems.filter(item => !support.includes(item));
+        document.activeDraft.supportingItems.push(...support);
+        blocks.splice(index, 0, ...returned);
+        document.stashOutline = document.stashOutline.filter(entry => !ids.includes(entry.rowId));
+        document.stash = document.stash.filter(bundle => bundle.rows.length);
+        if (!document.stashOutline.length) delete document.stashOutline;
+        if (!document.stash.length) delete document.stash;
+      } else return invalid("Unexpected command");
+      ids.forEach(id => marks.add(id));
+    }
+    const changed = JSON.stringify(document) !== JSON.stringify(at.document);
+    if (body.action === "accept") {
+      return response({ ok: true, document: changed ? { ...document, rowEditRevision: at.document.rowEditRevision + 1 } : at.document, changed });
+    }
+    if (body.operations.length) document.rowEditRevision += body.operations.length;
+    return response({ ok: true, document, movedRowIds: [...marks], undoDepth: body.operations.length });
+  };
+  const writer = createScriptWriter({ projectId, head: structuredClone(at), headers: auth, request, live });
+  let nonce = 0;
+  const trial = createSortingTrial({ projectId, head: structuredClone(at), context: { mode: liveMode ? "account" : "local", role: "editor" },
+    headers: auth, request, writer, newId: () => "pending-" + ++nonce });
+  return { trial, at, peer, calls, commits, initial, writer };
+}
+const listIds = trial => trial.read().document.activeDraft.blocks.map(row => row.id);
+const moveBetween = (ids, afterRowId, beforeRowId) => ({ kind: "move_rows", rowIds: ids, destination: { sectionId: null, afterRowId, beforeRowId } });
+
+test("put-back preserves later gap-dependent moves, independent siblings and logical Undo", async () => {
+  const { trial, calls, initial, writer } = pendingScenario();
+  assert.ok((await trial.stageStash(["b", "c"])).ok);
+  assert.ok((await trial.move(moveBetween(["e"], "a", "d"))).ok);
+  assert.ok((await trial.putBack("c")).ok);
+  assert.deepEqual(listIds(trial), ["a", "c", "e", "d"]);
+  assert.deepEqual(trial.read().pendingOut[0].rowIds, ["b"]);
+  assert.ok((await trial.putBack("b")).ok);
+  assert.deepEqual(listIds(trial), ["a", "b", "c", "e", "d"]);
+  assert.deepEqual(trial.read().pendingOut, []);
+  assert.equal(trial.read().undoDepth, 4);
+  assert.ok((await trial.undo()).ok);
+  assert.deepEqual(listIds(trial), ["a", "c", "e", "d"]);
+  assert.deepEqual(trial.read().pendingOut[0].rowIds, ["b"]);
+  assert.ok((await trial.undo()).ok);
+  assert.deepEqual(listIds(trial), ["a", "e", "d"]);
+  assert.deepEqual(trial.read().pendingOut[0].rowIds, ["b", "c"]);
+  assert.ok((await trial.putBack(trial.read().pendingOut[0].bundleId)).ok);
+  assert.deepEqual(listIds(trial), ["a", "b", "c", "e", "d"]);
+  assert.deepEqual(writer.read().document, initial);
+  assert.ok(calls.every(call => call.method === "POST"));
+  assert.ok((await trial.accept()).ok);
+  assert.equal(calls.filter(call => call.method === "PUT").length, 1);
+  assert.deepEqual(writer.read().document.activeDraft.blocks.map(row => row.id), ["a", "b", "c", "e", "d"]);
+  assert.equal(writer.read().document.stash, undefined);
+});
+
+test("stash plus partial then whole cancellation is a no-op on Accept; Undo restores provenance", async () => {
+  const { trial, initial, writer, calls } = pendingScenario();
+  assert.ok((await trial.stageStash(["b", "c"])).ok);
+  assert.ok((await trial.putBack("b")).ok);
+  assert.ok((await trial.putBack("c")).ok);
+  assert.deepEqual(trial.read().document, initial);
+  assert.equal(trial.read().undoDepth, 3);
+  assert.ok((await trial.undo()).ok);
+  assert.deepEqual(trial.read().pendingOut[0].rowIds, ["c"]);
+  assert.ok((await trial.putBack("c")).ok);
+  assert.ok((await trial.accept()).ok);
+  assert.deepEqual(writer.read().document, initial);
+  assert.ok(calls.every(call => call.method === "POST"));
+  assert.deepEqual(calls.at(-1).body.operations, []);
+});
+
+test("linked partial return is refused by replay; client returns the complete run as one gesture", async () => {
+  const { trial, writer, initial } = pendingScenario({ linked: true });
+  assert.ok((await trial.stageStash(["b", "c"])).ok);
+  const pending = trial.read();
+  const returned = await trial.putBack("b");
+  assert.deepEqual(returned, { ok: true, restoredRowIds: ["b", "c"] });
+  assert.match(trial.read().message, /Linked rows/);
+  assert.equal(trial.read().undoDepth, 2);
+  assert.deepEqual(trial.read().document, initial);
+  assert.ok((await trial.undo()).ok);
+  assert.deepEqual(trial.read().document, pending.document);
+  assert.deepEqual(trial.read().pendingOut, pending.pendingOut);
+  assert.ok((await trial.discard()).ok);
+  assert.deepEqual(trial.read().document, initial);
+  assert.deepEqual(trial.read().pendingOut, []);
+  assert.deepEqual(writer.read().document, initial);
+});
+
+test("incoming and outgoing transfers coexist; stashing an incoming row cancels its placement, not its source", async () => {
+  const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const { trial, initial, writer, calls } = pendingScenario({ incoming: true });
+  assert.ok(trial.holdExtra(captureExtraSource(initial, "extra")));
+  assert.ok((await trial.stageExtra("extra", { gap: initial.stash[0].originalGap })).ok);
+  assert.ok((await trial.stageStash(["b", "c"])).ok);
+  // Mixed runs must not manufacture a new bundle or partially cancel.
+  const before = trial.read();
+  assert.equal((await trial.stageStash(["d", "extra"])).ok, false);
+  assert.deepEqual(trial.read().document, before.document);
+  assert.deepEqual(trial.read().placed, ["extra"]);
+  // The later stash anchors were resolved after the incoming item left Stash.
+  // Removing that placement would invalidate the later stash: refuse safely.
+  assert.equal((await trial.stageStash(["extra"])).ok, false);
+  assert.deepEqual(trial.read().pendingOut[0].rowIds, ["b", "c"]);
+  assert.ok((await trial.putBack(before.pendingOut[0].bundleId)).ok);
+  assert.ok((await trial.stageStash(["extra"])).ok);
+  assert.deepEqual(trial.read().placed, []);
+  assert.deepEqual(trial.read().document, initial);
+  assert.ok((await trial.undo()).ok);
+  assert.deepEqual(trial.read().placed, ["extra"]);
+  assert.ok((await trial.stageStash(["b", "c"])).ok);
+  assert.ok((await trial.accept()).ok);
+  assert.equal(calls.filter(call => call.method === "PUT").length, 1);
+  assert.deepEqual(writer.read().document.stash.flatMap(bundle => bundle.rows.map(row => row.id)), ["b", "c"]);
+  assert.deepEqual(writer.read().document.activeDraft.blocks.map(row => row.id), ["a", "d", "extra", "e"]);
+});
+
+test("shared outgoing Accept follows unrelated peer words including a midflight CAS, and refuses source conflicts", async () => {
+  let race = false;
+  const { trial, peer, at, commits } = pendingScenario({ liveMode: true, intercept(body, change) {
+    if (race && body?.action === "accept") {
+      race = false;
+      change(doc => { doc.activeDraft.blocks.find(row => row.id === "e").text = "peer midflight"; });
+    }
+  } });
+  assert.ok((await trial.stageStash(["b", "c"])).ok);
+  peer(doc => { doc.activeDraft.blocks.find(row => row.id === "a").text = "peer words"; });
+  race = true;
+  assert.ok((await trial.accept()).ok);
+  assert.deepEqual(commits, ["Sort rows"]);
+  assert.deepEqual(at.document.activeDraft.blocks.map(row => row.text), ["peer words", "d", "peer midflight"]);
+  assert.deepEqual(at.document.stash[0].rows.map(row => row.id), ["b", "c"]);
+
+  for (const mutate of [
+    doc => { doc.activeDraft.blocks[1].text = "peer changed source"; },
+    doc => { doc.activeDraft.blocks.splice(1, 1); },
+    doc => { doc.activeDraft.blocks.push(doc.activeDraft.blocks.splice(1, 1)[0]); },
+  ]) {
+    const other = pendingScenario({ liveMode: true });
+    assert.ok((await other.trial.stageStash(["b", "c"])).ok);
+    other.peer(mutate);
+    assert.equal((await other.trial.accept()).ok, false);
+    assert.equal(other.trial.read().stale, true);
+    assert.deepEqual(other.commits, []);
+    assert.ok(other.trial.abandon());
+  }
+});
+
+test("shared cancellation commits nothing, and overlapping put-back cannot replay twice", async () => {
+  let release, entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  let pause = false;
+  const { trial, commits, initial, at } = pendingScenario({ liveMode: true, async intercept(body) {
+    if (pause && body?.action === "preview") { entered(); await blocked; }
+  } });
+  assert.ok((await trial.stageStash(["b", "c"])).ok);
+  pause = true;
+  const first = trial.putBack(trial.read().pendingOut[0].bundleId);
+  await started;
+  assert.equal((await trial.putBack("c")).ok, false);
+  assert.equal((await trial.undo()).ok, false);
+  release();
+  assert.ok((await first).ok);
+  assert.ok((await trial.accept()).ok);
+  assert.deepEqual(commits, []);
+  assert.deepEqual(at.document, initial);
+});
+
+test("put-back uses the pre-stash trial position, not the saved original index", async () => {
+  const { trial, initial, writer } = pendingScenario();
+  assert.ok((await trial.move(moveBetween(["b"], "e", null))).ok);
+  assert.ok((await trial.stageStash(["b"])).ok);
+  assert.ok((await trial.putBack("b")).ok);
+  assert.deepEqual(listIds(trial), ["a", "c", "d", "e", "b"]);
+  assert.deepEqual(trial.read().pendingOut, []);
+  assert.deepEqual(writer.read().document, initial);
+});
+
+test("put-back of one run does not cancel another whose Stash gap depends on it", async () => {
+  const { trial, writer, initial } = pendingScenario();
+  assert.ok((await trial.stageStash(["b"])).ok);
+  assert.ok((await trial.stageStash(["d"])).ok);
+  const second = trial.read().pendingOut[1];
+  assert.ok((await trial.putBack("b")).ok);
+  assert.deepEqual(listIds(trial), ["a", "b", "c", "e"]);
+  assert.deepEqual(trial.read().pendingOut, [second]);
+  assert.ok((await trial.undo()).ok);
+  assert.deepEqual(trial.read().pendingOut.map(entry => entry.rowIds), [["b"], ["d"]]);
+  assert.ok((await trial.discard()).ok);
+  assert.deepEqual(writer.read().document, initial);
+});
+
+test("Undo of a completed cancellation cannot resurrect a source changed by a peer", async () => {
+  const { trial, peer, commits } = pendingScenario({ liveMode: true });
+  assert.ok((await trial.stageStash(["b"])).ok);
+  assert.ok((await trial.putBack("b")).ok);
+  peer(doc => { doc.activeDraft.blocks[1].text = "peer now owns the change"; });
+  assert.equal((await trial.undo()).ok, false);
+  assert.deepEqual(trial.read().pendingOut, []);
+  assert.equal(trial.read().document.activeDraft.blocks[1].text, "peer now owns the change");
+  assert.deepEqual(commits, []);
+});
