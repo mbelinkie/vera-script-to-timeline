@@ -7,7 +7,7 @@ import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibrar
 import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
 import { captureSavedPlacement, captureStashGroupPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
-import { captureSelection, captureRowTransform } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { captureSelection, captureRowTransform, captureStashSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { captureGap } from "../../packages/project-service-host/browser/next/z20-gap-model.js";
 import { subscribePresentation, paintPresentationControls } from "../../packages/project-service-host/browser/next/youtube-footage-entry.js";
 
@@ -2501,4 +2501,37 @@ test("direct Restore cannot write during the history restore lock", async () => 
   assert.equal((await w.placement(intent, "Restore saved")).ok, false);
   assert.equal(calls.length, 0);
   assert.equal(w.read().undo.length, 0);
+});
+
+test("#2252 the writer sends one exact word cut and one save, Undo restores both, stale/refused cuts never save", async () => {
+  const f = dragFixture();
+  const snapshot = captureSelection(f.document, { rowId: f.a.id, text: f.a.text, selection: { start: 6, end: 11 } });
+  const intent = captureStashSelection(f.document, snapshot);
+  const candidate = structuredClone(f.document);
+  const a = candidate.activeDraft.blocks[0], moved = a.tokens.pop();
+  a.text = "alpha"; a.version++;
+  candidate.stash = [{ id: dragId(101), rows: [{ ...a, id: dragId(102), text: "alpha",
+    tokens: [{ ...moved, startOffset: 0, endOffset: 5 }] }], supportingItems: [] }];
+  const { w, calls } = dragWriter(f, body => {
+    assert.deepEqual(body.command, { kind: "stash_selected_words", rowId: f.a.id,
+      words: { startTokenId: moved.id, endTokenId: moved.id }, bundleId: dragId(101), stashRowId: dragId(102) });
+    return success(candidate);
+  });
+  assert.equal((await w.selectedRowTransform(intent)).ok, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].method, "PUT");
+  assert.deepEqual(calls[1].body.document, candidate);
+  assert.deepEqual(w.read().undo, [{ label: "Stash words" }]);
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls.length, 2, "stale selected words never prepare or save again");
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+  assert.equal(calls.length, 3);
+  const refused = dragWriter(f, () => ({ ok: false, diagnostics: [{ message: "An anchor crosses the cut." }] }));
+  assert.equal((await refused.w.selectedRowTransform(intent)).message, "An anchor crosses the cut.");
+  assert.equal(refused.calls.length, 1);
+  assert.deepEqual(refused.w.read().undo, []);
+  assert.deepEqual(refused.w.read().document, f.document);
+  w.dispose(); refused.w.dispose();
 });
