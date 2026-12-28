@@ -1662,7 +1662,7 @@ export function createAuthoringHandler(
         const outcome = body.outcome as "all" | "edits_only" | "sorting_only" | undefined;
         const { stashWordPlacements, ...accepted } = trial.accept(baseline, outcome ?? (legacy ? "sorting_only" : "all"));
         if (accepted.ok && accepted.changed && stashWordPlacements?.length) {
-          await prepareStashWordPlacements?.(projectId, request.headers.get("x-vera-write-session") ?? undefined, stashWordPlacements);
+          await prepareStashWordPlacements?.(projectId, request.headers.get("x-vera-write-session") || undefined, stashWordPlacements);
         }
         return researchResponse(200, accepted);
       } catch {
@@ -3002,7 +3002,7 @@ export function createAuthoringHandler(
         if (result.ok) {
           lastSplit = null;
           if (result.stashWordPlacements?.length) await prepareStashWordPlacements?.(document.projectId,
-            request.headers.get("x-vera-write-session") ?? undefined, result.stashWordPlacements);
+            request.headers.get("x-vera-write-session") || undefined, result.stashWordPlacements);
         }
         delete result.stashWordPlacements;
         delete result.reversibleStashCopyId;
