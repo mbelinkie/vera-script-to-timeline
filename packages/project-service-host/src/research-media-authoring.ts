@@ -368,6 +368,25 @@ export async function handleResearchLibraryMedia(
 
 function target(document: ScriptDocumentV2, selector: string, id: string) {
   const grouped = (rowId: string) => document.stashGroups?.some(group => group.rowIds.includes(rowId)) ?? false;
+  if (selector === "additionalPayloadId") {
+    // A dedicated read selector cannot accidentally address the row's first
+    // clip or reuse the narrated bind/trim command. Only active additional
+    // placements participate, even when several share a Research clip pin.
+    const owners = document.activeDraft.blocks.flatMap(row => row.type === "visual_only"
+      ? (row.additionalVisuals ?? []).filter(visual => visual.payload.payloadId === id).map(visual => ({ row, visual }))
+      : []);
+    if (owners.length !== 1) return undefined;
+    const { row, visual } = owners[0]!;
+    const pin = visual.researchClip && transcriptResearchClipV2(visual.researchClip);
+    if (!pin) return undefined;
+    return {
+      rowId: row.id, payloadId: visual.payload.payloadId, pin, bindable: false,
+      binding: visual.frameBinding, range: visual.visualOnlyTiming.selectedSourceRange,
+      narrated: false, audioPolicy: visual.payload.audioPolicy,
+      independentDuration: !!(visual.visualOnlyTiming.placementDuration || visual.visualOnlyTiming.matchAudioDuration),
+      attach: () => false,
+    };
+  }
   if (selector === "payloadId") {
     const owner = findPrimaryResearchOwnerV2(document, id);
     if (!owner?.payload.researchClip || !document.activeDraft.blocks.includes(owner.row)) return undefined;
@@ -617,7 +636,8 @@ export async function handleResearchMedia(
     if (!presentation) return response(503, { error: "youtube_presentation_unavailable" });
     return handlePresentationRead(request, value, config, research, projects, authorization, presentation);
   }
-  const selector = Object.hasOwn(value, "payloadId") ? "payloadId" : "clipRowId";
+  const selector = Object.hasOwn(value, "additionalPayloadId") ? "additionalPayloadId" :
+    Object.hasOwn(value, "payloadId") ? "payloadId" : "clipRowId";
   const id = value[selector];
   const action = value.action;
   const preview = action === "saved" || action === "logged" || action === "frame";
@@ -653,7 +673,7 @@ export async function handleResearchMedia(
   const owner = target(head.document, selector, id);
   if (!owner) return response(404, { error: "research_occurrence_unavailable" });
   if (!(await authorizeResearch(owner))) return response(409, { error: "research_pin_changed" });
-  if (action === "bind" && !owner.binding && !owner.bindable)
+  if (action === "bind" && (selector === "additionalPayloadId" || !owner.binding && !owner.bindable))
     return response(422, { error: "research_binding_unsupported" });
   const descriptorInput = { pin: owner.pin, rowId: owner.rowId, payloadId: owner.payloadId };
   try {
