@@ -1,17 +1,47 @@
 // DF-40 (#1151): the Library's filters and search, as S03 r30 defines them
 // (carried in r36: r12Match, r30Vals and the r12/r13 footage panel).
-// Pure rules over the real catalog's cards; z40-library-filters.js applies them.
+// Pure rules over the real catalog's cards; z40-library.js applies them.
 
 export const KINDS = Object.freeze(["all", "footage", "quotes"]);
 export const USES = Object.freeze(["all", "unused", "used"]);
 export const SORTS = Object.freeze([["new", "Newest logged first"], ["old", "Oldest logged first"], ["title", "Title A–Z"]]);
 
-// r36 keeps the footage sort in this browser (fpSortSet). Short transcripts
-// changes the cards' transcript display, which is DF-41's; it is not wired here.
-export const SORT_KEY = "vera.library.footageSort";
-
+// Only personal presentation settings persist, never catalog metadata or filters.
+export function preferenceKey(actorId) {
+  return typeof actorId === "string" && actorId.trim() ? "vera.library.display." + encodeURIComponent(actorId) : null;
+}
 export function initialFilters(stored = {}) {
-  return { kind: "all", query: "", use: "all", sort: SORTS.some(([key]) => key === stored.sort) ? stored.sort : "new" };
+  return { kind: "all", query: "", use: "all", logger: "", label: "",
+    sort: SORTS.some(([key]) => key === stored?.sort) ? stored.sort : "new",
+    short: stored?.short === true, thumb: Number.isInteger(stored?.thumb) && stored.thumb >= 0 &&
+      stored.thumb <= 100 && stored.thumb % 5 === 0 ? stored.thumb : 40 };
+}
+export function displayPreferences({ sort, short, thumb }) { return { sort, short, thumb }; }
+export function libraryFilterOptions(cards) {
+  const people = new Map(), labels = new Set();
+  for (const card of cards) {
+    if (card.loggerId && card.loggerName) people.set(card.loggerId, card.loggerName);
+    for (const label of card.labels ?? []) labels.add(label);
+  }
+  const order = (a, b) => a[1].localeCompare(b[1]) || a[0].localeCompare(b[0]);
+  return { logger: [...people].sort(order), label: [...labels].map(label => [label, label]).sort(order) };
+}
+const metadataAllows = (card, filters) => (!filters.logger || card.loggerId === filters.logger) &&
+  (!filters.label || card.labels?.includes(filters.label));
+
+// r36 uses a query-centred snippet, retaining the full transcript for search.
+export function transcriptSnippet(transcript, query, thumb) {
+  const limit = thumb >= 60 ? 160 : 96;
+  const points = Array.from(transcript);
+  if (points.length <= limit) return transcript;
+  const tokens = String(query ?? "").toLowerCase().split(/\s+/u).filter(Boolean);
+  const hit = tokens.map(token => transcript.toLowerCase().indexOf(token)).find(index => index >= 0);
+  const at = hit === undefined ? 0 : Array.from(transcript.slice(0, hit)).length;
+  const start = Math.max(0, at - 40);
+  let snippet = points.slice(start, start + limit).join("");
+  if (start) snippet = snippet.replace(/^\S*\s/u, "");
+  if (start + limit < points.length) snippet = snippet.replace(/\s+\S*$/u, "");
+  return (start ? "…" : "") + snippet + (start + limit < points.length ? "…" : "");
 }
 
 // r12Match: every word of the query appears somewhere in the haystack.
@@ -28,12 +58,12 @@ const usageAllows = (use, count) => use === "all" || (use === "used") === count 
 // source title (r30Vals). Usage counts only uses in the script, as r36 does.
 export function footageShown(card, filters) {
   return filters.kind !== "quotes" && matchesQuery([card.title, card.transcript], filters.query) &&
-    usageAllows(filters.use, card.scriptCount);
+    usageAllows(filters.use, card.scriptCount) && metadataAllows(card, filters);
 }
 
 export function quoteShown(quote, filters) {
   return filters.kind !== "footage" && matchesQuery([quote.text, quote.speaker, quote.citation, quote.title], filters.query) &&
-    usageAllows(filters.use, quote.useCount);
+    usageAllows(filters.use, quote.useCount) && metadataAllows(quote, filters);
 }
 
 // The options never change; reuse the comparator instead of constructing a
@@ -108,7 +138,7 @@ export function noMatch(filters, plan, footage, quotes) {
 export function clearMatchFilters(filters, footage, quotes) {
   const emptyKind = (filters.kind === "footage" && footage?.length === 0) ||
     (filters.kind === "quotes" && quotes?.length === 0);
-  return { query: "", use: "all", kind: emptyKind ? "all" : filters.kind };
+  return { query: "", use: "all", logger: "", label: "", kind: emptyKind ? "all" : filters.kind };
 }
 
 // Roving radio keys (q30KindKey, fpUseKey).

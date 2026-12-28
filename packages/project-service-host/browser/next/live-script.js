@@ -275,6 +275,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   let known = shown;
   // A renewed connection reads the same script as a new object; that is not a change.
   let sameAsDrawn = null;
+  let besideChanged = false;
   let movedTo = null, behind = false, restoring = false, drawnWritable = false;
   // `drawnLocked`: the page shows the locked script. Keep separate copy-only
   // receipts for lock refusals and permanently refused updates.
@@ -654,7 +655,17 @@ export async function openLiveScript({ document, frame, edits, access, project, 
 
   const ready = () => !!binding?.readState().ready;
   let handoffGuarded = false, drawnHandoffGuarded = false;
-  const writable = () => !handoffGuarded && ready() && !ended && !demoted && !binding.readState().held && editors.has(access.role) && !binding.readState().lockedOut;
+  const canEditBesideScript = () => !handoffGuarded && ready() && !ended && !demoted &&
+    !binding.readState().held && editors.has(access.role);
+  const writable = () => canEditBesideScript() && !binding.readState().lockedOut;
+  // Only a receipt-backed comment inverse is allowed beside a locked script.
+  // No label-based inference, other external actions, Yjs step or batch.
+  const lockedCommentStep = (direction, chosen) => {
+    if (!canEditBesideScript() || !locked()) return false;
+    const action = chosen ?? binding.history(direction).at(-1);
+    return !!action?.extras && entries.get(action)?.commentHistory === true &&
+      (direction !== "redo" || (batches.get(action) ?? 1) === 1);
+  };
   /** The script is locked and this person may not change it. False while a lock is only on its way. */
   const locked = () => { const { scriptLock, lockedOut } = binding.readState(); return !!scriptLock && lockedOut; };
   /** What the strip above the script shows (z59-script-lock.js), or null while it isn't known. */
@@ -674,6 +685,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   function state() {
     const live = binding.readState(), at = savedHead();
     const status = { ...head, writable: writable(), lock: lockState(), save: "saved", message: "",
+      commentUndo: lockedCommentStep("undo"), commentRedo: lockedCommentStep("redo"),
       settled: at?.revision === head.revision && at.digest === head.digest,
       restoreDraftReadState: live.restoreDraftReadState,
       draftReadWarning: live.restoreDraftReadState === "failed" ? draftReadMessage : "",
@@ -908,15 +920,15 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     async step(direction, steps = 1) {
       const undoing = direction === "undo", name = undoing ? "Undo" : "Redo";
       const first = binding.history(direction).at(-1);
-      if (!first || !writable()) return { ok: false };
       const count = undoing ? steps : batches.get(first) ?? 1;
+      if (!first || (!writable() && (count !== 1 || !lockedCommentStep(direction, first)))) return { ok: false };
       const start = binding.readDocument();
-      let focus = null, done = 0, message;
+      let focus = null, done = 0, message, notice;
       for (const action of binding.history(direction).slice(-count).reverse()) {
         const entry = entries.get(action), before = binding.readDocument();
         const refused = `${name} ${action.label} could not be applied because the affected edit changed.`;
         // Typing here while the host answered for the step before is newer, and was not asked for.
-        if (binding.history(direction).at(-1) !== action || !writable()) { message = refused; break; }
+        if (binding.history(direction).at(-1) !== action || (!writable() && (count !== 1 || !lockedCommentStep(direction, action)))) { message = refused; break; }
         // Undoing "Add row" or a split, or redoing a deletion, removes a row.
         // Someone else's work in it is not this person's to remove.
         const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && rowOf(before, id));
@@ -928,6 +940,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
             break;
           }
           binding.completeExtrasHistory(direction, action);
+          notice = result.notice ?? notice;
         } else {
           applying = true;
           try {
@@ -954,7 +967,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       }
       if (undoing && done > 1) batches.set(binding.history("redo").at(-1), done);
       lastCommit = null;
-      return { ok: done > 0 && message === undefined, partial: done > 0 && message !== undefined, message,
+      return { ok: done > 0 && message === undefined, partial: done > 0 && message !== undefined, message, notice,
         document: start && binding.readDocument(), focus };
     },
     async acknowledged() {
@@ -981,7 +994,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         .catch(() => null);
       return !!response?.ok && await until(() => !!binding.readState().scriptLock === on, savedHeadMs);
     },
-    redrawSoon() { behind = true; later(0); },
+    /** `beside`: what changed is beside the script (the Library), so an unchanged script is no reason to skip it. */
+    redrawSoon(beside = false) { behind = true; besideChanged ||= beside; later(0); },
     openPresence,
     close,
   };
@@ -1184,9 +1198,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (signal.aborted || !connected || !ready() || !behind) return;
     if (!mounted() || writer.busy() || inTheMiddle()) { later(retryMs); return; }
     paint();
-    if (upToDate()) { behind = false; waitingSince = 0; movedTo = null; return; }
+    if (upToDate() && !besideChanged) { behind = false; waitingSince = 0; movedTo = null; return; }
     const now = view.performance.now();
-    const wordsOnly = drawnFor() && changedTextRows(shown, binding.readDocument()) !== null;
+    const wordsOnly = !besideChanged && drawnFor() && changedTextRows(shown, binding.readDocument()) !== null;
     waitingSince ||= now;
     if (!movedTo && selectionIn(document)?.focused && now - redrawn < betweenRedrawsMs) { later(betweenRedrawsMs - (now - redrawn)); return; }
     if (wordsOnly) {
@@ -1198,6 +1212,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (quiet < quietMs && now - waitingSince < longestQuietMs) { later(quietMs - quiet); return; }
     }
     waitingSince = 0;
+    besideChanged = false;
     await redraw();
     redrawn = view.performance.now();
     if (signal.aborted) return;

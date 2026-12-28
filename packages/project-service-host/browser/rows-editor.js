@@ -7,6 +7,7 @@
 
 import { isRow, blocksOf, rowIndex, gapKey, rowLabel, rowSections, rowRange, rowGaps, transitionClipRow,
   deleteRowsCommand, moveRowsCommand, createRowCommand, createBlankNarrationRow } from "./row-model.js";
+import { openRowAudioPicker } from "./next/row-audio-picker.js";
 export { rowLabel, rowSections, rowRange, rowGaps, transitionClipRow, deleteRowsCommand, moveRowsCommand,
   createRowCommand, createBlankNarrationRow } from "./row-model.js";
 
@@ -513,100 +514,17 @@ function openMusicPicker(state, rowId) {
   const row = rowIndex(blocksOf(state.scriptDocument)).get(rowId)?.row;
   if (!row || !["narration", "visual_only"].includes(row.type) || state.busy) return;
   closeMenus(state.root);
-  // Restore the actual opener rather than the now-hidden menu item when
-  // the native modal closes.
-  focusRowMenu(state.root, rowId);
-  const doc = state.root.ownerDocument;
-  const dialog = doc.createElement("dialog");
-  dialog.className = "row-music-picker";
-  dialog.dataset.rowsEditorGenerated = "true";
-  dialog.setAttribute("aria-label", `Add audio bed at the start of “${rowLabel(row)}”`);
-  const heading = doc.createElement("h2");
-  heading.textContent = "Add audio bed";
-  const location = doc.createElement("p");
-  location.textContent = `Starting at the beginning of “${rowLabel(row)}”`;
-  const choices = doc.createElement("div");
-  const status = doc.createElement("p");
-  status.setAttribute("role", "status");
-  status.textContent = "Loading Research audio…";
-  const projectSelect = doc.createElement("select");
-  projectSelect.setAttribute("aria-label", "Research project");
-  projectSelect.hidden = true;
-  let loadGeneration = 0;
-  const current = () => dialog.isConnected && dialog.open;
-  const closePicker = () => {
-    dialog.close();
-    dialog.remove();
-    focusRowMenu(state.root, rowId);
-  };
-  const load = async (projectId) => {
-    const generation = ++loadGeneration;
-    choices.replaceChildren();
-    status.textContent = "Loading Research audio…";
-    try {
-      let offset = 0;
-      do {
-        const result = await state.audioChoices(projectId, offset);
-        if (!current() || generation !== loadGeneration) return;
-        for (const entry of result.audio) {
-          const selection = entry.selection;
-          const item = doc.createElement("div");
-          const caption = `${selection.title} · ${selection.startMs / 1000}–${selection.endMs / 1000} s`;
-          if (entry.status === "candidate" || entry.status === "unassigned") {
-            const choose = button(doc, "", caption);
-            choose.addEventListener("click", async () => {
-              if (!current() || state.busy) return;
-              const { researchProjectId, itemId, itemVersion, sourceVersion } = selection;
-              const intent = { kind: "create_row_audio_span", cueId: randomId(state),
-                rowId, expectedRowVersion: row.version, selection: { researchProjectId, itemId, itemVersion, sourceVersion } };
-              closePicker();
-              await emit(state, intent, "Add audio bed");
-              focusRowMenu(state.root, rowId);
-            });
-            item.append(choose);
-          } else {
-            item.textContent = `${caption} · ${entry.status === "relink_required" ? "Relink original required" : "Unavailable"}`;
-          }
-          choices.append(item);
-        }
-        offset = result.nextOffset;
-      } while (offset !== null);
-      status.textContent = choices.childElementCount ? "Choose saved audio." : "No saved audio in this Research project.";
-    } catch {
-      if (!current() || generation !== loadGeneration) return;
-      choices.replaceChildren();
-      status.textContent = "Research audio is unavailable in this project editor.";
-    }
-  };
-  projectSelect.addEventListener("change", () => void load(projectSelect.value));
-  const cancel = button(doc, "", "Cancel");
-  cancel.addEventListener("click", closePicker);
-  dialog.addEventListener("keydown", (event) => event.stopPropagation());
-  dialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    closePicker();
+  const focus = () => focusRowMenu(state.root, rowId);
+  focus();
+  const { dialog } = openRowAudioPicker({ root: state.root, row, focus,
+    audioProjects: state.audioProjects, audioChoices: state.audioChoices, newId: () => randomId(state),
+    canPlace: () => !state.busy,
+    async place(intent) {
+      await emit(state, intent, "Add audio bed");
+      focus();
+    },
   });
-  dialog.append(heading, location, projectSelect, status, choices, cancel);
-  state.root.append(dialog);
-  dialog.showModal();
-  cancel.focus();
-  void (async () => {
-    try {
-      const result = await state.audioProjects();
-      if (!current()) return;
-      for (const project of result.projects) {
-        const option = doc.createElement("option");
-        option.value = project.id;
-        option.textContent = project.name;
-        projectSelect.append(option);
-      }
-      projectSelect.hidden = !result.projects.length;
-      if (result.projects.length) await load(projectSelect.value);
-      else status.textContent = "Research audio is unavailable in this project editor.";
-    } catch {
-      if (current()) status.textContent = "Research audio is unavailable in this project editor.";
-    }
-  })();
+  dialog.dataset.rowsEditorGenerated = "true";
 }
 
 function updateRowActions(state, selected) {
