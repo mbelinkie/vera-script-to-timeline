@@ -767,6 +767,13 @@ describe("#2229: Use current and what it was chosen for, in one saved revision",
       await put(timed(id));
       await expect(undo(after.digest)).rejects.toMatchObject(incompatible);
     }
+    // A change to the updated clip's row that the replay alone would have merged is refused too.
+    await put((rows) => {
+      const row = rows.find((item) => item.id === h.first.id);
+      if (row?.type !== "visual_only") throw new Error("Expected a clip row");
+      row.orderKey += "-moved";
+    });
+    await expect(undo(after.digest)).rejects.toMatchObject(incompatible);
 
     // Another row: refused without the follow-up's own digest or with a wrong one, as #84's Undo always is.
     await put(timed(h.second.id));
