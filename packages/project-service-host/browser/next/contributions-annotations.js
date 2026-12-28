@@ -58,7 +58,7 @@ function priorPosition(location) {
 // IDs and projected UTF-16 intervals. Never fall back to a whole card/row for
 // a property or word when the exact target cannot be resolved.
 export function mountContributionAnnotations({
-  root, projection, locateTarget, revealTarget, active = true, sorting = false,
+  root, projection, locateTarget, revealTarget, active = true, sorting = false, embedded = false,
 }) {
   const doc = root.ownerDocument, win = doc.defaultView;
   if (root.isContentEditable || root.closest("[contenteditable]:not([contenteditable=false])")) {
@@ -291,10 +291,11 @@ export function mountContributionAnnotations({
   function render() {
     const on = enabled(), current = entries.findIndex(item => item.id === selected);
     panel.hidden = !active && !sorting;
-    alert.hidden = !sorting && (!active || projection.coverage !== "unavailable");
+    alert.hidden = embedded || !sorting && (!active || projection.coverage !== "unavailable");
     alert.textContent = sorting ? "Contributions paused while Sorting changes are pending. " +
       projection.pendingCount + " pending." : "Contributions unavailable.";
-    controls.hidden = indicators.hidden = evidence.hidden = !on;
+    controls.hidden = !on || embedded;
+    indicators.hidden = evidence.hidden = !on;
     previous.disabled = next.disabled = entries.length === 0;
     status.textContent = entries.length ? (current + 1) + " of " + entries.length : "No changes to show";
     const entry = entries[current];
@@ -323,7 +324,7 @@ export function mountContributionAnnotations({
     if (!entry) return;
     selected = id;
     const target = preferred ?? targets(entry)[0];
-    if (target) revealTarget(target.kind, target.id);
+    if (target) revealTarget(target.kind, target.id, target.part);
     render();
     // Evidence stays outside the editor and never creates a DOM selection.
     if (!target) [...evidence.children].find(el => el.dataset.reference === id)?.scrollIntoView({ block: "nearest" });

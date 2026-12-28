@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { exportPrompter } from "@vera/contracts/prompter-export";
 import type { Page } from "playwright";
 import { expect, it, vi } from "vitest";
@@ -285,38 +284,47 @@ it("ends in the right state offline, in a second tab, for other people and for s
   }, await fixture());
 });
 
-// #1186 decides how the bar looks. This is only that the finished #779 panel works on this page's
-// catch-up as it is, with its own buttons, while later changes arrive.
-it("gives the #779 panel what it asks for, and its Mark all reviewed button stops at what it showed", async () => {
-  await studio(["one two", "three four"], async ({ h, rows, open }) => {
-    const first = await open("editor");
-    await settled(first);
-    await first.close();
-    const b = await open("owner");
-    await type(h, b, rows[0]!, " seven");
-    const a = await open("editor", "", async page => {
-      const body = await readFile(new URL("../browser/contributions-panel.js", import.meta.url), "utf8");
-      await page.route("**/next/contributions-panel.js", route => route.fulfill({ contentType: "text/javascript", body }));
-    });
-    const { pendingCount } = await settled(a);
-    await a.evaluate(`Promise.all([import("/next/app.js"), import("/next/contributions-panel.js")]).then(([app, { mountContributionsPanel }]) => {
-      const catchUp = app.currentCatchUp(), root = document.createElement("div");
-      root.id = "test-panel";
-      root.style.cssText = "position:fixed;inset:auto 0 0 0;z-index:9999;background:#fff";
-      document.body.append(root);
-      const panel = mountContributionsPanel({ root, projection: catchUp.state.projection, role: "editor",
-        setFilter: filter => filter.boundaryToken ? catchUp.setFilter(filter) : undefined, acknowledge: catchUp.acknowledge, focusTarget() {} });
-      catchUp.subscribe(({ projection }) => { if (projection) panel.update({ projection }); });
-    })`);
-    const control = (name: string) => a.locator(`#test-panel [data-contribution-control="${name}"]`);
-    await control("actor:" + h.actors.owner!.principalId).click();
-    await expect.poll(() => a.locator("#test-panel [role=status]").first().innerText()).toMatch(/ · change 1 of \d+$/u);
-    await control("removed").click();
-    await comment(b, h, rows[1]!, "Arrived later");
-    expect((await look(a)).pendingCount).toBe(pendingCount! + 1);
-    await control("review").click();
-    await expect.poll(() => a.locator("#test-panel").innerText()).toContain("Marked reviewed. Anything later stays pending.");
-    expect(await state(a)).toMatchObject({ status: "ready", pendingCount: 1, kinds: ["comment"] });
-    await shown(a, 1);
-  }, await fixture());
-});
+// The production region, not an injected test panel, must use the signed-in page's
+// connection. A later arrival must not enlarge the displayed review boundary.
+it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+  "mounts option B and reviews only its displayed boundary at $width x $height", async viewport => {
+    await studio(["one two", "three four"], async ({ h, rows, open }) => {
+      const at = async (page: Page) => { await page.setViewportSize(viewport); };
+      const first = await open("editor", "", at);
+      await settled(first);
+      await first.close();
+      const b = await open("owner", "", at);
+      await type(h, b, rows[0]!, " seven");
+      const a = await open("editor", "", at);
+      const { pendingCount } = await settled(a);
+      const root = a.locator("#next-contributions");
+      const bar = root.locator('[data-cxbar="B"]');
+      const control = (name: string) => root.locator(`[data-contribution-control="${name}"]`);
+      await bar.waitFor();
+      expect(await button(a).getAttribute("aria-expanded")).toBe("true");
+      expect(await control("toggle").count()).toBe(0);
+      await control("actor:" + h.actors.owner!.principalId).click();
+      const navigation = bar.locator(".contributions-panel__navigation [role=status]");
+      await expect.poll(() => navigation.innerText()).toMatch(/ · change 1 of \d+$/u);
+      await expect.poll(() => a.evaluate(() => {
+        const css = CSS as unknown as { highlights: Map<string, Iterable<Range>> };
+        return [...(css.highlights.get("vera-contribution") ?? [])].map(range => range.toString());
+      })).toContain("seven");
+      await control("removed").click();
+      await comment(b, h, rows[1]!, "Arrived later");
+      expect((await look(a)).pendingCount).toBe(pendingCount! + 1);
+      await shown(a, pendingCount! + 1);
+      const before = await savedTexts(h);
+      await control("review").click();
+      await expect.poll(() => root.innerText()).toContain("Marked reviewed. Anything later stays pending.");
+      expect(await state(a)).toMatchObject({ status: "ready", pendingCount: 1, kinds: ["comment"] });
+      expect(await savedTexts(h)).toEqual(before);
+      await shown(a, 1);
+      await control("close").click();
+      expect(await bar.count()).toBe(0);
+      expect(await button(a).getAttribute("aria-expanded")).toBe("false");
+      await button(a).click();
+      await bar.waitFor();
+      expect(await button(a).getAttribute("aria-expanded")).toBe("true");
+    }, await fixture());
+  });

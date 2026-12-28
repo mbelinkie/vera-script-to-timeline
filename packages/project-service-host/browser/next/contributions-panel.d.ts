@@ -48,4 +48,6 @@ export function mountContributionsPanel(options: Context & {
   /** On success, return or publish the authoritative refreshed projection. */
   acknowledge(boundaryToken: string): Promise<void | ContributionsProjection>;
   focusTarget(reference: ContributionReference): void;
-}): { update(context: Partial<Context>): void; destroy(): void };
+  externalTrigger?(): HTMLElement | null;
+  onTrail?(state: { projection: ContributionsProjection; active: boolean; sorting: boolean; actorId: string | null; showRemoved: boolean }): void;
+}): { toggle(): void; update(context: Partial<Context>): void; destroy(): void };

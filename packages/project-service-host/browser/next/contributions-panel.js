@@ -10,19 +10,20 @@ let instance = 0;
 
 export function mountContributionsPanel({
   root, projection, role, setFilter, acknowledge, focusTarget,
-  autoOpen = true, sorting = false,
+  autoOpen = true, sorting = false, externalTrigger, onTrail = () => {},
 }) {
   const doc = root.ownerDocument;
   const name = "contributions-range-" + ++instance;
   const panel = doc.createElement("div");
   panel.className = "contributions-panel";
   root.append(panel);
+  let latestProjection = projection, latestCount = projection.pendingCount;
   let choice = null, range = "rev", actorId = null, showRemoved = true;
   let from = "", to = "", timeframeOpen = false, index = 0;
   let frozen = null, reviewed = null, busy = false, reviewMessage = "", filterError = "";
   let disposed = false, filterVersion = 0, awaitingProjection = false;
 
-  const open = () => !sorting && (choice ?? (autoOpen && projection.pendingCount > 0));
+  const open = () => !sorting && (choice ?? (autoOpen && latestCount > 0));
   const capture = () => {
     if (open() && projection.pendingCount > 0 && !frozen && projection.boundaryToken &&
         projection.boundaryToken !== reviewed) {
@@ -49,7 +50,7 @@ export function mountContributionsPanel({
     projection.visibleReferences.filter(ref => ref.actorId === actorId && (showRemoved || !ref.removed));
   const canReview = () => open() && (role === "editor" || role === "producer") &&
     range === "rev" && projection.pendingCount > 0 && !!frozen && frozen !== reviewed &&
-    projection.coverage !== "unavailable";
+    projection.coverage !== "unavailable" && !awaitingProjection;
   const node = (tag, text = "", className = "") => {
     const el = doc.createElement(tag);
     el.className = className;
@@ -64,8 +65,11 @@ export function mountContributionsPanel({
     el.addEventListener("click", action);
     return el;
   };
-  const focus = key => [...panel.querySelectorAll("[data-contribution-control]")]
-    .find(el => el.dataset.contributionControl === key)?.focus({ preventScroll: true });
+  const focus = key => {
+    if (key === "toggle" && externalTrigger) externalTrigger()?.focus({ preventScroll: true });
+    else [...panel.querySelectorAll("[data-contribution-control]")]
+      .find(el => el.dataset.contributionControl === key)?.focus({ preventScroll: true });
+  };
 
   function acceptProjection(next) {
     projection = next;
@@ -116,9 +120,9 @@ export function mountContributionsPanel({
   function toggle() {
     if (sorting) return;
     choice = !open();
-    if (choice) { frozen = null; capture(); }
+    if (choice) { frozen = null; acceptProjection(latestProjection); capture(); }
     timeframeOpen = false; reviewMessage = "";
-    publish();
+    publish(choice && range !== "rev");
     focus("toggle");
   }
   function close() {
@@ -151,8 +155,8 @@ export function mountContributionsPanel({
       reviewed = token;
       frozen = null; actorId = null; index = 0;
       ++filterVersion;
-      if (next) acceptProjection(next);
-      else capture();
+      if (next) { latestProjection = next; latestCount = next.pendingCount; acceptProjection(next); }
+      else { awaitingProjection = true; }
       reviewMessage = "Marked reviewed. Anything later stays pending.";
     } catch {
       if (disposed) return;
@@ -166,7 +170,7 @@ export function mountContributionsPanel({
     if (disposed) return;
     const previous = panel.contains(doc.activeElement) ? doc.activeElement.dataset.contributionControl : null;
     const children = [];
-    const pending = projection.pendingCount;
+    const pending = latestCount;
     const expanded = open();
     // Sorting hides the bar, but the pending alert remains and is not an ack.
     const trigger = button("Show contributions", "toggle", toggle,
@@ -175,15 +179,17 @@ export function mountContributionsPanel({
     trigger.disabled = sorting;
     trigger.hidden = sorting && pending === 0;
     if (pending) trigger.append(node("span", String(pending), "contributions-panel__badge contributions-panel__badge--green"));
-    children.push(trigger);
-    if (sorting && pending) {
+    if (!externalTrigger) children.push(trigger);
+    else externalTrigger()?.setAttribute("aria-expanded", String(expanded));
+    if (!externalTrigger && sorting && pending) {
       children.push(node("span", "Highlights are paused while Sorting. Accept or Discard doesn’t mark anything reviewed.",
         "contributions-panel__paused"));
     }
     if (expanded) {
       const bar = node("section", "", "contributions-panel__bar");
       bar.setAttribute("aria-label", "Contributions");
-      const dismiss = button("×", "close", close, "Hide the contributions bar. Nothing is marked reviewed.");
+      bar.dataset.cxbar = "B";
+      const dismiss = button("✕", "close", close, "Hide the contributions bar. Nothing is marked reviewed.");
       dismiss.className = "contributions-panel__close";
       bar.append(dismiss);
       const top = node("div", "", "contributions-panel__line");
@@ -202,7 +208,7 @@ export function mountContributionsPanel({
         top.append(node("span", "Nothing in this range"));
       }
       const label = ranges.find(([key]) => key === range)[1];
-      const rangeCount = range === "rev" ? pending : projection.rangeCount;
+      const rangeCount = range === "rev" ? projection.pendingCount : projection.rangeCount;
       const timeframe = button(label + " ▾", "timeframe", () => {
         timeframeOpen = !timeframeOpen; render(); focus("timeframe");
       }, "Timeframe: " + label + (rangeCount && hasRangeProjection() ? ", " + rangeCount + " changes" : ""));
@@ -285,6 +291,7 @@ export function mountContributionsPanel({
     status.setAttribute("role", "status");
     children.push(status);
     panel.replaceChildren(...children);
+    onTrail({ projection, active: expanded && !!actorId && hasRangeProjection(), sorting, actorId, showRemoved });
     if (previous) focus(previous);
   }
   panel.addEventListener("keydown", event => {
@@ -296,13 +303,22 @@ export function mountContributionsPanel({
   capture();
   publish();
   return {
+    toggle,
     update(next) {
       if (disposed) return;
       const wasOpen = open(), wasSorting = sorting, previousActor = actorId;
       if (next.role !== undefined) role = next.role;
       if (next.sorting !== undefined) sorting = next.sorting;
       if (next.autoOpen !== undefined) autoOpen = next.autoOpen;
-      if (next.projection) { ++filterVersion; acceptProjection(next.projection); }
+      if (next.projection) {
+        latestProjection = next.projection; latestCount = next.projection.pendingCount;
+        // Keep the displayed filter and boundary stable while newer work arrives.
+        if (!frozen || !wasOpen && !wasSorting || next.projection.boundaryToken === frozen && !awaitingProjection && !actorId && range === "rev") {
+          ++filterVersion; acceptProjection(next.projection);
+        } else if (filterError && next.projection.boundaryToken === frozen) {
+          publish(true); return;
+        }
+      }
       capture();
       if (wasOpen !== open() || wasSorting !== sorting || previousActor !== actorId) publish();
       else render();

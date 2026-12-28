@@ -1,6 +1,6 @@
 import type {
   ContributionPart, ContributionProjection, ProjectedContributionReference,
-} from "../../project-collaboration/src/contribution-projection.js";
+} from "../../../project-collaboration/src/contribution-projection.js";
 
 type Kind = "script" | "stash" | "comment";
 interface Context {
@@ -15,8 +15,9 @@ interface Context {
  * narration anchor. Reveal must only open/scroll the existing surface. */
 export function mountContributionAnnotations(options: Context & {
   root: HTMLElement;
+  embedded?: boolean;
   locateTarget(kind: Kind, id: string, part: ContributionPart): Element | Range | null;
-  revealTarget(kind: Kind, id: string): void;
+  revealTarget(kind: Kind, id: string, part: ContributionPart): void;
 }): {
   update(context: Partial<Context>): void;
   refresh(): void;

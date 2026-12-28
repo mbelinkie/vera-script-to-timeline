@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { chromium, type Page } from "playwright";
 import { describe, expect, it, vi } from "vitest";
-import type { ContributionFilter, ContributionReference, ContributionsProjection } from "../browser/contributions-panel.js";
+import type { ContributionFilter, ContributionReference, ContributionsProjection } from "../browser/next/contributions-panel.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 const ref = (sequence: number, actorId: string, targetKind: string, removed = false): ContributionReference => ({
@@ -50,7 +50,7 @@ async function withPanel(width: number, pending: number, autoOpen: boolean, exer
       const path = new URL(route.request().url()).pathname;
       if (path === "/contributions-panel.js" || path === "/contributions-panel.css") {
         await route.fulfill({ contentType: path.endsWith(".js") ? "text/javascript" : "text/css",
-          body: await readFile(new URL("../browser" + path, import.meta.url), "utf8") });
+          body: await readFile(new URL("../browser/next" + path, import.meta.url), "utf8") });
       } else {
         await route.fulfill({ contentType: "text/html", body: `<!doctype html><link rel="stylesheet" href="/contributions-panel.css">
           <main style="width:70%;margin:auto" id="root"></main><script type="module">

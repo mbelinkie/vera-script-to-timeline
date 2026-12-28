@@ -1,0 +1,63 @@
+/* r36 option B is an overlay on the window, not a new row in the script.
+   The shared panel supplies the controls and the annotation layer stays
+   non-interactive. Inspector controls remain above this bar. */
+#next-frame:has(> #next-contributions) { position: relative; }
+#next-contributions {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 81;
+  font-family: Inter, system-ui, sans-serif;
+}
+#next-contributions .contributions-panel {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  gap: 0;
+  color: #e7e4dd;
+}
+#next-contributions .contributions-panel__bar {
+  pointer-events: auto;
+  max-width: 100%;
+  box-shadow: 0 14px 36px rgb(0 0 0 / 50%);
+}
+#next-contributions .contributions-panel__line > strong {
+  font: 600 12.5px/1.35 Inter, sans-serif;
+  margin-right: 4px;
+  white-space: nowrap;
+}
+#next-contributions .contributions-panel__status:not(:empty) {
+  pointer-events: auto;
+  background: #171a20;
+  color: #cfe8d6;
+  padding: 4px 12px;
+}
+#next-contributions [data-contribution-control="timeframe"] {
+  background: transparent;
+  border: 0;
+  color: #c3c8d0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#next-contributions .contribution-annotations {
+  color: #e7e4dd;
+}
+#next-contributions .contribution-indicators {
+  position: absolute;
+  top: 112px;
+  left: 16px;
+  pointer-events: auto;
+}
+#next-contributions .contribution-evidence-list:not(:empty) {
+  position: absolute;
+  bottom: 106px;
+  left: 16px;
+  max-width: min(420px, 45%);
+  background: #fff;
+  color: #171a20;
+  border-radius: 6px;
+  pointer-events: auto;
+}
