@@ -18,7 +18,7 @@ import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort }
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
-  type AcceptedSourceAuthority, type IndependentEvidenceInspector,
+  BuildRequestEmailDelivery, type AcceptedSourceAuthority, type BuildRequestEmailOptions, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
   ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService,
   ProjectBuildRequestService, takeBackForProducerEdit } from "@vera/project-builds";
@@ -86,6 +86,8 @@ export interface QaHostInfrastructure {
   /** Explicit opt-in by the trusted host. Without a key no contribution API is mounted. */
   contributionSigningKey?: Uint8Array;
   accountMode?: AccountMode;
+  /** Optional trusted transport. The host has no default email sender. */
+  buildRequestEmail?: BuildRequestEmailOptions;
   createPool?: (config: QaConfig, onError: () => void) => QaPgPool;
   migrate?: typeof applyQaMigrations;
   collaborationMaterializeDelayMs?: number;
@@ -280,6 +282,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
   let imports: PresenterImport | undefined;
+  let buildRequests: ProjectBuildRequestService | undefined;
   let previewNarration: PreviewNarration | undefined;
   let pageCapture: PageCaptureHost | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
@@ -304,6 +307,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       // The current step runs again on the next start.
       const importsClosed = imports?.close().catch(() => undefined);
       const capturesClosed = pageCapture?.close().catch(() => undefined);
+      const buildEmailsClosed = buildRequests?.close();
       drain?.stopAccepting();
       closePreview?.();
       // The listener closes only once every open page's live connection has ended, so they end first.
@@ -326,6 +330,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       await importsClosed;
       await capturesClosed;
+      await buildEmailsClosed;
       // Disconnect live editors and write any pending merged text before the pool closes.
       try {
         try { await drain?.settled(); }
@@ -430,6 +435,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }),
     });
     const live = hub = new CollaborationHub(collaboration);
+    const emailOptions = infrastructure.accountMode?.sessions && infrastructure.buildRequestEmail;
+    const requestService = buildRequests = new ProjectBuildRequestService(pool, auth, documents,
+      (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId),
+      emailOptions ? new BuildRequestEmailDelivery(pool, auth, emailOptions) : undefined);
     if (shared) await collaboration.resumePending();
     else await collaboration.recover();
     const accountResearchCatalog = accountResearch?.accountResearchCatalog ?? infrastructure.accountResearchCatalog;
@@ -452,8 +461,6 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     } : undefined);
     const pageInfrastructure = accountResearch
       ? { ...pageAuthoring, researchFor: accountResearch.researchFor } : pageAuthoring;
-    const buildRequests = new ProjectBuildRequestService(pool, auth, documents,
-      (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId));
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
@@ -617,7 +624,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
-      principal => buildRequests.listUnread(principal),
+      principal => requestService.listUnread(principal),
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
@@ -672,6 +679,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }));
     if (idleFailed) throw new QaStartupRefusal();
     imports?.resume();
+    buildRequests.resumeEmails();
     historyWatch?.check();
     started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
