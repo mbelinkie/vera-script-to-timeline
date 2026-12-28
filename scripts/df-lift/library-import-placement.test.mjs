@@ -142,6 +142,39 @@ test("fresh paged still catalog uses target route and rejects stale/malformed pa
   assert.equal(await readImportedTarget(async()=>new Response(JSON.stringify({stills:[],nextOffset:0})),doc,"still",identity,()=>true),null);
 });
 
+test("fresh target pages reject each invalid response or continuation independently", async () => {
+  const item = {itemId:id(6),itemVersion:2};
+  const good = {stills:[item],nextOffset:null};
+  for (const bad of [
+    {ok:false,redirected:false,body:good},
+    {ok:true,redirected:true,body:good},
+  ]) {
+    let parsed = 0;
+    const result = await readImportedTarget(async()=>({...bad,json:async()=>{parsed++;return bad.body;}}),doc,"still",identity,()=>true);
+    assert.equal(result,null);
+    assert.equal(parsed,0);
+  }
+  for (const first of [
+    {stills:[item,item],nextOffset:null},
+    {stills:[{...item,itemVersion:0}],nextOffset:null},
+    {stills:[item],nextOffset:0},
+    {stills:[],nextOffset:1},
+  ]) {
+    let reads = 0;
+    const result = await readImportedTarget(async()=>Response.json(reads++ ? {stills:[{itemId:id(7),itemVersion:2}],nextOffset:null} : first),doc,"still",identity,()=>true);
+    assert.equal(result,null);
+    assert.equal(reads,1);
+  }
+  let current = true, parsed = 0;
+  assert.equal(await readImportedTarget(async()=>{
+    current=false;
+    return {ok:true,redirected:false,json:async()=>{parsed++;return good;}};
+  },doc,"still",identity,()=>current),null);
+  assert.equal(parsed,0);
+  current=true;
+  assert.equal(await readImportedTarget(async()=>({ok:true,redirected:false,json:async()=>{current=false;return good;}}),doc,"still",identity,()=>current),null);
+});
+
 test("Library-owned refresh publishes the ordinary target catalog and redraws the current page", async () => {
   const saved = { project: { projectId: id(1) }, head: { document: doc },
     libraryFootage: { status: "available", projectId: id(2), cards: [] } };
