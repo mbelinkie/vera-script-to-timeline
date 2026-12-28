@@ -20,6 +20,8 @@ from .native_image_motion import MAX_STILL_PNG_BYTES
 
 INVENTORY_KEY = "article:inventory"
 BASE_KEY = "article:base-dependencies"
+SEQUENCE_KIND = "article_sequence"
+NATIVE_REFUSAL = "Article frame sequences await exact-clock native qualification"
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -47,6 +49,40 @@ def _raw(path: Path, expected: str, limit: int) -> bytes:
         "input bytes differ from frozen digest",
     )
     return data
+
+
+def is_article_event(event: Mapping[str, Any]) -> bool:
+    return "articleFrameComposite" in event
+
+
+def sequence_frame_location(event_id: str, offset: int) -> tuple[str, str]:
+    stem = _digest(event_id.encode())
+    return (
+        f"article:{stem}:{offset}",
+        f"Media/Article/{stem}/article-{stem}-{offset:06d}.png",
+    )
+
+
+def sequence_source_range(
+    event: Mapping[str, Any], timeline: Mapping[str, Any]
+) -> dict[str, int]:
+    """A complete precomposited shot, indexed from zero on the output clock."""
+    shot = event["articleFrameComposite"]["shot"]
+    record = event["recordRange"]
+    start, end = record["startFrame"], record["endFrame"]
+    _require(
+        event["kind"] in ("primary_visual", "overlay_visual")
+        and shot["eventId"] == event["eventId"]
+        and shot["recordRange"] == record
+        and shot["frameRate"] == timeline["frameRate"]
+        and type(start) is int
+        and type(end) is int
+        and 0 <= start < end
+        and end - start == shot["frameCount"]
+        and end - start <= MAX_BUILD_FRAMES,
+        "sequence clock differs from exact event",
+    )
+    return {"startFrame": 0, "durationFrames": end - start}
 
 
 def _layout(
@@ -161,7 +197,6 @@ def _layout(
             "article sequence differs from its exact event",
         )
         folder = _digest(payload.encode())
-        stem = _digest(shot["eventId"].encode())
         _require(row["directory"] == folder, "unexpected article frame directory")
         total_frames += end - start
         _require(total_frames <= MAX_BUILD_FRAMES, "frame budget exceeded")
@@ -177,9 +212,10 @@ def _layout(
             )
             total_bytes += size
             _require(total_bytes <= MAX_BUILD_BYTES, "frame byte budget exceeded")
-            files[f"article:{stem}:{offset}"] = (
+            key, relative = sequence_frame_location(shot["eventId"], offset)
+            files[key] = (
                 f"{folder}/frame-{offset:06d}.png",
-                f"Media/Article/{stem}/article-{stem}-{offset:06d}.png",
+                relative,
                 "sha256:" + digest,
                 size,
             )

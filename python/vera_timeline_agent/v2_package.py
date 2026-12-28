@@ -41,7 +41,13 @@ from vera_timeline_agent.article_frame_package import (
     INVENTORY_KEY as ARTICLE_INVENTORY_KEY,
 )
 from vera_timeline_agent.article_frame_package import (
+    SEQUENCE_KIND as ARTICLE_SEQUENCE_KIND,
+)
+from vera_timeline_agent.article_frame_package import (
     article_package_files,
+    is_article_event,
+    sequence_frame_location,
+    sequence_source_range,
 )
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.ev24_fusion_spike import EV24_SETTING_PATH
@@ -4241,7 +4247,11 @@ def _delivery_view(
         provenance = cast(JsonObject, event["provenance"])
         if kind == "script_marker":
             continue
-        if is_pdf_event(event):
+        if is_article_event(event):
+            source_id = event_id
+            key, _ = sequence_frame_location(event_id, 0)
+            native_kind = ARTICLE_SEQUENCE_KIND
+        elif is_pdf_event(event):
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = PICTURES_KIND
@@ -4280,7 +4290,11 @@ def _delivery_view(
             raise _error(
                 f"delivery view event {event_id} has no explicit media bytes for {key}"
             )
-        expected_kind = artifact.kind
+        expected_kind = (
+            ARTICLE_SEQUENCE_KIND
+            if is_article_event(event) and artifact.kind == "article"
+            else artifact.kind
+        )
         if expected_kind != native_kind and not (
             expected_kind == "video" and native_kind == "still"
         ):
@@ -4371,7 +4385,12 @@ def _delivery_view(
             )
             continue
         source_range: JsonObject | None
-        if is_pdf_event(event):
+        if is_article_event(event):
+            try:
+                source_range = sequence_source_range(event, manifest["timeline"])
+            except BuildJobError as error:
+                raise _error(str(error)) from error
+        elif is_pdf_event(event):
             source_range = {
                 "startFrame": 0,
                 "durationFrames": record_end - record_start,
@@ -4535,6 +4554,7 @@ def _validate_delivery_view(
     expected_source_ids = {
         event["eventId"]
         if is_pdf_event(event)
+        or is_article_event(event)
         or event["kind"]
         in {
             "placeholder",
@@ -4573,10 +4593,35 @@ def _validate_delivery_view(
         cast(str, event["eventId"]): _pdf_artifact(event)
         for event in filter(is_pdf_event, manifest["events"])
     }
+    article_artifacts: dict[str, _InputArtifact] = {}
+    for event in filter(is_article_event, manifest["events"]):
+        event_id = event["eventId"]
+        key, relative = sequence_frame_location(event_id, 0)
+        artifact = artifacts.get(key)
+        if (
+            artifact is None
+            or artifact.relative_path != relative
+            or artifact.kind != "article"
+        ):
+            raise _error("article sequence has no independently verified first frame")
+        article_artifacts[event_id] = artifact
     source_paths: dict[str, str] = {}
     for source_id, source in sources.items():
         if set(source) != {"id", "kind", "path", "contentHash"}:
             raise _error(f"delivery source {source_id} has unexpected fields")
+        article = article_artifacts.get(source_id)
+        if article is not None:
+            if source != {
+                "id": source_id,
+                "kind": ARTICLE_SEQUENCE_KIND,
+                "path": article.relative_path,
+                "contentHash": article.content_hash,
+            }:
+                raise _error(
+                    f"article event {source_id} has a different sequence source"
+                )
+            source_paths[source_id] = article.relative_path
+            continue
         pictures = pdf_artifacts.get(source_id)
         if pictures is not None:
             if source != {
@@ -4629,6 +4674,7 @@ def _validate_delivery_view(
     artifact_map: dict[str, _InputArtifact] = {
         artifact.key: artifact for artifact in pdf_artifacts.values()
     }
+    artifact_map.update({a.key: a for a in article_artifacts.values()})
     replaced = replaced_source_ids(manifest)
     manifest_sources = _unique_by_id(manifest.get("sources"), "manifest source")
     for source_id, source in manifest_sources.items():
@@ -5672,6 +5718,68 @@ def _pdf_otio_clips(event: JsonObject, rate: Fraction) -> list[Any]:
     return clips
 
 
+def _article_otio_clip(event: JsonObject, source: JsonObject, rate: Fraction) -> Any:
+    original = cast(JsonObject, event["v2Event"])
+    shot = original["articleFrameComposite"]["shot"]
+    expected = sequence_source_range(
+        original,
+        {
+            "frameRate": {
+                "numerator": rate.numerator,
+                "denominator": rate.denominator,
+            }
+        },
+    )
+    _, path = sequence_frame_location(original["eventId"], 0)
+    if (
+        source["kind"] != ARTICLE_SEQUENCE_KIND
+        or source["id"] != event["id"]
+        or source["id"] != original["eventId"]
+        or source["path"] != path
+        or event["sourceRange"] != expected
+        or event["recordRange"]
+        != {
+            "startFrame": shot["recordRange"]["startFrame"],
+            "durationFrames": expected["durationFrames"],
+        }
+    ):
+        raise _error("article OTIO source differs from the exact sequence")
+    first = PurePosixPath(path)
+    span = _otio_range(0, expected["durationFrames"], rate)
+    reference = otio.schema.ImageSequenceReference(
+        target_url_base=f"{first.parent}/",
+        name_prefix=first.name.removesuffix("000000.png"),
+        name_suffix=".png",
+        start_frame=0,
+        frame_step=1,
+        rate=_otio_rate(rate),
+        frame_zero_padding=6,
+        available_range=span,
+        metadata={
+            "vera": {
+                "source_id": source["id"],
+                "source_kind": ARTICLE_SEQUENCE_KIND,
+                "content_hash": source["contentHash"],
+                "inventory_hash": original["articleFrameComposite"]["inventoryHash"],
+            }
+        },
+    )
+    return otio.schema.Clip(
+        name=f"article frames: {first}",
+        media_reference=reference,
+        source_range=span,
+        metadata={
+            "vera": {
+                "event_id": event["id"],
+                "source_id": source["id"],
+                "record_range": event["recordRange"],
+                "source_range": event["sourceRange"],
+                "v2_event": original,
+            }
+        },
+    )
+
+
 def _build_otio(
     view: JsonObject,
     manifest_id: str,
@@ -5745,6 +5853,10 @@ def _build_otio(
                     )
                 )
             source = sources[cast(str, event["sourceId"])]
+            if source["kind"] == ARTICLE_SEQUENCE_KIND:
+                track.append(_article_otio_clip(event, source, timeline_rate))
+                cursor = record_start + duration
+                continue
             if source["kind"] == PICTURES_KIND:
                 track.extend(_pdf_otio_clips(event, timeline_rate))
                 cursor = record_start + duration
@@ -5939,6 +6051,16 @@ def _verify_otio(
                 for item in cast(list[JsonObject], view["sources"])
                 if item["id"] == expected["sourceId"]
             )
+            if source["kind"] == ARTICLE_SEQUENCE_KIND:
+                if cursor != record["startFrame"] or json.loads(
+                    child.to_json_string()
+                ) != json.loads(
+                    _article_otio_clip(expected, source, rate).to_json_string()
+                ):
+                    raise _error("OTIO article sequence differs from the exact event")
+                actual_ids.add(event_id)
+                cursor += duration
+                continue
             if source["kind"] == PICTURES_KIND:
                 pdf_clips = [
                     json.loads(clip.to_json_string())
@@ -6525,6 +6647,12 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             )
         except BuildJobError as error:
             raise _error(f"packaged article sequence refused: {error}") from error
+        artifacts.update(
+            {
+                key: _InputArtifact(key, path, relative, digest, "article")
+                for key, (path, relative, digest) in article.items()
+            }
+        )
         packaged_article = {
             relative: digest for _, relative, digest in article.values()
         }

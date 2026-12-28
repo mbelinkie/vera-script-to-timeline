@@ -544,3 +544,98 @@ def test_article_package_copies_and_rechecks_exact_frame_inventory(staging, tmp_
     manifest["events"].append(event)
     with pytest.raises(BuildJobError, match="coverage"):
         article_package_files(manifest, deps, index, base)
+
+
+def test_article_view_and_otio_use_the_complete_sequence_not_the_original(
+    staging, tmp_path
+):
+    import copy
+
+    import opentimelineio as otio
+    from vera_timeline_agent import v2_package as package
+    from vera_timeline_agent.article_frame_package import article_package_files
+    from vera_timeline_agent.ordinary_pdf_package import replaced_source_ids
+    from vera_timeline_agent.workflow_v2 import WorkflowV2Error, _validate_view
+
+    snapshot, base, directory, _ = staging
+    index = stage.stage_article_frames(
+        snapshot, base, directory, renew=lambda: None, verify_only=False
+    )
+    delivery = stage.verify_article_delivery(
+        snapshot, base, directory, renew=lambda: None
+    )
+    shot = delivery["shots"][0]
+    deps = {**json.loads(base.read_bytes()), "articleFrameDelivery": delivery}
+    event = {
+        "eventId": shot["eventId"],
+        "trackId": "visual",
+        "kind": "primary_visual",
+        "provenance": {"payloadId": shot["payloadId"], "sourceId": "source"},
+        "recordRange": shot["recordRange"],
+        "sourceRange": {"startFrame": 0, "endFrame": 1},
+        "pictureTreatment": {"kind": "still_frame", "framingPolicy": "contain"},
+        "articleFrameComposite": {
+            "inventoryHash": delivery["inventoryHash"],
+            "shot": shot,
+        },
+    }
+    manifest = {
+        "id": "manifest",
+        "buildId": "build",
+        "timeline": {
+            "width": 32,
+            "height": 18,
+            "frameRate": shot["frameRate"],
+            "startFrame": 0,
+            "durationFrames": 150,
+        },
+        "tracks": [{"id": "visual", "name": "Visual", "index": 1, "kind": "video"}],
+        "composition": {},
+        "sources": [{"id": "source", "mediaReferenceId": "asset"}],
+        "events": [event],
+    }
+    files = article_package_files(manifest, deps, index, base)
+    artifacts = {
+        key: package._InputArtifact(key, path, relative, digest, "article")
+        for key, (path, relative, digest) in files.items()
+    }
+    assert replaced_source_ids(manifest) == {"source"}
+    view = package._delivery_view(manifest, deps, {}, artifacts, document={}, report={})
+    (source,) = view["sources"]
+    assert source["kind"] == "article_sequence"
+    assert source["id"] == event["eventId"]
+    assert source["path"].endswith("-000000.png")
+    assert view["events"][0]["sourceRange"] == {"startFrame": 0, "durationFrames": 121}
+    assert view["events"][0]["recordRange"] == {"startFrame": 17, "durationFrames": 121}
+    timeline = package._build_otio(view, "manifest", "build", manifest, {}, artifacts)
+    first_gap, clip, last_gap = timeline.tracks[0]
+    assert first_gap.duration().to_frames() == 17
+    assert last_gap.duration().to_frames() == 12
+    assert isinstance(clip.media_reference, otio.schema.ImageSequenceReference)
+    assert clip.media_reference.start_frame == 0
+    assert clip.media_reference.frame_step == 1
+    assert clip.media_reference.frame_zero_padding == 6
+    assert clip.media_reference.rate == 30000 / 1001
+    assert clip.source_range.duration.to_frames() == 121
+    otio_path = tmp_path / package.OTIO_FILENAME
+    otio.adapters.write_to_file(timeline, str(otio_path))
+    package._verify_otio(tmp_path, manifest, view, {}, artifacts)
+    clip.media_reference.start_frame = 1
+    otio.adapters.write_to_file(timeline, str(otio_path))
+    with pytest.raises(package.V2PackageError, match="article sequence"):
+        package._verify_otio(tmp_path, manifest, view, {}, artifacts)
+    changed = copy.deepcopy(view)
+    changed["sources"][0]["contentHash"] = "sha256:" + "0" * 64
+    with pytest.raises(package.V2PackageError, match="different sequence source"):
+        package._validate_delivery_view(
+            manifest, deps, changed, {}, artifacts, document={}, report={}
+        )
+    changed = copy.deepcopy(view)
+    changed["events"][0]["sourceRange"]["durationFrames"] = 120
+    with pytest.raises(package.V2PackageError, match="exact v2 manifest projection"):
+        package._validate_delivery_view(
+            manifest, deps, changed, {}, artifacts, document={}, report={}
+        )
+    # Explicit refusal even if a crafted view tries to reuse a bare source.
+    with pytest.raises(WorkflowV2Error, match="exact-clock native qualification"):
+        _validate_view(changed, manifest, tmp_path, {})
