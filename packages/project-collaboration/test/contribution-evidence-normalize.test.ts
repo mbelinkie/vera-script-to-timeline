@@ -100,7 +100,7 @@ it("adds and removes a row and its card without attributing shifted siblings", (
     { semanticId: added.id, targetKind: "script", changeKind: "removed",
       evidence: entity(rowLocation, null, [], snapshot(added)) },
     { semanticId: slot.id, targetKind: "script", changeKind: "removed",
-      evidence: entity(cardLocation, null, [], null, null, slot.payload.payloadId) },
+      evidence: { ...entity(cardLocation, null, [], null, null, slot.payload.payloadId), beforeKind: "clip" } },
   ]);
 });
 

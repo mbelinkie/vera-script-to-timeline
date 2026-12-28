@@ -57,11 +57,14 @@ const settled = async (page: Page, status = "ready") => {
   return await state(page);
 };
 const button = (page: Page) => page.locator("[data-cxbtn]");
-const label = (pending: number | null) => "Show contributions" + (pending === null ? ", count unavailable" :
-  pending ? `, ${pending} unreviewed changes by others` : "") + ". Shows the contributions bar.";
+const label = (pending: number | null, open: boolean) => "Show contributions" + (pending === null ? ", count unavailable" :
+  pending ? `, ${pending} unreviewed changes by others` : "") + (open ? ". Hides" : ". Shows") + " the contributions bar.";
 /** The count on the toolbar, in words and in the badge. */
 async function shown(page: Page, pending: number | null) {
-  await expect.poll(() => button(page).getAttribute("aria-label")).toBe(label(pending));
+  await expect.poll(async () => {
+    const open = await page.locator("#next-contributions [data-cxbar]").count() === 1;
+    return await button(page).getAttribute("aria-label") === label(pending, open) || await button(page).getAttribute("aria-label");
+  }).toBe(true);
   expect(await button(page).locator("[data-cxpend]").allInnerTexts()).toEqual(pending === 0 ? [] : [pending === null ? "—" : String(pending)]);
 }
 async function type(h: Fixture, page: Page, rowId: string, words: string) {

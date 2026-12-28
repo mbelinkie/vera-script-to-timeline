@@ -66,6 +66,8 @@ interface Summary {
   actorId: string;
   text: string;
   records: readonly ContributionRecord[];
+  /** Overwritten summaries only: a later edit by the reader is proven to have replaced part of this (r36 decision 71). */
+  replacedBySelf?: boolean;
 }
 
 export interface ContributionProjection {
@@ -768,6 +770,22 @@ function resolveLatest(units: Unit[]): void {
   }
 }
 
+/** Whether this record took away exactly what the part put there: its word, its field, or the whole item. */
+function undoes(record: ContributionRecord, part: WorkPart): boolean {
+  if (record.evidence.kind !== "entity" || !before(part.record, record)) return false;
+  if (record.changeKind === "removed") return true;
+  if (part.occ) {
+    const { beforeText, afterText, rekeys } = record.evidence;
+    const holds = (text: ContributionText | null) => {
+      const token = text ? tokensById(text).get(part.occ!.tokenId) : undefined;
+      return token !== undefined && tokenValue(text!, token) === part.occ!.value;
+    };
+    return holds(beforeText) && !holds(afterText) && !rekeys?.some(([id]) => id === part.occ!.tokenId);
+  }
+  return part.view.part.startsWith("field:payload.") || part.view.part === "payload" ?
+    record.evidence.fields.includes(part.view.part === "payload" ? "payload.payloadId" : part.view.part.slice(6)) : false;
+}
+
 /**
  * Consume all pages of the reader's frozen, authorized window before applying
  * presentation filters. Neither actor nor Show removed changes the boundary
@@ -833,6 +851,8 @@ export function projectContributions(request: ContributionProjectionRequest): Co
   const overwrittenUnits = new Set(pendingUnits.filter(unit => (!request.actorId || unit.records[0]!.actorId === request.actorId) &&
     unit.parts.some(part => part.view.state === "overwritten")));
 
+  const ownEdits = groupBy([...seen.values()].filter(record => record.actorId === request.selfActorId && record.evidence.kind === "entity"),
+    record => targetKey(record.evidence.kind === "entity" ? entityLocation(record.evidence)?.collection ?? "unknown" : "unknown", record.semanticId));
   const refs = new Map<Unit, ProjectedContributionReference>();
   for (const unit of selected) {
     const surviving = unit.parts.filter(({ view }) =>
@@ -860,7 +880,8 @@ export function projectContributions(request: ContributionProjectionRequest): Co
   const visibleReferences = page.flatMap(unit => refs.get(unit) ?? []);
   const removedSummaries = page.filter(unit => removedUnits.has(unit)).map(unit => summary(unit, "Removed contribution"));
   const overwrittenSummaries = page.filter(unit => overwrittenUnits.has(unit))
-    .map(unit => summary(unit, "A later change replaced an unreviewed contribution."));
+    .map(unit => ({ ...summary(unit, "A later change replaced an unreviewed contribution."), replacedBySelf: unit.parts.some(part =>
+      !part.historical && part.view.state === "overwritten" && (ownEdits.get(part.target) ?? []).some(record => undoes(record, part))) }));
   const uncertain = [...seen.values()].some(record => record.origin === "unknown" ||
     record.origin === "user" && record.actorId === null) ||
     units.some(unit => unit.parts.some(part => part.view.state === "unknown"));

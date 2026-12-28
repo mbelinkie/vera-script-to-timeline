@@ -11,6 +11,8 @@ let instance = 0;
 export function mountContributionsPanel({
   root, projection, role, setFilter, acknowledge, focusTarget,
   autoOpen = true, sorting = false, externalTrigger, onTrail = () => {},
+  // The page's own words for a change's place, its order down the page, and what the reader replaced.
+  placeOf = ref => ref.label, orderOf, replacedOf, nameOf, firstName = person => person.displayName.trim().split(/\s+/)[0],
 }) {
   const doc = root.ownerDocument;
   const name = "contributions-range-" + ++instance;
@@ -44,10 +46,13 @@ export function mountContributionsPanel({
     active: open() && !!actorId && dates().valid,
   });
   const hasRangeProjection = () => !awaitingProjection && !filterError && dates().valid;
+  // r36: other people by first name, then You.
   const authors = () => !hasRangeProjection() ? [] :
-    projection.contributors.filter(person => range !== "rev" || person.actorId !== projection.selfActorId);
+    projection.contributors.filter(person => range !== "rev" || person.actorId !== projection.selfActorId)
+      .sort((a, b) => (a.actorId === projection.selfActorId) - (b.actorId === projection.selfActorId) || a.displayName.localeCompare(b.displayName));
+  const inOrder = list => orderOf ? list.map(ref => [ref, orderOf(ref)]).sort((a, b) => a[1] - b[1]).map(([ref]) => ref) : list;
   const references = () => !open() || !actorId || !hasRangeProjection() ? [] :
-    projection.visibleReferences.filter(ref => ref.actorId === actorId && (showRemoved || !ref.removed));
+    inOrder(projection.visibleReferences.filter(ref => ref.actorId === actorId && (showRemoved || !ref.removed)));
   const canReview = () => open() && (role === "editor" || role === "producer") &&
     range === "rev" && projection.pendingCount > 0 && !!frozen && frozen !== reviewed &&
     projection.coverage !== "unavailable" && !awaitingProjection;
@@ -166,8 +171,20 @@ export function mountContributionsPanel({
     }
   }
 
+  // The bar is drawn afresh as work arrives. Wait for a press to end, or its button would go from under it.
+  let pressing = false, waiting = false;
+  const released = () => {
+    if (!pressing) return;
+    pressing = false;
+    setTimeout(() => { if (waiting) render(); });
+  };
+  panel.addEventListener("pointerdown", () => { pressing = true; });
+  for (const type of ["pointerup", "pointercancel"]) doc.addEventListener(type, released, true);
+
   function render() {
     if (disposed) return;
+    waiting = pressing;
+    if (pressing) return;
     const previous = panel.contains(doc.activeElement) ? doc.activeElement.dataset.contributionControl : null;
     const children = [];
     const pending = latestCount;
@@ -196,9 +213,9 @@ export function mountContributionsPanel({
       top.append(node("strong", "See contributions"));
       for (const person of authors()) {
         const self = person.actorId === projection.selfActorId;
-        const label = self ? "You" : person.displayName.trim().split(/\s+/)[0];
+        const label = self ? "You" : firstName(person);
         const chip = button(label, "actor:" + person.actorId, () => selectAuthor(person.actorId),
-          (self ? "You" : person.displayName) + ", " + person.count + " changes");
+          (self ? "You" : nameOf ? nameOf(person.actorId) : person.displayName) + ", " + person.count + " changes");
         chip.className = "contributions-panel__chip";
         chip.setAttribute("aria-pressed", String(actorId === person.actorId));
         chip.append(node("span", String(person.count), "contributions-panel__badge"));
@@ -209,15 +226,19 @@ export function mountContributionsPanel({
       }
       const label = ranges.find(([key]) => key === range)[1];
       const rangeCount = range === "rev" ? projection.pendingCount : projection.rangeCount;
-      const timeframe = button(label + " ▾", "timeframe", () => {
+      const timeframe = button("", "timeframe", () => {
         timeframeOpen = !timeframeOpen; render(); focus("timeframe");
       }, "Timeframe: " + label + (rangeCount && hasRangeProjection() ? ", " + rangeCount + " changes" : ""));
       timeframe.setAttribute("aria-expanded", String(timeframeOpen));
+      timeframe.append(node("span", label, "contributions-panel__range"));
       if (rangeCount && hasRangeProjection()) {
         const green = choice === null && range === "rev" && pending > 0;
         timeframe.append(node("span", String(rangeCount), "contributions-panel__badge" +
           (green ? " contributions-panel__badge--green" : "")));
       }
+      const arrow = node("span", "▾");
+      arrow.setAttribute("aria-hidden", "true");
+      timeframe.append(arrow);
       top.append(timeframe);
       if (canReview()) {
         const ack = button(busy ? "Saving…" : "Mark all reviewed", "review", markReviewed);
@@ -262,23 +283,23 @@ export function mountContributionsPanel({
       if (person) {
         const list = references(), current = list[index];
         const nav = node("div", "", "contributions-panel__line contributions-panel__navigation");
-        const position = node("span", (actorId === projection.selfActorId ? "You" : person.displayName) +
+        const position = node("span", (nameOf ? nameOf(actorId) : actorId === projection.selfActorId ? "You" : person.displayName) +
           " · change " + (list.length ? index + 1 : 0) + " of " + list.length);
         position.setAttribute("role", "status");
         const prev = button("‹ Previous", "previous", () => navigate(-1), "Previous change");
         const next = button("Next ›", "next", () => navigate(1), "Next change");
         prev.disabled = next.disabled = !list.length;
         nav.append(position, prev, next);
-        if (current?.label) nav.append(node("span", current.label));
-        const removal = node("label", "");
+        const place = current && placeOf(current);
+        if (place) nav.append(node("span", place, "contributions-panel__place"));
+        const removal = node("label", "", "contributions-panel__removed");
         const check = node("input");
         check.type = "checkbox"; check.checked = showRemoved; check.dataset.contributionControl = "removed";
         check.addEventListener("change", () => { showRemoved = check.checked; index = 0; publish(); });
         removal.append(check, doc.createTextNode("Show removed")); nav.append(removal);
         bar.append(nav);
-        for (const summary of projection.overwrittenSummaries.filter(item => item.actorId === actorId)) {
-          bar.append(node("p", summary.text, "contributions-panel__summary"));
-        }
+        const replaced = replacedOf ? [replacedOf(actorId)] : projection.overwrittenSummaries.filter(item => item.actorId === actorId).map(item => item.text);
+        for (const text of replaced) if (text) bar.append(node("p", text, "contributions-panel__summary"));
       }
       children.push(bar);
     }
@@ -304,6 +325,12 @@ export function mountContributionsPanel({
   publish();
   return {
     toggle,
+    /** Go to the first of these changes that the bar is stepping through. */
+    goTo(referenceIds) {
+      const list = references(), at = list.findIndex(ref => referenceIds.includes(ref.referenceId));
+      if (at < 0) return;
+      index = at; focusTarget(list[at]); render();
+    },
     update(next) {
       if (disposed) return;
       const wasOpen = open(), wasSorting = sorting, previousActor = actorId;
@@ -325,6 +352,7 @@ export function mountContributionsPanel({
     },
     destroy() {
       disposed = true; ++filterVersion; panel.remove();
+      for (const type of ["pointerup", "pointercancel"]) doc.removeEventListener(type, released, true);
     },
   };
 }

@@ -59,7 +59,9 @@ export function positionClipPlayer({ frame, panel, header, resize, viewport, anc
     const left = Math.max(0, bounds.left) + 8, top = Math.max(0, bounds.top) + 8;
     const right = Math.min(view.innerWidth, bounds.right) - 8;
     const footer = doc.getElementById("next-footer")?.getBoundingClientRect();
-    const bottom = Math.min(view.innerHeight, bounds.bottom, footer?.top ?? view.innerHeight) - 8;
+    // #793: its trim controls stay clear of the Show contributions bar too.
+    const bar = frame.querySelector("[data-cxbar]")?.getBoundingClientRect();
+    const bottom = Math.min(view.innerHeight, bounds.bottom, footer?.top ?? view.innerHeight, bar?.height ? bar.top : view.innerHeight) - 8;
     const width = Math.min(Math.max(280, geometry.width), right - left);
     const frameHeight = Math.max(120, bottom - top);
     panel.style.maxHeight = Math.min(frameHeight, (!customWidth && trimHeight()) || frameHeight) + "px";
@@ -89,6 +91,8 @@ export function positionClipPlayer({ frame, panel, header, resize, viewport, anc
     if (!["ArrowLeft","ArrowRight"].includes(event.key)) return;
     event.preventDefault(); customWidth = true; geometry.width += event.key === "ArrowRight" ? 24 : -24; clamp();
   });
+  const barMoved = () => { if (alive()) clamp(); else frame.removeEventListener("vera-contributions-bar", barMoved); };
+  frame.addEventListener("vera-contributions-bar", barMoved);
   clamp();
   return { clamp, resize: () => { if (!customWidth) geometry.width = defaultWidth(); clamp(); } };
 }

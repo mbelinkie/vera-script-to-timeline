@@ -105,6 +105,8 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     const prepared = await prepareSharedStart(env, undefined, { pageAuthoringPort: port });
     expect(prepared.infrastructure.pageAuthoringPort).toBe(port);
     expect(prepared.infrastructure.admission.identity).toEqual(identity);
+    // #1186: Show contributions is on in the shared app.
+    expect(prepared.infrastructure.contributions).toBe(true);
     expect((await prepareSharedStart(env)).infrastructure.pageAuthoringPort).toBeUndefined();
   });
 

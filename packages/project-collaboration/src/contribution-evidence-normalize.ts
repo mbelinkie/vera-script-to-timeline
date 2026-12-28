@@ -36,6 +36,8 @@ export type ContributionEvidence =
     afterContentId: string | null;
     beforeText: ContributionText | null;
     afterText: ContributionText | null;
+    /** A removed card's kind ("on_camera", or its picture kind), so a removed row can say what it showed. Never its content. */
+    beforeKind?: string;
   }
   | {
     kind: "comment";
@@ -61,6 +63,7 @@ interface Entity {
   fields: Fields;
   text: ContributionText | null;
   contentId: string | null;
+  cardKind: string | null;
 }
 
 const ignoredFields = new Set(["id", "version", "orderKey", "tokens", "rowEditRevision"]);
@@ -103,6 +106,7 @@ function entities(document: ScriptDocumentV2): Map<string, Entity> {
     }
     const entries = Object.entries(value).filter(([key]) => !ignoredFields.has(key));
     const payload = object((value as Fields).payload);
+    const kind = payload && (payload.kind === "visual" ? payload.pictureKind : payload.kind);
     const contentId = typeof payload?.payloadId === "string" && uuid.test(payload.payloadId) ? payload.payloadId : null;
     // Each card property has its own attribution. Mention field names and the
     // local payload ID without including the values of linked source fields.
@@ -113,7 +117,7 @@ function entities(document: ScriptDocumentV2): Map<string, Entity> {
     ordinals.set(group, index + 1);
     const key = JSON.stringify([collection, id]);
     if (typeof id !== "string" || !id || result.has(key)) throw new Error("Invalid contribution entity identity");
-    result.set(key, { id, fields, contentId, location: { surface, collection, parentId, sectionId, index },
+    result.set(key, { id, fields, contentId, cardKind: typeof kind === "string" ? kind : null, location: { surface, collection, parentId, sectionId, index },
       text: textSource ? textEvidence(textSource as Fields) : null });
   }
 
@@ -246,7 +250,8 @@ export function documentContributionFacts(before: ScriptDocumentV2, after: Scrip
       targetKind: at.surface, semanticId: (next ?? old)!.id, changeKind,
       evidence: { kind: "entity", fields, before: old?.location ?? null, after: next?.location ?? null,
         beforeContentId: old?.contentId ?? null, afterContentId: next?.contentId ?? null,
-        beforeText: old?.text ?? null, afterText: next?.text ?? null },
+        beforeText: old?.text ?? null, afterText: next?.text ?? null,
+        ...(old?.cardKind && !next && { beforeKind: old.cardKind }) },
     });
   }
   return facts;

@@ -279,6 +279,21 @@ describe("trusted contribution projection", () => {
     }
   });
 
+  it("says a change was replaced by the reader's own edit only when their edit removed that very word", () => {
+    const base = words(["a", "Hello"]), wet = words(["a", "Hello"], ["d", "wet"]), dry = words(["a", "Hello"], ["n", "dry"]);
+    const wetter = words(["a", "Hello"], ["d", "wetter"]);
+    const added = event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet });
+    const replaced = (records: ContributionRecord[], text: typeof dry) => project([added, ...records], [target("row", script(), { text })])
+      .overwrittenSummaries.map(summary => [summary.actorId, summary.replacedBySelf]);
+    const swap = (actor: string) => event(2, actor, "row", "modified", { fields: ["text"], beforeText: wet, afterText: dry });
+    expect(replaced([swap("me")], dry)).toEqual([["Dana", true]]);
+    expect(replaced([swap("Jonah")], dry)).toEqual([["Dana", false]]);
+    // Dana finished the word first. The reader then replaced the finished word, not the half-typed one.
+    const finished = event(2, "Dana", "row", "modified", { fields: ["text"], beforeText: wet, afterText: wetter });
+    const own = event(3, "me", "row", "modified", { fields: ["text"], beforeText: wetter, afterText: dry });
+    expect(replaced([finished, own], dry)).toEqual([["Dana", false], ["Dana", true]]);
+  });
+
   it("links a saved-revision token removal to a live insertion only when the save's live basis covers it", () => {
     const base = words(["a", "Hello"]);
     const wet = words(["a", "Hello"], ["d", "wet"]);
