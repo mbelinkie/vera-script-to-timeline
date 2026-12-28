@@ -27,6 +27,7 @@ async function savedWatchCapture(mode: "account" | "qa" = "account") {
   candidate.video.youtubeVideoId = new URL(watchUrl).searchParams.get("v")!;
   candidate.video.canonicalUrl = watchUrl;
   const { document, infrastructure: { researchCatalog, researchMedia } } = await createPresentationSeed(root, candidate);
+  if (!researchCatalog || !researchMedia) throw new Error("The synthetic clip needs a catalog and verified media.");
   const stored = await watchService({
     authorization: { authorize: (...args) => h.auth.authorize(...args) },
     references: { validate: (...args) => createPageAuthoringReferencePort(h.documents).validate(...args) },
@@ -35,9 +36,9 @@ async function savedWatchCapture(mode: "account" | "qa" = "account") {
   const { service } = stored;
   // Supply the capture infrastructure only. Authoring selects and reads the page itself.
   const h = await accountFixture(false, undefined, undefined,
-    mode === "qa" ? { catalog: researchCatalog, media: () => researchMedia! } : undefined,
+    mode === "qa" ? { catalog: researchCatalog, media: () => researchMedia } : undefined,
     undefined, { capture: service }, undefined, undefined, false, undefined, undefined,
-    mode === "account" ? { researchMedia: researchMedia!, accountResearchCatalog: () => researchCatalog } : undefined, document);
+    mode === "account" ? { researchMedia, accountResearchCatalog: () => researchCatalog } : undefined, document);
   cleanup.push(h.stop);
   const principal = h.actors.editor!;
   const writeSession = await h.auth.openWriteSession(h.projectId, principal);
