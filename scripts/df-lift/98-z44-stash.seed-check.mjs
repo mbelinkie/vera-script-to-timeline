@@ -182,6 +182,19 @@ async function assertPopulated(next, saved, viewport) {
     assert.equal(item.label, entry.kind === "clip" ? "Clip: " + title(row) :
       "Note: " + row.text + (footage ? ". With footage " + footage : ""));
     assert.equal(item.checked, entry.kind === "note" && row.stashChecklist?.completed === true);
+    const disclosure = root.locator('button[data-z44-note-fold="' + entry.rowId + '"]');
+    const hasChildren = expected.some(candidate => candidate.parentRowId === entry.rowId);
+    assert.equal(await disclosure.count(), hasChildren ? 1 : 0);
+    if (hasChildren) {
+      assert.equal(await disclosure.getAttribute("data-z44-unwired"), null);
+      assert.equal(await disclosure.getAttribute("data-unavailable-control"), null);
+      assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
+      assert.equal(await disclosure.innerText(), "▾");
+      assert.match(await disclosure.getAttribute("aria-label"), /^Collapse items under /u);
+      await disclosure.focus();
+      assert.equal(await note(disclosure), null, "wired note fold has no unavailable tooltip");
+      await disclosure.evaluate(node => node.blur());
+    }
     if (row.attachedFootage?.clip) assert.ok(item.attachment.includes(footage));
     else assert.equal(item.attachment, null);
   }
