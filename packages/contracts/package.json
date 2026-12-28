@@ -50,6 +50,8 @@
     "./presenter-recording-status": "./src/presenter-recording-status.ts",
     "./presenter-choices": "./src/presenter-choices.ts",
     "./presenter-recording-list": "./src/presenter-recording-list.ts",
+    "./article-presentation-framing": "./src/article-presentation-framing.ts",
+    "./article-presentation": "./src/article-presentation.ts",
     "./authoring-v2-page": "./src/authoring-v2-page.ts",
     "./page-revision": "./src/page-revision.ts",
     "./youtube-page-composite": "./src/youtube-page-composite.ts",

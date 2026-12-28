@@ -102,6 +102,12 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
       return (await readPinnedResearchPage({ exactPageRaster: () => Promise.resolve(result) },
         pageSource(key.researchProjectId, result.revision))).revision;
     }),
+    readResearchPicture: (principal, source) => checked(async () => {
+      if (!infra.researchFor) throw new Error("No Research Page authority.");
+      const client = await infra.researchFor(principal);
+      const { revision, bytes } = await readPinnedResearchPage(client, source);
+      return { revision, rasterBase64: bytes.toString("base64") };
+    }),
     latestResearch: (principal, key) => checked(async () => {
       if (!infra.researchFor) throw new Error("No Research Page authority.");
       const client = await infra.researchFor(principal);

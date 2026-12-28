@@ -103,6 +103,7 @@ export type NarratedVisualPayloadV2 = {
   pagePin?: PagePlacementPinV2;
   pageCues?: PageSpotlightCueV2[];
   pageFraming?: PageFramingV2;
+  articlePresentation?: ArticlePresentationV2;
   framingPolicy?: "contain" | "cover" | "native";
   /**
    * Per-occurrence still-image override; absent inherits the frozen authoring default.
@@ -279,6 +280,7 @@ export type StandaloneVisualPayloadV2 = {
   pagePin?: PagePlacementPinV2;
   pageCues?: PageSpotlightCueV2[];
   pageFraming?: PageFramingV2;
+  articlePresentation?: ArticlePresentationV2;
   framingPolicy?: "contain" | "cover" | "native";
   /**
    * Per-occurrence still-image override; absent inherits the frozen authoring default.
@@ -1387,6 +1389,60 @@ export interface PageFramingV2 {
         kind: "box";
         rect: PageRasterRectV2;
       };
+}
+/**
+ * Occurrence-local article camera and highlights on the exact saved capture. Word anchors are narration identities, not estimated preview timestamps.
+ */
+export interface ArticlePresentationV2 {
+  captureId: string;
+  captureVersion: string;
+  rasterDigest: string;
+  /**
+   * @maxItems 500
+   */
+  frames: ArticlePresentationFrameV2[];
+  /**
+   * @maxItems 500
+   */
+  groups: ArticlePresentationHighlightV2[];
+}
+export interface ArticlePresentationFrameV2 {
+  id: string;
+  first: WordInpointAnchor;
+  last: WordInpointAnchor;
+  crop: ArticlePresentationCropV2;
+  outgoing: "ease" | "linear" | "cut";
+  preset?: "wide" | "top_center";
+  automatic?: boolean;
+  /**
+   * @minItems 1
+   * @maxItems 500
+   */
+  matchedGroupIds?: [string, ...string[]];
+}
+export interface ArticlePresentationCropV2 {
+  x: number;
+  y: number;
+  width: number;
+}
+export interface ArticlePresentationHighlightV2 {
+  id: string;
+  on: WordInpointAnchor;
+  off?: WordInpointAnchor;
+  fadeInSeconds: number;
+  fadeOutSeconds: number;
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  boxes: [ArticlePresentationBoxV2, ...ArticlePresentationBoxV2[]];
+}
+export interface ArticlePresentationBoxV2 {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 /**
  * Source-normalized focus and scale relative to the selected framing policy; runtime qualification, not this schema, decides the safe Resolve envelope.
