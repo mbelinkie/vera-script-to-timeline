@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type {
   ContentSlot,
   NarrationBlockV2,
+  OriginalVisualCueV2,
   ReturnSlot,
   UnattachedVisualV2,
   WordInpointAnchor,
@@ -230,6 +231,23 @@ export function replaceRangeWithCameraV2(
   const unattached = moved.unattached.flatMap((visual): UnattachedVisualV2[] =>
     visual.slot.payload.kind === "visual" ? [{ slotId: visual.slot.id, payload: visual.slot.payload, version: 1 }] : []);
   return outcome(sequence.slots, slots, moved.unattached, unattached);
+}
+
+/** Read the authored interval before lifting a visual; never infer a cue for a waiting item. */
+export function originalVisualCueV2(
+  row: NarrationBlockV2, slotId: string, sectionId: string | null,
+): OriginalVisualCueV2 | undefined {
+  if (row.unattachedVisuals?.some(item => item.slotId === slotId)) return undefined;
+  const layout = readLayout(row);
+  if (isCoverageRefusalV2(layout)) return undefined;
+  const visual = layout.visuals.find(item => item.slot.id === slotId && item.slot.payload.kind === "visual");
+  if (!visual) return undefined;
+  const words = spokenTokensV2(row).slice(visual.start, visual.end);
+  const first = words[0];
+  const last = words.at(-1);
+  if (!first || !last) return undefined;
+  return { rowId: row.id, sectionId, startTokenId: first.id, endTokenId: last.id,
+    tokenIds: [first.id, ...words.slice(1).map(word => word.id)] };
 }
 
 /**

@@ -33,7 +33,7 @@ import {
 } from "./presenter-choices.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { refreshTypedWordsV2 } from "./authoring-v2-typed-words.js";
-import { attachVisualV2, emptyRowCoverageV2, isCoverageRefusalV2, reconcileNarrationTextCoverageV2 } from "./authoring-v2-coverage.js";
+import { attachVisualV2, emptyRowCoverageV2, isCoverageRefusalV2, originalVisualCueV2, reconcileNarrationTextCoverageV2 } from "./authoring-v2-coverage.js";
 import {
   applySplitOrJoinV2,
   isSplitOrJoinCommandV2,
@@ -2459,7 +2459,7 @@ export function applyRowEditV2(
   // A concurrently removed cue leaves an explicit stale match. Keep the
   // document editable so the author can clear it; the compiler remains
   // fail-closed while the link is present.
-  if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
+  if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "STASH_VISUAL_CUE_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== (document.rowEditRevision ?? 0) || expectedRevision === Number.MAX_SAFE_INTEGER) return refused(document, "ROW_REVISION_STALE", "The row document changed before this edit, or its revision cannot advance.");
   if (isDraftSupportingCommand(command)) return editDraftSupportingItem(document, expectedRevision, command);
   if (command.kind === "save_stash_group" && command.expectedRevision !== expectedRevision) {
@@ -3826,6 +3826,8 @@ export function applyRowEditV2(
     }
     const insertAt = outlineInsertionIndex(working, entries, command.parentRowId, command.sectionId, command.afterRowId);
     if (insertAt === null) return refused(document, "STASH_OUTLINE_SLOT_INVALID", "Choose a current sibling in the same Stash outline location.");
+    const originalVisualCue = originalVisualCueV2(row, command.slotId,
+      sections(blocks).find(section => section.rows.includes(row))?.id ?? null);
     const lifted = liftVisualV2(row, command.slotId, "stashed");
     if (isCoverageRefusalV2(lifted)) return { ok: false, document, diagnostics: [{ ...diagnostic(lifted.code, lifted.message), blockId: row.id, entityId: lifted.entityId ?? command.slotId }] };
     const visual = lifted.payload;
@@ -3863,7 +3865,8 @@ export function applyRowEditV2(
     const compact = footage || visual.pictureKind === "unresolved_visual" && visual.researchClip !== undefined && visual.frameBinding === undefined;
     markStashOriginEditedV2(row);
     entries.splice(insertAt, 0, { rowId: clip.id, kind: compact ? "clip" : "row", parentRowId: command.parentRowId, sectionId: command.sectionId });
-    (working.stash ??= []).push({ id: command.bundleId, rows: [clip], supportingItems: [] });
+    (working.stash ??= []).push({ id: command.bundleId, rows: [clip], supportingItems: [],
+      ...(originalVisualCue ? { originalVisualCue } : {}) });
   } else if (command.kind === "insert_stash_visual") {
     if (!exactKeys(command, ["kind", "stashRowId", "destinationRowId", "destinationSlotId"]) ||
       !uuid(command.stashRowId) || !uuid(command.destinationRowId) || !uuid(command.destinationSlotId)) {
@@ -4090,7 +4093,7 @@ function serializedDocument(document: ScriptDocumentV2): ScriptDocumentV2 | null
 }
 
 /** Problems that mean a saved script cannot be read. Everything else is unfinished authoring. */
-export const UNREADABLE_DOCUMENT_CODES_V2: readonly string[] = ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES];
+export const UNREADABLE_DOCUMENT_CODES_V2: readonly string[] = ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "STASH_VISUAL_CUE_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES];
 
 export function deserializeAuthoringDocumentV2(json: string): { ok: true; document: ScriptDocumentV2 } | { ok: false; diagnostics: AuthoringDiagnosticV2[] } {
   let document: unknown;

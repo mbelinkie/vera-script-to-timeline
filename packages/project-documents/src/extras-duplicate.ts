@@ -379,6 +379,7 @@ export function duplicateExtrasRows(
         const copies = bundle.rows.filter(row => selected.has(row.id)).map(row => clonedRows.get(mapping.get(row.id)!)!);
         if (!copies.length) continue;
         const supportingItems = bundle.supportingItems.filter(item => mapping.has(item.id)).map(item => clonedItems.get(mapping.get(item.id)!)!);
+        // A new occurrence has no claim to the original visual's exact cue.
         (working.stash ??= []).push({ id: freshId(), rows: copies as [SavedRow, ...SavedRow[]], supportingItems,
           ...(bundle.originalGap ? { originalGap: structuredClone(bundle.originalGap) } : {}) });
       }

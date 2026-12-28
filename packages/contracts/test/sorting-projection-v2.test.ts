@@ -49,6 +49,28 @@ function apply(document: ScriptDocumentV2, command: RowEditCommandV2): ScriptDoc
 }
 
 describe("Sorting selective projections", () => {
+  it.each([false, true])("keeps a deleted visual's exact historical cue on selective restoration (exact=%s)", (exact) => {
+    const source = row(890);
+    const saved = clip(891);
+    const originalVisualCue = {
+      rowId: source.id, sectionId: null, startTokenId: source.tokens[0]!.id, endTokenId: source.tokens[0]!.id,
+      tokenIds: [source.tokens[0]!.id] as [string],
+    };
+    const baseline: ScriptDocumentV2 = {
+      ...document(), activeDraft: { blocks: [source], supportingItems: [] },
+      stash: [{ id: id(892), rows: [saved], supportingItems: [], originalVisualCue }],
+      stashOutline: [{ rowId: saved.id, kind: "clip", sectionId: null, parentRowId: null }],
+    };
+    expect(validateScriptDocumentV2(baseline).valid).toBe(true);
+    const command: RowEditCommandV2 = { kind: "delete_rows", rowIds: [saved.id] };
+    const deleted = apply(baseline, command);
+    const state = updateSortingProjectionV2(createSortingProjectionV2(baseline), baseline, deleted, command);
+    if (exact) for (const tombstone of state.tombstones) delete tombstone.origin;
+    const restored = projectSortingDocumentV2(state, deleted, "sorting_only");
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.stash).toEqual(baseline.stash);
+  });
+
   it.each([
     { label: "first", indices: [0], reverseOutline: false, exact: false },
     { label: "middle", indices: [1], reverseOutline: false, exact: false },

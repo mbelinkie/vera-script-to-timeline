@@ -729,6 +729,10 @@ describe("#578 stash one visual", () => {
     const { document } = act(twoRows(), stash("F", 1));
     expect(cards(document, 1)).toEqual(["OC wide 0-10"]);
     expect(document.stash).toHaveLength(1);
+    expect(document.stash![0]!.originalVisualCue).toEqual({
+      rowId: rowId(1), sectionId: null, startTokenId: word(document, 1, 0), endTokenId: word(document, 1, 3),
+      tokenIds: find(document, 1).tokens.slice(0, 4).map(token => token.id),
+    });
     expect(document.stashOutline).toEqual([{ rowId: id(60_002), kind: "clip", parentRowId: null, sectionId: null }]);
     const clip = document.stash![0]!.rows[0] as VisualOnlyBlockV2;
     expect(document.stash![0]!.rows).toHaveLength(1);
@@ -765,6 +769,42 @@ describe("#578 stash one visual", () => {
     const stashed = act(waiting, { ...stash("F", 2), slotId: slotId(1, "F") }).document;
     expect(cards(stashed, 2)).toEqual(["S1 0-5", "S2 5-10"]);
     expect(stashed.stash).toHaveLength(1);
+    expect(stashed.stash![0]).not.toHaveProperty("originalVisualCue");
+  });
+
+  it("records exact authored parent and child intervals and the script section", () => {
+    const nested = rowOf(1, TEN, [
+      { at: 0, visual: "F" }, { at: 2, visual: "S1", in: "F" },
+      { at: 5, resume: "R1", of: "F" }, { at: 8, onCamera: "OC1" },
+    ]);
+    const start = documentOf([nested]);
+    const sectionId = id(60_010);
+    start.activeDraft.blocks.unshift({ type: "section", id: sectionId, orderKey: "a0", title: "Original section", version: 1 });
+    for (const [name, from, to] of [["F", 0, 8], ["S1", 2, 5]] as const) {
+      const saved = act(start, stash(name, 1)).document;
+      const tokenIds = nested.tokens.slice(from, to).map(token => token.id);
+      expect(saved.stash![0]!.originalVisualCue).toEqual({
+        rowId: nested.id, sectionId, startTokenId: tokenIds[0], endTokenId: tokenIds.at(-1), tokenIds,
+      });
+      expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(saved))).toEqual({ ok: true, document: saved });
+    }
+  });
+
+  it("keeps missing historical references readable, rejects malformed cues, and preserves old JSON", () => {
+    const stashed = act(twoRows(), stash("F", 1)).document;
+    const cue = stashed.stash![0]!.originalVisualCue!;
+    const old = structuredClone(stashed);
+    delete old.stash![0]!.originalVisualCue;
+    const oldJson = JSON.stringify(old);
+    expect(serializeAuthoringDocumentV2(old)).toBe(oldJson);
+    const missing = act(stashed, { kind: "delete_rows", rowIds: [rowId(1)] }).document;
+    expect(missing.stash![0]!.originalVisualCue).toEqual(cue);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(missing))).toEqual({ ok: true, document: missing });
+    const malformed = structuredClone(stashed);
+    malformed.stash![0]!.originalVisualCue!.endTokenId = id(999_999);
+    expect(deserializeAuthoringDocumentV2(JSON.stringify(malformed))).toMatchObject({
+      ok: false, diagnostics: [expect.objectContaining({ code: "STASH_VISUAL_CUE_INVALID" })],
+    });
   });
 
   it("is refused for On Camera, for footage with no chosen length, and for IDs already in use", () => {

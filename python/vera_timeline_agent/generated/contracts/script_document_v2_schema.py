@@ -602,6 +602,14 @@ class RowGapV2(TypedDict):
     beforeRowId: EntityId | None
 
 
+class OriginalVisualCueV2(TypedDict):
+    rowId: EntityId
+    sectionId: EntityId | None
+    startTokenId: EntityId
+    endTokenId: EntityId
+    tokenIds: list[EntityId]
+
+
 class OriginalFollowingSection(TypedDict):
     rowId: EntityId
     sectionId: EntityId
@@ -1312,6 +1320,7 @@ class RowStashBundleV2(TypedDict):
     rows: list[StashedRowV2]
     supportingItems: list[SupportingItemV2]
     originalGap: NotRequired[RowGapV2]
+    originalVisualCue: NotRequired[OriginalVisualCueV2]
     originalFollowingSection: NotRequired[OriginalFollowingSection]
 
 

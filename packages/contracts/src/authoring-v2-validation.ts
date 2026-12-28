@@ -410,6 +410,21 @@ function validateDocumentV2(
   for (const [bundleIndex, bundle] of (document.stash ?? []).entries()) {
     const path = `/stash/${bundleIndex}`;
     registerTree(bundle, path);
+    const cue = bundle.originalVisualCue;
+    if (cue) {
+      const row = bundle.rows[0];
+      if (bundle.rows.length !== 1 || row?.type !== "visual_only" ||
+          row.additionalVisuals?.length || row.clearedNarration || bundle.supportingItems.length ||
+          bundle.originalGap || bundle.originalFollowingSection ||
+          cue.tokenIds[0] !== cue.startTokenId || cue.tokenIds.at(-1) !== cue.endTokenId ||
+          new Set(cue.tokenIds.map(id => id.toLowerCase())).size !== cue.tokenIds.length) {
+        diagnostics.push({
+          code: "STASH_VISUAL_CUE_INVALID",
+          message: "An original visual cue must name one saved visual and its ordered original words.",
+          jsonPath: `${path}/originalVisualCue`,
+        });
+      }
+    }
     bundle.rows.forEach((row) => allRows.add(row.id));
     surfaces.push(bundle.rows);
     // Empty ordinary narration is a Draft-only authoring state (#580).
