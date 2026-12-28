@@ -389,6 +389,22 @@ const doc = {createTextNode: text => ({textContent: text}), createElementNS: (_n
 const words = root => walk(root).filter(n => !n.tag).map(n => n.textContent);
 const find = (root, attr) => walk(root).filter(n => n.attrs && attr in n.attrs);
 
+test("Z58 renders the saved reattachment events in order with optional metadata and truthful legacy wording", () => {
+  const history = [
+    {kind: "create"}, {kind: "reattach", actorId: "opaque-user"},
+    {kind: "reply"}, {kind: "reattach", targetLabel: "“Removed card”", authorLabel: "Dana"},
+    {kind: "reattach_history"}, {kind: "reattach_history"},
+  ];
+  const view = discussionView({...raw, threads: [{...text, history}]}, head, "text");
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const panel = renderDiscussion(doc, viewport, view, "");
+    const timeline = find(panel, "data-cmt-msgs")[0];
+    assert.deepEqual(timeline.children.map(words), [
+      ["Unknown author", "First"], ["Reattached."], ["Unknown author", "Second @someone"], ["@Dana", "Reattached to “Removed card”."],
+    ]);
+  }
+});
+
 test("Z58 renders the lifted parts with real data at both sizes", () => {
   for (const viewport of ["1280x800", "1024x768"]) {
     const open = renderDiscussion(doc, viewport, discussionView(raw, head, "text"), "");

@@ -13,3 +13,4 @@ export * from "./subtitle-copy.js";
 export * from "./presenter-recordings.js";
 export * from "./page-authoring.js";
 export * from "./contribution-review.js";
+export type { ReadRenderPresetInventory, RenderPresetInventory, ProjectRenderPresetsView } from "./render-presets.js";

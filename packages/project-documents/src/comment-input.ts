@@ -4,7 +4,7 @@ import { ProjectDocumentInputError, requireObject, requireUuid } from "./model.j
 
 /** Internal document operations are never client-writable. */
 export type PublicCommentOperation = Exclude<CommentOperationV2, { kind: "replace_document" | "undo_document" | "reattach" }> |
-  Omit<Extract<CommentOperationV2, { kind: "reattach" }>, "reattachHistory">;
+  Omit<Extract<CommentOperationV2, { kind: "reattach" }>, "reattachHistory" | "targetLabel">;
 
 export const MAX_COMMENT_BODY_BYTES = 20_000;
 export const MAX_COMMENT_MENTIONS = 25;
@@ -86,7 +86,10 @@ export function trustedCommentOperation(
   const shape = SHAPES[kind as keyof typeof SHAPES];
   const hasCapture = (kind === "create" || kind === "reattach") && Object.hasOwn(input, "anchorCapture");
   const hasType = kind === "create" && Object.hasOwn(input, "type");
-  exactKeys(input, [...shape, ...(hasCapture ? ["anchorCapture"] : []), ...(hasType ? ["type"] : [])]);
+  // Even if a client supplies a display label, only the saved script can supply its value.
+  const hasLabel = kind === "reattach" && Object.hasOwn(input, "targetLabel");
+  exactKeys(input, [...shape, ...(hasCapture ? ["anchorCapture"] : []), ...(hasType ? ["type"] : []),
+    ...(hasLabel ? ["targetLabel"] : [])]);
   const threadId = requireUuid(input.threadId);
 
   if (kind === "resolve") return { kind, id, actorId, threadId };
