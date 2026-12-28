@@ -2974,6 +2974,7 @@ export class ProjectDocumentService {
 
   async patchSetting(
     projectIdInput: string, principal: PrincipalRef, input: PatchSettingInput,
+    options?: { retainPresenterFraming: true },
   ): Promise<PatchSettingReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
@@ -2981,7 +2982,9 @@ export class ProjectDocumentService {
     const key = requireSettingKey(input.setting);
     requireJsonValue(input.value);
     const value = structuredClone(input.value);
-    const requestDigest = fingerprint({ baseSettingsRevision: base, setting: key, value });
+    const retainPresenterFraming = options?.retainPresenterFraming && key === "presenterImage" && value !== null;
+    const requestDigest = fingerprint({ baseSettingsRevision: base, setting: key, value,
+      ...(retainPresenterFraming && { retainPresenterFraming }) });
     return await retryFirstSettingsInsert(() => this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
       const current = await this.lockedSettingsHead(db, projectId);
       const prior = await this.settingsReceipt(db, projectId, actor, mutationId);
@@ -3013,7 +3016,16 @@ export class ProjectDocumentService {
       }
       if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = headRevision + 1;
-      const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      // Rebind the crops from the same locked settings head used for conflict detection.
+      const previousFraming = retainPresenterFraming && headDoc?.schemaVersion === "authoring-project-settings/v2"
+        ? headDoc.framingProfile : undefined;
+      let nextValue = value;
+      if (previousFraming) {
+        const group = requireObject(value);
+        const still = requireObject(group.presenterStill);
+        nextValue = { ...group, framingProfile: { ...previousFraming, stillContentHash: still.contentHash } };
+      }
+      const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, nextValue);
       assertTransitionDefaultsRetained(headDoc, next.settings);
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
