@@ -84,8 +84,10 @@ export function visualOf(savedDocument, rowId, slotId) {
   const payloadId = payload?.payloadId;
   const renameBasis = (kind === "clip" || kind === "still") && capturePlacement(savedDocument, rowId, slotId, payloadId);
   const stashBasis = STASHABLE.includes(kind) && captureStashCard(savedDocument, rowId, slotId, payloadId);
+  const stashRefused = placement !== "standalone" && kind === "capture" && payload.pageCues?.length;
   return { rowId, slotId, kind, words, cutaway, pinned: !!(pin || payload?.researchStill), placement,
-    ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}), ...(stashBasis ? { stashBasis } : {}) };
+    ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}),
+    ...(stashBasis ? { stashBasis } : {}), ...(stashRefused ? { stashRefused: true } : {}) };
 }
 
 // The current host's delete and type-change commands address narration slots,
@@ -105,7 +107,7 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, commentAnchor, camera }) {
+export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera }) {
   const visual = canDelete({ kind, cutaway, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
@@ -114,10 +116,11 @@ export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = f
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", (kind === "oc" ? camera : visual && !pinned) ? "type" : null));
   if (stashBasis) items.push(entry("Stash", "stash"));
+  else if (stashRefused) items.push(entry("Stash", null, "Stash the whole row to keep this page picture’s saved pin, cues and framing."));
   if (commentAnchor !== null) items.push(entry("Comment", commentAnchor ? "comment" : null));
   items.push(entry("Delete", visual && !standalone ? "delete" : null));
   return { label: (KIND_NAME[kind] || "Visual") + " actions",
-    items: items.filter(item => item.action) };
+    items: items.filter(item => item.action || item.label === "Stash") };
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
@@ -192,12 +195,13 @@ export function placeMenu({ trigger, height, scroller, viewport, align }) {
 export function renderMenu(document, viewport, menu) {
   const root = shell.instantiate(document, viewport, { "0:data-menu-pop": "1", "0:aria-label": menu.label });
   root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.label }));
-  // A menu offers only what works here; an item with no action is never drawn dead.
-  for (const choice of menu.items.filter(item => item.action)) {
+  // A menu offers what works here, or says why an item cannot. Nothing is drawn dead without a reason.
+  for (const choice of menu.items.filter(item => item.action || item.meta)) {
     const node = choice.meta
       ? itemMeta.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label, "0.0.1.0.0:text": choice.meta })
       : item.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label });
-    node.setAttribute("data-z51-action", choice.action);
+    if (choice.action) node.setAttribute("data-z51-action", choice.action);
+    else node.setAttribute("aria-disabled", "true");
     root.append(node);
   }
   return root;

@@ -32,7 +32,7 @@ test("finite semantic marker matching rejects unrecognized and ambiguous control
   assert.throws(() => controlDescriptor(button, descriptors), /exactly one/);
 });
 
-test("script menus offer only actions that work, so none needs an unavailable identity", () => {
+test("script menus offer only actions that work, or say why not, so none needs an unavailable identity", () => {
   const menus = [
     ...[{}, {pinned:true}, {words:true}, {placement:"standalone"}, {placement:"waiting"}, {cutaway:true}].flatMap(state =>
       ["clip", "still", "oc", "graphic", "capture", "undefined"].flatMap(kind => {
@@ -42,4 +42,7 @@ test("script menus offer only actions that work, so none needs an unavailable id
     addMenu({wordless:false}), addMenu({wordless:true}), selectionMenu({text:"hello"}, "Alt+F"),
   ];
   for (const menu of menus) for (const item of menu.items) assert.ok(item.action, menu.label + ": " + item.label);
+  const refused = cardMenu({kind:"capture", placement:"placed", stashRefused:true}).items.find(item => item.label === "Stash");
+  assert.equal(refused.action, null);
+  assert.match(refused.meta, /Stash the whole row/);
 });

@@ -115,6 +115,8 @@ export function collectUnavailable(root = document) {
       case "script.card.type-picker.not-editing": return notEditing(has("data-sel"));
       case "script.card.hold-duration.not-editing": return notEditing(has("data-holdin"));
       case "script.row.add-visual.not-editing": return notEditing(button && has("data-addvisual"));
+      case "script.selection.stash.no-controller": return proof(button && selection && attr("data-cmt-selbtn") === "stash",
+        fact("stash-words", selection) === "false");
       case "script.selection.row-shape.no-controller": return proof(button && selection && ["split", "joinprev", "joinnext"].includes(attr("data-cmt-selbtn")),
         fact("row-shape", selection) === "false");
       case "script.row.comment.no-account": return ctrl("data-cmt-addrow");

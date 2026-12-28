@@ -595,15 +595,6 @@
       ]
     },
     {
-      "id": "script.selection.stash",
-      "area": "script-body",
-      "control": "Stash selected words",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2252",
-      "sites": [
-        "z51-selection-toolbar.js#renderSelectionToolbar"
-      ]
-    },
-    {
       "id": "settings.delivery.connect-drive",
       "area": "header-settings",
       "control": "Connect Google Drive",
@@ -991,6 +982,9 @@
       "z68-extras.js#inert"
     ],
     "script.selection.row-shape.no-controller": [
+      "z51-selection-toolbar.js#renderSelectionToolbar"
+    ],
+    "script.selection.stash.no-controller": [
       "z51-selection-toolbar.js#renderSelectionToolbar"
     ]
   }
