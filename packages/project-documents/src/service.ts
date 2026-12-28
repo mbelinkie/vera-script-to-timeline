@@ -3017,9 +3017,6 @@ export class ProjectDocumentService {
       const headRevision = current ? int(current.settings_revision) : 0;
       if (base > headRevision) throw new ProjectDocumentInputError("Base settings revision exceeds head.");
       const headDoc = current ? verifiedSettingsRow(projectId, current) : null;
-      if (key === "quoteTemplateProjectRevisionId" && base !== headRevision) {
-        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision);
-      }
       let baseDoc: ProjectSettings | null = null;
       if (base > 0) {
         if (base === headRevision) baseDoc = headDoc;
@@ -3049,11 +3046,6 @@ export class ProjectDocumentService {
         nextValue = { ...group, framingProfile: { ...previousFraming, stillContentHash: still.contentHash } };
       }
       const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, nextValue);
-      if (key === "narrationPace" && base !== headRevision &&
-          (next.settings.narrationPace?.source === "measured" ||
-            (headDoc?.schemaVersion === "authoring-project-settings/v2" && headDoc.narrationPace?.source === "measured"))) {
-        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision);
-      }
       assertTransitionDefaultsRetained(headDoc, next.settings);
       await this.assertMeasuredPace(db, projectId, next.settings, headDoc);
       await this.assertCountdown(projectId, actor, next.settings, headDoc);

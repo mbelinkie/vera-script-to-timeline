@@ -632,12 +632,14 @@ describe("authenticated and bounded project-document API", () => {
     expect(await body(await patch("owner", 2, choice.projectRevisionId))).toMatchObject({
       settingsRevision: 3, value: choice.projectRevisionId,
     });
-    const legacy = { ...settingsFor(projectId, settings.id), version: 4, quoteTemplateProjectRevisionId: choice.projectRevisionId };
+    const legacy = { ...settingsFor(projectId, settings.id), version: 4, hideEncodedBars: true,
+      quoteTemplateProjectRevisionId: choice.projectRevisionId };
     expect((await put("owner", 3, legacy)).status).toBe(200);
-    expect(await body(await patch("owner", 3, null))).toMatchObject({
-      error: "setting_conflict", currentSettingsRevision: 4, currentValue: choice.projectRevisionId,
+    expect(await body(await patch("owner", 3, null))).toMatchObject({ settingsRevision: 5, value: null });
+    expect(await body(await patch("owner", 3, choice.projectRevisionId))).toMatchObject({
+      error: "setting_conflict", currentSettingsRevision: 5, currentValue: null,
     });
-    expect(await body(await patch("owner", 4, null))).toMatchObject({ settingsRevision: 5, value: null });
+    expect((await service.getSettings(projectId, owner)).effective.hideEncodedBars).toBe(true);
     expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
   });
 

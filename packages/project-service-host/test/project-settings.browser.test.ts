@@ -814,6 +814,10 @@ it("measures a published take before saving it and preserves the manual pace", a
     expect(await pace.locator("[data-r34pace-result]").innerText()).toContain("1 word ÷");
     expect(writes).toHaveLength(before);
     expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("155 wpm manual");
+    const jumpCuts = card(page, "jumpcuts").getByRole("checkbox", { name: "Allow jump cuts", exact: true });
+    await page.locator('[data-set-sub="jumpcuts"]').click();
+    await jumpCuts.setChecked(!(await jumpCuts.isChecked()));
+    await saved(page, "jumpcuts");
     await pace.getByRole("button", { name: "Use 180 wpm" }).click();
     await saved(page, "pace");
     expect((await stored()).narrationPace).toMatchObject({ source: "measured", manualWordsPerMinute: 155,
@@ -836,6 +840,9 @@ it("measures a published take before saving it and preserves the manual pace", a
     await openPace();
     await pace.getByText("In use", { exact: true }).waitFor();
     expect(await wpm.inputValue()).toBe("155");
+    await page.locator('[data-set-sub="jumpcuts"]').click();
+    await jumpCuts.setChecked(!(await jumpCuts.isChecked()));
+    await saved(page, "jumpcuts");
     await pace.getByRole("radio", { name: "Manual pace" }).check();
     await saved(page, "pace");
     expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("155 wpm manual");
@@ -862,7 +869,7 @@ describe("recorded speech samples in Project settings", () => {
   }, 60_000);
   afterAll(async () => { await fixture?.stop(); });
 
-  async function patch(setting: "narrationPace" | "allowJumpCuts", value: unknown, who = "owner") {
+  async function patch(setting: "narrationPace", value: unknown, who = "owner") {
     const actor = fixture.actors[who]!;
     const { settingsRevision } = await fixture.documents.getSettings(fixture.projectId, actor);
     return await fixture.documents.patchSetting(fixture.projectId, actor, {
@@ -902,14 +909,13 @@ describe("recorded speech samples in Project settings", () => {
   }, 60_000);
 
   it("restores the confirmed measured source when keeping it after a stale manual switch", async () => {
-    await patch("narrationPace", { source: "measured", manualWordsPerMinute: 164, measured: {
-      sampleMediaReferenceId: analysis.takes[0]!.takeId, spokenWords: 13, durationMs: 6256, wordsPerMinute: 125,
-    } });
+    const measured = { sampleMediaReferenceId: analysis.takes[0]!.takeId, spokenWords: 13, durationMs: 6256, wordsPerMinute: 125 };
+    await patch("narrationPace", { source: "measured", manualWordsPerMinute: 164, measured });
     const { context, page } = await openPace();
     try {
       const pace = await showPace(page), manual = pace.getByRole("radio", { name: "Manual pace" });
       await pace.getByText("In use", { exact: true }).waitFor();
-      await patch("allowJumpCuts", true, "editor");
+      await patch("narrationPace", { source: "measured", manualWordsPerMinute: 165, measured }, "editor");
       // A refused switch can immediately redraw the checked state, so send a user click.
       await manual.click();
       const keep = pace.getByRole("button", { name: "Keep 125 wpm" });
@@ -948,7 +954,8 @@ describe("recorded speech samples in Project settings", () => {
 it("saves only approved Quote box defaults, preserving existing quotes", async () => {
   const choice: SelectableQuoteTemplate = { projectId: h.projectId, projectRevisionId: "revision_" + "d".repeat(24),
     settingSha256: "sha256:" + "a".repeat(64), displayName: "Separate quote", revisionLabel: "r2", attribution: "separate" };
-  quoteChoices = [choice];
+  const otherChoice = { ...choice, projectRevisionId: "revision_" + "e".repeat(24), revisionLabel: "r3" };
+  quoteChoices = [choice, otherChoice];
   const { context, page } = await open("owner", sizes[0]!);
   const select = card(page, "tpl").getByRole("combobox", { name: "Quote box" });
   const openTemplates = async (current: Page) => {
@@ -977,6 +984,9 @@ it("saves only approved Quote box defaults, preserving existing quotes", async (
     expect(quote).toMatchObject({ overlayEvents: [{ quoteBox: { templateRevision: EV24_QUOTE_REVISION } }] });
     await reload();
     await expect.poll(() => select.isEnabled(), { timeout: 3_000 }).toBe(true);
+    const bars = card(page, "bars").getByRole("checkbox");
+    await bars.setChecked(!(await bars.isChecked()));
+    await saved(page, "bars");
     await select.selectOption({ label: "Separate quote · r2 (separate attribution)" });
     await saved(page, "tpl", "tplQ");
     expect(await stored()).toHaveProperty("quoteTemplateProjectRevisionId", choice.projectRevisionId);
@@ -993,17 +1003,19 @@ it("saves only approved Quote box defaults, preserving existing quotes", async (
     } finally { await viewer.context.close(); }
 
     const view = await h.documents.getSettings(h.projectId, h.actors.owner!);
-    await h.documents.patchSetting(h.projectId, h.actors.owner!, { baseSettingsRevision: view.settingsRevision,
-      clientMutationId: randomUUID(), setting: "hideEncodedBars", value: true });
+    const change = await h.request(settingsPath(), "owner", { method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ baseSettingsRevision: view.settingsRevision, clientMutationId: randomUUID(),
+        setting: "quoteTemplateProjectRevisionId", value: otherChoice.projectRevisionId }) });
+    expect(change.status, await change.text()).toBe(200);
     await select.selectOption({ label: "EV24 Quote Box (default)" });
     await card(page, "tpl").getByText("This changed while you had settings open").waitFor();
-    expect(await select.inputValue()).toBe(choice.projectRevisionId);
-    expect(await stored()).toHaveProperty("quoteTemplateProjectRevisionId", choice.projectRevisionId);
+    expect(await select.inputValue()).toBe(otherChoice.projectRevisionId);
+    expect(await stored()).toHaveProperty("quoteTemplateProjectRevisionId", otherChoice.projectRevisionId);
 
     quoteChoices = [];
     await reload();
     await card(page, "tpl").getByText("The saved template is unavailable. New quotes cannot use it.").waitFor();
-    expect(await select.inputValue()).toBe(choice.projectRevisionId);
+    expect(await select.inputValue()).toBe(otherChoice.projectRevisionId);
     expect(await select.locator("option:checked").evaluate(option => (option as HTMLOptionElement).disabled)).toBe(true);
     await select.selectOption({ label: "EV24 Quote Box (default)" });
     await saved(page, "tpl", "tplQ");
