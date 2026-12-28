@@ -87,6 +87,14 @@ class FrozenBuildSnapshot:
     def sha256(self) -> str:
         return self.snapshot_id
 
+    @property
+    def build_document_key(self) -> str:
+        return "build-document" if "build-document" in self.inputs else "document"
+
+    @property
+    def build_document(self) -> Path:
+        return self.file(self.build_document_key)
+
     def file(self, name: str) -> Path:
         try:
             return self.inputs[name]

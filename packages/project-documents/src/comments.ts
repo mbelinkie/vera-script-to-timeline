@@ -11,6 +11,8 @@ import {
   deserializeCommentStateV2,
   isRedactedCommentOperationV2,
   redactCommentOperationV2,
+  reattachmentProofV2,
+  reattachmentHistoryProofV2,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
   type CommentAttachmentV2,
@@ -535,7 +537,7 @@ export class ProjectCommentService {
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
         try {
           const anchored = operation.kind === "create" || operation.kind === "reattach";
-          const live = anchored ? await this.resolveAnchors?.(db, projectId) ?? null : null;
+          const live = anchored || operation.kind === "reattach_history" ? await this.resolveAnchors?.(db, projectId) ?? null : null;
           // The already-existing document row is the deterministic first-writer
           // lock even when there is no comment head yet.
           const doc = await checkedDocumentHead(db, projectId, "FOR UPDATE");
@@ -552,9 +554,12 @@ export class ProjectCommentService {
             const revision = safeInt(event.comment_revision);
             const folded = state.compacted?.operations.find(entry => entry.revision === revision);
             const original = folded?.operation ?? state.history[revision - (state.compacted?.revision ?? 0) - 1];
+            // The event holds the public operation; the locked replay state retains the server preimage.
+            const publicOriginal = original?.kind === "reattach"
+              ? Object.fromEntries(Object.entries(original).filter(([key]) => key !== "reattachHistory")) : original;
             if (revision === 0 || safeInt(event.expected_comment_revision) !== expected ||
                 safeInt(event.document_revision) > doc.revision ||
-                JSON.stringify(original) !== event.operation_json || JSON.stringify(original) !== JSON.stringify(
+                JSON.stringify(publicOriginal) !== event.operation_json || JSON.stringify(publicOriginal) !== JSON.stringify(
                 original && isRedactedCommentOperationV2(original) && "body" in operation
                   ? redactCommentOperationV2(operation) : operation)) throw unavailable();
             // Reconstitute the exact original saved-state digest, not the
@@ -581,10 +586,28 @@ export class ProjectCommentService {
             }
           }
           if (operation.kind === "reattach") {
-            if (this.resolveAnchors && operation.anchor.kind !== "text") {
-              throw new ProjectDocumentInputError("Reattachment requires a word selection.");
+            if (this.resolveAnchors && !["text", "card"].includes(operation.anchor.kind)) {
+              throw new ProjectDocumentInputError("Reattachment requires words or a card.");
             }
-            const priorCapture = state.threads.find(({ id }) => id === operation.threadId)?.attachment.anchorCapture;
+            if (this.resolveAnchors && (!live || !operation.anchorCapture ||
+                operation.anchorCapture.liveSequence === undefined ||
+                operation.anchor.kind === "text" && !operation.anchorCapture.liveText)) throw anchorConflict();
+            const thread = state.threads.find(({ id }) => id === operation.threadId);
+            if (!thread || thread.resolved) throw new ProjectDocumentInputError("Only unresolved stale threads can be reattached.");
+            // The saved head is locked and the capture names the same materialized live sequence.
+            // Card targets must be one exact occurrence, not a source or payload shared by narrated slots.
+            if (operation.anchor.kind === "card") {
+              const { blockId, cardId } = operation.anchor;
+              const rows = doc.document.activeDraft.blocks.filter(block => block.id === blockId);
+              const row = rows[0];
+              const ids = row?.type === "narration" ? [
+                ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => slot.id),
+                ...(row.unattachedVisuals ?? []).map(item => item.slotId),
+              ] : row?.type === "visual_only" ? [row.payload.payloadId,
+                ...(row.additionalVisuals ?? []).map(item => item.payload.payloadId)] : [];
+              if (rows.length !== 1 || ids.filter(id => id === cardId).length !== 1) throw anchorConflict();
+            }
+            const priorCapture = thread.attachment.anchorCapture;
             if (priorCapture && (!this.resolveAnchors || !operation.anchorCapture ||
                 await isLiveAttachmentCurrent(priorCapture, live, doc.document.id, doc.revision))) {
               throw new ProjectDocumentInputError("Only stale threads can be reattached.");
@@ -600,7 +623,20 @@ export class ProjectCommentService {
             // The catalog locks everyone involved in one step, before the saved message can be read.
             else if (added.some(id => !checkedMentions.includes(id))) throw new UncheckedMentions(added);
           }
-          const result = applyCommentOperationV2(state, expected, operation);
+          let savedOperation: CommentOperationV2 = operation;
+          if (operation.kind === "reattach") {
+            const proof = reattachmentProofV2(state, operation);
+            if (!proof) throw new ProjectDocumentInputError("Missing reattachment evidence.");
+            savedOperation = { ...operation, reattachHistory: proof };
+          } else if (operation.kind === "reattach_history") {
+            const proof = reattachmentHistoryProofV2(state, operation);
+            if (!proof || this.resolveAnchors && (!live?.materialized || live.documentRevision !== doc.revision) ||
+                await currentStatus(proof.before, live, doc.document.id, doc.revision) !== "stale" ||
+                await currentStatus(proof.after, live, doc.document.id, doc.revision) !== "attached") {
+              throw anchorConflict();
+            }
+          }
+          const result = applyCommentOperationV2(state, expected, savedOperation);
           if (!result.ok) throw new ProjectDocumentInputError(result.error);
           const stored = await persistCommentState(
             db, projectId, doc.document.id, doc.revision, row, result.state, actor,

@@ -136,7 +136,8 @@ export function createPlacementChooser(model, rowId, copy = false) {
     const section = sectionId === null ? "Script" : byId.get(sectionId)?.title || "Untitled section";
     const label = "In " + quote(name(row.id)) + " · attach to words later";
     choices.push(Object.freeze({ key: JSON.stringify(["visual", row.id]), section, sectionId, label,
-      searchable: [section, label, row.text].join(" "), intent }));
+      searchable: [section, label, row.text].join(" "),
+      previewLabel: "Moves this visual out of Stash. Attach it to words in the chosen row.", intent }));
   }
   return Object.freeze({ rowId, kind, source: stashName(entry, 140), provenance: sourceSection(model, rowId),
     includeEnabled: kind === "place_stash_rows" && entry.hasChildren,

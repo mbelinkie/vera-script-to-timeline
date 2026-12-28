@@ -499,6 +499,7 @@ export {
   type ResearchOverlapSurfaceV2,
   type ResearchClipOverlapUsageV2,
   listSavedResearchClipOccurrencesV2,
+  hasTranscriptSnapshotV2,
   type SavedResearchClipOccurrenceV2,
   type SavedResearchClipSurfaceV2,
   type ResearchClipLocationKindV2,
@@ -506,7 +507,7 @@ export {
   type ResearchClipUsageV2,
 } from "./research-clip-usage-v2.js";
 export {
-  commentOperationCountV2,
+  commentOperationCountV2, reattachmentProofV2, reattachmentHistoryProofV2,
   commentStatePartsV2,
   compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,

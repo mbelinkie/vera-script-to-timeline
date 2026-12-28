@@ -63,10 +63,13 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
             if block.get("resolveCut"):
                 continue  # The compiler uses the accepted cut, not these visuals.
             if block["type"] == "visual_only":
-                owner = {"kind": "visual_only_block", "blockId": block["id"]}
-                yield block["payload"], owner
-                for extra in block.get("additionalVisuals", []):
-                    yield extra["payload"], owner
+                for item in (block, *block.get("additionalVisuals", [])):
+                    payload = item["payload"]
+                    if payload.get("pictureKind") == "capture":
+                        yield (
+                            payload,
+                            {"kind": "visual_only_block", "blockId": block["id"]},
+                        )
             elif block["type"] == "narration" and block["state"] == "active":
                 sequence = block.get("primaryVisualSequence") or {}
                 for slot in sequence.get("slots", []):
@@ -241,8 +244,9 @@ def _bind(
     media_paths: Json,
     media_root: Path,
     tools: MediaTools,
+    raster_root: Path,
 ) -> tuple[int, int]:
-    raw = _raster(entry, media_root.parent)
+    raw = _raster(entry, raster_root)
     digest = entry["rasterDigest"]
     path = media_root / "Page Captures" / f"{digest.removeprefix('sha256:')}.png"
     if any(part.is_symlink() for part in (path, *path.parents)):
@@ -321,15 +325,56 @@ def prepare_page_captures(
     Returns one report row per occurrence. The authored script file is untouched;
     the caller must rehash the projected document.
     """
-    occurrences = page_occurrences(document)
+    return bind_page_captures(
+        document,
+        dependencies,
+        media_paths,
+        media_root,
+        read_json_object(handoff_path) if handoff_path is not None else None,
+        raster_root=media_root.parent,
+        tools=tools,
+    )
+
+
+def cued_page_occurrences(document: Json) -> list[tuple[Json, Json]]:
+    if not document.get("activeDraft", {}).get("blocks"):
+        return []
+    return [
+        (payload, owner)
+        for payload, owner in page_occurrences(document)
+        if payload["source"]["kind"] == "research_page_revision"
+        and payload.get("pageCues")
+    ]
+
+
+def bind_page_captures(
+    document: Json,
+    dependencies: Json,
+    media_paths: Json,
+    media_root: Path,
+    handoff: Json | None,
+    *,
+    raster_root: Path,
+    tools: MediaTools,
+    spotlight_payload_id: str | None = None,
+) -> list[Json]:
+    occurrences = (
+        [
+            (payload, owner)
+            for payload, owner in cued_page_occurrences(document)
+            if payload["payloadId"] == spotlight_payload_id
+        ]
+        if spotlight_payload_id is not None
+        else page_occurrences(document)
+    )
     # Keep the verified delivery and descriptor for the PDF/picture-strip route.
     delivered = {
         item["payloadId"] for item in dependencies.get("ordinaryPdfDeliveries", [])
     }
-    if handoff_path is None:
+    if handoff is None:
         entries: dict[str, Json] = {}
     else:
-        entries = _entries(read_json_object(handoff_path), document)
+        entries = _entries(handoff, document)
         expected = {payload["payloadId"] for payload, _ in occurrences}
         if not (expected - delivered <= entries.keys() <= expected):
             raise ValueError(f"{HANDOFF_FILE} doesn't match the script's page visuals")
@@ -374,7 +419,14 @@ def prepare_page_captures(
             if entry["status"] not in {"ready", "reused"}:
                 raise ValueError(f"{HANDOFF_FILE} has an unknown capture status")
             size = _bind(
-                payload, owner, entry, dependencies, media_paths, media_root, tools
+                payload,
+                owner,
+                entry,
+                dependencies,
+                media_paths,
+                media_root,
+                tools,
+                raster_root,
             )
             if page is None:
                 payload["source"] = {

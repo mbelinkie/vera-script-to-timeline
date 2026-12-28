@@ -137,12 +137,16 @@ export function createEdits({ document, status, remount }) {
   let notice = () => "";
   let receiptSequence = 0;
   const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
-  async function actionReceipt(owner, sequence, result, message) {
+  async function actionReceipt(owner, sequence, result, message, loggedClip = false) {
     await owner.settled();
     if (owner !== writer || sequence !== receiptSequence) return;
     const state = owner.read();
-    if (!result.ok || state.save !== "saved") {
-      publish({ kind: "refusal", message: state.message || result.message || "The action could not be completed." });
+    if (loggedClip && result.ok && state.undoEpoch !== result.undoToken) return;
+    if (!result.ok || !result.saved && state.save !== "saved") {
+      // A clip acquisition refusal belongs to the action; the save strip still
+      // retains its own unsaved/conflict warning independently.
+      publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
+        state.message || result.message || "The action could not be completed." });
     } else {
       publish({ kind: "action", message, undoToken: result.undoToken });
     }
@@ -440,6 +444,10 @@ export function createEdits({ document, status, remount }) {
     captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
+    refuseAction(message) {
+      receiptSequence++;
+      publish({ kind: "refusal", message });
+    },
     changed: notify,
     composition(active) { composing = active; },
     beginRestore(basis, token) {
@@ -683,8 +691,10 @@ export function createEdits({ document, status, remount }) {
       // S17 r11: a placed sound opens in Trim and timing.
       if (result.ok) audioCueId = result.cueId;
       if (result.ok || result.committed) await redraw(result.ok ? null : result.focus);
-      await actionReceipt(owner, sequence, result, "Audio placed.");
-      return result;
+      const loggedClip = source?.kind === "clip";
+      await actionReceipt(owner, sequence, result, "Audio placed.", loggedClip);
+      return loggedClip && result.ok && owner.read().undoEpoch !== result.undoToken
+        ? { ...result, superseded: true } : result;
     },
     /** The quote controller supplies a mount-owned authorization/lifetime guard. */
     async placeQuote(card, target, options = {}) {
@@ -765,6 +775,33 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, done ?? label + " completed.");
       return result;
     },
+    async editLibraryLabel(card, action, label, { current = () => true, focus = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.editLibraryLabel(card, action, label, focus, () => writer === owner && current());
+      if (owner !== writer) return result;
+      if (result.refreshCatalog) {
+        // Research can take a while, and the writer may be elsewhere by now: never take their place.
+        const active = document.activeElement;
+        if (editableProse(active)) {
+          if (owner.live) owner.redrawSoon(true);
+          else typedSinceMount = true;
+        } else await redraw(!active || active === document.body || active.closest?.("#next-side-panel") ? focus : null);
+      }
+      await actionReceipt(owner, sequence, result, action === "add" ? "Label added." : "Label removed.");
+      return result;
+    },
+    /** Library picker shares the canonical drag queue and its single Undo. */
+    async placeFootage(intent, { current = () => true, undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(after);
+      if (writer === owner && result.ok && result.use) document.dispatchEvent(new document.defaultView.CustomEvent("vera:footage-jump", { detail: { use: result.use } }));
+      await actionReceipt(owner, sequence, result, "Footage added to script.");
+      return result;
+    },
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
     async drag(intent, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
@@ -772,7 +809,7 @@ export function createEdits({ document, status, remount }) {
       const sequence = picker ? ++receiptSequence : null;
       const result = await owner.drag(intent, undoFocus);
       if (owner !== writer) return result;
-      await redraw(result.ok ? after : null);
+      await redraw(result.ok || result.committed ? after : null);
       if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
       return result;
     },
@@ -782,8 +819,8 @@ export function createEdits({ document, status, remount }) {
       receiptSequence += 1;
       return runWriting(from === "keyboard" ? activeRow() : null, async owner => {
         const result = await owner.undo(steps);
-        if ((result.ok || result.partial) && writer === owner) {
-          if (result.ok && from === "keyboard" && typedSinceMount && !writing?.composition && !writing?.cancelled && restoreTyping?.(result)) {
+        if ((result.ok || result.partial || result.refreshCatalog) && writer === owner) {
+          if (!result.refreshCatalog && result.ok && from === "keyboard" && typedSinceMount && !writing?.composition && !writing?.cancelled && restoreTyping?.(result)) {
             if (writing) writing.target = document.activeElement;
             typedSinceMount = false;
             pendingBlur = null;
@@ -801,7 +838,7 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.undoAction(token);
       if (owner !== writer) return result;
       // Toast Undo restores the action target without pulling the page back to it.
-      if (result.ok) await redraw(result.focus, { preventScroll: true });
+      if (result.ok || result.refreshCatalog) await redraw(result.focus, { preventScroll: true });
       await owner.settled();
       if (owner === writer && sequence === receiptSequence) {
         const state = owner.read();
@@ -816,7 +853,7 @@ export function createEdits({ document, status, remount }) {
       receiptSequence += 1;
       return runWriting(activeRow(), async owner => {
         const result = await owner.redo();
-        if ((result.ok || result.partial) && writer === owner) await redraw(result.focus);
+        if ((result.ok || result.partial || result.refreshCatalog) && writer === owner) await redraw(result.focus);
         return result;
       });
     }),
@@ -831,7 +868,7 @@ export function decorateUndo(root, edits) {
   const state = edits.state();
   const title = undoTitle(state);
   button.removeAttribute("data-z11-unwired");
-  button.setAttribute("aria-disabled", state.undo.length && state.writable ? "false" : "true");
+  button.setAttribute("aria-disabled", state.undo.length && (state.writable || state.commentUndo === true) ? "false" : "true");
   button.setAttribute("title", title);
   button.setAttribute("aria-label", title);
 }
@@ -1097,7 +1134,8 @@ export function mountHistoryBlur(document, edits) {
 /** Cmd/Ctrl+Z anywhere outside another text field is the script's Undo (r36). */
 export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
-    if (!edits.writable || !(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));

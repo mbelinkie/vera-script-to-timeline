@@ -2,7 +2,7 @@
 // preview and the prepared files. Never reuse a response for a different head.
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 export const defaultPrompterOptions = () => ({
-  includeSectionNavigation: false, includeNonSpokenAnnotations: true, includeContext: true,
+  includeSectionNavigation: false, includeNonSpokenAnnotations: true, simplifyCameraChanges: false, includeContext: true,
 });
 
 export function savedPrompterHead(saved, edits) {
@@ -24,6 +24,7 @@ export function prompterRequest(head, options) {
     includeSectionNavigation: options.includeSectionNavigation,
     includeBeatNumbers: false,
     includeNonSpokenAnnotations: options.includeNonSpokenAnnotations,
+    ...(options.simplifyCameraChanges ? { simplifyCameraChanges: true } : {}),
   } };
 }
 

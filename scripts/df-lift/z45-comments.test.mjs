@@ -113,7 +113,7 @@ test("Z45 renders r36's groups from real data; only Active is open until a group
       assert.equal(button.attrs.type,"button");
       assert.equal(button.attrs.tabindex, undefined, "every control stays focusable");
       assert.equal(button.attrs["aria-disabled"], undefined, "r36's accessible names and states, unchanged");
-      assert.equal("data-z45-unwired" in button.attrs, !button.attrs["data-cmt-grp"]);
+      assert.equal("data-z45-unwired" in button.attrs, !button.attrs["data-cmt-grp"] && !button.attrs["data-cmt-side-close"]);
       assert.ok(Object.keys(button.attrs).every(k=>!/^on|^href$|^formaction$/u.test(k)));
     }
     const discussions = renderComments(doc,viewport,view,new Set(["orph","res"]),openableThreads(raw,head));
@@ -178,4 +178,20 @@ test("count-only approval cannot hide wrong, missing or extra metadata", async (
     expected.with(0, "3 comments"), expected.with(7, "2 comments · last @someone")]) {
     await assert.rejects(check(values));
   }
+});
+
+test("stashed text retains its words; deleted text and unnamed visuals use their actual labels", () => {
+  const copy = structuredClone(head);
+  const parked = copy.document.activeDraft.blocks.splice(2,1)[0];
+  copy.document.stash = [{rows:[parked]}];
+  const card = copy.document.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload;
+  delete card.displayName; card.pictureKind = "clip";
+  const view = commentPanelView({...raw,threads:[
+    thread("parked",{kind:"text",blockId:parked.id,startTokenId:"x",endTokenId:"x"},{status:"stale"}),
+    thread("deleted",{kind:"text",blockId:"gone",startTokenId:"x",endTokenId:"x"},{status:"stale"}),
+    threads.find(t=>t.id==="card"),
+  ]},copy);
+  assert.equal(view.groups[0].items[0].target,"Visual · Footage");
+  assert.equal(view.groups[1].items.find(i=>i.id==="parked").target,"Words in “When the harbor… climbed the long stair again.”");
+  assert.equal(view.groups[1].items.find(i=>i.id==="deleted").target,"Words in “Removed row”");
 });

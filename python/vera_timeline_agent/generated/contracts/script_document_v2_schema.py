@@ -734,6 +734,34 @@ class ResearchStillProvenanceV2(TypedDict):
     inputSha256: str
 
 
+class LocalFile(TypedDict):
+    sha256: str
+    byteSize: PositiveSafeInteger
+
+
+class Source(TypedDict):
+    title: NotRequired[str]
+    url: NotRequired[str]
+    youtubeVideoId: NotRequired[str]
+    localFile: NotRequired[LocalFile]
+
+
+class ResearchPlainClipSnapshotV2(TypedDict):
+    form: Literal["library_item", "player_range"]
+    transcriptEvidence: Literal["none"]
+    researchProjectId: EntityId
+    clipId: EntityId
+    clipVersion: PositiveSafeInteger
+    sourceId: EntityId
+    source: Source
+    startMs: NonNegativeSafeInteger
+    endMs: PositiveSafeInteger
+    title: NotRequired[str]
+    text: NotRequired[str]
+    originalText: NotRequired[str]
+    speaker: NotRequired[str]
+
+
 class Video(TypedDict):
     youtubeVideoId: str
     canonicalUrl: str
@@ -1098,7 +1126,7 @@ class NarratedVisualPayloadV2(TypedDict):
     pageFraming: NotRequired[PageFramingV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
-    researchClip: NotRequired[ResearchClipSnapshotV2]
+    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
     researchStill: NotRequired[ResearchStillSnapshotV2]
     showResearchStillCredit: NotRequired[bool]
     researchQuotePicture: NotRequired[ResearchQuotePictureV2]
@@ -1202,7 +1230,7 @@ class StandaloneVisualPayloadV2(TypedDict):
 class VisualOnlyAdditionalV2(TypedDict):
     payload: StandaloneVisualPayloadV2
     visualOnlyTiming: VisualOnlyTimingV2
-    researchClip: NotRequired[ResearchClipSnapshotV2]
+    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
     frameBinding: NotRequired[ResearchFrameBindingV2]
 
 
@@ -1239,7 +1267,7 @@ class VisualOnlyBlockV2(TypedDict):
     stashChecklist: NotRequired[StashChecklistV2]
     stashOrigin: NotRequired[StashOriginV2]
     version: EntityVersion
-    researchClip: NotRequired[ResearchClipSnapshotV2]
+    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
     frameBinding: NotRequired[ResearchFrameBindingV2]
 
 

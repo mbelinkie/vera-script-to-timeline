@@ -1,3 +1,5 @@
+import { resolveScriptUse } from "./saved-research-uses.js";
+import { markThumbnail } from "./view-thumbnails.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 import { isAuthoringReadOnly } from "./authoring-role.js";
 import { APPROXIMATE_TIMES, approximateTimesMark } from "./approximate-times.js";
@@ -29,7 +31,9 @@ function footageText(card) {
   const duration = standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";
-  const note = standalone
+  const note = card.localVideoId
+    ? "Local video in a visual-only row." + (card.audioPolicy === "mute" ? " No sound." : "")
+    : standalone
     ? "Visual-only footage row timed by its media. Program sound plays at full level; there are no narration anchors."
     : card.waiting ? "Waiting for words."
       : card.cutaway ? "Full-frame footage cutaway. Narration is VO until On Camera resumes."
@@ -140,6 +144,7 @@ export function createFootageCard(document, card, viewport, role) {
   // look as designed, say "Not available yet" only on hover or focus (z31-footage.css),
   // and do nothing.
   for (const control of [element, ...element.querySelectorAll("button")]) control.setAttribute("data-z31-unwired", "");
+  markThumbnail(element, element.children[1], mediaSlot(element));
   return element;
 }
 
@@ -162,6 +167,10 @@ export function paintFootageFrame(element, card, url) {
   // r36 thumbAria: a shown picture is named by its clip's words.
   slot.setAttribute("aria-label", quoted(card.transcript));
   element.setAttribute("data-z31-media", "frame");
+  slot.setAttribute("data-view-thumbnail", "frame");
+  if (element.ownerDocument?.defaultView?.CustomEvent) {
+    element.dispatchEvent(new element.ownerDocument.defaultView.CustomEvent("vera-thumbnail-painted", { bubbles: true }));
+  }
   return true;
 }
 
@@ -170,6 +179,10 @@ export function paintFootageFrame(element, card, url) {
 export function jumpToFootage(root, clipId, index, timers = globalThis) {
   const card = [...root.querySelectorAll("[data-z31-footage]")]
     .filter(node => node.getAttribute("data-z31-clip") === clipId)[index];
+  return flashScriptLocation(card, timers);
+}
+
+export function flashScriptLocation(card, timers) {
   const scroller = card?.closest("[data-scroller]");
   if (!card || !scroller) return null;
   scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 90;
@@ -179,8 +192,22 @@ export function jumpToFootage(root, clipId, index, timers = globalThis) {
   return card;
 }
 
-export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor") {
-  const cards = footageOccurrences(savedDocument, commentCounts);
+// Exact saved occurrence, not the order of rendered cards. Some valid uses
+// (audio, legacy attachments) do not have a Z31 card; land on their exact row.
+export function jumpToFootageUse(root, savedDocument, snapshot, timers = globalThis) {
+  const use = resolveScriptUse(savedDocument, snapshot);
+  if (!use) return null;
+  const row = [...root.querySelectorAll("[data-rowband]")].find(node => node.getAttribute("data-rowband") === use.rowId);
+  if (!row) return null;
+  const card = [...row.querySelectorAll("[data-z31-footage]")].find(node =>
+    node.getAttribute("data-z31-placement") === use.placementId &&
+    node.getAttribute("data-z31-clip") === use.clipId &&
+    node.getAttribute("data-z31-clip-version") === String(use.version));
+  return flashScriptLocation(card ?? row, timers);
+}
+
+export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor", localFiles) {
+  const cards = footageOccurrences(savedDocument, commentCounts, localFiles);
   if (root.id !== "z20-script" || root.querySelector("[data-z31-footage]")) {
     throw new Error("Invalid or already populated footage root");
   }
