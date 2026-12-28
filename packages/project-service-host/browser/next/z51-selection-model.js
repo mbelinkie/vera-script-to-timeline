@@ -65,3 +65,80 @@ export function rowAddAction(kind, model, basis, newId) {
     : { kind: "add_waiting_visual", blockId: row.id, slotId: newId(), payloadId: newId(), visualType },
     label: "Add " + short };
 }
+
+// A row transformation uses the same selected-token identity as a visual pick,
+// plus the exact draft and adjacent destination. The writer resolves it again
+// after pending typing/saves, never from the current DOM or a new neighbour.
+// Unlike a visual cue, a structural range also includes nonspoken tokens.
+// Mirror the canonical split/join boundary rule: a cut inside a direction
+// moves to its end, so the direction stays with its first word.
+export function rowTransformRange(row, selection) {
+  if (!row || !selection || row.plainDirection || !Array.isArray(row.tokens)) return null;
+  const tokens = row.tokens;
+  let from = tokens.findIndex(token => token.endOffset > selection.start && token.startOffset < selection.end);
+  let to = tokens.findLastIndex(token => token.endOffset > selection.start && token.startOffset < selection.end) + 1;
+  if (from < 0) return null;
+  const snap = boundary => {
+    while (boundary > 0 && boundary < tokens.length &&
+      tokens[boundary - 1].spoken === false && tokens[boundary].spoken === false &&
+      !/[[\]]/u.test(row.text.slice(tokens[boundary - 1].endOffset, tokens[boundary].startOffset))) boundary++;
+    return boundary;
+  };
+  from = snap(from);
+  to = snap(to);
+  if (from >= to) return null;
+  const first = tokens[from], last = tokens[to - 1];
+  if (!first.id || !last.id) return null;
+  return { startTokenId: first.id, endTokenId: last.id, first: from === 0, last: to === tokens.length,
+    startOffset: first.startOffset - Number(first.spoken === false && row.text[first.startOffset - 1] === "["),
+    endOffset: last.endOffset + Number(last.spoken === false && row.text[last.endOffset] === "]") };
+}
+
+export function captureRowTransform(model, snapshot, kind) {
+  if (!["split", "joinprev", "joinnext"].includes(kind)) return null;
+  const words = resolveSelection(model, snapshot);
+  if (!words) return null;
+  const blocks = model.activeDraft.blocks;
+  const index = blocks.findIndex(block => block.id === snapshot.rowId);
+  const row = blocks[index];
+  if (row.attachedFootage) return null;
+  const range = rowTransformRange(row, snapshot.selection);
+  if (!range) return null;
+  const { first, last } = range;
+  let destination = null;
+  if (kind === "split") {
+    if (first === last) return null;
+  } else {
+    const previous = kind === "joinprev";
+    if (previous ? !first : !last) return null;
+    const neighbor = blocks[index + (previous ? -1 : 1)];
+    if (neighbor?.type !== "narration" || neighbor.attachedFootage) return null;
+    destination = captureMoveRow(model, neighbor.id);
+    if (!destination) return null;
+  }
+  return Object.freeze({ kind, draftId: model.activeDraft.id ?? null,
+    sourceSequenceId: row.primaryVisualSequence?.id ?? null, selection: snapshot, range: Object.freeze(range), destination });
+}
+
+export function resolveRowTransform(model, intent, newId) {
+  if (!intent || intent.draftId !== (model?.activeDraft?.id ?? null)) return null;
+  const current = captureRowTransform(model, intent.selection, intent.kind);
+  if (!current || current.sourceSequenceId !== intent.sourceSequenceId ||
+      JSON.stringify(current.range) !== JSON.stringify(intent.range)) return null;
+  const { rowId } = current.selection;
+  const { startTokenId, endTokenId, startOffset } = current.range;
+  const words = { startTokenId, endTokenId };
+  const undoFocus = { rowId, offset: startOffset };
+  if (current.kind === "split") {
+    if (intent.destination !== null) return null;
+    const newRowId = newId();
+    return { command: { kind: "split_row", rowId, newRowId, at: words },
+      label: "Split into new row", undoFocus, focus: { rowId: newRowId, offset: 0 } };
+  }
+  const target = resolveMoveRow(model, intent.destination);
+  if (!target || target.id !== current.destination?.rowId) return null;
+  const previous = current.kind === "joinprev";
+  return { command: { kind: "join_rows", rowId, direction: previous ? "previous" : "next",
+    destinationRowId: target.id, words }, label: previous ? "Join to previous row" : "Join to next row",
+    undoFocus, focus: { rowId: target.id, offset: previous ? target.text.length : 0 } };
+}

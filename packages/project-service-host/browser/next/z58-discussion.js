@@ -23,7 +23,7 @@ function byAttribute(element, name) {
 
 const HINT = "⌘↵ posts · Esc closes and keeps your draft";
 
-// A saved message or status change uses r36's author and time slots (`cmMsgs`).
+// A saved message or discussion event uses r36's author and time slots (`cmMsgs`).
 function message(document, viewport, entry, own = {}) {
   const template = entry.system ? system : person;
   const root = template.instantiate(document, viewport, {}, {shallow: true});

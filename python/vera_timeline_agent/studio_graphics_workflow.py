@@ -21,6 +21,7 @@ from .studio_graphics_runtime import (
     _require_live_plan,
     transport_artifacts,
     validate_graphics,
+    verify_graphic_badges,
 )
 from .studio_spike import PublicResolveAdapter as MediaAdapter
 from .workflow_delivery import PublicResolveAdapter as WorkflowAdapter
@@ -91,7 +92,7 @@ def load_graphic_handoff(path: Path, expected_sha256: str) -> GraphicHandoff:
         or receipt["packageDigest"] != _package_digest(template)
     ):
         raise ValueError("graphic compiler/template identity differs")
-    validate_graphics(manifest)
+    verify_graphic_badges(root, validate_graphics(manifest))
     _require_live_plan(manifest, report)
     media, media_report = transport_artifacts(manifest, report)
     build = transport.root / "Builds" / value["buildId"]
