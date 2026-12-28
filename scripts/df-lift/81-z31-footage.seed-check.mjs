@@ -300,7 +300,9 @@ export default {
       assert.equal(landed.flashing, 1);
     }
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
-    assert.equal(requests.length, beforeJump, "the jump performs no requests");
+    const jumpRequests = requests.slice(beforeJump).map(({ method, url: address }) =>
+      ({ method, path: new globalThis.URL(address).pathname }));
+    assert.deepEqual(jumpRequests, [], "the jump performs no requests");
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
   },
   async beforeResize({ next }) {
