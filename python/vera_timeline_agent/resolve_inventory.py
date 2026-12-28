@@ -43,10 +43,12 @@ BUILTIN_TRANSITIONS: tuple[tuple[str, str], ...] = (
     ("resolve/native/simple/13", "Edge Wipe"),
     ("resolve/native/simple/push", "Push"),
 )
-# A preset for one of these can send its render to an online account.
+# A preset for one of these can send its render to an online account. The last
+# two are ordinary words, so they count only where Resolve's own presets have
+# them: at the start of the name.
 _SHARING = re.compile(
-    r"(?<![a-z])(?:youtube|vimeo|tiktok|twitter|facebook|dropbox|frame\.?io"
-    r"|presentations?|replay)(?![a-z])",
+    r"(?:(?<![a-z])(?:youtube|vimeo|tiktok|twitter|facebook|dropbox|frame\.?io)"
+    r"|^\s*(?:presentations?|replay))(?![a-z])",
     re.IGNORECASE,
 )
 _MAX_SETTING_BYTES = 32 * 1024 * 1024

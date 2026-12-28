@@ -195,6 +195,7 @@ class FakeResolve:
         self.changes_folder = False
         self.own_presets: set[str] = set()
         self.page = "edit"
+        self.opens_pages = True
 
     def GetProductName(self) -> str:
         return "DaVinci Resolve Studio"
@@ -206,8 +207,9 @@ class FakeResolve:
         return self.page
 
     def OpenPage(self, page: str) -> bool:
-        self.page = page
-        return True
+        if self.opens_pages:
+            self.page = page
+        return self.opens_pages
 
     def GetProjectManager(self) -> FakeResolve:
         return self
@@ -322,6 +324,19 @@ def test_a_second_preset_can_be_tested_straight_after_the_first(
     assert resolve.page == "edit"
     resolve.current = resolve.mine
     judge_preset(NativeResolve().test_preset("H.264 Master"))
+
+
+@needs_ffmpeg
+def test_a_refused_page_change_is_reported_and_the_passed_test_still_counts(
+    resolve: FakeResolve, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judge_preset(NativeResolve().test_preset("H.264 Master"))
+    assert capsys.readouterr().err == ""
+    resolve.current = resolve.mine
+    resolve.opens_pages = False
+    judge_preset(NativeResolve().test_preset("H.264 Master"))
+    assert resolve.page == "deliver"
+    assert "didn't go back to the Edit page" in capsys.readouterr().err
 
 
 @needs_ffmpeg

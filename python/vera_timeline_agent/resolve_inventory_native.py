@@ -8,6 +8,7 @@ there and what is still assumed.
 from __future__ import annotations
 
 import subprocess
+import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -157,7 +158,13 @@ class NativeResolve:
                         raise TestNotRun(f"close the project {name} in Resolve")
                     # Seen on 21.2.1: a render test leaves Resolve on Deliver,
                     # where the next test would refuse to start.
-                    resolve.OpenPage(page)
+                    if resolve.OpenPage(page) is not True:
+                        # The test itself is over, so its result still counts.
+                        print(
+                            f"Resolve didn't go back to the {page.title()} page. "
+                            "Open it before the next test.",
+                            file=sys.stderr,
+                        )
                 elif adapter.project is not None:
                     raise TestNotRun(f"inspect the project {name} in Resolve")
 

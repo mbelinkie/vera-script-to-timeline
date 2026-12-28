@@ -466,6 +466,9 @@ def test_a_cancelled_render_proves_nothing() -> None:
         "Frame.io",
         "TikTok",
         "Replay - 1080p",
+        "Presentation",
+        "presentations - 1080p",
+        "Team Dropbox MP4",
     ],
 )
 def test_presets_that_may_upload_are_never_rendered(name: str) -> None:
@@ -474,6 +477,30 @@ def test_presets_that_may_upload_are_never_rendered(name: str) -> None:
     port.answers["presetExports"] = {name: "x"}
     (item,) = [i for i in check(port, {}).items if i.kind == "render_preset"]
     assert item.unsupported == "may_upload"
+
+
+@pytest.mark.parametrize(
+    "name", ["Instant Replay MP4", "Client Presentation", "Replays MP4"]
+)
+def test_a_local_preset_with_an_ordinary_word_in_its_name_can_be_tested(
+    name: str,
+) -> None:
+    port = ExampleResolve()
+    port.answers["renderPresets"] = [name]
+    port.answers["presetExports"] = {name: "x"}
+    port.answers["presetTests"] = {
+        name: {
+            "loaded": True,
+            "job_status": "Complete",
+            "file_suffix": ".mp4",
+            "file_head": "000000146674797069736f6d",
+        }
+    }
+    inventory = check(port, {})
+    (item,) = [i for i in inventory.items if i.kind == "render_preset"]
+    assert item.unsupported is None
+    result = run_test(port, inventory, item, {}, lambda: NOW)
+    assert (result["outcome"], result["reason"]) == ("passed", None)
 
 
 def test_quote_titles_count_only_for_the_project_they_belong_to(
