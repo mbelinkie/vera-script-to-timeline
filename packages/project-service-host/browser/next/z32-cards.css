@@ -199,4 +199,5 @@
 
 /* These controls work, so the card's "Not available yet" note does not speak for them. */
 #z20-script [data-z32-kind="wall-of-text"]:is(:hover, :focus-within)::after,
+#z20-script [data-z32-kind]:has([data-holdin]:not([data-z32-unwired]):is(:hover, :focus))::after,
 #z20-script [data-z32-kind]:has(.z32-page-capture:is(:hover, :focus-within))::after { display: none; }

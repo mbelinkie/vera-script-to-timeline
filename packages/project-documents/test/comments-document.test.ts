@@ -197,7 +197,7 @@ describe("atomic document PUT / anchored comment bridge", () => {
         : null,
     });
     const comments = new ProjectCommentService(h.pool, h.auth, resolve);
-    const documents = new ProjectDocumentService(h.pool, h.auth, undefined, undefined, undefined, undefined, undefined, resolve);
+    const documents = new ProjectDocumentService(h.pool, h.auth, undefined, undefined, undefined, undefined, undefined, undefined, resolve);
     const anchorCapture: CommentAnchorCaptureV2 = { projectId: h.projectId, documentRevision: 0,
       liveSequence: 1, anchor, liveText: { startRelative: "AA==", endRelative: "AQ==",
         quote: "blue", characterDigest: "a".repeat(64) } };
@@ -302,7 +302,7 @@ describe("atomic document PUT / anchored comment bridge", () => {
       };
     };
     const comments = new ProjectCommentService(h.pool, h.auth, resolve);
-    const documents = new ProjectDocumentService(h.pool, h.auth, undefined, undefined, undefined, undefined, undefined, resolve);
+    const documents = new ProjectDocumentService(h.pool, h.auth, undefined, undefined, undefined, undefined, undefined, undefined, resolve);
     const anchorCapture: CommentAnchorCaptureV2 = { projectId: h.projectId, documentRevision: 0,
       liveSequence: 1, anchor, liveText: { startRelative: "AA==", endRelative: "AQ==",
         quote: "blue", characterDigest: "a".repeat(64) } };

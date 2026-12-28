@@ -39,6 +39,21 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
     expect(h.errors).toEqual([]);
   }, 90_000);
 
+  it("uses the catalog member name for an Authoring setting conflict", async () => {
+    const path = `/projects/${h.projectId}/settings`;
+    const { settingsRevision } = await (await h.call("owner", path)).json() as { settingsRevision: number };
+    const patch = (who: "owner" | "administrator" | "editor", value: boolean) => h.call(who, path, "PATCH", {
+      baseSettingsRevision: settingsRevision, setting: "hideEncodedBars", value, clientMutationId: randomUUID(),
+    });
+    expect((await patch("administrator", true)).status).toBe(200);
+    const denied = await patch("editor", false);
+    expect([denied.status, await denied.json()]).toEqual([403, { error: "action_not_allowed" }]);
+    const refused = await patch("owner", false);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ currentValue: true, currentChangedBy: "Synthetic administrator",
+      currentChangedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u) as unknown });
+  }, 30_000);
+
   // One name (Research #286): the field saves in the catalog, and Authoring's own address still refuses.
   it("renames through the catalog for Producers only, and keeps no name of its own", async () => {
     const names = async () => (await h.admin.query<{ here: string; catalog: string; version: number }>(

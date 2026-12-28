@@ -27,6 +27,8 @@ export interface CommentAnchorCaptureV2 {
 }
 
 export const MAX_LIVE_COMMENT_TEXT_UNITS = 4096;
+/** The same UTF-16 budget as the discussion list's context preview. */
+export const MAX_COMMENT_TARGET_LABEL_UNITS = 110;
 const relativeEncoding = /^[A-Za-z0-9+/]{2,32}={0,2}$/u;
 
 export interface CommentTextRangeV2 {
@@ -108,7 +110,9 @@ export type CommentOperationV2 = Attribution & (
   | { kind: "delete"; threadId: string; messageId: string }
   | { kind: "resolve"; threadId: string }
   | { kind: "reopen"; threadId: string }
-  | ({ kind: "reattach"; threadId: string; reattachHistory?: ReattachmentHistoryV2 } & Anchored)
+  | ({ kind: "reattach"; threadId: string; reattachHistory?: ReattachmentHistoryV2;
+    /** Server-written display context, captured once when the new anchor is saved. */
+    targetLabel?: string } & Anchored)
   | { kind: "reattach_history"; threadId: string; originalOperationId: string; direction: "undo" | "redo" }
   | { kind: "complete_stash_return"; threadId: string; anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 }
   | { kind: "replace_document"; document: ScriptDocumentV2; stashReturnV1?: true;
@@ -252,10 +256,14 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
       !op.reversibleStashCopyIdsV2.every(id => typeof id === "string" && uuid.test(id)) ||
       new Set(op.reversibleStashCopyIdsV2).size !== op.reversibleStashCopyIdsV2.length)) throw new Error("Invalid reversible Stash copies.");
   const history = op.kind === "reattach" && Object.hasOwn(op, "reattachHistory");
+  const label = op.kind === "reattach" && Object.hasOwn(op, "targetLabel");
   fields(op, names + (capture ? " anchorCapture" : "") + (typed ? " type" : "") +
-    (history ? " reattachHistory" : "") + (stashReturn ? " stashReturnV1" : "") +
+    (history ? " reattachHistory" : "") + (label ? " targetLabel" : "") + (stashReturn ? " stashReturnV1" : "") +
     (stashNoteReturns ? " stashNoteReturnsV1" : "") + (liveStashParks ? " liveStashParkThreadsV1" : "") +
     (placements ? " stashWordPlacementsV2" : "") + (reversibleCopies ? " reversibleStashCopyIdsV2" : ""));
+  if (label && (!nonempty(op.targetLabel) || op.targetLabel.length > MAX_COMMENT_TARGET_LABEL_UNITS)) {
+    throw new Error("Invalid reattachment target label.");
+  }
   if (history) {
     const proof = record(op.reattachHistory);
     fields(proof, "before after" + (Object.hasOwn(proof, "cardEvidence") ? " cardEvidence" : ""));
