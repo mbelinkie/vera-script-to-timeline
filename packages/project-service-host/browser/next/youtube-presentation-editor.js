@@ -250,7 +250,8 @@ export function createPresentationEditorController({ projection, current, publis
         const g = gesture;
         if (!g || g.pointerId !== sample.pointerId ||
             (g.draw ? sample.hit !== null : !sameTarget(target, g.target) || sample.hit.role !== g.role)) return;
-        sample = { ...sample, start: g.sample.start, startScreen: g.sample.startScreen };
+        sample = { ...sample, start: g.sample.start, startScreen: g.sample.startScreen,
+          pageWidth: projection.pageWidth, pageHeight: projection.pageHeight };
         g.sample = sample;
         const terminal = sample.phase === "end" || sample.phase === "cancel";
         if (terminal) gesture = null;

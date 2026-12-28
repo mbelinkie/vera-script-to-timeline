@@ -9,6 +9,8 @@ export interface Rect extends Point {
 export type DragPhase = "start" | "move" | "end" | "cancel";
 export type Corner = "nw" | "ne" | "sw" | "se";
 export interface Drag {
+  readonly pageWidth?: number;
+  readonly pageHeight?: number;
   readonly phase: DragPhase;
   readonly start: Point;
   readonly point: Point;

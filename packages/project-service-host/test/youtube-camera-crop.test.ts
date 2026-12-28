@@ -199,3 +199,13 @@ describe("camera catch and modifier gestures", () => {
       .toEqual({ x: -200, y: 712.5, width: 240 });
   });
 });
+
+it("uses the actual article page bounds for movement and centered resizing", () => {
+  const page = { pageWidth: 1280, pageHeight: 4800 };
+  const articleCrop = { x: 480, y: 3900, width: 320 };
+  expect(proposedCrop(articleCrop, "body", start, point(0, 9000), page))
+    .toEqual({ x: 480, y: 4760, width: 320 });
+  expect(proposedCrop(articleCrop, "se", start, point(80), { ...page, altKey: true }))
+    .toEqual({ x: 400, y: 3855, width: 480 });
+  expect(proposedCrop(articleCrop, "body", start, point(0, 20))).toBeNull();
+});
