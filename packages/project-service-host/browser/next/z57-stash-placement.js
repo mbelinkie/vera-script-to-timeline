@@ -27,8 +27,9 @@ export async function restoreExtra(edits, intent, item, updates = []) {
   if (!edits?.writable || !intent || !item || intent.rowIds[0] !== item.id) return { ok: false };
   const label = "Restore " + item.sum, focus = {
     undoFocus: { selector: '[data-xrestore=' + JSON.stringify(item.id) + ']' },
-    after: { selector: '[data-rowmenu=' + JSON.stringify(item.id) + ']' },
+    after: { selector: '[data-rowmenu=' + JSON.stringify(intent.kind === "restore_visual_cue" ? intent.cue.rowId : item.id) + ']' },
   };
+  if (intent.kind === "restore_visual_cue") return edits.restoreCue(intent, updates, label, focus);
   return updates.length ? edits.rangePlacement(updates, intent, label, focus) : edits.placement(intent, label, focus);
 }
 

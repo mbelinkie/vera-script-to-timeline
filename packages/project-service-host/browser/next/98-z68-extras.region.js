@@ -90,7 +90,10 @@ export default {
           // reject that same choice just because the visible anchor was edited.
           const comparable = value => value && JSON.stringify(ctx.edits.live
             ? { ...value, draftSnapshot: null } : value);
-          if (!fresh || comparable(fresh) !== comparable(intent)) {
+          if (intent.kind === "restore_visual_cue" && (!fresh || comparable(fresh) !== comparable(intent))) {
+            // A changed destination may be chosen explicitly, never silently recaptured.
+            intent = null;
+          } else if (!fresh || comparable(fresh) !== comparable(intent)) {
             report("The saved item or destination changed. Choose it again."); return;
           }
         }
@@ -100,8 +103,13 @@ export default {
         source = research.source;
         if (!trial && key === "restore-extra" && intent) {
           const result = await restoreExtra(ctx.edits, intent, item, research.updates);
-          if (!result?.ok) report(result?.message || "The item could not be restored.");
-          return;
+          if (!result?.chooseDestination) {
+            if (!result?.ok) report(result?.message || "The item could not be restored.");
+            return;
+          }
+          if (!ctx.edits?.writable || !sameExtraSource(ctx.edits.state()?.document, source)) {
+            report("The saved item changed. Choose it again."); return;
+          }
         }
         let active = trial ?? ctx.savedProject.scriptActions?.sortingTrial();
         if (!active && ctx.edits?.writable && ctx.savedProject.openView) {

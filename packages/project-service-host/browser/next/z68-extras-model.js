@@ -6,6 +6,8 @@ import { projectZ44, clipPresentation } from "./z44-stash-model.js";
 import { rowGaps } from "../row-model.js";
 import { captureSavedPlacement, captureStashGroupPlacement } from "../stash-actions.js";
 import { captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
+import { projectReturnCards } from "./z35-data.js";
+import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 import { rowHasApproximateTimes } from "./approximate-times.js";
 
 // TL1107 r4's helpers (FMT, OPEN, Q), the same words for the same input.
@@ -72,6 +74,11 @@ function directRestore(document, entry, members, gap, gapOf) {
 export function captureExtraRestore(document, rowId) {
   const plan = projectZ68(document)?.extras.find(item => item.id === rowId)?.restorePlan;
   if (!plan) return null;
+  if (plan.kind === "restore_visual_cue") {
+    const source = captureExtraSource(document, rowId);
+    return source && Object.freeze({ ...plan, rowIds: Object.freeze(plan.rowIds),
+      source: Object.freeze({ ...source, ids: Object.freeze(source.ids) }) });
+  }
   if (plan.kind === "place_stash_group") {
     const intent = captureStashGroupPlacement(document, plan.groupId, plan.destination);
     return intent ? Object.freeze({ ...intent, kind: plan.kind }) : null;
@@ -94,9 +101,12 @@ function visualLine(row) {
 export function projectZ68(document) {
   const stash = projectZ44(document);
   if (!stash) return null;
-  const gapOf = new Map();
+  const gapOf = new Map(), cueOf = new Map();
   for (const bundle of document.stash ?? []) {
-    for (const row of bundle.rows) if (bundle.originalGap) gapOf.set(row.id, bundle.originalGap);
+    for (const row of bundle.rows) {
+      if (bundle.originalGap) gapOf.set(row.id, bundle.originalGap);
+      if (bundle.originalVisualCue && bundle.rows.length === 1) cueOf.set(row.id, bundle.originalVisualCue);
+    }
   }
   const script = liveScript(document);
   const sectionById = new Map(script.sections.map(section => [section.id, section]));
@@ -115,25 +125,30 @@ export function projectZ68(document) {
     const members = entry.groupId ? document.stashGroups.find(group => group.id === entry.groupId).rowIds.map(id => byId.get(id)) : [entry];
     if (entry.groupId) seenGroups.add(entry.groupId);
     const gap = ["row", "clip"].includes(entry.kind) ? members.map(member => gapOf.get(member.rowId)).find(Boolean) : undefined;
-    if (!gap) { notes += members.length; all += members.length; continue; }
+    const origin = members.map(member => cueOf.get(member.rowId)).find(Boolean);
+    if (!gap && !origin) { notes += members.length; all += members.length; continue; }
     all++;
     if (entry.parentRowId !== null) notes++;
-    extras.push({ entry, members, gap, index: extras.length });
+    extras.push({ entry, members, gap, origin, index: extras.length });
   }
   const research = stash.sections.reduce((n, section) => n + section.research.length +
     section.entries.reduce((m, entry) => m + entry.research.length, 0), 0);
   notes += research;
   all += research;
 
-  const items = extras.map(({ entry, members, gap, index }) => {
-    const sectionId = gap.sectionId ?? null, deleted = sectionId !== null && !sectionById.has(sectionId);
+  const items = extras.map(({ entry, members, gap, origin, index }) => {
+    const sectionId = (origin ?? gap).sectionId ?? null, deleted = sectionId !== null && !sectionById.has(sectionId);
     const sectionTitle = title(sectionId);
     const group = members.length > 1, row = entry.row, clip = entry.kind === "clip", visual = !group && !clip && !hasWords(row);
-    const anchor = script.rows.find(live => live.id === gap.afterRowId);
-    const next = gap.afterRowId === null ? script.rows.find(live => live.id === gap.beforeRowId) : undefined;
-    const sectionEmpty = !deleted && !script.rows.some(live => live.sectionId === sectionId);
+    const anchor = script.rows.find(live => live.id === (origin ? origin.rowId : gap.afterRowId));
+    const next = !origin && gap.afterRowId === null ? script.rows.find(live => live.id === gap.beforeRowId) : undefined;
+    const sectionEmpty = !origin && !deleted && !script.rows.some(live => live.sectionId === sectionId);
     let where = "";
-    if (deleted) where = "";
+    const cue = origin && !entry.groupId && !entry.hasChildren && !completed(entry) ? originalCueSelection(document, origin) : null;
+    if (origin) {
+      where = cue ? "On " + Q(cue.text.slice(cue.startOffset, cue.endOffset)) + " in " + Q(rowLabel(anchor.row)) +
+        (anchor.sectionId !== sectionId ? " · its row is now in " + title(anchor.sectionId) : "") : "Its original words or row are gone or changed";
+    } else if (deleted) where = "";
     else if (sectionEmpty) { where = sectionTitle + " is empty · Restore makes " + (group ? "these its only rows" : "this its only row"); }
     else if (anchor) {
       where = "After " + Q(rowLabel(anchor.row)) + (anchor.sectionId !== sectionId ? " · its row is now in " + title(anchor.sectionId) : "");
@@ -142,16 +157,16 @@ export function projectZ68(document) {
       // row", still a valid place while that row is live (stash-actions.js rowGaps).
       where = "Before " + Q(rowLabel(next.row)) + (next.sectionId !== sectionId ? " · its row is now in " + title(next.sectionId) : "");
     } else where = "Its place in the script is gone";
-    const restorePlan = directRestore(document, entry, members, gap, gapOf);
+    const restorePlan = origin ? (cue ? { kind: "restore_visual_cue", rowIds: [entry.rowId], cue } : null) : directRestore(document, entry, members, gap, gapOf);
     const restoreOne = Boolean(restorePlan);
     const parent = entry.parentRowId !== null ? byId.get(entry.parentRowId) : null;
     if (parent) where += (where ? " · " : "") + "Under note " + Q(OPEN(parent.row.text, 5));
     const line = visual ? visualLine(row) : clip ? clipPresentation(row) : null;
     const sum = group ? members.length + " rows, " + Q(OPEN(members[0].row.text, 4)) + " to " + Q(OPEN(members.at(-1).row.text, 4))
       : clip ? "Clip " + Q(line.title) : visual ? "Visual-only row " + Q(line.title) : "Row " + Q(OPEN(row.text, 6));
-    const plain = deleted ? "" : where;
+    const plain = deleted && !origin ? "" : where;
     return {
-      id: entry.rowId, restorePlan, kind: group ? "group" : clip ? "clip" : "row", sectionId, sectionTitle, deleted, sectionEmpty, index,
+      id: entry.rowId, restorePlan, ...(origin && !entry.groupId ? { visualCue: true } : {}), kind: group ? "group" : clip ? "clip" : "row", sectionId, sectionTitle, deleted, sectionEmpty, index,
       // Script order of its place: after its anchor, or just before its next row;
       // items with no live place sort last in their section.
       order: anchor ? liveIndex.get(anchor.id) : next ? liveIndex.get(next.id) - 0.5 : Infinity,
@@ -163,7 +178,7 @@ export function projectZ68(document) {
       sum, where: plain,
       restore: restoreOne ? "Restore" : "Restore in Sorting…",
       restoreAria: restoreOne ? "Restore: " + plain : "Restore in Sorting. " + plain,
-      why: deleted ? "Its section was deleted. Sorting opens with it at the end of the nearest section." :
+      why: origin ? (restoreOne ? "" : "Sorting opens with it waiting for a row; choose one, then its words.") : deleted ? "Its section was deleted. Sorting opens with it at the end of the nearest section." :
         restoreOne ? "" : "Sorting opens with it waiting for a row; choose one, then its words.",
       aria: "From " + sectionTitle + (deleted ? ", section deleted" : "") + ". " + sum + (clip ? ", " + line.duration.replace(" · ", ", ") : "") + (plain ? ". " + plain : ""),
       rows: group ? members.length : 1, visual,
@@ -222,7 +237,7 @@ export function captureExtraSource(document, id) {
   const bundles = (document.stash ?? []).filter(bundle => bundle.rows.some(row => ids.includes(row.id)));
   if (ids.some(id => !bundles.some(bundle => bundle.rows.some(row => row.id === id)))) return null;
   return { projectId: document.projectId, documentId: document.id, id, ids: [...ids],
-    groupId: group?.id ?? null, kind: item.kind, label: item.sum,
+    groupId: group?.id ?? null, kind: item.kind, ...(item.visualCue ? { visualCue: true } : {}), label: item.sum,
     snapshot: JSON.stringify([bundles, document.stashOutline?.filter(entry => ids.includes(entry.rowId)), group ?? null]) };
 }
 
@@ -239,15 +254,15 @@ export function extraMenuItems(document, id, trial, writable) {
   const held = trial?.held?.some(source => source.id === id);
   const action = (key, label, sub) => ({ key, label, wired: true, ...(sub ? { sub } : {}) });
   if (placed || held) return [
-    ...(held ? [action("choose", item.kind === "clip" ? "Attach to row…" : "Choose a place…")] : []),
+    ...(held ? [action("choose", (item.kind === "clip" || item.visualCue) ? "Attach to row…" : "Choose a place…")] : []),
     action("cancel-extra", "Cancel placement"),
   ];
   if (trial) return [action("add-extra", "Add to Sorting")];
   const back = item.restorePlan
     ? item.sectionEmpty ? "Back in " + item.sectionTitle : "Back " + item.where.charAt(0).toLowerCase() + item.where.slice(1)
-    : item.kind === "clip" && !item.deleted ? "Choose a row and its words in Sorting" : "Its place is gone; choose one in Sorting";
+    : (item.kind === "clip" || item.visualCue) && !item.deleted ? "Choose a row and its words in Sorting" : "Its place is gone; choose one in Sorting";
   return [action("restore-extra", item.restore, back),
-    action("elsewhere", "Place elsewhere in Sorting…", item.kind === "clip" ? "Choose a different row and words" : "Choose a different row"),
+    action("elsewhere", "Place elsewhere in Sorting…", (item.kind === "clip" || item.visualCue) ? "Choose a different row and words" : "Choose a different row"),
     action("duplicate-extra", "Duplicate"), action("delete", "Delete")];
 }
 
@@ -266,6 +281,33 @@ export function extraCueSelection(document, rowId, startTokenId, endTokenId) {
   return row ? captureSelectedWordsPlacement(document, { kind: "selected_words", rowId,
     expectedRowVersion: row.version, expectedSequenceVersion: row.primaryVisualSequence.version,
     startTokenId, endTokenId }) : null;
+}
+
+// An original cue proves the entire spoken interval, not just surviving
+// endpoints. Identical words in another row or inserted words between the
+// endpoints must never become an automatic destination.
+export function originalCueSelection(document, origin) {
+  if (!origin || !Array.isArray(origin.tokenIds) || !origin.tokenIds.length) return null;
+  const cue = extraCueSelection(document, origin.rowId, origin.startTokenId, origin.endTokenId);
+  if (!cue) return null;
+  const row = extraCueRows(document).find(row => row.id === origin.rowId);
+  const ids = row.tokens.filter(token => token.spoken !== false &&
+    token.endOffset > cue.startOffset && token.startOffset < cue.endOffset).map(token => token.id);
+  return ids.length === origin.tokenIds.length && ids.every((id, i) => id === origin.tokenIds[i]) ? cue : null;
+}
+
+// The writer must verify the original intent again against its saved head.
+// A lost source is distinct from a destination which now requires Sorting.
+export function resolveExtraCueRestore(document, intent, makeId) {
+  if (intent?.kind !== "restore_visual_cue" || !sameExtraSource(document, intent.source))
+    return { ok: false, message: "The saved item changed. Choose it again." };
+  const fresh = captureExtraRestore(document, intent.source.id);
+  if (!fresh || fresh.kind !== intent.kind || !same(fresh.cue, intent.cue))
+    return { ok: false, chooseDestination: true, message: "The original words changed. Choose a destination in Sorting." };
+  if (!same(fresh.source, intent.source) || !same(fresh.rowIds, intent.rowIds))
+    return { ok: false, message: "The saved item changed. Choose it again." };
+  const batch = extraTransferOperations(document, fresh.source, { cue: intent.cue }, makeId);
+  return batch ? { ok: true, batch } : { ok: false, message: "The saved visual could not be restored." };
 }
 
 export function extraTransferOperations(document, source, choice, makeId) {
@@ -301,4 +343,39 @@ export function extraTransferOperations(document, source, choice, makeId) {
   const intent = captureSavedPlacement(document, kind, [source.id], choice.gap, kind === "place_stash_rows" ? false : undefined);
   return intent && { kind: "command", command: { kind, rowIds: [source.id], destination: intent.destination,
     ...(kind === "place_stash_rows" ? { includeDescendants: false } : {}) } };
+}
+
+// Verify the accepted transfer before handing its document to the save queue.
+export function matchesExtraCueRestore(before, batch, result) {
+  const next = result?.document;
+  if (result?.ok !== true || result.changed !== true || next?.id !== before.id ||
+      next.projectId !== before.projectId || next.schemaVersion !== before.schemaVersion ||
+      next.rowEditRevision !== (before.rowEditRevision ?? 0) + 1 ||
+      !Array.isArray(next.activeDraft?.blocks) || !Array.isArray(next.activeDraft?.supportingItems)) return false;
+  const [insert, attach] = batch.operations.map(item => item.command);
+  const source = before.stash.flatMap(bundle => bundle.rows).find(row => row.id === insert.stashRowId);
+  const priorRows = before.activeDraft.blocks, rows = next.activeDraft.blocks;
+  if (!same(priorRows.map(row => [row.id, row.type]), rows.map(row => [row.id, row.type]))) return false;
+  const priorStash = before.stash.flatMap(bundle => bundle.rows).filter(row => row.id !== insert.stashRowId);
+  const remaining = (next.stash ?? []).flatMap(bundle => bundle.rows);
+  if (!same(priorStash, remaining) || next.stashOutline?.some(entry => entry.rowId === insert.stashRowId)) return false;
+  const row = rows.find(row => row.id === insert.destinationRowId);
+  const prior = priorRows.find(candidate => candidate.id === row?.id);
+  if (!row || row.type !== "narration" || !same(row.tokens, prior.tokens) || row.text !== prior.text ||
+      rows.some((other, i) => other.id !== row.id && !same(other, priorRows[i]))) return false;
+  const slot = row.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === insert.destinationSlotId);
+  const range = source?.visualOnlyTiming?.selectedSourceRange;
+  if (!slot || !source?.payload || !same(slot.payload, {
+    ...source.payload, sourceUsage: range ? { sourceInFrame: range.startFrame } : null,
+    ...(range ? { selectedSourceRange: range } : {}),
+    ...(source.researchClip ? { researchClip: source.researchClip } : {}),
+    ...(source.frameBinding ? { frameBinding: source.frameBinding } : {}),
+  }) || row.unattachedVisuals?.some(item => item.slotId === slot.id)) return false;
+  const spoken = row.tokens.filter(token => token.spoken !== false);
+  const start = spoken.findIndex(token => token.id === attach.startTokenId);
+  const end = spoken.findIndex(token => token.id === attach.endTokenId);
+  const projection = projectReturnCards(row, rows);
+  const cards = projection.cards.filter(card => card.slotId === slot.id);
+  return projection.renderable && start >= 0 && end >= start && cards.length > 0 &&
+    cards[0].startTokenIndex === start && cards.at(-1).endTokenIndexExclusive === end + 1;
 }

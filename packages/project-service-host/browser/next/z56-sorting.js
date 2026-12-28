@@ -740,7 +740,7 @@ function bindSortList(body, sections, interaction) {
 export function chooseExtraDestination(document, trial, source) {
   if (!trial?.read().writable || !trial.read().held.some(item => item.id === source.id)) return;
   const basis = trial.read().document;
-  const modal = sortDialog(document, source.kind === "clip" ? "Attach to row…" : "Choose a place…");
+  const modal = sortDialog(document, (source.kind === "clip" || source.visualCue) ? "Attach to row…" : "Choose a place…");
   if (!modal) return;
   const { dialog, button, close } = modal;
   const status = document.createElement("p");
@@ -792,7 +792,7 @@ export function chooseExtraDestination(document, trial, source) {
   }
   for (const { gap, label } of draftGapChoices(basis)) {
     if (!extraTransferOperations(basis, source, { gap }, () => "")) continue;
-    button("data-extra-gap", (source.kind === "clip" ? "Create visual-only row · " : "") + label,
+    button("data-extra-gap", ((source.kind === "clip" || source.visualCue) ? "Create visual-only row · " : "") + label,
       () => void stage({ gap, draftSnapshot: JSON.stringify(basis.activeDraft) }));
   }
   button("data-z56-cancel", "Cancel", () => { if (!running) close(); });
