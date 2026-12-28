@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
 import {
+  MAX_COMMENT_TARGET_LABEL_UNITS,
   applyCommentOperationV2,
   commentAnchorInDocumentV2,
   commentOperationCountV2,
@@ -15,6 +16,7 @@ import {
   reattachmentHistoryProofV2,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
+  type CommentAnchorV2,
   type CommentAttachmentV2,
   type CommentOperationV2,
   type CommentRecordV2,
@@ -90,7 +92,10 @@ export interface CommentView {
   threads: CommentThreadView[];
 }
 
-type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId">;
+type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId"> & {
+  targetLabel?: string;
+  postedAt?: string;
+};
 /** Times are when the server saved each text. They come from its events, so they are never client-supplied. */
 export interface CommentVersionView { body: string; postedAt?: string }
 export type CommentMessageView = Omit<CommentMessageV2, "versions"> & {
@@ -442,6 +447,40 @@ function messageView({ versions, ...message }: CommentMessageV2, times: (string 
     versions: versions.map(({ body }, index) => ({ body, ...at("postedAt", times[index]) })).reverse() }) };
 }
 
+function savedCardLabel(document: ScriptDocumentV2, { blockId, cardId }: Extract<CommentAnchorV2, { kind: "card" }>): string {
+  // Match the occurrence, including cards that share a source or payload.
+  const rows = document.activeDraft.blocks.filter(block => block.id === blockId);
+  const row = rows[0];
+  const matches = row?.type === "narration" ? [
+    ...(row.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.id === cardId ? [slot.payload] : []),
+    ...(row.unattachedVisuals ?? []).filter(item => item.slotId === cardId).map(item => item.payload),
+  ].map(payload => ({ payload, title: payload.kind === "visual" ? payload.researchClip?.video?.title ?? payload.researchStill?.title : undefined }))
+    : row?.type === "visual_only" ? [row, ...(row.additionalVisuals ?? [])].filter(item => item.payload.payloadId === cardId)
+      .map(item => ({ payload: item.payload, title: item.researchClip?.video?.title })) : [];
+  const match = matches[0];
+  if (rows.length !== 1 || matches.length !== 1 || !match) throw anchorConflict();
+  const { payload: card, title } = match;
+  if (card.kind === "on_camera") return "On Camera";
+  if (card.kind === "undefined") return card.description.trim() || "Visual";
+  const labels: Record<string, string> = { clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic" };
+  const description = card.source.kind === "unresolved_visual" ? card.source.description : undefined;
+  return [card.displayName, title, description, labels[card.pictureKind]].map(value => value?.trim()).find(Boolean) || "Visual";
+}
+
+function savedReattachmentLabel(document: ScriptDocumentV2, { anchor, quotedText }: CommentAttachmentV2, cardLabel: string): string {
+  const quote = (text: string) => "“" + text + "”";
+  const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  const row = document.activeDraft.blocks.find(block => block.id === rowId);
+  const rowWords = row && "text" in row && typeof row.text === "string" ? row.text.replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u) : [];
+  const opening = rowWords.slice(0, 5).join(" ").replace(/[.,;:]+$/u, "") + (rowWords.length > 5 ? "…" : "");
+  const rowLabel = quote(opening || (row?.type === "section" ? row.title : "New empty row"));
+  const label = (anchor.kind === "card" ? quote(cardLabel) : anchor.kind === "text" ? quote(quotedText ?? "") + " in " + rowLabel :
+    anchor.kind === "between_blocks" ? "the gap before " + rowLabel : "the whole row " + rowLabel).replace(/\s+/gu, " ");
+  if (label.length <= MAX_COMMENT_TARGET_LABEL_UNITS) return label;
+  // r36 leaves room for an ellipsis. Keep the closing quote and the last complete character.
+  return label.slice(0, MAX_COMMENT_TARGET_LABEL_UNITS - 2).replace(/[\uD800-\uDBFF]$/u, "") + "…”";
+}
+
 /** Authenticated, SERIALIZABLE comment reads and mutations; no build-visible state. */
 export class ProjectCommentService {
   constructor(
@@ -473,11 +512,17 @@ export class ProjectCommentService {
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
           const present = new Set(threads.flatMap(thread => thread.messages.map(({ id }) => id)));
-          for (const { operation } of saved) {
+          for (const { operation, revision } of saved) {
             // An edit is shown with its message, as its earlier versions. A deleted reply leaves no trace.
             if ("threadId" in operation && operation.kind !== "edit" && operation.kind !== "delete" &&
                 !(operation.kind === "reply" && !present.has(operation.messageId))) {
-              historyByThread.get(operation.threadId)?.push({ kind: operation.kind, actorId: operation.actorId });
+              const entry: CommentHistoryEntry = { kind: operation.kind, actorId: operation.actorId };
+              if (operation.kind === "reattach") {
+                const postedAt = savedAt.get(revision);
+                if (postedAt !== undefined) entry.postedAt = postedAt;
+                if (operation.targetLabel !== undefined) entry.targetLabel = operation.targetLabel;
+              }
+              historyByThread.get(operation.threadId)?.push(entry);
             }
           }
           for (const { attachment } of threads) {
@@ -554,9 +599,9 @@ export class ProjectCommentService {
             const revision = safeInt(event.comment_revision);
             const folded = state.compacted?.operations.find(entry => entry.revision === revision);
             const original = folded?.operation ?? state.history[revision - (state.compacted?.revision ?? 0) - 1];
-            // The event holds the public operation; the locked replay state retains the server preimage.
+            // The event holds the public operation; the replay state retains the server-written fields.
             const publicOriginal = original?.kind === "reattach"
-              ? Object.fromEntries(Object.entries(original).filter(([key]) => key !== "reattachHistory")) : original;
+              ? Object.fromEntries(Object.entries(original).filter(([key]) => key !== "reattachHistory" && key !== "targetLabel")) : original;
             if (revision === 0 || safeInt(event.expected_comment_revision) !== expected ||
                 safeInt(event.document_revision) > doc.revision ||
                 JSON.stringify(publicOriginal) !== event.operation_json || JSON.stringify(publicOriginal) !== JSON.stringify(
@@ -585,6 +630,7 @@ export class ProjectCommentService {
               throw new ProjectDocumentInputError("Comment anchor capture is not enabled.");
             }
           }
+          let cardLabel = "";
           if (operation.kind === "reattach") {
             if (this.resolveAnchors && !["text", "card"].includes(operation.anchor.kind)) {
               throw new ProjectDocumentInputError("Reattachment requires words or a card.");
@@ -594,19 +640,7 @@ export class ProjectCommentService {
                 operation.anchor.kind === "text" && !operation.anchorCapture.liveText)) throw anchorConflict();
             const thread = state.threads.find(({ id }) => id === operation.threadId);
             if (!thread || thread.resolved) throw new ProjectDocumentInputError("Only unresolved stale threads can be reattached.");
-            // The saved head is locked and the capture names the same materialized live sequence.
-            // Card targets must be one exact occurrence, not a source or payload shared by narrated slots.
-            if (operation.anchor.kind === "card") {
-              const { blockId, cardId } = operation.anchor;
-              const rows = doc.document.activeDraft.blocks.filter(block => block.id === blockId);
-              const row = rows[0];
-              const ids = row?.type === "narration" ? [
-                ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => slot.id),
-                ...(row.unattachedVisuals ?? []).map(item => item.slotId),
-              ] : row?.type === "visual_only" ? [row.payload.payloadId,
-                ...(row.additionalVisuals ?? []).map(item => item.payload.payloadId)] : [];
-              if (rows.length !== 1 || ids.filter(id => id === cardId).length !== 1) throw anchorConflict();
-            }
+            if (operation.anchor.kind === "card") cardLabel = savedCardLabel(doc.document, operation.anchor);
             const priorCapture = thread.attachment.anchorCapture;
             if (priorCapture && (!this.resolveAnchors || !operation.anchorCapture ||
                 await isLiveAttachmentCurrent(priorCapture, live, doc.document.id, doc.revision))) {
@@ -627,7 +661,8 @@ export class ProjectCommentService {
           if (operation.kind === "reattach") {
             const proof = reattachmentProofV2(state, operation);
             if (!proof) throw new ProjectDocumentInputError("Missing reattachment evidence.");
-            savedOperation = { ...operation, reattachHistory: proof };
+            savedOperation = { ...operation, reattachHistory: proof,
+              targetLabel: savedReattachmentLabel(doc.document, proof.after, cardLabel) };
           } else if (operation.kind === "reattach_history") {
             const proof = reattachmentHistoryProofV2(state, operation);
             if (!proof || this.resolveAnchors && (!live?.materialized || live.documentRevision !== doc.revision) ||
