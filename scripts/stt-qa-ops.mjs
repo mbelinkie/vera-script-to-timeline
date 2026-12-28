@@ -37,6 +37,7 @@ const migrationFiles = [
   ["stt_version_storage_009", 9, "packages/project-documents/migrations/009_stt_version_storage.sql"],
   ["stt_project_comments_002", 2, "packages/project-documents/migrations/002_stt_project_comments.sql"],
   ["stt_comment_deletion_010", 10, "packages/project-documents/migrations/010_stt_comment_deletion.sql"],
+  ["stt_stash_word_placements_011", 11, "packages/project-documents/migrations/011_stt_stash_word_placements.sql"],
   ["stt_project_history_003", 3, "packages/project-documents/migrations/003_stt_project_history.sql"],
   ["stt_project_ideas_004", 4, "packages/project-documents/migrations/002_stt_ideas.sql"],
   ["stt_subtitle_copies_005", 5, "packages/project-documents/migrations/005_stt_subtitle_copies.sql"],
@@ -53,6 +54,7 @@ const migrationFiles = [
   ["stt_project_builds_008_resolve_inventory", 1, "packages/project-builds/migrations/008_resolve_inventory.sql"],
   ["stt_project_builds_009_production_notes", 1, "packages/project-builds/migrations/009_production_notes.sql"],
   ["stt_project_builds_010_build_requests", 1, "packages/project-builds/migrations/010_build_requests.sql"],
+  ["stt_project_builds_011_build_request_email", 1, "packages/project-builds/migrations/011_build_request_email.sql"],
   ["stt_project_collaboration_001", 1, "packages/project-collaboration/migrations/001_stt_live_collaboration.sql"],
   ["stt_project_collaboration_002", 1, "packages/project-collaboration/migrations/002_document_basis.sql"],
 ].map(([name, version, file]) => ({ name, version, sql: readFileSync(join(root, file)) }));

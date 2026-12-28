@@ -2,6 +2,7 @@ import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient, typ
 import { ProjectDocumentError, type ProjectDocumentService } from "@vera/project-documents";
 
 import { validProjectUuid } from "./pairing.js";
+import type { BuildRequestEmailDelivery, EmailEvent, EmailState } from "./request-email.js";
 import { BuildServiceError, retrySerializable, safeNumber, type BuildStatus, type SavedHeadBuildGuard } from "./submission.js";
 
 type User = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -25,6 +26,8 @@ interface RequestRow {
   outcome: Outcome | null;
   editor_seen_at: Date | string | null;
   producer_seen_at: Date | string | null;
+  request_email: EmailState;
+  video_email: EmailState;
   status: BuildStatus | null;
   reason_code: string | null;
   native_verified: boolean;
@@ -49,16 +52,20 @@ function unreadFor(row: RequestRow, actor: string, role: string): boolean {
     role === "producer" && actor === row.producer_id && row.video_url !== null && row.producer_seen_at === null);
 }
 
-function view(row: RequestRow, actor: string, role: string, names?: ReadonlyMap<string, string>) {
+function view(row: RequestRow, actor: string, role: string, names?: ReadonlyMap<string, string>, sending = false) {
   const status = row.outcome ?? (row.video_url !== null ? "ready_to_watch" :
     row.started_at === null ? "sent" : verified(row) ?
       row.kind === "finished_video" ? "polishing" : "exporting" : "building");
+  const copyMessage = row.outcome === null && !sending && (
+    actor === row.producer_id && role === "producer" && row.request_email === "attempted" ||
+    actor === row.editor_id && role === "editor" && row.video_email === "attempted");
   return {
     id: row.id, producerId: row.producer_id, editorId: row.editor_id, kind: row.kind, note: row.note,
     producerName: names?.get(row.producer_id), editorName: names?.get(row.editor_id),
     checkpointId: row.id, sourceRevision: safeNumber(row.source_revision), sourceDigest: row.source_digest,
     status, jobId: row.job_id ?? row.reuse_job_id, jobStatus: row.status, reasonCode: row.reason_code,
     reusesTimeline: row.reuse_job_id !== null, updateFromJobId: row.update_from_job_id, videoUrl: row.video_url,
+    ...(copyMessage && { emailStatus: "copy_message" as const }),
     unread: unreadFor(row, actor, role),
   };
 }
@@ -84,7 +91,22 @@ export class ProjectBuildRequestService {
     private readonly auth: ProjectAuthorizationService,
     private readonly documents: ProjectDocumentService,
     private readonly savedHead: SavedHeadBuildGuard,
+    private readonly email?: BuildRequestEmailDelivery,
   ) {}
+
+  notify(projectId: string, request: ReturnType<typeof view>, event: EmailEvent): void {
+    if (!request.emailStatus && !["taken_back", "approved", "needs_changes"].includes(request.status)) {
+      this.email?.enqueue(projectId.toLowerCase(), request.id, event);
+    }
+  }
+
+  resumeEmails(): void { this.email?.resume(); }
+  async close(): Promise<void> { await this.email?.close(); }
+
+  private view(projectId: string, row: RequestRow, actor: string, role: string, names?: ReadonlyMap<string, string>) {
+    return view(row, actor, role, names,
+      this.email?.sending(projectId.toLowerCase(), row.id, role === "producer" ? "request_sent" : "video_ready"));
+  }
 
   async send(projectId: string, user: User, input: Record<string, unknown>) {
     const { requestId, editorId, kind, note, sourceRevision, sourceDigest, lockScript } = input;
@@ -103,7 +125,7 @@ export class ProjectBuildRequestService {
           if (prior.producer_id !== actor || prior.editor_id !== editor || prior.kind !== kind ||
               prior.note !== note || safeNumber(prior.source_revision) !== sourceRevision ||
               prior.source_digest !== sourceDigest) throw new BuildServiceError("idempotency_conflict", 409);
-          return view(prior, actor, role);
+          return this.view(projectId, prior, actor, role);
         }
         const assignee = await this.auth.authorizeInTransaction(db, projectId,
           { principalKind: "user", principalId: editor }, "preview_build");
@@ -129,14 +151,14 @@ export class ProjectBuildRequestService {
         const priorJobId = previous && verified(previous) ? previous.job_id ?? previous.reuse_job_id : null;
         const sameScript = previous?.source_digest === sourceDigest;
         await db.query("INSERT INTO stt_build_requests(project_id,id,producer_id,editor_id,kind,note," +
-          "source_revision,source_digest,reuse_job_id,update_from_job_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+          "source_revision,source_digest,reuse_job_id,update_from_job_id,request_email) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         [projectId, id, actor, editor, kind, note, sourceRevision, sourceDigest,
-          sameScript ? priorJobId : null, sameScript ? null : priorJobId]);
+          sameScript ? priorJobId : null, sameScript ? null : priorJobId, this.email ? "pending" : null]);
         const row = (await db.query<RequestRow>(REQUEST + " AND r.id=$2", [projectId, id])).rows[0]!;
         if (lockScript && !await this.auth.holdScriptLock(db, projectId)) {
           await this.auth.changeScriptLock(db, projectId, actor, true);
         }
-        return view(row, actor, role);
+        return this.view(projectId, row, actor, role);
       }));
   }
 
@@ -175,11 +197,11 @@ export class ProjectBuildRequestService {
       if (role !== "producer" && role !== "editor") return forbidden();
       const row = (await db.query<RequestRow>(REQUEST +
         " AND ($2::uuid IS NULL AND r.outcome IS NULL OR r.id=$2)" +
-        " AND ($3 OR r.editor_id=$4)", [projectId, requestId ?? null, role === "producer", actor])).rows[0];
+        " AND ($3 OR (r.editor_id=$4 AND r.outcome IS DISTINCT FROM 'taken_back'))", [projectId, requestId ?? null, role === "producer", actor])).rows[0];
       if (!row && requestId !== undefined) throw new BuildServiceError("not_found", 404);
       if (!row || (unread && !unreadFor(row, actor, role))) return null;
       const names = await this.auth.historyAuthorNamesInTransaction(db, projectId, [row.producer_id, row.editor_id]);
-      return view(row, actor, role, names);
+      return this.view(projectId, row, actor, role, names);
     });
   }
 
@@ -199,7 +221,7 @@ export class ProjectBuildRequestService {
         if ((command === "reuse" || command === "deliver") && role !== "editor") return forbidden();
         if (((command === "take-back" || command === "edit" && value === "sent") && row.outcome === "taken_back") ||
             (command === "review" && row.outcome === value) ||
-            (command === "deliver" && row.video_url === value)) return view(row, actor, role);
+            (command === "deliver" && row.video_url === value)) return this.view(projectId, row, actor, role);
         if (row.outcome !== null) return transition();
 
         if (command === "seen") {
@@ -229,7 +251,8 @@ export class ProjectBuildRequestService {
             "WHERE project_id=$1 AND id=$2 AND started_at IS NULL", args);
         } else if (command === "deliver") {
           if (!verified(row) || row.started_at === null || row.video_url !== null) return transition();
-          await db.query("UPDATE stt_build_requests SET video_url=$3 WHERE project_id=$1 AND id=$2", [...args, value]);
+          await db.query("UPDATE stt_build_requests SET video_url=$3,video_email=$4 WHERE project_id=$1 AND id=$2",
+            [...args, value, this.email ? "pending" : null]);
         } else {
           if (row.video_url === null) return transition();
           await db.query("UPDATE stt_build_requests SET outcome=$3,resolved_by=$4 WHERE project_id=$1 AND id=$2",
@@ -239,7 +262,7 @@ export class ProjectBuildRequestService {
           await this.auth.changeScriptLock(db, projectId, actor, false);
         }
         const saved = (await db.query<RequestRow>(REQUEST + " AND r.id=$2", args)).rows[0]!;
-        return view(saved, actor, role);
+        return this.view(projectId, saved, actor, role);
       }));
   }
 }

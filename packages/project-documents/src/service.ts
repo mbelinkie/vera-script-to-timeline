@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, applyVisualSequenceEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type TrustedYouTubePresentationV2, type VisualSequenceEditCommandV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type StashWordPlacementV2, type TrustedYouTubePresentationV2, type VisualSequenceEditCommandV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import type { ReplacedShotV2 } from "@vera/contracts/authoring-v2-comments";
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
@@ -12,7 +12,8 @@ import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/c
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import { isProjectDictionaryWord, projectDictionaryWordKey, PROJECT_DICTIONARY_LIMIT } from "@vera/contracts/project-dictionary";
-import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2,
+  ResearchFrameBindingV2, RowGapV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   ProjectAuthorizationService,
@@ -55,14 +56,23 @@ import {
   requireUuid,
   sha256,
 } from "./model.js";
-import { reconcileCommentsForDocumentRevision } from "./comments.js";
+import {
+  completeStashReturns,
+  reconcileCommentsForDocumentRevision,
+  rememberStashWordPlacements,
+  type CommentAnchorResolver,
+  type CommentDocumentRevisionContext,
+  type CommentLiveHead,
+} from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory, undoResearchFollowUp } from "./extras-history.js";
-import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand } from "./extras-operations.js";
+import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand,
+  canBindStashClipTrim, stashClipTrimLocked, stashClipTrimRow, supportedStashClipTrim } from "./extras-operations.js";
 import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp } from "./research-follow-up.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
+import { assertRenderPresetChanges, viewRenderPresets, type ProjectRenderPresetsView, type ReadRenderPresetInventory } from "./render-presets.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
 import {
   checkedIdeas, checkedPromotionPositionV1, emptyIdeasV1, promoteIdeaToNoteV1,
@@ -511,6 +521,7 @@ export interface SettingsView {
   digest: string | null;
   settings: AuthoringProjectSettingsV2 | null;
   effective: EffectiveProjectSettings;
+  renderPresets?: ProjectRenderPresetsView;
   settingChange?: {
     setting: ProjectSettingKey;
     currentValue: ProjectSettingValue;
@@ -855,6 +866,19 @@ export interface ProjectCountdownVerifier {
 }
 
 export class ProjectDocumentService {
+  private foldStashReturn?: (db: SqlClient, projectId: string) => Promise<void>;
+
+  setStashReturnSynchronizer(fold: (db: SqlClient, projectId: string) => Promise<void>): void {
+    this.foldStashReturn = fold;
+  }
+
+  async prepareStashWordPlacements(projectId: string, principal: PrincipalRef, writeSessionId: string | undefined,
+    placements: StashWordPlacementV2[]): Promise<void> {
+    if (!placements.length) return;
+    await this.authorized(requireUuid(projectId), principal, "edit_document",
+      db => rememberStashWordPlacements(db, projectId, placements), writeSessionId);
+  }
+
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
@@ -863,6 +887,8 @@ export class ProjectDocumentService {
     private readonly historyAuthorNames?: HistoryAuthorNames,
     private readonly localRelinks?: LocalFileRelinkVerifier,
     private readonly onScriptEdit?: (db: SqlClient, projectId: string, actor: string) => Promise<void>,
+    private readonly readRenderPresetInventory?: ReadRenderPresetInventory,
+    private readonly resolveCommentAnchors?: CommentAnchorResolver,
   ) {}
 
   private async historyNames(db: SqlClient, projectId: string,
@@ -1232,8 +1258,9 @@ export class ProjectDocumentService {
     restore?: { checkpointId: string; sourceRevision: number; sourceDigest: string },
     verifiedPageCommand = false,
     trustedPresentationEdit = false,
+    commentContext?: CommentDocumentRevisionContext,
     fromLive = false,
-    replacedShot?: ReplacedShotV2,
+    returnedLive?: Omit<CommentLiveHead, "matches" | "documentRevision">,
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
@@ -1267,8 +1294,13 @@ export class ProjectDocumentService {
     if (!fromLive && current.content_digest !== next.digest) await this.onScriptEdit?.(db, projectId, actor);
     // Keep anchored comments in lockstep with the restored document as well
     // as ordinary PUTs; a comment failure rolls back revision, origin and head.
-    await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
-      next.document, revision, actor, replacedShot);
+    const pendingReturn = await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
+      next.document, revision, actor, commentContext);
+    if (pendingReturn) {
+      if (returnedLive) await completeStashReturns(db, projectId, actor,
+        { ...returnedLive, documentRevision: revision }, next.document);
+      else await this.foldStashReturn?.(db, projectId);
+    }
     return { projectId, clientMutationId: mutationId, revision,
       digest: next.digest, duplicateDelivery: false };
   }
@@ -1705,6 +1737,9 @@ export class ProjectDocumentService {
     const document = checkedDocument(input.document, projectId);
     assertNoNewYouTubePresentations(document.document);
     const settings = input.settings === undefined ? undefined : checkedSettings(input.settings, projectId);
+    if (settings?.settings.schemaVersion === "authoring-project-settings/v2" && settings.settings.renderPresets?.entries.length) {
+      throw new ProjectDocumentInputError("Add render presets after creating and pairing the project.");
+    }
     const createDigest = fingerprint({ projectId, title, document: document.document, settings: settings?.settings ?? null });
     const creator = actorId(principal);
     return await this.transaction(async (db) => {
@@ -2305,6 +2340,9 @@ export class ProjectDocumentService {
             ...await this.settingAttribution(db, projectId, key, view.settings, base, view.settingsRevision) };
         }
       }
+      if (this.readRenderPresetInventory) {
+        view.renderPresets = viewRenderPresets(view.settings, await this.readRenderPresetInventory(db, projectId));
+      }
       return view;
     });
   }
@@ -2352,6 +2390,11 @@ export class ProjectDocumentService {
         return { projectId, clientMutationId: mutationId, revision: int(prior.rows[0].revision),
           digest: prior.rows[0].content_digest, duplicateDelivery: true };
       }
+      // Acquire the live head before the saved document lock. Reconciliation
+      // can park a live word comment only if this pre-edit selection still matches.
+      let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+      try { live = await this.resolveCommentAnchors?.(db, projectId, "update") ?? null; }
+      catch { /* Fail closed for live provenance; do not block an ordinary document save. */ }
       await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
@@ -2387,7 +2430,7 @@ export class ProjectDocumentService {
       const replacedShot = input.shotReplacement === undefined ? undefined
         : verifiedShotReplacement(previousDocument, document.document, input.shotReplacement);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, document, undefined, false, false, false, replacedShot);
+        expected, actor, mutationId, requestDigest, document, undefined, false, false, { live, replacedShot });
     }, sessionId);
   }
 
@@ -2720,9 +2763,15 @@ export class ProjectDocumentService {
   /** Save a merged script as the next ordinary revision. Throws invalid_request if it cannot be stored. */
   async commitLiveDocument(
     db: SqlClient, projectIdInput: string, actor: string, expectedRevision: number, input: unknown,
+    returnedLive?: Omit<CommentLiveHead, "matches" | "documentRevision">,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const expected = requireRevision(expectedRevision);
+    // A Stash transfer is materialized before the collaboration transaction
+    // overwrites the locked live head. Only that pre-cut selection can match.
+    let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+    try { live = await this.resolveCommentAnchors?.(db, projectId) ?? null; }
+    catch { /* Fail closed for live provenance; preserve the ordinary materialization. */ }
     const head = await db.query<HeadRow>(
       "SELECT document_id,revision::text,document_json,content_digest " +
         "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE",
@@ -2742,7 +2791,7 @@ export class ProjectDocumentService {
     }
     return await this.appendDocumentHead(db, projectId, current, previousDocument, expected, actor,
       randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next,
-      undefined, false, false, true);
+      undefined, false, false, { live }, true, returnedLive);
   }
 
   /**
@@ -2807,26 +2856,43 @@ export class ProjectDocumentService {
   async applyExtrasOperation(
     projectIdInput: string, principal: PrincipalRef, input: ExtrasOperationInput,
     guard?: (db: SqlClient) => Promise<void>,
+    verifyResearch?: (pin: ResearchClipSnapshotV2, row: VisualOnlyBlockV2, binding?: ResearchFrameBindingV2) => Promise<void>,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedRevision);
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
+    let command: ReturnType<typeof parseExtrasOperationCommand> = null;
+    let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
+    try {
+      const replay = parseExtrasHistoryCommand(input.operation);
+      if (replay) {
+        history = { direction: replay.direction, originalMutationId: requireUuid(replay.originalMutationId) };
+        command = replay.originalOperation;
+      } else {
+        command = parseExtrasOperationCommand(input.operation);
+      }
+    } catch {
+      command = null;
+    }
+    // The Research read may take its own DB connection. Verify outside the write
+    // transaction, then accept that evidence only for the exact saved head.
+    let verifiedTrimDigest: string | undefined;
+    if (!history && command?.kind === "trim_stash_clip" && verifyResearch) {
+      const basis = await this.getEditableResearchChoiceDocument(projectId, principal, sessionId);
+      if (basis.revision === expected && basis.digest === command.expectedDigest) {
+        const row = stashClipTrimRow(basis.document, command);
+        if (row?.researchClip && row.version === command.rowVersion && row.researchClip.clipId === command.clipId &&
+            row.researchClip.researchProjectId === command.researchProjectId && row.researchClip.clipVersion === command.clipVersion &&
+            !stashClipTrimLocked(basis.document, row.id) && supportedStashClipTrim(row) &&
+            canBindStashClipTrim(row) === !!command.binding) {
+          await verifyResearch(row.researchClip, row, command.binding);
+          verifiedTrimDigest = basis.digest;
+        }
+      }
+    }
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       // Recheck permissions and the write-session lease BEFORE honoring a replay.
-      let command: ReturnType<typeof parseExtrasOperationCommand> = null;
-      let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
-      try {
-        const replay = parseExtrasHistoryCommand(input.operation);
-        if (replay) {
-          history = { direction: replay.direction, originalMutationId: requireUuid(replay.originalMutationId) };
-          command = replay.originalOperation;
-        } else {
-          command = parseExtrasOperationCommand(input.operation);
-        }
-      } catch {
-        command = null;
-      }
       if (!command || (input.recordHistory !== undefined && input.recordHistory !== true) ||
           ((history || input.recordHistory) && (!guard || !sessionId)) || (history && input.recordHistory)) {
         throw new ProjectDocumentError("invalid_request", 400,
@@ -2854,6 +2920,12 @@ export class ProjectDocumentService {
         return { projectId, clientMutationId: mutationId, revision: revision.revision,
           digest: revision.digest, duplicateDelivery: true, ...savedWarnings(copied?.diagnostics) };
       }
+      // Resolve the pre-command live head before the saved document lock. A
+      // word Stash may park a comment only when its original CRDT selection
+      // still identifies the exact characters being removed.
+      let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+      try { live = await this.resolveCommentAnchors?.(db, projectId, "update") ?? null; }
+      catch { /* Fail closed for live provenance; do not block an ordinary Extras save. */ }
       // Comments acquire this same head lock: the edit and comment rebase
       // either commit together or roll back together.
       await guard?.(db);
@@ -2876,6 +2948,7 @@ export class ProjectDocumentService {
         throw conflict({ currentRevision: int(current.revision), currentDigest: current.content_digest });
       }
       let next: ReturnType<typeof checkedDocument>;
+      let reversibleStashCopyId: string | undefined;
       let warnings: ReturnType<typeof savedWarnings> = {};
       if (history) {
         const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
@@ -2895,8 +2968,13 @@ export class ProjectDocumentService {
         const after = await this.selectRevision(db, projectId, revision);
         if (after.digest !== source.content_digest) throw unavailable();
         const undo = history.direction === "undo";
-        const reversed = applyExtrasHistory(undo ? after.document : before.document,
-          undo ? before.document : after.document, previousDocument);
+        const from = undo ? after.document : before.document, to = undo ? before.document : after.document;
+        if (command.kind === "trim_stash_clip" &&
+            (stashClipTrimLocked(previousDocument, command.rowId) || !stashClipTrimRow(previousDocument, command))) {
+          throw incompatible();
+        }
+        const reversed = command.kind === "trim_stash_clip" ? undoResearchFollowUp(from, to, previousDocument)
+          : applyExtrasHistory(from, to, previousDocument);
         if (!reversed) throw incompatible();
         try {
           next = checkedDocument(reversed, projectId, current.document_id);
@@ -2905,6 +2983,9 @@ export class ProjectDocumentService {
           throw error;
         }
       } else {
+        if (command.kind === "trim_stash_clip" && current.content_digest !== command.expectedDigest) {
+          throw conflict({ operationCode: "ROW_REVISION_STALE" });
+        }
         const result = applyExtrasStorageOperation(previousDocument, command, randomUUID);
         if (!result.ok) {
           const operationCode = result.diagnostics[0]?.code ?? "EXTRAS_OPERATION_INVALID";
@@ -2912,14 +2993,32 @@ export class ProjectDocumentService {
           throw new ProjectDocumentError(stale ? "version_conflict" : "invalid_request", stale ? 409 : 400,
             { operationCode });
         }
+        if (command.kind === "trim_stash_clip" && verifiedTrimDigest !== current.content_digest) throw unavailable();
         next = checkedDocument(result.document, projectId, current.document_id);
+        reversibleStashCopyId = result.reversibleStashCopyId;
         warnings = savedWarnings(command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash" ? result.diagnostics : []);
       }
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });
       }
+      const previousActiveIds = new Set(previousDocument.activeDraft.blocks.map((row) => row.id));
+      const noteIdsInStash = new Set((previousDocument.stash ?? []).flatMap((bundle) => bundle.rows)
+        .filter((row) => row.type === "narration" &&
+          previousDocument.stashOutline?.some((entry) => entry.rowId === row.id && entry.kind === "note"))
+        .map((row) => row.id));
+      const stashNoteReturnsV1 = !history && command.kind === "place_stash_rows"
+        ? [...new Set(next.document.activeDraft.blocks.flatMap((row) => {
+          if (row.type !== "narration" || previousActiveIds.has(row.id) || row.stashOrigin?.kind !== "note" ||
+              row.stashOrigin.returnEligible !== true) return [];
+          const sourceNoteRowId = row.stashOrigin.sourceNoteRowId;
+          return typeof sourceNoteRowId === "string" && noteIdsInStash.has(sourceNoteRowId)
+            ? [sourceNoteRowId] : [];
+        }))].sort()
+        : [];
       return { ...await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, next), ...warnings };
+        expected, actor, mutationId, requestDigest, next, undefined, false, false,
+        { live, ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
+          ...(stashNoteReturnsV1.length ? { stashNoteReturnsV1 } : {}) }), ...warnings };
     }, sessionId);
   }
 
@@ -3103,6 +3202,7 @@ export class ProjectDocumentService {
       }
       const previous = current ? verifiedSettingsRow(projectId, current) : null;
       assertTransitionDefaultsRetained(previous, settings.settings);
+      await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, settings.settings, previous);
       await this.assertQuoteDefault(projectId, actor, settings.settings);
       await this.assertCountdown(projectId, actor, settings.settings, previous);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
@@ -3156,6 +3256,9 @@ export class ProjectDocumentService {
       }
       const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, nextValue);
       assertTransitionDefaultsRetained(headDoc, next.settings);
+      if (key === "renderPresets") {
+        await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, next.settings, headDoc);
+      }
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,

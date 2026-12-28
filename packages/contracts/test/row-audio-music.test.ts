@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
 import type { CompilerDependenciesV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
-import { assignSoundLanes, availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, type MusicRowBounds } from "../src/row-audio-music.js";
+import { assignSoundLanes, availableMusicFrames, fitRowAudioFadeOutFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, type MusicRowBounds } from "../src/row-audio-music.js";
 
 const rows: MusicRowBounds[] = [
   { id: "A", startFrame: 0, endFrame: 48, sectionId: "first", active: true },
@@ -249,5 +249,20 @@ describe("#1194 overlapping sounds at compile time", () => {
     expect(result.manifest.events.filter((event) => event.kind === "music").map((event) => event.recordRange))
       .toEqual([{ startFrame: 0, endFrame: 72 }, { startFrame: 96, endFrame: 288 }]);
     expect(result.report.diagnostics.map((item) => item.code)).toEqual(["MUSIC_SOURCE_SHORTER"]);
+  });
+});
+
+describe("fades Resolve can hold", () => {
+  it("leaves one frame between the two fades of a short cue", () => {
+    expect(fitRowAudioFadeOutFrames(12, 12, 24)).toBe(11);
+    expect(fitRowAudioFadeOutFrames(18, 18, 36)).toBe(17);
+    expect(fitRowAudioFadeOutFrames(0, 24, 24)).toBe(23);
+    expect(fitRowAudioFadeOutFrames(0, 0, 1)).toBe(0);
+    expect(fitRowAudioFadeOutFrames(1, 0, 2)).toBe(0);
+  });
+
+  it("changes nothing when the fades already fit", () => {
+    expect(fitRowAudioFadeOutFrames(12, 12, 168)).toBe(12);
+    expect(fitRowAudioFadeOutFrames(12, 11, 24)).toBe(11);
   });
 });
