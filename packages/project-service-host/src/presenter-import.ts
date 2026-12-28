@@ -215,6 +215,44 @@ export function nudgedAnalysis(
 
 type WorkerReply = { event: string; [key: string]: unknown };
 
+/** The cache contains sound attempts and per-stage clip bundles. */
+function previewDirectories(path: string) {
+  try {
+    if (!lstatSync(path).isDirectory()) return [];
+    return readdirSync(path, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map(({ name }) => name);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+function cleanPendingPreviews(project: string, remove: (name: string) => boolean): void {
+  const previews = join(project, "previews");
+  if (!previewDirectories(project).includes("previews")) return;
+  const clean = (parent: string) => {
+    for (const name of previewDirectories(parent)) {
+      if (name.startsWith(".pending-") && remove(name)) rmSync(join(parent, name), { recursive: true, force: true });
+    }
+  };
+  const directories = previewDirectories(previews);
+  clean(previews);
+  if (directories.includes("sound")) clean(join(previews, "sound"));
+  for (const generation of directories.filter((name) => /^[a-f0-9]{64}$/u.test(name))) {
+    const folder = join(previews, generation);
+    for (const stage of previewDirectories(folder)) {
+      if (["proxy", "audio", "waveform"].includes(stage)) clean(join(folder, stage, "bundles"));
+    }
+  }
+}
+
+function stoppedPreviewWorker(name: string): boolean {
+  // Older, unowned attempts are left by the importer from before it tagged workers.
+  const pid = /^\.pending-[a-f0-9-]{36}-([1-9][0-9]*)-/u.exec(name)?.[1];
+  if (!pid) return true;
+  try { process.kill(Number(pid), 0); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+}
+
 /** One step in its own process. Closing its input stops it and the speech engines. */
 function runWorker(
   config: PresenterImportConfig, request: object, log: string, signal: AbortSignal, onProgress: (event: WorkerReply) => void,
@@ -269,7 +307,7 @@ export class PresenterImport {
   private readonly lists = new Map<string, ImportList>();
   private readonly damaged = new Set<string>();
   private readonly checkedOriginals = new WeakMap<ImportFile, { key: string; available: Promise<boolean> }>();
-  private running: { projectId: string; file: ImportFile; stop: AbortController; cancelled: boolean; startedAt: number;
+  private running: { projectId: string; file: ImportFile; stop: AbortController; cancelled: boolean; startedAt: number; pendingPrefix: string | undefined;
     step: { stage: string; step: number; steps: number } | null } | undefined;
   private working: Promise<void> | undefined;
   private choosing = false;
@@ -298,6 +336,8 @@ export class PresenterImport {
   /** Carry on with whatever a restart interrupted. */
   resume(): void {
     for (const [projectId, { files }] of this.lists) {
+      try { cleanPendingPreviews(join(this.root, projectId), stoppedPreviewWorker); }
+      catch { /* Try again on the next startup if the preview disk is unavailable. */ }
       for (const file of files) {
         if (file.hold?.state === "cancelled") this.cleanFinding(projectId, file);
       }
@@ -583,7 +623,8 @@ export class PresenterImport {
 
   /** One step of one file. Whatever goes wrong stays with that file. */
   private async work(projectId: string, file: ImportFile): Promise<void> {
-    const running = { projectId, file, stop: new AbortController(), cancelled: false, startedAt: Date.now(), step: null };
+    const pendingPrefix = file.stage === "prepare" ? `.pending-${randomUUID()}-` : undefined;
+    const running = { projectId, file, stop: new AbortController(), cancelled: false, startedAt: Date.now(), pendingPrefix, step: null };
     this.running = running;
     const { stage } = file;
     try {
@@ -600,7 +641,14 @@ export class PresenterImport {
       file.hold = { state: CANT_READ.has(code) ? "cant_read" : "failed", reason: code };
     } finally {
       if (stage === "prepare" || stage === "find") file.workMs += Date.now() - running.startedAt;
-      if (running.cancelled) this.cleanFinding(projectId, file);
+      if (running.cancelled) {
+        this.cleanFinding(projectId, file);
+        // The worker's close event has fired. Another host's attempt has a different prefix.
+        if (pendingPrefix) {
+          try { cleanPendingPreviews(join(this.root, projectId), (name) => name.startsWith(pendingPrefix)); }
+          catch { file.hold = { state: "cancelled", reason: "disk_unavailable" }; }
+        }
+      }
       this.running = undefined;
       try { this.save(projectId); }
       catch { file.hold ??= { state: "failed", reason: "disk_unavailable" }; } // Never spin on a full disk.
@@ -642,7 +690,7 @@ export class PresenterImport {
   private async prepare(projectId: string, file: ImportFile): Promise<void> {
     const { sha256, kind, videoStream, audioStream } = file.facts!;
     const { previews, previewProblem } = await this.step<Pick<ImportFile, "previews" | "previewProblem">>(projectId, file, { action: "prepare",
-      sha256, kind, videoStream, audioStream, cache: join(this.root, projectId, "previews"), folder: this.folder(projectId, file) });
+      sha256, kind, videoStream, audioStream, pendingPrefix: this.running!.pendingPrefix, cache: join(this.root, projectId, "previews"), folder: this.folder(projectId, file) });
     Object.assign(file, { previews, previewProblem, stage: "pair" });
   }
 

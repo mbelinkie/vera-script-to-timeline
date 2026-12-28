@@ -1299,6 +1299,7 @@ def run_review_stage(
     *,
     cache_root: Path,
     output_path: Path,
+    pending_prefix: str = ".pending-",
 ) -> StageResult:
     """Create or verify one stage, then publish its BuildJobStore marker."""
     _verify_current(source)
@@ -1323,7 +1324,7 @@ def run_review_stage(
                 source, stage, stage_root, bundles_root, cache_root.resolve()
             )
             if result is None:
-                attempt = Path(tempfile.mkdtemp(prefix=".pending-", dir=bundles_root))
+                attempt = Path(tempfile.mkdtemp(prefix=pending_prefix, dir=bundles_root))
                 artifact_name, evidence = _execute_stage(
                     source, stage, attempt, cache_root.resolve()
                 )

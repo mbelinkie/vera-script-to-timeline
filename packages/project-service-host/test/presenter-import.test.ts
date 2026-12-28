@@ -246,6 +246,52 @@ it("clears the saved sound-only shortlist entry using the paired clip take", asy
   } finally { await t.stop(); }
 });
 
+it.each([
+  ["pickups.wav", ["sound"]],
+  ["A001.mov", ["a".repeat(64), "audio", "bundles"]],
+] as const)("cleans unfinished previews after cancelling %s during preparation", async (name, previewPath) => {
+  const t = await importHost();
+  try {
+    const parent = join(t.root, t.h.projectId, "previews", ...previewPath);
+    const finished = join(parent, "b".repeat(32), "audio.m4a");
+    await mkdir(join(finished, ".."), { recursive: true });
+    await writeFile(finished, "finished preview");
+    await writeFile(join(t.root, "..", "hang-prepare"), "");
+    await t.pick(name);
+    await t.until({ [name]: "preparing" });
+    const marker = join(t.root, "..", "prepare.json");
+    await expect.poll(() => existsSync(marker), { timeout: 30_000 }).toBe(true);
+    const { pending, pid } = JSON.parse(await readFile(marker, "utf8")) as { pending: string; pid: number };
+    const neighbor = join(pending, "..", `.pending-${randomUUID()}-${process.pid}-other`);
+    await mkdir(neighbor);
+    expect(await readFile(join(pending, "samples.wav"), "utf8")).toBe("unfinished decoded speech");
+    expect(t.named(await t.act("cancel"), name).status).toBe("cancelled");
+    await expect.poll(() => existsSync(pending), { timeout: 15_000 }).toBe(false);
+    expect(ended(pid)).toBe(true);
+    expect(existsSync(neighbor)).toBe(true);
+    expect(await readFile(finished, "utf8")).toBe("finished preview");
+  } finally { await t.stop(); }
+});
+
+it("removes a stopped worker's unfinished preview when the service starts", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("damaged.mov");
+    await t.until({ "damaged.mov": "cant_read" });
+    await t.h.host.stop();
+    const parent = join(t.root, t.h.projectId, "previews", "sound");
+    const pending = join(parent, ".pending-leftover");
+    const active = join(parent, `.pending-${randomUUID()}-${process.pid}-active`);
+    for (const folder of [pending, active]) {
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "samples.wav"), "unfinished decoded speech");
+    }
+    await t.h.restart();
+    expect(existsSync(pending)).toBe(false);
+    expect(existsSync(active)).toBe(true);
+  } finally { await t.stop(); }
+});
+
 it("recognizes an unchanged original after its modification time changes", async () => {
   const t = await importHost();
   try {
