@@ -3000,7 +3000,7 @@ export function createAuthoringHandler(
           };
           return Response.json({ ...result, splitProof: proof });
         }
-        if (CARD_STASH_KINDS.has(command.kind)) {
+        if (CARD_STASH_KINDS.has(command.kind) || command.kind === "stash_selected_words") {
           try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
           catch (error) {
             if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });

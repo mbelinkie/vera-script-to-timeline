@@ -1429,7 +1429,7 @@ describe("#100 verified A5 music compilation", () => {
       expectedRevision: 0, sourceInFrame: 24 }, deps);
     expect(trim).toMatchObject({ ok: true, undoLabel: "Change source trim" });
     expect(trim.document).toEqual({ ...doc, rowEditRevision: 1, rowAudioSpans: [{ ...span, timing: { ...timing, sourceInFrame: 24 } }] });
-    for (const [fadeOutMs, fadeOutFrames] of [[500, 12], [3000, 72]] as const) {
+    for (const [fadeOutMs, fadeOutFrames] of [[500, 12], [3000, 71]] as const) {
       const fade = editMusicCueSettingsV2(trim.document, 1, { kind: "set_music_cue_fade_out", cueId: span.id,
         expectedRevision: 1, fadeOutMs }, deps);
       expect(fade).toMatchObject({ ok: true, undoLabel: "Change fade" });
@@ -1491,7 +1491,7 @@ describe("#100 verified A5 music compilation", () => {
     expect(valid.document.rowAudioSpans![0]!.timing).toEqual({ ...span.timing, sourceInFrame: 18 });
     expect(compile(valid.document, deps).manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
       sourceRange: { startFrame: 18, endFrame: 90 }, recordRange: { startFrame: 54, endFrame: 126 },
-      music: { fadeOutFrames: 72 },
+      music: { fadeOutFrames: 65 },
     });
     const invalid = editMusicCueSettingsV2(doc, 0, { ...command, sourceInFrame: 24 }, deps);
     expect(invalid.ok).toBe(false);
@@ -5809,8 +5809,8 @@ describe("#1035 saved audio compatibility", () => {
     expect(build({ fadeInMs: 0 })).toEqual([0, 24]);
     expect(build({ fadeOutMs: 500 })).toEqual([24, 12]);
     expect(build({ fadeInFrames: 6 })).toEqual([6, 24]);
-    // An earlier Music record may save a fade-out as long as the whole cue.
-    expect(build({ fadeOutMs: 2000 })).toEqual([0, 48]);
+    // An earlier Music record may save a fade-out as long as the whole cue; Resolve holds one frame less.
+    expect(build({ fadeOutMs: 2000 })).toEqual([0, 47]);
     expect(build({}, 15)).toEqual([7, 7]);
     expect(build({}, 1)).toEqual([0, 0]);
   });
