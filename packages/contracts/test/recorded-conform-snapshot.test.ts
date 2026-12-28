@@ -159,15 +159,19 @@ describe("recorded-conform-snapshot/2", () => {
     });
     expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
     expect(presenterEdit(result.document, takes).plays).toMatchObject([{ kind: "take" }]);
-    expect(freeze(result.document, takes).plays).toMatchObject([{
-      kind: "take", pieces: [{ words: expect.arrayContaining([
-        expect.objectContaining({ position: 2, tokenId: tokens[2]!.id, startMs: 7000, timing: "measured" }),
-      ]), pictures: [
+    const snapshot = freeze(result.document, takes);
+    expect(snapshot.plays).toMatchObject([{
+      kind: "take", pieces: [{ pictures: [
         { framing: "wide", startTokenId: tokens[0]!.id, endTokenId: tokens[1]!.id, sourceStart: { frame: 149 } },
         { framing: "tight", startTokenId: tokens[2]!.id, endTokenId: tokens[3]!.id, sourceStart: { frame: 169, from: "quiet_gap" } },
         { framing: "wide", startTokenId: tokens[4]!.id, endTokenId: tokens[5]!.id, sourceStart: { frame: 194, from: "quiet_gap" } },
       ] }],
     }]);
+    const play = snapshot.plays[0];
+    if (play?.kind !== "take") throw new Error("Expected the restored reading to play.");
+    expect(play.pieces[0]?.words[2]).toMatchObject({
+      position: 2, tokenId: tokens[2]!.id, startMs: 7000, timing: "measured",
+    });
   });
 
   it("keeps audio-only readings under the authored visual", () => {
