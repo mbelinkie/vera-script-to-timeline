@@ -64,7 +64,7 @@ from .ordinary_pdf_build import (
     authorize_ordinary_pdf,
     freeze_ordinary_pdf,
 )
-from .prep_media_pages import bind_page_captures, cued_page_occurrences
+from .prep_media_pages import bind_page_captures, frozen_page_occurrences
 from .v2_package import _compiler_hash
 from .wall_countdown import (
     MAX_FRAME_BYTES,
@@ -591,9 +591,16 @@ def _freeze_page_inputs(
     delivered = {
         item["payloadId"] for item in prepared.get("ordinaryPdfDeliveries", [])
     }
+    occurrences = frozen_page_occurrences(document)
+    if any(
+        payload.get("articlePresentation") is not None
+        and payload["payloadId"] in delivered
+        for payload, _ in occurrences
+    ):
+        raise AgentTransportRefusal("Article capture cannot use ordinary PDF delivery")
     payload_ids = [
         payload["payloadId"]
-        for payload, _ in cued_page_occurrences(document)
+        for payload, _ in occurrences
         if payload["payloadId"] not in delivered
     ]
     if not payload_ids:

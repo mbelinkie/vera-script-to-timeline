@@ -200,19 +200,22 @@ export async function preparePageBuildInputs(
  * The loopback worker copies the verified cache bytes into its own snapshot. */
 export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root: () => Promise<string>): PrepareFrozenPageInputs {
   return async ({ projectId, payloadId, principal, document, revision, digest, settings, signal }) => {
-    const cued = document.activeDraft.blocks.some(block => {
-      if ("resolveCut" in block && block.resolveCut) return false;
+    const payload = document.activeDraft.blocks.flatMap(block => {
+      if ("resolveCut" in block && block.resolveCut) return [];
       const payloads = block.type === "visual_only" ? [block.payload, ...(block.additionalVisuals ?? []).map(item => item.payload)]
         : block.type === "narration" && block.state === "active" ? [
           ...(block.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.payload.kind === "visual" ? [slot.payload] : []),
           ...block.overlayEvents.filter(item => !item.quoteBox && !item.lowerThird && !item.table).map(item => item.payload),
         ] : [];
-      return payloads.some(payload => payload.payloadId === payloadId && payload.pictureKind === "capture" &&
-        payload.source.kind === "research_page_revision" && payload.pageCues?.length);
-    });
-    if (!cued) return undefined;
+      return payloads;
+    }).find(payload => payload.payloadId === payloadId && payload.pictureKind === "capture");
+    if (!payload) return undefined;
+    const legacyCues = payload.source.kind === "research_page_revision" && !!payload.pageCues?.length;
+    const article = !!payload.articlePresentation && (payload.source.kind === "research_page_revision" ||
+      (payload.source.kind === "capture_revision" && !!payload.source.identity));
+    if (!legacyCues && !article) return undefined;
     const appearance = "highlightAppearance" in settings ? settings.highlightAppearance : undefined;
-    if (!appearance) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "highlight_settings_unavailable" });
+    if (legacyCues && !appearance) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "highlight_settings_unavailable" });
     const projectRoot = await root();
     const inputDirectory = await mkdtemp(join(projectRoot, "handoff-"));
     try {

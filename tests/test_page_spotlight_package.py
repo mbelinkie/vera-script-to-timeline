@@ -286,6 +286,66 @@ class _Case:
         return target, build
 
 
+def test_frozen_article_without_legacy_cues_reads_exact_raster(tmp_path: Path) -> None:
+    case = _Case(tmp_path)
+    source = case.payload["source"]
+    case.payload.pop("pageCues")
+    case.payload["pagePin"]["cuedGroupIds"] = []
+    case.entry.pop("spotlight")
+    case.payload["articlePresentation"] = {
+        "captureId": source["captureId"],
+        "captureVersion": source["revisionHash"],
+        "rasterDigest": source["rasterDigest"],
+        "frames": [],
+        "groups": [],
+    }
+    authored = canonical_json_bytes(case.document)
+    deps = canonical_json_bytes(case.dependencies)
+    digest = identity_hash("article submission")
+    manifest = {"documentJson": authored.decode(), "snapshotDigest": digest}
+    with pytest.raises(AgentTransportRefusal, match="prepared page inputs unavailable"):
+        _freeze_page_inputs(manifest, deps, case.inputs, None)
+
+    def read_page(payload_id: str) -> Json:
+        assert payload_id == case.payload["payloadId"]
+        return {
+            "snapshotDigest": digest,
+            "pageInputs": {
+                "projectRoot": str(case.project),
+                "handoff": {
+                    "schemaVersion": "page-capture-handoff/v1",
+                    "projectId": case.document["projectId"],
+                    "documentId": case.document["id"],
+                    "contentHash": case.document["liveContentHash"],
+                    "captures": [case.entry],
+                },
+            },
+        }
+
+    bound, files = _freeze_page_inputs(manifest, deps, case.inputs, read_page)
+    (descriptor,) = json.loads(bound)["occurrenceResolutions"]
+    assert descriptor["selectedPage"] == source
+    assert (
+        files[f"source:{descriptor['mediaReferenceId']}"].read_bytes()
+        == Path(case.entry["rasterPath"]).read_bytes()
+    )
+    assert not json.loads(bound).get("pageSpotlights")
+    projected = json.loads(files["build-document"].read_bytes())
+    payload = projected["activeDraft"]["blocks"][0]["primaryVisualSequence"]["slots"][
+        0
+    ]["payload"]
+    assert payload["articlePresentation"] == case.payload["articlePresentation"]
+    assert payload["imageMotion"] == {"mode": "none"}
+    assert canonical_json_bytes(case.document) == authored
+    case.dependencies["ordinaryPdfDeliveries"] = [
+        {"payloadId": case.payload["payloadId"]}
+    ]
+    with pytest.raises(AgentTransportRefusal, match="cannot use ordinary PDF delivery"):
+        _freeze_page_inputs(
+            manifest, canonical_json_bytes(case.dependencies), case.inputs, read_page
+        )
+
+
 @pytest.mark.slow
 def test_frozen_page_inputs_reach_verified_stage_receipts(tmp_path: Path) -> None:
     case = _Case(tmp_path)

@@ -336,14 +336,20 @@ def prepare_page_captures(
     )
 
 
-def cued_page_occurrences(document: Json) -> list[tuple[Json, Json]]:
+def frozen_page_occurrences(document: Json) -> list[tuple[Json, Json]]:
     if not document.get("activeDraft", {}).get("blocks"):
         return []
     return [
         (payload, owner)
         for payload, owner in page_occurrences(document)
-        if payload["source"]["kind"] == "research_page_revision"
-        and payload.get("pageCues")
+        if (
+            payload["source"]["kind"] == "research_page_revision"
+            and payload.get("pageCues")
+        )
+        or (
+            payload.get("articlePresentation") is not None
+            and selected_page(payload) is not None
+        )
     ]
 
 
@@ -361,7 +367,7 @@ def bind_page_captures(
     occurrences = (
         [
             (payload, owner)
-            for payload, owner in cued_page_occurrences(document)
+            for payload, owner in frozen_page_occurrences(document)
             if payload["payloadId"] == spotlight_payload_id
         ]
         if spotlight_payload_id is not None
@@ -389,6 +395,8 @@ def bind_page_captures(
     for payload, owner in occurrences:
         payload_id, page = payload["payloadId"], selected_page(payload)
         if payload_id in delivered:
+            if payload.get("articlePresentation") is not None:
+                raise ValueError("Article capture cannot use ordinary PDF delivery")
             continue
         entry = entries.get(payload_id)
         if entry is None:

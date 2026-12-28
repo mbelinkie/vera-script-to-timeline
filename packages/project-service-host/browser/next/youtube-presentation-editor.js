@@ -587,6 +587,9 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       if (state.pending.anchor) make("p", "", details, 'Starting at “' + state.pending.anchor.text + '”.');
       make("p", "yt-editor__hint", details, state.pending.kind === "highlight" && commit
         ? "Draw a box on the source page." : "Creating and saving geometry is not available yet.");
+      if (article && state.pending.kind === "highlight" && projection.sourceTextStatus === "unavailable") {
+        make("p", "yt-editor__hint", details, "Text selection is unavailable for this saved picture. You can still draw a highlight box.");
+      }
       if (article && state.pending.kind === "highlight" && state.pending.anchor && state.researchHighlights.length) {
         make("h4", "yt-editor__heading", details, "Saved in Research");
         for (const group of state.researchHighlights) {

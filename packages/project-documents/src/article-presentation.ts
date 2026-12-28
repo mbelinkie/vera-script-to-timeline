@@ -113,7 +113,8 @@ export function projectArticlePresentation(input: {
   if (groups.length) matchFramings.push({ id: "all", label: "All highlights", crop: fit(groups), groupIds: groups.map(group => group.id) });
   const pin = { captureId: state.captureId, revisionId: state.captureVersion, rasterDigest: state.rasterDigest };
   return {
-    kind: "article" as const, anchors, savedHighlights, matchFramings, maxCameraWidth: page.maxCameraWidth,
+    kind: "article" as const, anchors, savedHighlights, matchFramings,
+    sourceTextStatus: "unavailable" as const, maxCameraWidth: page.maxCameraWidth,
     identity: { projectId: input.projectId, documentId: input.documentId, revision: input.revision, digest: input.digest,
       rowEditRevision: input.rowEditRevision, rowId: row.id, payloadId: payload.payloadId, placementId: payload.payloadId, rowVersion: row.version },
     // This adapter is ephemeral, for the existing shared editor only.
