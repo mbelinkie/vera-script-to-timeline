@@ -361,6 +361,7 @@ _DECIMALS = {
     "ordinaryPdfDeliveries": _PDF_DECIMALS,
     "ordinaryPdfComposite": _PDF_DECIMALS,
     "youtubePresentation": _YOUTUBE_DECIMALS,
+    "articlePresentation": _PDF_DECIMALS | {"fadeInSeconds", "fadeOutSeconds"},
     "youtubePages": _YOUTUBE_DECIMALS,
     "youtubePageComposite": _YOUTUBE_DECIMALS,
 }
@@ -5017,8 +5018,8 @@ def _native_motion_for_event(
     treatment = event.get("pictureTreatment")
     if not isinstance(treatment, dict) or "imageMotion" not in treatment:
         return [], None
-    if source["kind"] == PICTURES_KIND:
-        return [], None  # The evaluated camera is already in the PDF pictures.
+    if source["kind"] in {PICTURES_KIND, ARTICLE_SEQUENCE_KIND}:
+        return [], None  # The evaluated camera is already in the rendered pictures.
     event_id = cast(str, event["id"])
     original = cast(JsonObject, event["v2Event"])
     if treatment.get("kind") != "still_frame" or original.get("kind") not in {

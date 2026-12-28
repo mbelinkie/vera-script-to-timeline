@@ -565,6 +565,10 @@ def load_verified_package_v2(
         raise WorkflowV2Error(PAGE_REFUSAL)
     if any("pageSpotlight" in event for event in manifest["events"]):
         raise WorkflowV2Error(SPOTLIGHT_REFUSAL)
+    if any("articleFrameComposite" in event for event in manifest["events"]):
+        raise WorkflowV2Error(
+            "Article frame sequences await exact-clock native qualification"
+        )
     if any(
         isinstance(event.get("music"), Mapping) and "levelPoints" in event["music"]
         for event in manifest["events"]
