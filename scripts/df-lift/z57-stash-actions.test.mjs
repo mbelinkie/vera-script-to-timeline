@@ -127,6 +127,52 @@ function savedFixture() {
   };
 }
 
+test("#2430 resolves exact saved preview occurrences and rejects stale or unverified targets", () => {
+  const model = savedFixture();
+  const rows = model.stash[0].rows;
+  const standalone = rows.find(row => row.id === "clip");
+  const note = rows.find(row => row.id === "note");
+  const attachment = note.attachedFootage.clip;
+  const pin = { researchProjectId: projectId, clipId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    clipVersion: 3, loggedSelection: { exportStartMs: 24000, exportEndMs: 32000 } };
+  standalone.researchClip = structuredClone(pin);
+  attachment.researchClip = structuredClone(pin);
+  const { stashPreviewRow: resolve, stashPreviewIdentity: identity } = placementModel;
+  const intent = identity(attachment);
+  const before = structuredClone(model);
+  assert.equal(resolve(model, "clip", "clip", "clip", identity(standalone)), standalone);
+  assert.equal(resolve(model, "clip", "clip"), standalone);
+  assert.equal(resolve(model, "note", "attachment", "attached", intent), attachment);
+  for (const args of [
+    ["note", "clip"], ["clip", "attachment"], ["attached", "attachment"],
+    ["note", "attachment", "clip"], ["note", "attachment", null], ["missing", "clip"],
+    ["note", "unknown"], ["note", "attachment", "attached", null],
+    ["note", "attachment", "attached", identity(standalone)],
+  ]) assert.equal(resolve(model, ...args), null, JSON.stringify(args));
+  assert.deepEqual(model, before);
+  for (const clipVersion of [undefined, "3", 0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    attachment.researchClip.clipVersion = clipVersion;
+    assert.equal(resolve(model, "note", "attachment"), null);
+  }
+  attachment.researchClip.clipVersion = 4;
+  assert.equal(resolve(model, "note", "attachment", "attached", intent), null);
+  attachment.researchClip = structuredClone(pin);
+  for (const clipId of [null, "", "bad", [pin.clipId]]) {
+    attachment.researchClip.clipId = clipId;
+    assert.equal(resolve(model, "note", "attachment"), null);
+  }
+  attachment.researchClip = structuredClone(pin);
+  attachment.visualOnlyTiming = { selectedSourceRange: { startFrame: 24, durationFrames: 48 } };
+  assert.equal(resolve(model, "note", "attachment", "attached", intent), null);
+  delete attachment.visualOnlyTiming;
+  note.attachedFootage.clip = { ...attachment, id: "replacement" };
+  assert.equal(resolve(model, "note", "attachment", "attached", intent), null);
+  note.attachedFootage.clip = { ...attachment, id: "clip" };
+  assert.equal(resolve(model, "note", "attachment"), null); // invalid saved ownership
+  delete note.attachedFootage;
+  assert.equal(resolve(model, "note", "attachment"), null);
+});
+
 test("saved source actions match r36 variants; group operations are whole-group only", () => {
   const model = savedFixture();
   const items = (id, writable) => stashMenuItems(model, id, writable);

@@ -1,5 +1,5 @@
 import { wireStashSize } from "./view-preferences.js";
-import { sourceSection } from "./z57-placement-model.js";
+import { sourceSection, stashPreviewEntryRow, stashPreviewIdentity } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
 import { row2Selected, row2Tab } from "./z11-row2-data.js";
@@ -101,6 +101,18 @@ export function z44Inert(root, writable = false) {
       control.setAttribute("type", "button");
       continue;
     }
+    if (control.hasAttribute("data-clipopen") || control.hasAttribute("data-footthumb") ||
+        control.hasAttribute("data-foottitle")) {
+      control.setAttribute("type", "button");
+      if (writable && control.hasAttribute("data-z44-preview-identity")) continue;
+      const reason = writable ? "This saved clip has no verified Research version." :
+        "Clip preview is unavailable in this read-only session.";
+      control.setAttribute("disabled", "");
+      control.setAttribute("data-z44-readonly-content", "");
+      control.setAttribute("title", reason);
+      control.setAttribute("aria-description", reason);
+      continue;
+    }
     if (writable && control.hasAttribute("data-more")) {
       control.setAttribute("type", "button");
       control.setAttribute("aria-expanded", "false");
@@ -114,6 +126,11 @@ export function z44Inert(root, writable = false) {
       control.addEventListener("pointerdown", stop);
       control.addEventListener("mousedown", stop);
     }
+  }
+  // The wrapper's inherited tooltip must not promise an unavailable action.
+  for (const foot of root.querySelectorAll("[data-foot]")) {
+    const thumb = foot.querySelectorAll("[data-footthumb]")[0];
+    if (thumb?.hasAttribute("disabled")) foot.setAttribute("title", thumb.getAttribute("title"));
   }
   for (const input of root.querySelectorAll("input")) {
     if (input.hasAttribute("data-strel")) continue;
@@ -250,6 +267,13 @@ function researchNode(document, saved) {
 const noAttribution = node => Object.hasOwn(node.attrs ?? {}, "data-by") ||
   Object.hasOwn(node.attrs ?? {}, "data-unavail");
 
+function markPreview(control, entry, kind) {
+  const row = stashPreviewEntryRow(entry, kind);
+  if (!row) return;
+  control.setAttribute("data-z44-preview-row", row.id);
+  control.setAttribute("data-z44-preview-identity", stashPreviewIdentity(row));
+}
+
 function renderEntry(document, viewport, entry, model, fold = null) {
   const shape = String(Math.min(entry.depth, 2)) + (entry.hasChildren ? "+" : "");
   const node = entryPart(document, viewport,
@@ -279,6 +303,7 @@ function renderEntry(document, viewport, entry, model, fold = null) {
     content = entryPart(document, viewport, paths.clipBox, entry, { shallow: true });
     const clip = entryPart(document, viewport, paths.clip, entry, { skip: noAttribution });
     clip.querySelectorAll("[aria-hidden]")[0].setAttribute("data-z44-picture-row", entry.rowId);
+    markPreview(clip, entry, "clip");
     content.append(clip);
     if (clipPresentation(entry.row).approximateTimes) content.append(approximateTimesMark(document));
   } else {
@@ -289,6 +314,8 @@ function renderEntry(document, viewport, entry, model, fold = null) {
     if (entry.attachment) {
       const foot = entryPart(document, viewport, paths.foot, entry);
       const thumb = foot.querySelectorAll("[data-footthumb]")[0];
+      markPreview(thumb, entry, "attachment");
+      markPreview(foot.querySelectorAll("[data-foottitle]")[0], entry, "attachment");
       thumb.setAttribute("data-z44-nothumb", "");
       thumb.setAttribute("data-z44-picture-row", entry.attachment.row.id);
       if (entry.attachment.approximateTimes) foot.append(approximateTimesMark(document));
@@ -397,7 +424,7 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
       for (const control of root.querySelectorAll("[" + marker + "]")) control.remove();
     }
     // Preserve the content and the design's typography, but make the edit label static.
-    for (const marker of ["data-open", "data-clipopen", "data-footopen"]) {
+    for (const marker of ["data-open", "data-footopen"]) {
       for (const control of root.querySelectorAll("[" + marker + "]")) {
         control.removeAttribute(marker);
         control.removeAttribute("aria-label");

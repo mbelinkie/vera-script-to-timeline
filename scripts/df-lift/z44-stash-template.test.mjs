@@ -203,6 +203,55 @@ test("lifted saved section, note, attached clip, nested completion, group and re
   }
 });
 
+test("#2430 only exact verified preview buttons bypass inert listeners in a writable Stash", () => {
+  const pin = { researchProjectId: "11111111-2222-4333-8444-555555555555",
+    clipId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", clipVersion: 3 };
+  const saved = receipt([
+    { id: "note", text: "A note", attachedFootage: { clip: { id: "attachment", researchClip: { ...pin } } } },
+    { id: "clip", researchClip: { ...pin } },
+    { id: "unverified", researchClip: { ...pin, clipVersion: 0 } },
+  ]);
+  saved.head.document.stashOutline = [["note", "note"], ["clip", "clip"], ["unverified", "clip"]]
+    .map(([rowId, kind]) => ({ rowId, kind, parentRowId: null, sectionId: null }));
+  const original = structuredClone(saved);
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, true);
+    const [clip, unavailable] = root.querySelectorAll("[data-clipopen]");
+    const [thumb] = root.querySelectorAll("[data-footthumb]");
+    const [title] = root.querySelectorAll("[data-foottitle]");
+    for (const [control, rowId] of [[clip, "clip"], [thumb, "attachment"], [title, "attachment"]]) {
+      assert.equal(control.getAttribute("data-z44-preview-row"), rowId);
+      assert.ok(control.hasAttribute("data-z44-preview-identity"));
+      assert.equal(control.getAttribute("type"), "button");
+      assert.equal(control.hasAttribute("disabled"), false);
+      assert.equal(control.hasAttribute("data-z44-unwired"), false);
+      assert.equal(control.events.has("click"), false);
+    }
+    assert.equal(thumb.getAttribute("data-footthumb"), "note");
+    assert.equal(title.getAttribute("data-foottitle"), "note");
+    assert.equal(thumb.getAttribute("data-z44-preview-identity"), title.getAttribute("data-z44-preview-identity"));
+    assert.equal(unavailable.hasAttribute("data-z44-preview-identity"), false);
+    assert.equal(unavailable.hasAttribute("disabled"), true);
+    assert.equal(unavailable.hasAttribute("data-z44-readonly-content"), true);
+    assert.match(unavailable.getAttribute("title"), /no verified Research version/);
+    assert.equal(unavailable.hasAttribute("data-z44-unwired"), false);
+    assert.ok(root.querySelectorAll("[data-open]")[0].hasAttribute("data-z44-unwired"));
+    for (const role of ["producer", "viewer", "researcher"]) {
+      const readonly = renderZ44Shell(dom, viewport, { ...saved, headerContext: { role } }, populated, role !== "producer");
+      for (const marker of ["data-clipopen", "data-footthumb", "data-foottitle"]) {
+        const buttons = readonly.querySelectorAll("[" + marker + "]");
+        assert.ok(buttons.length);
+        for (const button of buttons) {
+          assert.equal(button.hasAttribute("disabled"), true);
+          assert.equal(button.hasAttribute("data-z44-unwired"), false);
+          assert.match(button.getAttribute("title"), /read-only session/);
+        }
+      }
+    }
+  }
+  assert.deepEqual(saved, original);
+});
+
 test("a genuine empty Stash retains saved headings without manufacturing items", () => {
   const saved = receipt();
   saved.head.document.stashSections = [{ id: "heading", title: "Retained heading", rowIds: [] }];

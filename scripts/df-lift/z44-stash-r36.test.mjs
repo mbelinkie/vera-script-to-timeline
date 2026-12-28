@@ -131,7 +131,7 @@ test("sections and items carry r36's labels and text at both sizes", () => {
       "Collapse items under “Open on the long harbor wall at first light before the bell.”");
     assert.deepEqual(root.querySelectorAll("[data-open]").map(open => open.getAttribute("title")), Array(5).fill("Edit note"));
     const foot = root.one("[data-foot]");
-    assert.equal(foot.getAttribute("title"), "Attached footage. Open it to preview.");
+    assert.equal(foot.getAttribute("title"), "Clip preview is unavailable in this read-only session.");
     assert.equal(foot.one("[data-footthumb]").getAttribute("aria-label"), "Open the attached footage harbor-wall.mov in the clip player");
     assert.ok(foot.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
     assert.equal(foot.one("[data-foottitle]").textContent, "harbor-wall.mov0:08 · logged 0:06–0:14");
@@ -166,6 +166,13 @@ test("only the Stash size is live; unrelated controls retain their inert behavio
     const controls = [...root.querySelectorAll("button"), ...root.querySelectorAll("input")];
     assert.ok(controls.length > 4);
     for (const control of controls) {
+      const preview = ["data-clipopen", "data-footthumb", "data-foottitle"].some(marker => control.hasAttribute(marker));
+      if (preview) {
+        assert.equal(control.hasAttribute("disabled"), true);
+        assert.match(control.getAttribute("title"), /read-only session/);
+        assert.equal(control.hasAttribute("data-z44-unwired"), false);
+        continue;
+      }
       for (const name of ["aria-disabled", "disabled", "tabindex"]) assert.equal(control.getAttribute(name), null, name);
       const inert = !control.hasAttribute("data-strel");
       assert.equal(control.hasAttribute("data-z44-unwired"), inert);
@@ -318,7 +325,9 @@ test("authorized pictures and saved titles render at both sizes; missing or unsa
     assert.equal(thumb.style.backgroundImage, 'url("' + picture + '")');
     assert.equal(thumb.nodes[0].style.backgroundImage, undefined, "not painted on the overlay");
     assert.equal(rowThumb(root, "root-clip").style.backgroundImage, undefined);
-    assert.equal(clips[0].fire("click").defaultPrevented, true);
+    assert.equal(clips[0].fire("click").defaultPrevented, false);
+    assert.equal(clips[0].hasAttribute("data-z44-unwired"), false);
+    assert.equal(root.one("[data-foot]").getAttribute("title"), "Attached footage. Open it to preview.");
     const items = root.querySelectorAll("[data-sitem]");
     assert.deepEqual(items.map(item => item.getAttribute("data-sitem")),
       ["top-a", "top-b", "parent", "child", "grandchild", "nested-clip", "root-clip"]);

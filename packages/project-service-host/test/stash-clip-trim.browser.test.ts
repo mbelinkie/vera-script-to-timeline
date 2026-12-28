@@ -3,11 +3,13 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { createResearchClipOccurrenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 
-import { researchRangeFixture } from "./research-range-fixture.js";
+import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
+import { researchNote } from "../../contracts/test/issue-367-fixture.js";
 
 const clipPlayer = (page: Page) => page.getByRole("dialog", { name: "Clip player" });
 const trimButton = (page: Page, name: string) => clipPlayer(page).getByRole("button", { name, exact: true });
@@ -142,6 +144,90 @@ it.each([
       await page.reload();
       await open(savedRange("27.000", "29.000"));
     }
+  } finally {
+    await browser.close();
+    await f.stop();
+  }
+}, 90_000);
+
+it.each([
+  { width: 1280, height: 800, signedIn: true },
+  { width: 1024, height: 768, signedIn: false },
+])("#2430 native Stash picture and title open the exact saved occurrence without saving at $width × $height", async ({ width, height, signedIn }) => {
+  const f = await researchRangeFixture({ signedIn, playableStash: true });
+  const browser = await chromium.launch();
+  try {
+    const initial = await f.head();
+    const document = structuredClone(initial.document);
+    const clip = document.activeDraft.blocks.pop()!;
+    if (clip.type !== "visual_only" || !clip.frameBinding) throw new Error("Missing the bound saved clip");
+    // A separate saved occurrence of the same Research pin and title, but a
+    // different selected range. The note (not the embedded clip) owns its buttons.
+    const attached = createResearchClipOccurrenceV2({
+      rowId: randomUUID(), payloadId: randomUUID(), orderKey: "attached-2430",
+      candidate: { ...loggedRange, video: { ...loggedRange.video, youtubeVideoId: "synthetic01", canonicalUrl: "https://youtu.be/synthetic01" } },
+      frameBinding: clip.frameBinding, selectedRange: { startFrame: 96, endFrame: 168 },
+    });
+    const note = researchNote(943000);
+    note.attachedFootage = { clip: attached };
+    document.stash = [
+      { id: randomUUID(), rows: [clip], supportingItems: [] },
+      { id: randomUUID(), rows: [note], supportingItems: [] },
+    ];
+    document.stashOutline = [
+      { rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null },
+      { rowId: note.id, kind: "note", parentRowId: null, sectionId: null },
+    ];
+    const valid = validateScriptDocumentV2(document);
+    expect(valid.valid, JSON.stringify(valid.diagnostics)).toBe(true);
+    await f.host.documents.putDocument(f.host.projectId, f.host.actors.owner!, {
+      expectedRevision: initial.revision, clientMutationId: randomUUID(), document });
+    const before = await f.head();
+    const context = await browser.newContext({ viewport: { width, height } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6_000);
+    const playback = await fakeEmbed(page);
+    if (signedIn) await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11), url: f.host.origin,
+      httpOnly: true, sameSite: "Strict" }]);
+    else await f.open(page);
+    await page.goto(`${f.host.origin}/next/?project=${f.host.projectId}&panel=stash`);
+    const panel = clipPlayer(page);
+    const standalone = page.locator(`[data-cmt-stash] [data-clipopen="${clip.id}"]`);
+    const thumb = page.locator(`[data-cmt-stash] [data-footthumb="${note.id}"]`);
+    const title = page.locator(`[data-cmt-stash] [data-foottitle="${note.id}"]`);
+    const expected: Array<[number, number]> = [];
+    const verifyAndClose = async (start: number, end: number, opener: typeof standalone, attachment = false) => {
+      await expect.poll(() => panel.locator("[data-footage-preview-range]").innerText()).toBe(savedRange(start.toFixed(3), end.toFixed(3)));
+      expect(await panel.count()).toBe(1);
+      if (attachment) expect(await panel.getByRole("button", { name: "Save trim", exact: true }).isVisible()).toBe(false);
+      await panel.getByRole("button", { name: "Play saved range" }).click();
+      expected.push([start, end]);
+      await expect.poll(() => playback).toEqual(expected);
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "detached" });
+      await expect.poll(() => opener.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      expect(await f.head()).toEqual(before);
+    };
+    await openClip(page, clip.id, savedRange("26.000", "30.000"));
+    await verifyAndClose(26, 30, page.locator(`[data-cmt-stash] [data-more="${clip.id}"]`));
+    await standalone.locator("[data-z44-picture-row]").click();
+    await verifyAndClose(26, 30, standalone);
+    await standalone.locator(":scope > [data-df-node$='.1'] > :first-child").click();
+    await verifyAndClose(26, 30, standalone);
+    for (const control of [standalone, thumb, title]) {
+      const isAttachment = control !== standalone;
+      for (const key of ["Enter", "Space"]) {
+        await control.focus();
+        await control.press(key);
+        await verifyAndClose(isAttachment ? 28 : 26, isAttachment ? 31 : 30, control, isAttachment);
+      }
+    }
+    for (const control of [thumb, title]) {
+      await control.click();
+      await verifyAndClose(28, 31, control, true);
+    }
+    await page.reload();
+    expect(await f.head()).toEqual(before);
   } finally {
     await browser.close();
     await f.stop();

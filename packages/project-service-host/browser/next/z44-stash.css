@@ -42,6 +42,7 @@
 [data-df-family="z44-stash"][data-df-variant] [data-more][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-done][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-open][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-footthumb][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-foottitle][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-clipopen][data-df-node]:focus-visible {
   outline: 2px solid #c49b50;
