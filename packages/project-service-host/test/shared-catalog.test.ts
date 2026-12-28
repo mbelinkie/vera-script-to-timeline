@@ -15,6 +15,7 @@ import { catalogIdentity } from "../src/qa-identity.js";
 import { parseSharedCatalogConfig } from "../src/qa-config.js";
 import { createAccountAuthoringHandler } from "../src/account-session.js";
 import { createResearchReaderPort } from "../src/research-readers.js";
+import { createSharedResearchAccess, RESEARCH_CREDENTIAL_PATH } from "../src/shared-research.js";
 
 /* eslint-disable @typescript-eslint/require-await -- isolated fixture implements async ports. */
 vi.setConfig({ testTimeout: 120_000 });
@@ -140,7 +141,8 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     await applySharedCatalogMigration(db);
     await applySharedCatalogMigration(db);
     await db.exec("SET search_path TO pg_catalog,stt_authoring,pg_temp");
-    const auth = new ProjectAuthorizationService(pool,undefined,"shared-catalog");
+    const researchAccess = createSharedResearchAccess(pool, "http://127.0.0.1:38429", "synthetic-secret");
+    const auth = new ProjectAuthorizationService(pool, undefined, "shared-catalog", researchAccess.readRoleChangedBy);
     const docs = new ProjectDocumentService(pool,auth);
     const comments = new ProjectCommentService(pool,auth);
     const ids = { owner: randomUUID(), admin: randomUUID(), editor: randomUUID(), researcher: randomUUID(),
@@ -198,7 +200,50 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
       method, headers:{authorization:"Bearer test-"+who,"content-type":"application/json"},
       ...(data === undefined ? {} : {body:JSON.stringify(data)}),
     }));
-    expect(await (await request("/access","researcher")).json()).toMatchObject({role:"researcher",admissionGeneration:"0"});
+    let roleChangedBy: unknown = "Mira Chen", researchStatus = 200;
+    const attribution = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+      const target = new URL(url instanceof Request ? url.url : url), headers = new Headers(options?.headers);
+      expect(target.origin).toBe("http://127.0.0.1:38429");
+      if (target.pathname === RESEARCH_CREDENTIAL_PATH) {
+        expect(options?.method).toBe("POST");
+        expect(headers.has("authorization")).toBe(false);
+        if (typeof options?.body !== "string") throw new Error("Missing Research credential request");
+        const { personId, admissionGeneration } = JSON.parse(options.body) as {
+          personId: string; admissionGeneration: string;
+        };
+        expect(admissionGeneration).toBe("0");
+        expect([ids.researcher, ids.viewer]).toContain(personId);
+        return new Response(null, { status: 204, headers: { "X-Vera-Research-Credential": "test-" + personId } });
+      }
+      expect(options?.method).toBe("GET");
+      expect(target.pathname).toBe(`/api/authoring/projects/${projectId}/my-role-changed-by`);
+      const affected = headers.get("authorization") === "Bearer test-" + ids.researcher;
+      if (!affected) expect(headers.get("authorization")).toBe("Bearer test-" + ids.viewer);
+      expect(target.search).toBe(affected ? "?membershipVersion=13" : "?membershipVersion=14");
+      return Response.json({ roleChangedBy: affected ? roleChangedBy : null }, { status: researchStatus });
+    });
+    try {
+      expect(await (await request("/access", "researcher")).json()).toMatchObject({
+        role: "researcher", admissionGeneration: "0", roleChangedBy: "Mira Chen",
+      });
+      expect(attribution).toHaveBeenCalledTimes(2);
+      roleChangedBy = "Rina Shah";
+      expect(await (await request("/access", "researcher")).json()).toMatchObject({ roleChangedBy: "Rina Shah" });
+      const viewerAccess: unknown = await (await request("/access", "viewer")).json();
+      expect(viewerAccess).toMatchObject({ actorId: ids.viewer, displayName: "Synthetic Viewer" });
+      expect(viewerAccess).not.toHaveProperty("roleChangedBy");
+      expect(attribution).toHaveBeenCalledTimes(6);
+      expect((await request("/access", "outsider")).status).toBe(403);
+      expect(attribution).toHaveBeenCalledTimes(6);
+      for (const [status, name] of [[200, null], [200, "  "], [200, ids.owner],
+        [200, "private@example.invalid"], [200, 42], [404, null], [500, null]] as const) {
+        researchStatus = status;
+        roleChangedBy = name;
+        const response = await request("/access", "researcher");
+        expect(response.status).toBe(200);
+        expect(await response.json()).not.toHaveProperty("roleChangedBy");
+      }
+    } finally { attribution.mockRestore(); }
     expect((await request("/members/"+ids.editor,"owner","PATCH",{role:null})).status).toBe(403);
     expect(await auth.listActiveProjectMembers(projectId,owner)).toEqual(expect.arrayContaining([
       // Names come from the catalog person; an address-shaped name is never shown.

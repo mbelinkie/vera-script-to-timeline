@@ -1,10 +1,13 @@
+import { presentHistoryAuthors } from "./history-author-labels.js";
 import { createPresenterImageHandler } from "./presenter-image-authoring.js";
 import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
-import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
+import { createPageAuthoringPort, frozenPageInputPreparer, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { loadPageCaptureConfig, openPageCapture, type PageCaptureConfig, type PageCaptureHost } from "./page-capture.js";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -292,6 +295,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       /^\/v1\/agent\/projects\//u.test(path);
     return gate.admit(admission.identity, "authoring", agent ? "agent" : "http");
   }) : undefined;
+  let pageBuildRoot: Promise<string> | undefined;
   let closePreview: (() => void) | undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
@@ -332,6 +336,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         await previewNarration?.close();
         await historyWatch?.settled();
         await pool?.close();
+        const root = await pageBuildRoot?.catch(() => undefined);
+        if (root) await rm(root, { recursive: true, force: true });
       }
       if (shared && !listenerClosed) throw new QaStartupRefusal();
       // Failed drain or pool close must leave the durable startup lease.
@@ -377,7 +383,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     }
     if (idleFailed) throw new QaStartupRefusal();
-    const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode);
+    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
+    const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode, accountResearch?.readRoleChangedBy);
     const { researchMedia } = infrastructure;
     // Beside the private identity too, and away from every folder a build uses. A shared host has no
     // private identity file and is not the writer's own computer, so it never speaks.
@@ -421,34 +428,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         onMaterializerUncertain: () => drain.stopAccepting(),
       }),
     });
-    // Preview refuses typed changes that are accepted but not yet saved and, when the
-    // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const live = hub = new CollaborationHub(collaboration);
-    const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
-      countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
-      requests: new ProjectBuildRequestService(auth, documents,
-        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
-      withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
-      submissions: new ProjectBuildSubmissionService(pool, auth,
-        (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
-        infrastructure.acceptedSources, undefined,
-        async (projectId, intent) => {
-          // Words another server process holds are that process's to save.
-          const result = collaboration.hasPending(projectId) ? await collaboration.flushIf(projectId, (head) =>
-            head.materialization === "current" && head.documentRevision === intent.expectedRevision &&
-            head.documentDigest === intent.expectedDigest &&
-            (intent.expectedLiveSequence === undefined || head.liveSequence === intent.expectedLiveSequence),
-          ).catch(() => undefined) : undefined;
-          if (!result) return "saved_head_pending";
-          if (result.saved) return "saved";
-          return result.status.materialization === "unstorable" ? "saved_head_unstorable" : "stale_snapshot";
-        }, liveCommentAnchorResolver),
-      status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
-        undefined, infrastructure.evidenceInspector),
-      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     if (shared) await collaboration.resumePending();
     else await collaboration.recover();
-    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
     const accountResearchCatalog = accountResearch?.accountResearchCatalog ?? infrastructure.accountResearchCatalog;
     const researchChoicePort = accountResearch?.researchChoiceReadPort ?? infrastructure.researchChoiceReadPort ??
       (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
@@ -469,6 +451,32 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     } : undefined);
     const pageInfrastructure = accountResearch
       ? { ...pageAuthoring, researchFor: accountResearch.researchFor } : pageAuthoring;
+    // Preview refuses typed changes that are accepted but not yet saved and, when the
+    // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
+    const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
+      countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
+      requests: new ProjectBuildRequestService(auth, documents,
+        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
+      withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
+      submissions: new ProjectBuildSubmissionService(pool, auth,
+        (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
+        infrastructure.acceptedSources, undefined,
+        async (projectId, intent) => {
+          // Words another server process holds are that process's to save.
+          const result = collaboration.hasPending(projectId) ? await collaboration.flushIf(projectId, (head) =>
+            head.materialization === "current" && head.documentRevision === intent.expectedRevision &&
+            head.documentDigest === intent.expectedDigest &&
+            (intent.expectedLiveSequence === undefined || head.liveSequence === intent.expectedLiveSequence),
+          ).catch(() => undefined) : undefined;
+          if (!result) return "saved_head_pending";
+          if (result.saved) return "saved";
+          return result.status.materialization === "unstorable" ? "saved_head_unstorable" : "stale_snapshot";
+        }, liveCommentAnchorResolver),
+      status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
+        undefined, infrastructure.evidenceInspector,
+        frozenPageInputPreparer(pageInfrastructure ?? {}, () =>
+          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))))),
+      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
     const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
     // It publishes from its own background job, which holds no maintenance lease.
@@ -521,7 +529,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         }
         return response;
       }
-      return projects(request);
+      return await presentHistoryAuthors(request, await projects(request), auth, identity, infrastructure.historyAuthorNames);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
       try {

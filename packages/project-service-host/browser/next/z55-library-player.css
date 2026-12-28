@@ -42,3 +42,6 @@
 .z55-player .z55-resize { position: absolute; bottom: 3px; right: 3px; display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 17px; height: 17px; border-color: transparent; border-radius: 3px; background: transparent; color: #5b626c; font: 400 11px/1 Inter, sans-serif; cursor: nwse-resize; touch-action: none; }
 @media (max-width: 1151px) { .z55-player { gap: 6px; padding: 10px 12px; } }
 .z55-player [data-amark] { display: block; overflow-wrap: anywhere; }
+
+.z55-player[data-z55-stash-player] .z55-media { background-size: contain; background-position: center; background-repeat: no-repeat; }
+.z55-player[data-z55-stash-player] iframe { display: block; width: 100%; height: 100%; border: 0; }

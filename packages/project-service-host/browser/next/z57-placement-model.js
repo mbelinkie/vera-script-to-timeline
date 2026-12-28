@@ -1,6 +1,6 @@
 // DF-57: presentation and captured intent only. The existing durable Extras
 // service owns placement, identity allocation, completion and relationship edits.
-import { captureSavedPlacement, originalDraftLocation } from "../stash-actions.js";
+import { captureSavedPlacement, originalDraftLocation, documentStashSnapshot } from "../stash-actions.js";
 import { rowGaps, rowLabel } from "../row-model.js";
 import { z20Blocks } from "./z20-model.js";
 import { captureMoveRow, resolveMoveRow } from "./z53-card-drag-model.js";
@@ -76,25 +76,26 @@ export function stashMenuItems(model, rowId, writable = true) {
   const kind = placementKind(entry);
   const p = kind && preview(entries, entry, kind, true);
   const everyCompleted = p && !p.count;
-  const action = (key, label, operation = null) => ({ key, label, operation,
-    wired: Boolean(writable && operation) });
+  const action = (key, label, operation = null, reason = null) => ({ key, label, operation,
+    wired: Boolean(writable && operation), ...(!operation && reason ? { reason } : {}) });
   const items = [
-    action("delete", "Delete"),
+    action("delete", "Delete", "delete"),
     action("place", "Place in script…" + (everyCompleted ? " · every item here is completed" : ""),
-      p?.allowed || (entry.hasChildren && preview(entries, entry, kind, false).allowed) ? kind : null),
+      p?.allowed || (entry.hasChildren && preview(entries, entry, kind, false).allowed) ? kind : null,
+      entry.groupId ? "Place the complete saved group together." : p?.label),
   ];
   if (entry.kind === "note") {
-    if (entry.attachment) items.push(action("replace", "Replace footage"), action("detach", "Detach footage"));
-    else items.push(action("footage", "Add footage"));
+    if (entry.attachment) items.push(action("replace", "Replace footage", "replace"), action("detach", "Detach footage", "detach"));
+    else items.push(action("footage", "Add footage", "footage"));
   }
   if (entry.kind === "clip" && (entry.row.researchClip || entry.row.payload?.pictureKind === "clip")) {
-    items.push(action("open", "Open in clip player"));
+    items.push(action("open", "Open in clip player", verifiedStashClip(entry.row) ? "open" : null, "This saved clip has no verified Research version."));
   }
   if (entry.kind === "row") {
-    items.push(action("edit", "Edit row"));
-    if (writable) items.push(action("copy", "Copy into script…", placementKind(entry, true)));
+    items.push(action("edit", "Edit row", "edit"));
+    if (writable) items.push(action("copy", "Copy into script…", placementKind(entry, true), "Copying an individual group member would break the saved group."));
   }
-  if (model.stashSections?.length || entry.sectionId !== null) items.push(action("move", "Move to section…"));
+  if (model.stashSections?.length || entry.sectionId !== null) items.push(action("move", "Move to section…", "move"));
   return items;
 }
 
@@ -169,6 +170,41 @@ export function placementFocus(chooser) {
     after: chooser.movesSource ? {
       selector: '[data-rowmenu=' + JSON.stringify(chooser.rowId) + ']',
     } : undoFocus };
+}
+
+// All modal choices are derived from one exact Stash snapshot. A group is
+// handled as a complete ordered set of authored rows, never one member.
+export function verifiedStashClip(row) {
+  const pin = row?.researchClip;
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+  return !!pin && uuid.test(pin.researchProjectId ?? "") && uuid.test(pin.clipId ?? "") &&
+    Number.isSafeInteger(pin.clipVersion) && pin.clipVersion >= 1;
+}
+export function stashActionBasis(model, rowId) {
+  if (!model) return null;
+  model = structuredClone(model);
+  const entries = entriesOf(projectZ44(model));
+  const entry = entries.find(item => item.rowId === rowId);
+  if (!entry) return null;
+  const group = model.stashGroups?.find(item => item.id === entry.groupId);
+  const members = (group?.rowIds ?? [rowId]).map(id => entries.find(item => item.rowId === id)?.row);
+  if (members.some(row => !row)) return null;
+  return { model, entry, members, groupId: group?.id ?? null,
+    snapshot: documentStashSnapshot(model),
+    sections: [{ id: null, title: "Top of Stash" }, ...(model.stashSections ?? [])]
+      .filter(section => section.id !== entry.sectionId),
+    clips: entries.filter(item => item.kind === "clip" && item.row.type === "visual_only" && !item.groupId && !item.hasChildren &&
+      !model.stash.find(bundle => bundle.rows.some(row => row.id === item.rowId))?.supportingItems?.length &&
+      !(model.rowReferences ?? []).some(ref => ref.rowId === item.rowId) &&
+      !(model.rowTransitions ?? []).some(ref => ref.fromRowId === item.rowId || ref.toRowId === item.rowId) &&
+      !(model.rowAudioSpans ?? []).some(ref => ref.startRowId === item.rowId || ref.endRowId === item.rowId)),
+  };
+}
+export function stashSectionDestination(basis, sectionId) {
+  if (!basis?.sections.some(section => section.id === sectionId)) return null;
+  const entries = entriesOf(projectZ44(basis.model));
+  const last = entries.filter(entry => entry.sectionId === sectionId && entry.parentRowId === null).at(-1);
+  return { sectionId, parentRowId: null, afterRowId: last?.rowId ?? null };
 }
 
 /** A single compatible saved picture can move into a spoken row as a waiting

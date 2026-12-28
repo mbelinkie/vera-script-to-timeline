@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit, modeAudioTimingEdit, pickedAudioModeEdit, pickedAudioWord } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 const id = n => "11111111-2222-4333-8444-" + String(n).padStart(12, "0");
 const projectId = id(1), researchProjectId = id(2), cueId = id(3);
@@ -160,8 +161,132 @@ test("slow clip preparation leaves the authoring queue free; changed narration r
   try {
     assert.equal((await writer.edit(row.id, "one two", "one two!")).ok, true);
   } finally { release(); }
-  assert.equal((await placement).ok, false);
+  const result = await placement;
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "The selected words changed. Choose the words again.");
   assert.ok(!calls.some(path => path.endsWith("research-clip-audio-insert")));
+  assert.deepEqual(writer.read().document.rowAudioSpans ?? [], []);
+});
+
+test("#963 logged clip refusal copy survives prepare and insert without adding a cue", async () => {
+  const cases = [
+    [403, { error: "raw forbidden" }, "Permission to acquire logged clip audio was denied."],
+    [401, { error: "raw unauthorized" }, "Permission to acquire logged clip audio was denied."],
+    [409, { error: "raw stale", code: "stale-selection" }, "The selected words changed. Choose the words again."],
+    [409, { error: "The logged clip changed. Choose it again." }, "The logged clip changed. Choose it again."],
+    [503, {}, "Logged clip audio is unavailable."],
+    [503, { error: "Verified Research audio is unavailable." }, "Verified Research audio is unavailable."],
+  ];
+  for (const stage of ["prepare", "insert"]) {
+    for (const [status, payload, message] of cases) {
+      const requests = [], receipts = [];
+      const edits = createEdits({ document: {}, status: {}, remount: () => assert.fail("A refusal must not remount") });
+      const writer = createScriptWriter({ projectId, head: { document: doc, revision: 1, digest: "sha256:" + "0".repeat(64) },
+        headers: {}, newId: () => cueId, request: async (path, init) => {
+          requests.push([path, init.method]);
+          if (stage === "insert" && path.endsWith("-prepare"))
+            return { ok: true, json: async () => ({ ok: true, preparedReceipt: "sealed" }) };
+          assert.ok(path.endsWith("-" + stage));
+          return { ok: false, status, json: async () => payload };
+        } });
+      edits.attach(writer);
+      edits.subscribeReceipt(receipt => receipts.push(receipt));
+      const result = await edits.placeAudio(clip, target, true);
+      assert.equal(result.ok, false);
+      assert.equal(result.message, message);
+      assert.deepEqual(receipts, [{ kind: "refusal", message }]);
+      assert.deepEqual(writer.read().document, doc);
+      assert.equal(writer.read().revision, 1);
+      assert.deepEqual(writer.read().undo, []);
+      assert.deepEqual(requests, (stage === "prepare" ? ["prepare"] : ["prepare", "insert"])
+        .map(step => ["/authoring/research-clip-audio-" + step, "POST"]));
+    }
+  }
+});
+
+test("#963 a concurrent failed save does not hide the Library refusal or lose the save warning", async () => {
+  let release, started;
+  const held = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const status = {}, receipts = [], requests = [];
+  const edits = createEdits({ document: {}, status, remount: () => assert.fail("A refusal must not remount") });
+  const writer = createScriptWriter({ projectId, head: { document: doc, revision: 1, digest: "sha256:" + "0".repeat(64) },
+    headers: {}, newId: () => cueId, onChange: () => edits.changed(), request: async (path, init) => {
+      requests.push([path, init.method]);
+      if (path.endsWith("-prepare")) {
+        started(); await held;
+        return { ok: false, status: 403, json: async () => ({ error: "raw forbidden" }) };
+      }
+      if (path === "/authoring/command") {
+        const changed = structuredClone(doc); changed.activeDraft.blocks[0].text = "one two!";
+        changed.activeDraft.blocks[0].version++;
+        return { ok: true, json: async () => ({ ok: true, document: changed }) };
+      }
+      assert.equal(init.method, "PUT");
+      return { ok: false, status: 422 };
+    } });
+  edits.attach(writer);
+  edits.subscribeReceipt(receipt => receipts.push(receipt));
+  const placement = edits.placeAudio(clip, target, true);
+  await ready;
+  try {
+    assert.equal((await writer.edit(row.id, row.text, "one two!")).ok, true);
+    await writer.settled();
+    assert.equal(writer.read().save, "failed");
+  } finally { release(); }
+  const result = await placement;
+  assert.equal(result.ok, false);
+  assert.deepEqual(receipts, [{ kind: "refusal", message: "Permission to acquire logged clip audio was denied." }]);
+  assert.match(status.textContent, /unsaved changes/iu);
+  assert.equal(writer.read().document.activeDraft.blocks[0].text, "one two!");
+  assert.deepEqual(writer.read().document.rowAudioSpans ?? [], []);
+  assert.ok(!requests.some(([path]) => path.endsWith("-insert")));
+});
+
+test("#963 the usual success receipt is not replayed if Undo wins during redraw", async () => {
+  for (const undoFirst of [false, true]) {
+    let release, started;
+    const held = new Promise(resolve => { release = resolve; });
+    const ready = new Promise(resolve => { started = resolve; });
+    const receipts = [];
+    const edits = createEdits({ document: {}, status: {}, remount: async () => {
+      started(); if (undoFirst) await held;
+    } });
+    let n = 3, revision = 1;
+    const writer = createScriptWriter({ projectId, head: { document: doc, revision, digest: "sha256:" + "0".repeat(64) },
+      headers: {}, newId: () => id(n++), request: async (path, init) => {
+        if (path.endsWith("-prepare")) return { ok: true, json: async () => ({ ok: true, preparedReceipt: "sealed" }) };
+        if (path.endsWith("-insert")) {
+          const body = JSON.parse(init.body);
+          assert.equal(body.preparedReceipt, "sealed");
+          return { ok: true, json: async () => ({ ok: true, document: { ...doc, rowEditRevision: 1,
+            rowAudioSpans: [{ ...cue, id: body.cueId }] } }) };
+        }
+        assert.equal(init.method, "PUT");
+        return { ok: true, json: async () => ({ revision: ++revision, digest: "sha256:" + "1".repeat(64) }) };
+      } });
+    edits.attach(writer);
+    edits.subscribeReceipt(receipt => receipts.push(receipt));
+    const placing = edits.placeAudio(clip, target, true);
+    await ready;
+    try {
+      if (undoFirst) {
+        assert.equal((await writer.undo()).ok, true);
+        await writer.settled();
+      }
+    } finally { release(); }
+    const result = await placing;
+    assert.equal(result.ok, true);
+    if (undoFirst) {
+      assert.equal(result.superseded, true);
+      assert.deepEqual(receipts, []);
+      assert.deepEqual(writer.read().document.rowAudioSpans ?? [], []);
+    } else {
+      assert.equal(result.superseded, undefined);
+      assert.deepEqual(receipts, [{ kind: "action", message: "Audio placed.", undoToken: result.undoToken }]);
+      assert.deepEqual(writer.read().document.rowAudioSpans, [cue]);
+    }
+  }
 });
 
 test("Full and Low change only the exact occurrence and preserve clip overlap provenance", () => {
