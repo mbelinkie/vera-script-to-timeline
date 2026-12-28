@@ -23,7 +23,8 @@ const dialog = (page: Page) => page.getByRole("dialog");
 const lock = (page: Page) => page.getByRole("checkbox", { name: "Lock script for Editors", exact: true });
 const phase = (page: Page) => dialog(page).locator('[aria-current="step"]');
 const message = (page: Page) => page.locator(".handoff-banner:visible");
-const says = (locator: Locator, text: string) => expect.poll(() => locator.innerText()).toContain(text);
+// Build status on the other browser arrives through the 2.5-second comments refresh.
+const says = (locator: Locator, text: string) => expect.poll(() => locator.innerText(), { timeout: 5_000 }).toContain(text);
 const at1024 = (page: Page) => page.setViewportSize({ width: 1024, height: 800 });
 const noOverflow = async (page: Page) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(1024);
