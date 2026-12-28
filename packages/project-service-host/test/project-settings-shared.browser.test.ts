@@ -21,6 +21,9 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       expect(await names("Researchers")).toEqual([you("researcher")]);
       expect(await names("Viewers")).toEqual([you("viewer")]);
       expect(await page.locator("[data-set-body] .ps-about").first().innerText()).toBe("5 members · 3 can write the script");
+      expect(await page.getByLabel("Email address to invite").count()).toBe(1);
+      expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
+      expect(await page.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
       await page.context().close();
     }
     for (const who of ["editor", "researcher", "viewer"] as const) {
@@ -29,10 +32,27 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       await page.locator('[data-set-nav="members"]').click();
       expect(await page.locator("[data-set-body] .ps-about").first().innerText()).toBe("Only Producers manage members.");
       expect(await page.locator(".ps-person").count(), who).toBe(0);
+      expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
+      expect(await page.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
       await page.context().close();
     }
     expect(h.errors).toEqual([]);
   }, 90_000);
+
+  it("uses the catalog member name for an Authoring setting conflict", async () => {
+    const path = `/projects/${h.projectId}/settings`;
+    const { settingsRevision } = await (await h.call("owner", path)).json() as { settingsRevision: number };
+    const patch = (who: "owner" | "administrator" | "editor", value: boolean) => h.call(who, path, "PATCH", {
+      baseSettingsRevision: settingsRevision, setting: "hideEncodedBars", value, clientMutationId: randomUUID(),
+    });
+    expect((await patch("administrator", true)).status).toBe(200);
+    const denied = await patch("editor", false);
+    expect([denied.status, await denied.json()]).toEqual([403, { error: "action_not_allowed" }]);
+    const refused = await patch("owner", false);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ currentValue: true, currentChangedBy: "Synthetic administrator",
+      currentChangedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u) as unknown });
+  }, 30_000);
 
   // One name (Research #286): the field saves in the catalog, and Authoring's own address still refuses.
   it("renames through the catalog for Producers only, and keeps no name of its own", async () => {

@@ -68,11 +68,12 @@ const messageSites = new Map([
   ["z10-row1-tips.js#renderUnwiredTip", ["Not available yet"]],
   ["project-settings-panel.js#build", ["Not available yet"]],
   ["z56-sorting.js#describe", ["Not available yet"]],
-  ["z64-view-settings.js#renderViewSettings", ["Not available yet"]],
   ["z62-history.js#renderHistory", ["Not available yet"]],
   ["z70-dark-panel.js#button", ["Not available yet"]],
   ["z41-library-footage.js#renderFootageCard", ["Preview and dragging are not available yet."]],
   ["z41-library-footage.js#render", ["Preview is not available yet."]],
+  ["z51-library-picker.js#refresh", ["Not available yet in this view"]],
+  ["z55-library-player.js#mountStashClipPlayer", ["Saving Stash trims is not available yet (#2282)."]],
   ["youtube-presentation-editor.js#render", ["Creating and saving geometry is not available yet.", "Geometry and timing editing is not available yet."]],
 ]);
 
@@ -96,8 +97,6 @@ export function scanUnavailableSource(files) {
     const forwards = new Map([
       ["unavailable-control.js#markUnavailable", ["identity"]],
       ["settings-dom.js#unwired", ["identity"]],
-      ["z51-visual-menus.js#renderMenu", ["choice.unavailable"]],
-      ["z51-visual-menus.js#showGraphicMenu", ["unavailable"]],
     ]);
     const hasIdentity = (arg, site) => hasDescriptor(arg) || (arg && forwards.get(site)?.includes(arg.getText(source)));
     const visit = node => {
@@ -105,7 +104,7 @@ export function scanUnavailableSource(files) {
       if (ts.isCallExpression(node)) {
         const name = ts.isIdentifier(node.expression) ? node.expression.text : undefined;
         const method = property(node.expression);
-        const [first, second, third, fourth] = node.arguments;
+        const [first, second, third] = node.arguments;
         if (name === "debt" || name === "condition") {
           const id = literal(first);
           if (node.arguments.length !== 1 || !id || !idPattern.test(id)) fail(node, "nonliteral or invalid unavailable identity");
@@ -125,8 +124,7 @@ export function scanUnavailableSource(files) {
           }
         }
         if (name === "identifyUnavailable" && !hasIdentity(second, site)) fail(node, "unavailable identity missing");
-        if (file === "z51-visual-menus.js" && name === "entry" && (!fourth || (!hasDescriptor(fourth) && !["unavailable[type]", "pinned || kind === \"oc\" || (placement === \"waiting\" && type === \"undefined\") ? condition(\"script.menu.change.restricted\") : unavailable[type]"].includes(fourth.getText(source))))) fail(node, "menu item needs an explicit unavailable identity");
-        if (file === "project-settings-sections.js" && name === "unwired" && !third) fail(node, "settings control needs an explicit unavailable identity");
+        if (name === "unwired" && !third) fail(node, "settings control needs an explicit unavailable identity");
       }
       if (ts.isPropertyAssignment(node) && markerExpression((ts.isComputedPropertyName(node.name) ?
         expand(node.name.expression) : text(node.name))?.split(":").at(-1))) {

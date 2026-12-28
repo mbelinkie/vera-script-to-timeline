@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
-import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
+import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop, captureLibraryGap } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
-import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
+import { captureSavedPlacement, captureStashGroupPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { captureSelection, captureRowTransform } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { captureGap } from "../../packages/project-service-host/browser/next/z20-gap-model.js";
 import { subscribePresentation, paintPresentationControls } from "../../packages/project-service-host/browser/next/youtube-footage-entry.js";
 
@@ -245,7 +246,7 @@ const dragId = n => "aaaaaaaa-bbbb-4ccc-8ddd-" + String(n).padStart(12, "0");
 const dragPicture = n => ({ kind: "visual", payloadId: dragId(n), pictureKind: "footage",
   source: { kind: "test", name: "real picture" }, selectedSourceRange: { startFrame: 12, endFrame: 45 } });
 const dragRow = n => ({ id: dragId(n), type: "narration", state: "active", version: 4, text: "alpha alpha",
-  tokens: [{ id: dragId(n + 10), startOffset: 0, endOffset: 5 }, { id: dragId(n + 20), startOffset: 6, endOffset: 11 }],
+  tokens: [{ id: dragId(n + 10), value: "alpha", startOffset: 0, endOffset: 5 }, { id: dragId(n + 20), value: "alpha", startOffset: 6, endOffset: 11 }],
   primaryVisualSequence: { id: dragId(n + 30), version: 7, slots: [] } });
 function dragFixture() {
   const a = dragRow(1), b = dragRow(2);
@@ -356,14 +357,46 @@ test("DF-53 revalidates a drop after a queued edit advances its destination", as
   assert.equal(calls.length, 2); // typing only
   assert.equal(w.read().undo.length, 1);
 });
+test("Library gap picker prepares once, saves once, and refuses an obsolete confirmation", async () => {
+  const f = dragFixture(), destination = { sectionId: null, afterRowId: f.a.id, beforeRowId: f.b.id };
+  const intent = { kind: "library-gap", source: f.copy.source, target: captureLibraryGap(f.document, destination) };
+  let current = true;
+  const { w, calls } = dragWriter(f, (body, path) => {
+    assert.equal(path, "/authoring/research-insert");
+    assert.deepEqual(body.placement, { kind: "gap", destination });
+    const next = structuredClone(body.document);
+    next.activeDraft.blocks.splice(1, 0, { id: dragId(130), type: "visual_only", payload: dragPicture(131),
+      researchClip: { researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: f.item.clipVersion } });
+    next.rowEditRevision++;
+    return success(next);
+  });
+  current = false;
+  assert.equal((await w.drag(intent, null, { current: () => current })).ok, false);
+  assert.equal(calls.length, 0);
+  current = true;
+  const result = await w.drag(intent, null, { current: () => current });
+  assert.equal(result.ok, true);
+  assert.equal(result.use.placementId, dragId(130));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(w.read().undo, [{ label: "Add footage" }]);
+  assert.equal((await w.drag(intent)).ok, false); // the first insertion split the gap
+  assert.equal(calls.length, 2);
+  await w.undo(); await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+});
+
 test("DF-53 selected and waiting Library copies send only exact authorized identity, one save and independent history", async () => {
   for (const kind of ["copy", "unattached"]) {
     const f = dragFixture();
     const { w, calls } = dragWriter(f, (body, path) => {
       assert.equal(path, "/authoring/research-insert");
       const next = structuredClone(body.document), b = next.activeDraft.blocks[1];
-      b.unattachedVisuals = [{ slotId: dragId(120), payload: { ...dragPicture(121),
-        researchClip: { researchProjectId: body.researchProjectId, clipId: body.clipId, clipVersion: body.clipVersion } } }];
+      const payload = { ...dragPicture(121), researchClip: { researchProjectId: body.researchProjectId, clipId: body.clipId, clipVersion: body.clipVersion } };
+      if (kind === "unattached") b.unattachedVisuals = [{ slotId: dragId(120), payload }];
+      else b.primaryVisualSequence.slots = [
+        { id: dragId(122), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval", payload: { kind: "on_camera" } },
+        { id: dragId(120), kind: "content", relation: { kind: "sequential" }, boundaryBefore: { kind: "spoken_word", anchor: { blockId: b.id, tokenId: dragId(22), affinity: "before", quotedWord: "alpha" } }, playoutPolicy: "match_structural_interval", payload },
+      ];
       b.version++; next.rowEditRevision++;
       return success(next);
     });
@@ -673,11 +706,16 @@ const placementBefore = { projectId, id: "script-1", schemaVersion: "script-docu
 const placementGap = { sectionId: null, afterRowId: "r1", beforeRowId: "r2" };
 const placementFocus = { undoFocus: { selector: "#saved-more" }, redoFocus: { selector: "#undo" } };
 
-function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings } = {}) {
+function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings, group = false } = {}) {
   const before = structuredClone(placementBefore);
+  if (group) {
+    before.stash[0].rows.push(row("saved2", "second saved row"));
+    before.stashGroups = [{ id: "group-1", rowIds: ["saved", "saved2"] }];
+  }
   const after = structuredClone(before);
-  after.activeDraft.blocks.splice(1, 0, { ...before.stash[0].rows[0], id: copy ? "server-copy" : "saved" });
+  after.activeDraft.blocks.splice(1, 0, ...before.stash[0].rows.map(item => ({ ...item, id: copy ? "server-copy" : item.id })));
   if (!copy) after.stash = [];
+  if (group) delete after.stashGroups;
   const calls = [];
   let serverRevision = 4, serverDocument = before;
   const reply = (status, value) => ({ ok: status >= 200 && status < 300, status, json: async () => value });
@@ -2356,4 +2394,111 @@ test("spelling correction uses the normal queued edit and exactly one isolated u
   assert.equal((await w.redo()).ok, true);
   await w.settled();
   assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+});
+
+test("#2251 selected row transform uses the queued canonical command, one saved Undo/Redo, and refuses stale or read-only work", async () => {
+  const f = dragFixture();
+  const source = f.a, target = f.b;
+  const snapshot = captureSelection(f.document, { rowId: source.id, text: source.text, selection: { start: 6, end: 11 } });
+  const intent = captureRowTransform(f.document, snapshot, "joinnext");
+  const candidate = structuredClone(f.document);
+  const [a, b] = candidate.activeDraft.blocks;
+  const moved = a.tokens.pop();
+  a.text = "alpha";
+  b.text = "alpha alpha alpha";
+  b.tokens = [{ ...moved, startOffset: 0, endOffset: 5 },
+    ...b.tokens.map(token => ({ ...token, startOffset: token.startOffset + 6, endOffset: token.endOffset + 6 }))];
+  a.version++; b.version++;
+  const { w, calls } = dragWriter(f, body => {
+    assert.deepEqual(body.command, { kind: "join_rows", rowId: source.id, direction: "next",
+      destinationRowId: target.id, words: { startTokenId: moved.id, endTokenId: moved.id } });
+    return success(candidate);
+  });
+  const result = await w.selectedRowTransform(intent);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.focus, { rowId: target.id, offset: 0 });
+  assert.equal(calls[0].path, "/authoring/command");
+  assert.equal(calls[1].method, "PUT");
+  assert.deepEqual(w.read().document, candidate);
+  assert.deepEqual(w.read().undo, [{ label: "Join to next row" }]);
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.deepEqual(w.read().document, candidate);
+  const count = calls.length;
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls.length, count, "a stale range sends no command");
+  w.dispose();
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls.length, count, "a closed writer sends no command");
+
+  const stale = dragFixture();
+  stale.b.version++;
+  const blocked = dragWriter(stale, () => { throw new Error("must not prepare a command"); });
+  assert.equal((await blocked.w.selectedRowTransform(intent)).ok, false);
+  assert.equal(blocked.calls.length, 0, "changed destination is refused before preparation");
+
+  const refusal = dragWriter(f, () => ({ ok: false, diagnostics: [{ message: "A transition is between these rows." }] }));
+  assert.equal((await refusal.w.selectedRowTransform(intent)).message, "A transition is between these rows.");
+  assert.equal(refusal.calls.length, 1);
+  assert.deepEqual(refusal.w.read().document, f.document);
+  assert.deepEqual(refusal.w.read().undo, []);
+});
+
+test("#2251 live role refusal prevents preparation or commit even if access changes during preparation", async () => {
+  const f = dragFixture();
+  const snapshot = captureSelection(f.document, { rowId: f.a.id, text: f.a.text, selection: { start: 6, end: 11 } });
+  const intent = captureRowTransform(f.document, snapshot, "joinnext");
+  const head = { document: f.document, revision: 4, digest: "initial" };
+  let writable = false, calls = 0, commits = 0;
+  const live = {
+    state: () => ({ writable, save: "saved", settled: true, revision: head.revision, digest: head.digest }),
+    document: () => head.document, labels: () => [], acknowledged: async () => true,
+    commit: () => { commits++; return true; },
+  };
+  const w = createScriptWriter({ projectId, head, live, headers: {}, request: async () => {
+    calls++;
+    writable = false;
+    const next = structuredClone(head.document);
+    next.activeDraft.blocks[0].version++;
+    return { ok: true, json: async () => success(next) };
+  } });
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls, 0);
+  writable = true;
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls, 1);
+  assert.equal(commits, 0);
+  assert.deepEqual(w.read().document, f.document);
+  assert.deepEqual(w.read().undo, []);
+});
+
+test("direct group Restore uses one atomic group command and one verified Undo/Redo step", async () => {
+  const { w, before, after, calls } = placementWriter({ group: true });
+  const intent = { ...captureStashGroupPlacement(before, "group-1", placementGap), kind: "place_stash_group" };
+  assert.deepEqual(intent.rowIds, ["saved", "saved2"]);
+  const partial = { ...intent, rowIds: ["saved"] };
+  assert.equal((await w.placement(partial, "Restore group", placementFocus)).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal((await w.placement(intent, "Restore group", placementFocus)).ok, true);
+  assert.deepEqual(calls[0].body.operation, { kind: "place_stash_group", groupId: "group-1", destination: placementGap });
+  assert.deepEqual(w.read().document, after);
+  assert.deepEqual(w.read().undo, [{ label: "Restore group" }]);
+  assert.deepEqual((await w.undo()).focus, placementFocus.undoFocus);
+  await w.settled();
+  assert.deepEqual(w.read().document, before);
+  assert.deepEqual((await w.redo()).focus, placementFocus.redoFocus);
+  await w.settled();
+  assert.deepEqual(w.read().document, after);
+});
+
+test("direct Restore cannot write during the history restore lock", async () => {
+  const { w, before, calls } = placementWriter();
+  const intent = captureSavedPlacement(before, "restore_stash_rows", ["saved"], placementGap);
+  assert.equal(w.beginRestore({ projectId, documentId: before.id, revision: 4, digest: placementDigest(4) }, {}), true);
+  assert.equal((await w.placement(intent, "Restore saved")).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal(w.read().undo.length, 0);
 });

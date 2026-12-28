@@ -33,7 +33,7 @@ def package_inputs(
     return {
         "manifest": root / "compiling" / "timeline-manifest.json",
         "report": root / "compiling" / "build-report.json",
-        "document": snapshot.file("document"),
+        snapshot.build_document_key: snapshot.build_document,
         "dependencies": root / "resolving_media" / "compiler-dependencies.json",
         "preparationPaths": root / "resolving_media" / "preparation-paths.json",
     }
@@ -128,6 +128,16 @@ class PackageStagePort:
             for name in snapshot.inputs
             if name.startswith("ordinary-pdf:")
         }
+        if any(
+            event.get("wallOfText", {}).get("countdown") for event in manifest["events"]
+        ):
+            result.update(
+                {
+                    name: path
+                    for name, path in snapshot.inputs.items()
+                    if name.startswith("countdown:")
+                }
+            )
         replaced = replaced_source_ids(manifest)
         for source in manifest["sources"]:
             key = f"source:{source['id']}"
@@ -205,7 +215,7 @@ class PackageStagePort:
         inputs = package_inputs(context, snapshot)
         build = root / "Builds" / result.build_id
         for input_name, package_name in (
-            ("document", "script-document.json"),
+            (snapshot.build_document_key, "script-document.json"),
             ("dependencies", "compiler-dependencies.json"),
             ("manifest", "timeline-manifest.json"),
             ("report", "build-report.json"),
@@ -247,7 +257,7 @@ class PackageStagePort:
         built = build_v2_package(
             inputs["manifest"],
             inputs["report"],
-            inputs["document"],
+            snapshot.build_document,
             inputs["dependencies"],
             package_root(context, snapshot),
             media_paths=media,

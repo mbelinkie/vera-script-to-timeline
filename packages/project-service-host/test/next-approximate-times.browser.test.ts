@@ -172,7 +172,11 @@ async function saysItself(page: Page, mark: Locator, name: string) {
   expect(await mark.evaluate(node => node === document.activeElement)).toBe(true);
   await whole();
   await page.keyboard.press("Tab");
-  expect(await tip.count()).toBe(0);
+  // This mark's tip goes. Only when the next stop is another clip's mark is there one on the page: its own.
+  expect(await mark.locator("[data-approximate-times-tip]").count()).toBe(0);
+  const onMark = await page.evaluate(selector => document.activeElement!.matches(selector), MARK);
+  expect(await tip.count()).toBe(onMark ? 1 : 0);
+  if (onMark) expect(await page.locator(MARK + ":focus > [data-approximate-times-tip]").count()).toBe(1);
   // Back to it from out of sight: the page scrolls it into view after it takes focus, and the tip comes along.
   const away = await mark.evaluate(node => {
     for (let box = node.parentElement; box; box = box.parentElement) {
@@ -268,12 +272,14 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
     await close();
   }, 60_000);
 
-  it(role === "viewer" ? "has no Stash to mark" : "marks only Stash's approximate clips, and says why", async () => {
+  it(role === "viewer" ? "marks the same clips in a Stash they can only read" : "marks only Stash's approximate clips, and says why", async () => {
     const { page, close } = await open(role, width, height, "&panel=stash");
     if (role === "viewer") {
-      // A Viewer never sees Stash items (sidebar-navigation.js); the address opens the Library.
-      expect(await page.locator("[data-sitem]").count()).toBe(0);
-      expect(await page.locator("#next-side-panel " + MARK).count()).toBe(0);
+      // #2229: a Viewer reads Stash, with the marks an editor sees and nothing to act on.
+      const stash = page.locator('[data-df-family="z44-stash"][data-cmt-stash]');
+      await expect.poll(() => stash.locator("[data-sitem]").count()).toBe(12);
+      expect(await stash.locator("[data-sitem] " + MARK).count()).toBe(6);
+      expect(await stash.locator("[data-more], [data-done]").count()).toBe(0);
       await close();
       return;
     }
@@ -302,6 +308,34 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
     await close();
   }, 60_000);
 });
+
+it.each(sizes)("#2228: keeps the sentence beside its mark at every text size, at %i x %i", async (width, height) => {
+  const { page, close } = await open("editor", width, height, "&panel=stash");
+  const slide = async (selector: string, key: string) => {
+    await page.locator("[data-vs-btn]").click();
+    await page.locator(selector).press(key);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-r33view-pop]").waitFor({ state: "detached" });
+  };
+  const beside = async (mark: Locator) => {
+    await mark.scrollIntoViewIfNeeded();
+    await mark.focus();
+    const tip = mark.locator("[data-approximate-times-tip]");
+    await tip.waitFor();
+    const [m, t] = [(await mark.boundingBox())!, (await tip.boundingBox())!];
+    // Its left edge is the mark's, moved in only as far as the window needs.
+    expect(Math.abs(t.x - Math.max(8, Math.min(m.x, width - t.width - 8)))).toBeLessThanOrEqual(1);
+    expect(Math.min(Math.abs(t.y - (m.y + m.height + 3)), Math.abs(t.y + t.height + 3 - m.y))).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await tip.waitFor({ state: "detached" });
+  };
+  for (const key of ["Home", "End"]) {
+    await slide("[data-topaa]", key);
+    await beside(page.locator("#z20-script " + MARK).first());
+    await beside(page.locator("[data-sitem] " + MARK).first());
+  }
+  await close();
+}, 60_000);
 
 describe("the clip still works, and only the writer's own choice of a newer version clears the mark", () => {
   it("plays, trims and places an approximate Library clip", async () => {

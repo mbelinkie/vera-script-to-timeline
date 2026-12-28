@@ -8,7 +8,7 @@ import * as tickEnd from "./z23-tick-end.generated.js";
 import * as faceTemplate from "./z23-face.generated.js";
 import * as capStart from "./z23-cap-start.generated.js";
 import * as capEnd from "./z23-cap-end.generated.js";
-import { cssZoom } from "./z34-connectors.js";
+import { cssZoom } from "./css-zoom.js";
 
 // r36 bedPass: each covered row's left cell holds the bed's spine (and the start
 // and end ticks), the first row holds its face, and caps sit at the first and last

@@ -4,6 +4,7 @@ import { URLSearchParams } from "node:url";
 import { createFooter, footerBindings, readRuntimePace, runtimeText, runtimeParts, runtimeSeconds, cutRows, pictureChangeCount, spokenWordCount, transitionCount } from "../../packages/project-service-host/browser/next/footer.js";
 import { createPageScroller } from "../../packages/project-service-host/browser/next/page-scroller.js";
 import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
+import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import shellRegion from "../../packages/project-service-host/browser/next/40-z12-shell.region.js";
 import { instantiate as instantiateFooter, variants as footerVariants } from "../../packages/project-service-host/browser/next/dfz-footer.generated.js";
 
@@ -25,8 +26,10 @@ const receipt = (document) => ({ project: { projectId: "synthetic-project", titl
 const draftDom = {
   createTextNode: (text) => ({ text }),
   createElementNS: (namespace, tag) => ({
-    namespace, tag, attrs: {}, children: [], style: {},
+    namespace, tag, attrs: {}, children: [], style: { setProperty(key, value) { this[key] = value; }, removeProperty(key) { delete this[key]; } },
     setAttribute(key, value) { this.attrs[key] = value; },
+    removeAttribute(key) { delete this.attrs[key]; },
+    hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
     querySelector(selector) { return descendants(this).find((item) => selector === "[data-r34rt]" && item.attrs?.["data-r34rt"] !== undefined); },
     set id(value) { this.attrs.id = value; },
     append(...values) { this.children.push(...values); },
@@ -297,7 +300,7 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
       });
     },
   };
-  for (const [query, zoom] of [["text=small", "0.8"], ["thumbs=0", undefined], ["", undefined]]) {
+  for (const [query, zoom, live] of [["text=small", "0.8"], ["thumbs=0", undefined], ["", undefined], ["", "1.5", true]]) {
     const frame = document.createElementNS("", "div");
     const script = document.createElementNS("", "div");
     const library = Object.assign(document.createElementNS("", "textarea"), {
@@ -310,12 +313,30 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
     });
     let viewport = "1280x800", resize;
     const cleanup = [], slots = new Map();
+    const preferences = live ? createViewPreferences() : undefined;
     shellRegion.mount({
-      document, frame, slots, params: new URLSearchParams(query), savedProject: receipt(savedDocument),
+      document, frame, slots, params: new URLSearchParams(query), savedProject: receipt(savedDocument), viewPreferences: preferences,
       viewport: () => viewport, defer: fn => cleanup.push(fn), onResize: fn => { resize = fn; },
     });
     slots.get("rowMount").append(script);
     slots.get("sidePanel").append(library);
+    if (live) {
+      const root = slots.get("rowMount"), panel = slots.get("sidePanel");
+      library.focus();
+      library.setSelectionRange(1, 4, "backward");
+      preferences.set("size", 80);
+      assert.equal(root.style.zoom, "0.8");
+      assert.equal(root.hasAttribute("data-view-enlarged"), false);
+      assert.equal(panel.style["--view-authoring-scale"], "0.8");
+      preferences.set("size", 150);
+      assert.equal(root.style.zoom, "1.5");
+      assert.equal(root.hasAttribute("data-view-enlarged"), true);
+      assert.equal(panel.style["--view-authoring-scale"], "1.5");
+      assert.equal(slots.get("rowMount"), root);
+      assert.equal(slots.get("sidePanel"), panel);
+      assert.equal(document.activeElement, library);
+      assert.deepEqual([library.selectionStart, library.selectionEnd, library.selectionDirection], [1, 4, "backward"]);
+    }
     for (const variant of ["1280x800", "1024x768", "1280x800"]) {
       if (variant !== viewport) {
         const previous = slots.get("rowMount");

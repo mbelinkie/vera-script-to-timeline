@@ -15,7 +15,6 @@ export const REQUIRED_AREAS = Object.freeze([
 const issuePattern = /^https:\/\/github\.com\/mbelinkie\/vera-script-to-timeline\/issues\/[1-9]\d*$/u;
 
 const controlIdPattern = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
-const controlIssuePattern = /^https:\/\/github\.com\/mbelinkie\/(?:vera-script-to-timeline|vera-research-video-clips)\/issues\/[1-9]\d*$/u;
 const controlSitePattern = /^[a-z0-9][a-z0-9.-]*\.js#[A-Za-z_$][A-Za-z0-9_$]*$/u;
 
 // This schema checks ownership declarations, not remote issue state or runtime reachability.
@@ -30,7 +29,7 @@ export function validateUnavailableControls(controls, areas) {
     ids.add(id);
     assert.ok(areas.has(area), id + ": unknown composition area");
     assert.ok(typeof label === "string" && label.trim(), id + ": control name required");
-    assert.ok(typeof issue === "string" && controlIssuePattern.test(issue), id + ": exact owner issue required");
+    assert.ok(typeof issue === "string" && issuePattern.test(issue), id + ": exact owner issue required");
     assert.ok(Array.isArray(sites) && sites.length > 0, id + ": source sites required");
     assert.equal(new Set(sites).size, sites.length, id + ": duplicate source site");
     for (const site of sites) assert.ok(typeof site === "string" && controlSitePattern.test(site), id + ": invalid source site");

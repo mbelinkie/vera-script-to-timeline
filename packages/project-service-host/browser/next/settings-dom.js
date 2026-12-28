@@ -78,12 +78,12 @@ export function mountSetting(row, controller, { key, label, isDefault, title, dr
   const reread = act("Read current settings", "data-ps-read", "", () => void controller.reload());
   const refusalText = h("span");
   const refusal = h("div", "ps-failed", { id: "ps-invalid-" + key, "data-ps-invalid": key, role: "alert" }, refusalText);
-  const conflictText = h("span"), reapplyText = h("span"), keepText = h("span");
+  const conflictTitle = h("span"), conflictText = h("span"), reapplyText = h("span"), keepText = h("span");
   const reapply = act("", "data-ps-reapply", " ps-btn-gold", () => void controller.resolveConflict(true));
   const keep = act("", "data-ps-keep", "", () => void controller.resolveConflict(false));
   reapply.append(reapplyText); keep.append(keepText);
   const conflict = h("div", "ps-conflict", { "data-ps-conflict": key, role: "alert" },
-    h("span", "ps-conflict-title", null, h("span", "", null, "This changed while you had settings open")),
+    h("span", "ps-conflict-title", null, conflictTitle),
     h("span", "", null, conflictText), h("div", "ps-actions ps-wrap", null, reapply, keep));
   const focus = keepFocus(row);
   function invalid(message, input) {
@@ -116,6 +116,8 @@ export function mountSetting(row, controller, { key, label, isDefault, title, dr
     failureText.textContent = s.message;
     show(failure, ["unavailable", "uncertain", "failed"].includes(s.phase), row);
     if (s.phase === "conflict") {
+      conflictTitle.textContent = s.conflictName ? s.conflictName + " changed this while you had settings open" :
+        "This changed while you had settings open";
       conflictText.textContent = s.message;
       reapplyText.textContent = "Apply " + label(s.intended) + " again";
       keepText.textContent = "Keep " + label(s.current.value);

@@ -1,8 +1,12 @@
 // Read-only GitHub issue-state check. No network in source or PR unit tests.
+// Owners live in this repository, so the scheduled job's own token can read them.
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
-const issueUrl = /^https:\/\/github\.com\/mbelinkie\/(vera-script-to-timeline|vera-research-video-clips)\/issues\/([1-9]\d*)$/u;
+const issueUrl = /^https:\/\/github\.com\/mbelinkie\/(vera-script-to-timeline)\/issues\/([1-9]\d*)$/u;
+
+/** GitHub gave no usable answer. It says nothing about whether a ticket is open. */
+export class GitHubUnavailable extends Error {}
 
 export async function checkUnavailableOwners(controls, lookup) {
   if (!Array.isArray(controls)) throw new Error("unavailableControls inventory required");
@@ -21,7 +25,15 @@ export async function checkUnavailableOwners(controls, lookup) {
     const label = url + " (" + ids.join(", ") + ")";
     let issue;
     try { issue = await lookup(endpoint); }
-    catch (error) { failures.push(label + ": issue lookup unavailable: " + error.message); continue; }
+    catch (error) {
+      // Asking about the rest would only repeat the same outage, ticket by ticket.
+      if (error instanceof GitHubUnavailable) {
+        throw new Error([...failures, "Could not check " + label + ": " + error.message +
+          ". GitHub did not answer; this does not mean a ticket is closed. Run this job again."].join("\n"), { cause: error });
+      }
+      failures.push(label + ": issue lookup unavailable: " + error.message);
+      continue;
+    }
     if (!issue || issue.number !== Number(number) || issue.repository_url !== api ||
         issue.html_url !== url || Object.hasOwn(issue, "pull_request") ||
         !["open", "closed"].includes(issue.state)) {
@@ -32,28 +44,39 @@ export async function checkUnavailableOwners(controls, lookup) {
   return { controls: controls.length, issues: owners.size };
 }
 
-export function githubIssueLookup({ token, fetcher = fetch, delay = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+const retryDelays = [2_000, 5_000, 15_000];
+
+/** `budget` bounds the whole run, so a slow GitHub ends in our message and not in the job's time limit. */
+export function githubIssueLookup({ token, fetcher = fetch, now = Date.now, budget = 180_000,
+  delay = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const deadline = now() + budget;
   return async endpoint => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let response;
+    let reason = "no time left to ask";
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      if (attempt) await delay(retryDelays[attempt - 1]);
+      if (now() >= deadline) break;
+      let response, body;
       try {
         response = await fetcher(endpoint, {
           headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
             ...(token ? { Authorization: "Bearer " + token } : {}) },
-          signal: AbortSignal.timeout(10000), redirect: "error",
+          signal: AbortSignal.timeout(10_000), redirect: "error",
         });
-      } catch {
-        if (attempt === 0) { await delay(500); continue; }
-        throw new Error("network or timeout");
-      }
+        // The time limit also covers a reply that starts and then stalls.
+        if (response.ok) body = await response.text();
+      } catch { reason = "network or timeout"; continue; }
       if (response.ok) {
-        try { return await response.json(); } catch { throw new Error("malformed API response"); }
+        try { return JSON.parse(body); } catch { throw new Error("malformed API response"); }
       }
-      if ((response.status === 429 || response.status >= 500) && attempt === 0) { await delay(500); continue; }
+      if (response.status === 429 || response.status >= 500 ||
+          (response.status === 403 && response.headers?.get("x-ratelimit-remaining") === "0")) {
+        reason = "HTTP " + response.status;
+        continue;
+      }
       if (response.status === 404 || response.status === 410) throw new Error("issue missing or inaccessible (HTTP " + response.status + ")");
       throw new Error("HTTP " + response.status);
     }
-    throw new Error("issue lookup unavailable");
+    throw new GitHubUnavailable(reason);
   };
 }
 

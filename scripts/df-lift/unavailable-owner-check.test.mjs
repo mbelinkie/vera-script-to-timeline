@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { checkUnavailableOwners, githubIssueLookup } from "./unavailable-owner-check.mjs";
+import { checkUnavailableOwners, githubIssueLookup, GitHubUnavailable } from "./unavailable-owner-check.mjs";
 
 const url = "https://github.com/mbelinkie/vera-script-to-timeline/issues/123";
 const row = { id: "script.test", issue: url };
@@ -27,17 +27,51 @@ test("closed, missing, PR, wrong repo/id, malformed and API failure fail closed"
   await assert.rejects(checkUnavailableOwners([row], async () => { throw Error("HTTP 403"); }), /lookup unavailable: HTTP 403/);
   await assert.rejects(checkUnavailableOwners([{id:row.id}], async () => issue), /exact owner issue required/);
 });
-test("bounded API retry and safe missing/auth diagnostics", async () => {
-  const make = (status, body) => ({status, ok:status === 200, json:async()=>body});
+const reply = (status, body, headers = {}) => ({status, ok:status === 200, text:async()=>JSON.stringify(body),
+  headers:{get:name=>headers[name] ?? null}});
+test("a slow or failing GitHub is asked again, and a lasting outage is named as one", async () => {
   let calls = 0;
-  const lookup = githubIssueLookup({ delay:async()=>{}, fetcher:async()=>++calls === 1 ? make(503) : make(200,issue) });
-  assert.equal(await lookup("endpoint"), issue);
-  assert.equal(calls, 2);
-  for (const [status, pattern] of [[404,/missing or inaccessible/],[403,/HTTP 403/],[503,/HTTP 503/]]) {
+  const waits = [];
+  const delay = async ms => { waits.push(ms); };
+  const lookup = githubIssueLookup({ delay, fetcher:async()=>{
+    calls++;
+    if (calls === 1) throw Error("timeout");
+    return calls === 2 ? reply(503) : reply(200,issue);
+  } });
+  assert.deepEqual(await lookup("endpoint"), issue);
+  assert.equal(calls, 3);
+  assert.deepEqual(waits, [2_000, 5_000]);
+  for (const [answer, attemptsExpected, pattern, outage] of [
+    [reply(404),1,/missing or inaccessible/,false], [reply(403),1,/HTTP 403/,false],
+    [reply(503),4,/HTTP 503/,true], [reply(403,null,{"x-ratelimit-remaining":"0"}),4,/HTTP 403/,true],
+    [null,4,/network or timeout/,true]]) {
     let attempts = 0;
-    await assert.rejects(githubIssueLookup({delay:async()=>{}, fetcher:async()=>{ attempts++; return make(status); }})("endpoint"), pattern);
-    assert.equal(attempts, status === 503 ? 2 : 1);
+    await assert.rejects(githubIssueLookup({delay, fetcher:async()=>{ attempts++; if (!answer) throw Error("stalled"); return answer; }})("endpoint"),
+      error => pattern.test(error.message) && error instanceof GitHubUnavailable === outage);
+    assert.equal(attempts, attemptsExpected);
   }
+});
+test("an outage stops the run with one clear message, never a closed ticket", async () => {
+  let calls = 0;
+  const other = {...row, id:"script.other", issue:url.replace("123","124")};
+  await assert.rejects(checkUnavailableOwners([row, other], async () => { calls++; throw new GitHubUnavailable("HTTP 503"); }), error => {
+    assert.match(error.message, /GitHub did not answer; this does not mean a ticket is closed/);
+    assert.doesNotMatch(error.message, /owner issue is closed/);
+    return true;
+  });
+  assert.equal(calls, 1);
+  // The whole run has one time budget, well inside the job's five minutes.
+  let time = 0;
+  const lookup = githubIssueLookup({ now:()=>time, budget:1_000, delay:async()=>{}, fetcher:async()=>{ calls++; time += 600; throw Error("slow"); } });
+  calls = 0;
+  await assert.rejects(lookup("endpoint"), GitHubUnavailable);
+  assert.equal(calls, 2);
+  await assert.rejects(lookup("endpoint"), /no time left/);
+  assert.equal(calls, 2);
+});
+test("only tickets in this repository can own a control", async () => {
+  await assert.rejects(checkUnavailableOwners([{...row, issue:"https://github.com/mbelinkie/vera-research-video-clips/issues/123"}],
+    async () => issue), /exact owner issue required/);
 });
 test("schedule job does not depend on main-head dispatch decision", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/main-validate.yml", import.meta.url),"utf8");

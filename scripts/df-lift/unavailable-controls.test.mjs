@@ -31,9 +31,11 @@ test("unknown raw marker, attribute binding, dataset and literal title fail", ()
   for (const fixture of fixtures) assert.ok(compare(valid + "\n" + fixture).length, fixture);
   assert.deepEqual(compare(valid + '\nbutton.removeAttribute("data-z99-unwired");\nbutton.matches("[data-z99-unwired]");'), []);
 });
-test("new unaccounted menu entry and conditional exception fail", () => {
-  const scan = scanUnavailableSource({"z51-visual-menus.js": 'function cardMenu() { return entry("Mystery", null); }'});
-  assert.match(scan.problems.join("\n"), /menu item needs an explicit unavailable identity/);
+test("a settings control without an identity and an unknown conditional exception fail", () => {
+  for (const file of ["project-settings-sections.js", "catalog-anything.js"]) {
+    const scan = scanUnavailableSource({[file]: 'function general(h) { return unwired(h("button")); }'});
+    assert.match(scan.problems.join("\n"), /settings control needs an explicit unavailable identity/);
+  }
   assert.match(compare(valid + '\nfunction menu() { markUnavailable(button,"data-next-unwired", condition("script.fake")); }').join("\n"), /unknown contextual exception/);
   const conditions = new Map([["script.fake",new Set(["a.js#menu"])]]);
   assert.deepEqual(compare(valid + '\nfunction menu() { markUnavailable(button,"data-next-unwired", condition("script.fake")); }', [row], conditions), []);

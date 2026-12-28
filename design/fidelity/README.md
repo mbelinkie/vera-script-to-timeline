@@ -469,7 +469,10 @@ The `unavailable-owners` job in `main-validate.yml` checks current GitHub issue
 state independently on schedule/manual dispatch, even if the main SHA has
 not changed. A closed, missing or unverifiable owner fails the check; reconcile
 the actual feature and owner via the protected issue workflow, not an umbrella
-ticket or a cached green. CI never changes an issue.
+ticket or a cached green. When GitHub does not answer, the job asks again for up
+to three minutes and then fails saying so, which is not a closed ticket. Owners
+are issues in this repository, so the job's own token can read them. Pull
+requests never ask GitHub. CI never changes an issue.
 
 The required seeded runtime walk records route/role witnesses, observed
 unavailable identities, a negative unknown-marker control and unobserved IDs

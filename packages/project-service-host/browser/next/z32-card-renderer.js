@@ -1,4 +1,5 @@
-import { markUnavailable, controlDescriptor, debt } from "./unavailable-control.js";
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
+import { markThumbnail } from "./view-thumbnails.js";
 import * as still from "./z32-still-default.generated.js";
 import * as viewer from "./z32-still-viewer.generated.js";
 import * as standalone from "./z32-still-standalone.generated.js";
@@ -6,7 +7,9 @@ import * as capture from "./z32-capture.generated.js";
 import * as placeholder from "./z32-placeholder.generated.js";
 import * as need from "./z32-need-to-find.generated.js";
 import * as undefinedCard from "./z32-undefined.generated.js";
+import { createWallOfTextCard } from "./z32-wall-of-text.js";
 import { sameOriginImageURL } from "./z32-card-model.js";
+import { parseHoldSeconds } from "../visual-only-actions.js";
 
 const labels = new Map([
   ["still", "Still Image"], ["web-capture", "Web Capture"],
@@ -19,6 +22,7 @@ const templates = new Map([
 ]);
 
 export function z32Template(card, role) {
+  if (card.kind === "wall-of-text") return null;
   if (card.kind !== "still") {
     const template = templates.get(card.kind);
     if (!template) throw Error("Unknown Z32 card kind");
@@ -43,7 +47,7 @@ const actionLabel = "Visual actions: Trim, Change type, Stash, Comment, Delete";
 // A Still Image's ⋯ names exactly the items in its menu (z51-visual-menus.js cardMenu).
 // A standalone card opens no menu yet, so it keeps r36's label.
 const cardActionLabel = card => card.kind !== "still" || card.placement === "standalone" ? actionLabel :
-  "Visual actions: Rename, " + (card.canReselect ? "Reselect range, " : "") + "Change type, Stash, Comment, Delete";
+  "Visual actions: Rename, " + (card.canReselect ? "Reselect range, " : "") + "Change type, " + (card.canStash === false ? "" : "Stash, ") + "Comment, Delete";
 
 const notes = new Map([
   ["need-to-find", "Full-frame visual request. Narration is VO over this range; found footage replaces the request without changing its row-local ordinal or exact anchors."],
@@ -79,6 +83,42 @@ function thumbText(card) {
 
 // Saved hold seconds, written as the existing app writes them (4 → "4.0").
 const holdText = value => value === null ? "" : Number.isInteger(Number(value)) ? Number(value).toFixed(1) : value;
+
+function wireHold(input, root, card, edits) {
+  let saved = holdText(card.holdSeconds), pending = false;
+  input.setAttribute("inputmode", "decimal");
+  const commit = async () => {
+    if (pending || !root.isConnected) return;
+    if (!edits.writable) { input.value = saved; return; }
+    const seconds = parseHoldSeconds(input.value);
+    if (seconds === null) {
+      input.value = saved;
+      input.setCustomValidity("Enter a positive hold in seconds with up to three decimal places.");
+      input.reportValidity();
+      input.setCustomValidity("");
+      return;
+    }
+    if (seconds === Number(saved)) { input.value = saved; return; }
+    pending = input.readOnly = true;
+    try {
+      const { rowId, payloadId } = card;
+      const result = await edits.visual(rowId, { kind: "set_visual_only_hold", rowId, payloadId, holdSeconds: seconds },
+        "Set visual hold");
+      if (result.ok) saved = holdText(String(seconds));
+    } finally {
+      pending = input.readOnly = false;
+      input.value = saved;
+    }
+  };
+  input.addEventListener("change", commit);
+  input.addEventListener("keydown", event => {
+    if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") { if (!pending) input.value = saved; return; }
+    return commit();
+  });
+}
 
 export function z32Bindings(card, template, viewport) {
   const label = labels.get(card.kind);
@@ -153,33 +193,50 @@ function removeEditControls(document, root, card) {
   }
 }
 
-export function createZ32Card(document, card, viewport, role) {
+export function createZ32Card(document, card, viewport, role, edits) {
+  if (card.kind === "wall-of-text") return createWallOfTextCard(document, card, edits);
   const template = z32Template(card, role);
   const root = template.instantiate(document, viewport, z32Bindings(card, template, viewport));
   root.setAttribute("data-z32-row", card.rowId);
   root.setAttribute("data-z32-occurrence", card.occurrenceId);
   root.setAttribute("data-z32-payload", card.payloadId);
   root.setAttribute("data-z32-kind", card.kind);
+  root.setAttribute("data-card-comment-id", card.placement === "standalone" ? card.payloadId : card.occurrenceId);
   root.setAttribute("data-z32-placement", card.placement);
   if (card.cutaway) root.setAttribute("data-z32-cutaway", "true");
   root.setAttribute("data-z32-order", String(card.ordinal));
   root.setAttribute("data-z32-pending", String(card.pending));
   root.setAttribute("data-z32-selected", String(card.selected));
   if (!canEdit(role)) removeEditControls(document, root, card);
-  // Not wired yet: each control keeps r36's look, semantics and focus order, says "Not
-  // available yet" on hover or keyboard focus (z32-cards.css) and changes nothing.
+  // Only the authorized Hold field is wired here. Keep all other captured
+  // controls inert until their own action owner connects them.
   for (const control of root.querySelectorAll("button, input, select")) {
     control.removeAttribute("disabled");
+    if (control.localName === "input" && template === standalone && card.canEditHold && edits?.writable) {
+      wireHold(control, root, card, edits);
+      continue;
+    }
     markUnavailable(control, "data-z32-unwired", controlDescriptor(control, {
-      "data-vmore": debt("script.card.menu"),
-      "data-sel": debt("script.card.type-picker"),
-      "data-holdin": debt("script.card.hold-duration")
+      "data-vmore": condition("script.card.menu.not-editing"),
+      "data-sel": condition("script.card.type-picker.not-editing"),
+      "data-holdin": condition("script.card.hold-duration.not-editing"),
     }));
     if (control.localName === "input") control.setAttribute("readonly", "");
     if (control.localName === "select") {
-      control.addEventListener("keydown", event => { if (event.key !== "Tab") event.preventDefault(); });
-      control.addEventListener("mousedown", event => event.preventDefault());
+      control.addEventListener("keydown", event => { if (control.hasAttribute("data-z32-unwired") && event.key !== "Tab") event.preventDefault(); });
+      control.addEventListener("mousedown", event => { if (control.hasAttribute("data-z32-unwired")) event.preventDefault(); });
     }
+  }
+  if (card.displayName && card.sourceTitle) {
+    const [names, name, source] = ["div", "span", "span"].map(tag => document.createElement(tag));
+    names.setAttribute("data-dispname", card.occurrenceId);
+    name.setAttribute("data-z51-renamed-title", "");
+    source.setAttribute("data-z51-source-name", "");
+    name.textContent = card.displayName;
+    source.textContent = "Source: " + card.sourceTitle;
+    const body = root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]');
+    names.append(name, source);
+    body?.before(names);
   }
   const mediaSlot = template.variants[viewport].slots.find(slot => slot.kind === "media");
   if (mediaSlot) {
@@ -192,6 +249,10 @@ export function createZ32Card(document, card, viewport, role) {
     // its endpoint serves this image (or cannot redirect). No network or
     // dynamic CSS here. A future verified resolver can own that binding.
     root.setAttribute("data-z32-media", url ? "safe-url-unresolved" : card.selected ? "unavailable" : "none");
+    // The lifted title tile itself is safe preview art, even for selected
+    // media whose actual picture is unavailable. Keep the resolver state separate.
+    markThumbnail(root, root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]'), node,
+      "design");
   }
   return root;
 }

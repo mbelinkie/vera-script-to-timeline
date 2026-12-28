@@ -29,11 +29,12 @@ it("real project gear saves and reads back only the background key, recovers con
     return card;
   };
   try {
+    await h.db.exec("ALTER TABLE stt_settings_revisions ALTER COLUMN created_at SET DEFAULT TIMESTAMPTZ '2026-12-27T15:04:00Z'");
     browser = await chromium.launch({ headless: true, ...(process.platform === "darwin" ? { channel: "chrome" } : {}) });
     const evidence = process.env.VERA_DESIGN_EVIDENCE_DIR;
     if (evidence) await mkdir(evidence, { recursive: true });
     for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
-      const owner = await browser.newContext({ viewport: size });
+      const owner = await browser.newContext({ viewport: size, timezoneId: "UTC" });
       try {
         await owner.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
         const page = await owner.newPage();
@@ -128,7 +129,8 @@ it("real project gear saves and reads back only the background key, recovers con
         expect((await patch({ mode: "black" })).ok).toBe(true);
         await blur.click();
         await card.locator('[data-ps-conflict="bg"]').waitFor({ state: "visible" });
-        expect(await card.locator('[data-ps-conflict="bg"]').innerText()).toContain("Now in effect: Black. Your change, Blurred copy, wasn’t saved.");
+        expect(await card.locator('[data-ps-conflict="bg"]').innerText()).toContain(
+          "Now in effect: Black, saved at 3:04 pm. Your change, Blurred copy, wasn’t saved.");
         expect((await read()).effective.imageBackground).toEqual({ mode: "black" });
         await capture("conflict");
         const conflictRevision = (await read()).settingsRevision;

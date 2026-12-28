@@ -4,6 +4,7 @@ import { isFootage, visualOrdinals } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges, joinedBracketSlots, textAttachmentRange } from "./z22-data.js";
 import { continuedPattern, segmentStyle, typeName, typeOf } from "./comment-types.js";
 import { z20Blocks } from "./z20-model.js";
+import { cssZoom } from "./css-zoom.js";
 import * as open from "./z22-cap-open-default.generated.js";
 import * as close from "./z22-cap-close-default.generated.js";
 import * as clipOpen from "./z22-clip-cap-open-default.generated.js";
@@ -129,7 +130,10 @@ export function mountAnnotations(root, saved, size) {
   // Wrapping changes with the width, so measure the words that are really there.
   const continuePatterns = () => {
     for (const { marks, wrappers } of stretches) {
-      const widths = wrappers.map(node => node.getBoundingClientRect().width);
+      const widths = wrappers.map(node => {
+        const box = node.getBoundingClientRect();
+        return box.width / (cssZoom(node, box) || 1);
+      });
       const total = widths.reduce((sum, width) => sum + width, 0);
       let offset = 0;
       wrappers.forEach((node, index) => {

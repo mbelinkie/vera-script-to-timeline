@@ -1,3 +1,4 @@
+import { captureStashCard } from "./z51-card-action-model.js";
 import { visualOrdinals, z32Kind } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 export { z32Kind };
@@ -38,7 +39,8 @@ export function z32CardData(payload, pin) {
     (kind === "web-capture" && source?.kind === "research_page_revision" && validId(source.captureId) && validId(source.pageId))
   );
   return {
-    kind, pending, selected, detail, payloadId: payload.payloadId,
+    kind, pending, selected, detail, ...(kind === "still" && text(payload.displayName) && text(payload.researchStill?.title) ? {displayName: text(payload.displayName), sourceTitle: text(payload.researchStill.title)} : {}), payloadId: payload.payloadId,
+    ...(kind === "wall-of-text" ? { detail: "Wall of Text", copy: source.text } : {}),
     credit: kind === "still" && !pending ? text(payload.researchStill?.credit) : null,
     url: selected && source.kind === "url" ? source.url : null,
   };
@@ -83,7 +85,12 @@ export function z32Rows(document) {
       cards.push({
         ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal, cutaway,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
+        // The captured Hold input belongs to the standalone Still Image shape.
+        // A default hold may be set, but a source range or music match owns its timing.
+        canEditHold: model.kind === "still" && placement === "standalone" &&
+          timing?.kind === "visual_only" && !timing.matchAudioDuration && !timing.selectedSourceRange,
         canReselect: model.kind === "still" && placement === "content" && spokenTokens,
+        canStash: !!captureStashCard(document, block.id, id, model.payloadId),
       });
     }
     // r36 canSwap: two level-0 visuals, neither On Camera nor a placeholder, and neither

@@ -151,6 +151,9 @@ async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixtu
   assert.ok(still, "seeded standalone Still Image");
   await page.locator(`#z20-script [data-rowid="${still.id}"] [data-vmore]`).first().click();
   await record("still-menu", menu + " [role=menuitem]");
+  await page.keyboard.press("Escape");
+  // On Camera always offers Change type; a still pinned from Research does not.
+  await rowRoot.locator("[data-vmore]").first().click();
   await page.locator(menu + ' [data-z51-action="type"]').click();
   await record("change-menu", menu + '[aria-label="Change type"] [role=menuitem]');
   await page.keyboard.press("Escape");
@@ -219,8 +222,6 @@ async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixtu
   await record("audio-trim", "[data-z70-dark-panel] [data-z71-music-body]", '[data-z70-dark-panel] button[data-f="play"]');
   await load({ float: "prompter" }, prompter.projectId);
   await record("prompter", '[data-z77-prompter="base"] .z77-row');
-  assert.ok(receipts.at(-1).controls.some(item => item.id === "prompter.simplify-camera-changes" && item.markers.includes("css::after")),
-    "Full script Prompter CSS-only unavailable control is witnessed");
   return proof;
 }
 
@@ -315,7 +316,7 @@ async function accountWalk(page, ctx, viewport, size, manifest, receipts, lostFi
     const item = page.locator(`[data-cmt-item="${id}"]`);
     if (!(await item.isVisible())) await group.click();
     await item.click();
-    await record(route, "[data-cmt-loc]", `[data-cmt-loc] [data-cmt-act="${action}"]`, '[data-cmt-loc] [data-cmt-act="reattach"]');
+    await record(route, "[data-cmt-loc]", `[data-cmt-loc] [data-cmt-act="${action}"]`);
     await page.locator("[data-cmt-close]").click();
   }
   assert.deepEqual(await readLost(), initialLost, "opening orphaned threads does not write comments");

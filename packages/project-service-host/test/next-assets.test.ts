@@ -124,7 +124,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
   // Public root modules needed by the rebuilt shell, including literal lazy
   // imports. A new dependency must be intentionally classified as shared.
   const shared = new Set([
-    "/row-model.js", "/comment-model.js", "/history-comparison-model.js",
+    "/row-model.js", "/comment-model.js", "/history-comparison-model.js", "/member-controls.js",
     "/live-authoring.js", "/comments-client.js", "/stash-actions.js",
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
     "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
@@ -132,6 +132,8 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/ev24-lower-third-schema.js", "/ev24-table-schema.js", "/table-paste.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
     "/spellcheck-controller.js", "/spellcheck-core.js", "/spellcheck-dictionary-key.js",
     "/spellcheck-input.js", "/spellcheck-menu.js", "/spellcheck-preference.js",
+    // Edit row on a Stash item opens the saved-row editor both shells use (#2229).
+    "/stash-row-editor.js", "/narration-editor.js", "/view.js",
   ]);
   const pending = new Set(["/next/app.js"]);
   const visited = new Set<string>();

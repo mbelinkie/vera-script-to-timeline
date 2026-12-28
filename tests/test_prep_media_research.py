@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 from vera_timeline_agent import prep_media_research as adapter
+from vera_timeline_agent.prep_media import prepare_project
+from vera_timeline_agent.prep_media_research import refuse_plain_research_clips
 
 CLIP_ID = "00000000-0000-4000-8000-000000000011"
 PROJECT_ID = "00000000-0000-4000-8000-000000000022"
@@ -1001,3 +1003,91 @@ def test_timeout_is_a_transport_error_not_a_typed_download_failure(
 def test_non_loopback_origins_are_refused() -> None:
     with pytest.raises(adapter.ResearchCutError, match="loopback origin"):
         adapter._loopback_origin("http://example.com:43110", "Research origin")
+
+
+def _plain_clip(**source: Any) -> dict[str, Any]:
+    return {
+        "form": "library_item",
+        "transcriptEvidence": "none",
+        "clipId": CLIP_ID,
+        "source": source,
+        "startMs": 0,
+        "endMs": 900,
+    }
+
+
+@pytest.mark.parametrize("place", ["row", "additional", "attached", "slot", "overlay"])
+def test_build_refuses_a_clip_without_transcript_evidence(place: str) -> None:
+    clip = {"researchClip": _plain_clip(title="Harbor reel", localFile={})}
+    empty: dict[str, Any] = {"type": "visual_only"}
+    note: dict[str, Any] = {"type": "narration", "state": "active"}
+    row = {
+        "row": empty | clip,
+        "additional": empty | {"additionalVisuals": [clip]},
+        "attached": note | {"attachedFootage": {"clip": clip}},
+        "slot": note | {"primaryVisualSequence": {"slots": [{"payload": clip}]}},
+        "overlay": note | {"overlayEvents": [{"payload": clip}]},
+    }[place]
+    with pytest.raises(ValueError) as refused:
+        refuse_plain_research_clips({"activeDraft": {"blocks": [row]}})
+    # The compiler says the same words; see compiler-v2.test.ts.
+    assert str(refused.value) == (
+        'RESEARCH_MEDIA_UNRESOLVED: The clip "Harbor reel" can\'t be built yet. '
+        "Its original is a file on someone's Mac, and builds can't use those files "
+        "yet. Move it to the Stash to build the rest of the script."
+    )
+
+
+def test_build_allows_transcript_clips_and_waiting_visuals() -> None:
+    waiting = {"payload": {"researchClip": _plain_clip()}}
+    refuse_plain_research_clips(
+        {
+            "activeDraft": {
+                "blocks": [
+                    {"type": "section"},
+                    {"type": "visual_only", "researchClip": _snapshot()},
+                    {
+                        "type": "narration",
+                        "state": "active",
+                        "unattachedVisuals": [waiting],
+                    },
+                ]
+            }
+        }
+    )
+
+
+def test_prepare_refuses_before_any_download_or_narration(tmp_path: Path) -> None:
+    row = {"type": "visual_only", "researchClip": _plain_clip()}
+    document = {
+        "id": "a",
+        "projectId": "b",
+        "liveContentHash": "c",
+        "liveHeadSequence": 0,
+        "activeDraft": {"blocks": [row]},
+    }
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps(document))
+    (tmp_path / "compiler-dependencies.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": "compiler-dependencies/v2",
+                "compiler": {"version": "compiler/v2"},
+                "document": {
+                    "documentId": "a",
+                    "projectId": "b",
+                    "contentHash": "c",
+                    "liveHeadSequence": 0,
+                },
+            }
+        )
+    )
+    project = tmp_path / "project"
+    project.mkdir()
+
+    def never(*_: Any, **__: Any) -> None:
+        pytest.fail("Nothing may be fetched or spoken for a refused build")
+
+    with pytest.raises(ValueError, match="placed without a transcript"):
+        prepare_project(script, tmp_path, project, acquire=never, narration=never)
+    assert list(project.iterdir()) == []

@@ -73,6 +73,11 @@ describe("authorized per-setting storage", () => {
       expect(view.digest).toBe(sha256(JSON.stringify(doc)));
       expect(await service.patchSetting(projectId, owner, input)).toEqual({ ...receipt, duplicateDelivery: true });
     }
+    // The selected value was set at revision 9, before the head reached 11.
+    await expect(service.patchSetting(projectId, owner, patch(8, "highlightAppearance", null)))
+      .rejects.toMatchObject({ code: "setting_conflict", status: 409, metadata: {
+        currentValue: { dimPercent: 0, featherPageUnits: 40 }, currentSettingsRevision: 11,
+      } });
     for (const [setting] of values) {
       expect((await service.patchSetting(projectId, owner, patch(revision++, setting, null))).value).toBeNull();
       expect(settingValue((await service.getSettings(projectId, owner)).settings, setting)).toBeNull();

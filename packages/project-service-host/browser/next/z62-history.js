@@ -32,6 +32,13 @@ const unavailable = { status: "unavailable", revisions: [], checkpoints: [] };
 const attribution = (row, current = false) => (current ? "revision " : "Revision ") + row.revision +
   " · " + displayAuthor(row.actorDisplayName, row.actorId) + " · " + localShortTime(row.createdAt);
 
+export function checkpointAttribution(row, now = new Date()) {
+  const date = new Date(row.createdAt);
+  const day = date.toDateString() === now.toDateString() ? "Today, " : "";
+  return "Revision " + row.sourceRevision + " · named by " + displayAuthor(row.createdByDisplayName, row.createdBy) +
+    " · " + day + localShortTime(row.createdAt);
+}
+
 export function renderHistory(document, viewport, saved, result, view = {}) {
   const available = result.status === "available";
   const head = available ? result.revisions[0] : undefined;
@@ -156,7 +163,7 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
       ...values,
       "0.4:data-r32cp": row.checkpointId,
       "0.4.0.0.0:text": row.name,
-      "0.4.1.0.0:text": "Revision " + row.sourceRevision + " · " + displayAuthor(row.createdByDisplayName, row.createdBy) + " · " + localShortTime(row.createdAt),
+      "0.4.1.0.0:text": checkpointAttribution(row),
       "0.4.2.0.0:text": row.approval
         ? "Approved by " + displayAuthor(row.approvedByDisplayName, row.approval.approvedBy) : "Not approved",
       "0.4.3.0:data-r32cp-compare": row.checkpointId,

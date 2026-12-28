@@ -1,10 +1,9 @@
-import { debt, markUnavailable } from "./unavailable-control.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-57 (#1164), slice 1: stashing a row from its ⋯, as S03 r29 (carried in r36)
 // does it. Lifted from r36: the row actions menu's own box (a shell) and one menu
 // item, repeated per action. Stash runs the model's own `stash_rows` through the
 // DF-50 writer, so it saves, joins Undo and redraws the Stash panel like any edit.
-// Delete and range use the same writer; audio stays inert.
+// Delete, range and row-start audio also use the writer.
 import * as item from "./z57-row-item.generated.js";
 import * as shell from "./z57-row-menu.generated.js";
 import { z20Blocks } from "./z20-model.js";
@@ -33,11 +32,11 @@ export function rowMenuItems(row) {
   const spoken = words(row?.text).length > 0;
   const populated = rowDeleteNeedsConfirmation(row);
   return [
-    { key: "stash", label: "Stash", sub: "Leaves the script and build. " + stashReturnLabel(row) + ".", wired: true },
+    { key: "stash", label: "Stash", sub: "Leaves the script and build. " + stashReturnLabel(row) + "." },
     { key: "music", label: spoken ? "Add audio bed starting in this row" : "Add audio starting at this row’s start",
-      sub: spoken ? "" : "The visual keeps its own hold; the audio can continue into the next row.", wired: false },
-    { key: "delete", label: "Delete row", sub: populated ? "Asks first." : "Empty row. Undo stays available.", wired: true },
-    { key: "range", label: "Select range", sub: "This row starts the range; the next row you choose in this section ends it.", wired: true },
+      sub: spoken ? "" : "The visual keeps its own hold; the audio can continue into the next row." },
+    { key: "delete", label: "Delete row", sub: populated ? "Asks first." : "Empty row. Undo stays available." },
+    { key: "range", label: "Select range", sub: "This row starts the range; the next row you choose in this section ends it." },
   ];
 }
 
@@ -60,7 +59,6 @@ export function renderRowMenu(document, viewport, name, items) {
       { "0:data-cmt-rm-item": action.key, "0.0.0.0:text": action.label, "0.1.0.0:text": action.sub });
     // No helper line, no empty span: the label then centres (#1934 row menu).
     if (!action.sub) entry.children[1].remove();
-    if (!action.wired) markUnavailable(entry, "data-z57-unwired", { music: debt("script.row.menu.audio") }[action.key]);
     menu.append(entry);
   }
   return menu;
@@ -77,9 +75,9 @@ const pendingOwners = new WeakSet();
  * closes it. `scroller()` is looked up on each open: DF-12 rebuilds the page scroller
  * when the viewport crosses the compact breakpoint, and `onResize` closes the menu then.
  */
-export function mountRowMenu({ root, scroller, edits, viewport, onResize = () => {} }) {
+export function mountRowMenu({ root, scroller, edits, viewport, onResize = () => {}, openAudio }) {
   const document = root.ownerDocument;
-  let open = null, disposed = false, press = null, release = null, timer = null;
+  let open = null, closeAudio = null, disposed = false, press = null, release = null, timer = null;
   const identity = () => JSON.stringify([edits.state()?.document?.projectId, edits.state()?.document?.id]);
   const owner = identity();
   const live = () => !disposed && edits.writable && identity() === owner;
@@ -162,14 +160,28 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
   };
   const range = mountRowRange({ root, edits, buttonFor, dispatch, busy });
   const pick = entry => {
-    if (!open || !open.menu.contains(entry) || !live() || busy() || entry.hasAttribute("data-z57-unwired")) return;
+    if (!open || !open.menu.contains(entry) || !live() || busy()) return;
     const { rowId, name, intent, confirmDelete } = open;
     const key = entry.getAttribute("data-cmt-rm-item");
-    if (!["stash", "delete", "range"].includes(key)) return;
+    if (!["stash", "delete", "range", "music"].includes(key)) return;
     close(false);
     if (key === "stash") run(stashCommand(rowId), "Stash " + quoted(name), rowId);
     else if (key === "delete") dispatch("delete", intent, rowId, confirmDelete);
-    else if (!range.start(rowId, intent)) focusRow(rowId);
+    else if (key === "music") {
+      const model = edits.state()?.document;
+      if (!sameRowIntent(model, intent)) { focusRow(rowId); return; }
+      const row = model.activeDraft.blocks.find(block => block.id === rowId);
+      const focus = () => focusRow(rowId);
+      focus();
+      // Match the placement command's timed-row requirements before asking for a source.
+      if (row.type !== "visual_only" && !(row.type === "narration" && row.state === "active" &&
+          !row.plainDirection && row.tokens.some(token => token.spoken !== false))) {
+        edits.refuseAction("This row has no timed start. Choose a spoken or visual row to add audio.");
+        return;
+      }
+      closeAudio = openAudio({ row, focus,
+        place: command => run(command, "Add audio bed", rowId, intent) });
+    } else if (!range.start(rowId, intent)) focusRow(rowId);
   };
   const click = (event) => {
     if (range.click(event)) { clearPress(); return; }
@@ -229,6 +241,7 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
   return () => {
     if (open && live() && !busy()) carriedMenus.set(edits, { owner, rowId: open.rowId });
     disposed = true;
+    closeAudio?.();
     cancel();
     range.dispose();
     root.removeEventListener("click", click);

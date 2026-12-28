@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+
 import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, sha256, type ProjectSettings } from "@vera/project-documents";
@@ -193,13 +195,28 @@ async function dispatchForUpdate(db: SqlClient, projectId: string, jobId: string
 async function checkLease(db: SqlClient, projectId: string, jobId: string,
   agentId: string, epoch: number, now: string): Promise<DispatchRow> {
   const row = await dispatchForUpdate(db, projectId, jobId);
+  assertLease(row, agentId, epoch, now);
+  return row;
+}
+
+function assertLease(row: DispatchRow, agentId: string, epoch: number, now: string): void {
   if (row.assigned_agent_id !== agentId || safeNumber(row.lease_epoch) !== epoch ||
       !["leased", "running"].includes(row.status) || row.lease_expires_at === null ||
       new Date(row.lease_expires_at).getTime() <= new Date(now).getTime()) {
     throw new BuildServiceError("lease_conflict", 409);
   }
-  return row;
 }
+
+export type PrepareFrozenPageInputs = (input: {
+  projectId: string;
+  payloadId: string;
+  principal: UserPrincipal;
+  revision: number;
+  digest: string;
+  document: ScriptDocumentV2;
+  settings: ProjectSettings;
+  signal: AbortSignal;
+}) => Promise<{ projectRoot: string; handoff: unknown } | undefined>;
 
 export class ProjectBuildStatusService {
   constructor(
@@ -209,6 +226,7 @@ export class ProjectBuildStatusService {
     private readonly sources?: AcceptedSourceAuthority,
     private readonly clock: BuildClock = () => new Date(),
     private readonly evidenceInspector?: IndependentEvidenceInspector,
+    private readonly preparePageInputs?: PrepareFrozenPageInputs,
   ) {}
 
   /** Store only the music-warning projection of a local successful build report. */
@@ -476,8 +494,7 @@ export class ProjectBuildStatusService {
     return outcome;
   }
 
-  /** Private manifest read for the ACTIVE, versioned, scoped transport lease. */
-  async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
+  private async readFrozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
     if (!validId(input.projectId) || !validId(jobId) || !validEpoch(epoch)) return invalid();
     const outcome = await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
@@ -485,8 +502,7 @@ export class ProjectBuildStatusService {
       const frozen = await loadFrozen(db, projectId, jobId);
       await assertSubmitter(db, this.auth, frozen.row);
       // Recheck mutable head + selected accepted pins immediately before worker materialization.
-      if (!await stillCurrent(db, frozen.row) ||
-          !await verifiedPins(db, projectId, frozen.pins, this.sources)) {
+      if (!await this.frozenInputIsCurrent(db, frozen)) {
         await db.query(
           "UPDATE stt_build_dispatches SET status='stale_snapshot',reason_code='stale_snapshot'," +
             "lease_expires_at=NULL,updated_at=$3 WHERE project_id=$1 AND job_id=$2",
@@ -506,24 +522,71 @@ export class ProjectBuildStatusService {
         const effect = transitionMenuDescriptorV2(item_id)?.effect;
         return effect ? [effect] : [];
       });
-      return {
-        ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
-        jobId, targetId: frozen.row.target_id, projectId,
-        documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
-        documentRevision: safeNumber(frozen.row.expected_revision),
-        source: frozenSource(frozen.row),
-        settingsJson: frozen.row.settings_json, settingsDigest: frozen.row.settings_digest,
-        settingsRevision: safeNumber(frozen.row.settings_revision),
-        selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
-        buildClass: frozen.row.build_class, mode: frozen.row.mode,
-        ...(frozen.row.production_notes_json !== null && {
-          productionNotesJson: frozen.row.production_notes_json,
-          productionNotesDigest: sha256(frozen.row.production_notes_json),
-        }),
-      };
+      return { submitter: frozen.row.submitted_by, manifest: {
+          ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
+          jobId, targetId: frozen.row.target_id, projectId,
+          documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
+          documentRevision: safeNumber(frozen.row.expected_revision),
+          source: frozenSource(frozen.row),
+          settingsJson: frozen.row.settings_json, settingsDigest: frozen.row.settings_digest,
+          settingsRevision: safeNumber(frozen.row.settings_revision),
+          selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
+          buildClass: frozen.row.build_class, mode: frozen.row.mode,
+          ...(frozen.row.production_notes_json !== null && {
+            productionNotesJson: frozen.row.production_notes_json,
+            productionNotesDigest: sha256(frozen.row.production_notes_json),
+          }),
+      } };
     }, { jobId });
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
     return outcome;
+  }
+
+  private async frozenInputIsCurrent(db: SqlClient, frozen: Awaited<ReturnType<typeof loadFrozen>>, lock = false) {
+    return await stillCurrent(db, frozen.row, lock) &&
+      await verifiedPins(db, frozen.row.project_id, frozen.pins, this.sources);
+  }
+
+  /** Keep the submitter's membership, frozen-input authority and lease locked through HTTP enqueue. */
+  async deliverFrozenToAgent(input: AgentCredentialInput, jobId: string, epoch: number, enqueue: () => void): Promise<void> {
+    await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
+      const projectId = input.projectId as string;
+      const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
+      const frozen = await loadFrozen(db, projectId, jobId);
+      await assertSubmitter(db, this.auth, frozen.row);
+      if (!await this.frozenInputIsCurrent(db, frozen, true)) throw new BuildServiceError("stale_snapshot", 409);
+      assertLease(dispatch, agentId, epoch, checkedNow(this.clock));
+      enqueue();
+    }, { jobId, delivery: true });
+  }
+
+  /** Private manifest read for the active transport lease. */
+  async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
+    return (await this.readFrozenForAgent(input, jobId, epoch)).manifest;
+  }
+
+  /** Transfer one pinned page so a slow page can be retried independently. */
+  async frozenPageForAgent(input: AgentCredentialInput, jobId: string, epoch: number,
+    payloadId: string, signal: AbortSignal) {
+    if (!validId(payloadId)) return invalid();
+    const { manifest, submitter } = await this.readFrozenForAgent(input, jobId, epoch);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+    // The Research reader may need its own database connection.
+    const pageInputs = await this.preparePageInputs?.({
+      projectId: manifest.projectId, payloadId, principal: { principalKind: "user", principalId: submitter },
+      revision: manifest.documentRevision, digest: manifest.documentDigest,
+      document: JSON.parse(manifest.documentJson) as ScriptDocumentV2,
+      settings: JSON.parse(manifest.settingsJson) as ProjectSettings,
+      signal: deadline,
+    });
+    deadline.throwIfAborted();
+    if (!pageInputs) throw new BuildServiceError("not_found", 404);
+    // Preparation can outlast the lease or overlap a change to the saved head.
+    const latest = await this.frozenForAgent(input, jobId, epoch);
+    if (latest.snapshotDigest !== manifest.snapshotDigest)
+      throw new BuildServiceError("stale_snapshot", 409);
+    deadline.throwIfAborted();
+    return { snapshotDigest: manifest.snapshotDigest, pageInputs };
   }
 
   /** Untrusted agent report remains labeled as untrusted, never verified-native. */
@@ -542,14 +605,24 @@ export class ProjectBuildStatusService {
         await assertSubmitter(db, this.auth, frozen.row);
         await assertReleaseSource(db, frozen.row);
       } else await authorizeSubmitter(db, this.auth, frozen.row);
+      let status: BuildStatus = report.status;
+      if (status === "needs_action" && report.stageKey === "transport" &&
+          report.receiptDigest === null && report.reasonCode === "countdown_unavailable") {
+        // Retry a missing input through a fresh lease only before any build stage began.
+        const started = await db.query(
+          "SELECT 1 FROM stt_build_events WHERE project_id=$1 AND job_id=$2 AND stage_key<>'transport' LIMIT 1",
+          [projectId, jobId],
+        );
+        if (!started.rows.length) status = "blocked";
+      }
       const expires = report.status === "running"
         ? new Date(new Date(now).getTime() + LEASE_MS).toISOString() : null;
       await db.query(
         "UPDATE stt_build_dispatches SET status=$3,reason_code=$4," +
           "lease_expires_at=$5,updated_at=$6 WHERE project_id=$1 AND job_id=$2 AND lease_epoch=$7",
-        [projectId, jobId, report.status, report.reasonCode, expires, now, dispatch.lease_epoch],
+        [projectId, jobId, status, report.reasonCode, expires, now, dispatch.lease_epoch],
       );
-      return await appendEvent(db, projectId, jobId, report.status, report.leaseEpoch,
+      return await appendEvent(db, projectId, jobId, status, report.leaseEpoch,
         now, report.reasonCode, agentId, report.stageKey, report.receiptDigest);
     }, { jobId });
   }

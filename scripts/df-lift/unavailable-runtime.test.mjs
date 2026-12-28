@@ -169,3 +169,16 @@ test("catalog controls are contextual only on a host without the catalog client"
       assert.throws(() => matchUnavailable([invalid], declared, "settings"), /unproved unavailable condition/);
   }
 });
+
+test("a script control may be inert only where the page cannot be edited", () => {
+  for (const [id, marker, tag] of [["script.card.menu.not-editing", "data-vmore", "BUTTON"], ["script.card.camera.not-editing", "data-frame", "BUTTON"],
+    ["script.card.type-picker.not-editing", "data-sel", "SELECT"], ["script.card.hold-duration.not-editing", "data-holdin", "INPUT"],
+    ["script.row.add-visual.not-editing", "data-addvisual", "BUTTON"]]) {
+    const declared = {...manifest, unavailableConditions: {[id]: ["z30.js#render"]}};
+    const item = (editing, control = marker) => collected({ "data-z30-unwired": "", "data-unavailable-condition": id, [control]: "x" },
+      {"[data-audit-editing]": element({"data-audit-editing": editing})}, "", tag);
+    assert.equal(matchUnavailable([item("false")], declared, "script")[0].owner, null);
+    for (const invalid of [item("true"), item(undefined), item("false", "data-other")])
+      assert.throws(() => matchUnavailable([invalid], declared, "script"), /unproved unavailable condition/);
+  }
+});

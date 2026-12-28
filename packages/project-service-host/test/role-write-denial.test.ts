@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
 import { expect, it } from "vitest";
@@ -69,6 +71,114 @@ it("refuses every Authoring write from a Researcher or Viewer on the server and 
   } finally { await h.stop(); }
 }, 90_000);
 
+it("#2226 placement rename is denied to Viewer and Researcher with a valid command", async () => {
+  const h = await accountFixture();
+  try {
+    await h.addResearcher();
+    const row = h.document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("missing narration");
+    const slot = row.primaryVisualSequence?.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+    const body = { document: h.document, expectedRowEditRevision: h.document.rowEditRevision ?? 0,
+      command: { kind: "rename_visual_placement", rowId: row.id, payloadId: slot.payload.payloadId, name: "Placement only" } };
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const post = (who: string, writeSessionId?: string) => h.request("/authoring/command", who, {
+      method: "POST", headers: { "content-type": "application/json",
+        ...(writeSessionId ? { "x-vera-write-session": writeSessionId } : {}) }, body: text(body),
+    });
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    for (const who of readOnly) {
+      const denied = await post(who, lease);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    }
+    const unleased = await post("editor");
+    expect(unleased.status).toBe(403);
+    expect(await unleased.json()).toMatchObject({ error: "write_session_required" });
+    const editor = await post("editor", lease);
+    expect(editor.status).toBe(200);
+    expect(await editor.json()).toMatchObject({ ok: true, document: { activeDraft: { blocks: [
+      { primaryVisualSequence: { slots: [{ payload: { displayName: "Placement only" } }] } },
+    ] } } });
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("#2226 card Stash and camera commands require an Editor's current write session", async () => {
+  const h = await accountFixture();
+  try {
+    await h.addResearcher();
+    const document = structuredClone(h.document);
+    const row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("missing narration");
+    const slot = row.primaryVisualSequence?.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.pictureKind !== "clip") throw new Error("missing clip");
+    slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
+    slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+    const revision = document.rowEditRevision ?? 0;
+    const stash = { kind: "stash_visual" as const, rowId: row.id, slotId: slot.id, bundleId: randomUUID(),
+      stashRowId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null };
+    const stashed = applyRowEditV2(document, revision, stash);
+    expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+    if (!stashed.ok) throw new Error("invalid fixture");
+    const stillDocument = structuredClone(document), stillRow = stillDocument.activeDraft.blocks[0];
+    const stillSlot = stillRow?.type === "narration" ? stillRow.primaryVisualSequence?.slots[0] : undefined;
+    if (stillSlot?.kind !== "content") throw new Error("missing still slot");
+    stillSlot.payload = { kind: "visual", payloadId: slot.payload.payloadId, pictureKind: "image", audioPolicy: "mute",
+      source: { kind: "media_reference", mediaReferenceId: randomUUID() }, sourceUsage: null,
+      researchStill: { researchProjectId: randomUUID(), itemId: randomUUID(), itemVersion: 1, sourceId: randomUUID(), title: "Synthetic still",
+        provenance: { kind: "url", sourceUrl: "https://offline.example.invalid/still.webp", inputSha256: "a".repeat(64) },
+        original: { versionId: "original-v1", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp", width: 1, height: 1 } } };
+    const stashedStill = applyRowEditV2(stillDocument, revision, stash);
+    expect(stashedStill.ok, JSON.stringify(stashedStill.diagnostics)).toBe(true);
+    const target = stashed.document.activeDraft.blocks[0];
+    if (target?.type !== "narration") throw new Error("missing target");
+    const camera = target.primaryVisualSequence?.slots.find(s => s.kind === "content" && s.payload.kind === "on_camera");
+    if (!camera) throw new Error("missing camera");
+    const longDocument = structuredClone(document), longRow = longDocument.activeDraft.blocks[0];
+    if (longRow?.type !== "narration") throw new Error("missing long row");
+    longRow.text = "one two three";
+    longRow.tokens = [{ id: randomUUID(), value: "one", startOffset: 0, endOffset: 3 },
+      { id: randomUUID(), value: "two", startOffset: 4, endOffset: 7 }, { id: randomUUID(), value: "three", startOffset: 8, endOffset: 13 }];
+    const middle = longRow.tokens[1]!;
+    const bodies = [
+      { document, expectedRowEditRevision: revision, command: stash },
+      { document, command: stash },
+      { document: stashed.document, expectedRowEditRevision: revision + 1, command: { kind: "insert_stash_visual",
+        stashRowId: stash.stashRowId, destinationRowId: row.id, destinationSlotId: randomUUID() } },
+      { document: stashed.document, expectedSequenceVersion: target.primaryVisualSequence!.version,
+        command: { kind: "set_on_camera_framing", blockId: row.id, slotId: camera.id, framing: "tight" } },
+      // #2330: On Camera on words in the middle of the visual.
+      { document: longDocument, expectedSequenceVersion: row.primaryVisualSequence!.version, command: { kind: "add_visual_on_selection",
+        blockId: row.id, slotId: randomUUID(), payloadId: randomUUID(), startTokenId: middle.id, endTokenId: middle.id, visualType: "on_camera" } },
+      // #2343: the same two moves for a Research still.
+      { document: stillDocument, expectedRowEditRevision: revision, command: stash },
+      { document: stashedStill.document, expectedRowEditRevision: revision + 1, command: { kind: "insert_stash_visual",
+        stashRowId: stash.stashRowId, destinationRowId: row.id, destinationSlotId: randomUUID() } },
+    ];
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    for (const body of bodies) {
+      const post = (who: string, writeSessionId?: string) => h.request("/authoring/command", who, {
+        method: "POST", headers: { "content-type": "application/json",
+          ...(writeSessionId ? { "x-vera-write-session": writeSessionId } : {}) }, body: text(body),
+      });
+      for (const who of readOnly) {
+        const denied = await post(who, lease);
+        expect(denied.status).toBe(403);
+        expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+      }
+      const unleased = await post("editor");
+      expect(unleased.status).toBe(403);
+      expect(await unleased.json()).toMatchObject({ error: "write_session_required" });
+      const allowed = await post("editor", lease);
+      expect(allowed.status).toBe(200);
+      expect(await allowed.json()).toMatchObject({ ok: true });
+    }
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("refuses live script changes from a Researcher or Viewer and never sends them to an Editor", async () => {
   const h = await accountFixture();
   const clients: CollaborationClient[] = [];
@@ -106,4 +216,41 @@ it("refuses live script changes from a Researcher or Viewer and never sends them
     for (const client of clients) client.destroy();
     await h.stop();
   }
+}, 90_000);
+
+it("#2226 Add visual commands require an Editor's current write session", async () => {
+  const h = await accountFixture();
+  try {
+    await h.addResearcher();
+    const document = structuredClone(h.document);
+    const row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing narration");
+    const token = row.tokens.find(token => token.spoken !== false);
+    if (!token) throw new Error("missing spoken word");
+    const common = { blockId: row.id, slotId: randomUUID(), payloadId: randomUUID() };
+    const commands = [
+      { kind: "add_waiting_visual", ...common, visualType: "web_capture" },
+      { kind: "add_visual_on_selection", ...common, visualType: "visual_undefined", startTokenId: token.id, endTokenId: token.id },
+    ];
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    for (const command of commands) {
+      const body = { document, expectedSequenceVersion: row.primaryVisualSequence.version, command };
+      const post = (who: string, writeSessionId?: string) => h.request("/authoring/command", who, {
+        method: "POST", headers: { "content-type": "application/json",
+          ...(writeSessionId ? { "x-vera-write-session": writeSessionId } : {}) }, body: text(body),
+      });
+      for (const who of readOnly) {
+        const denied = await post(who, lease);
+        expect(denied.status).toBe(403);
+        expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+      }
+      const unleased = await post("editor");
+      expect(unleased.status).toBe(403);
+      const allowed = await post("editor", lease);
+      expect(allowed.status, await allowed.clone().text()).toBe(200);
+      expect(await allowed.json()).toMatchObject({ ok: true });
+    }
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally { await h.stop(); }
 }, 90_000);

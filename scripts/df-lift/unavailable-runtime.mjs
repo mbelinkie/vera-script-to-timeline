@@ -23,26 +23,16 @@ export function collectUnavailable(root = document) {
     const row2 = parent("[data-audit-current-tab]");
     const tab = (marker, name) => proof(button && has(marker) && row2,
       fact("current-tab", row2) === name || fact("tab-permitted") === "false");
-    const menu = parent("[data-menu-pop]");
-    let visual;
-    try { visual = JSON.parse(fact("visual", menu) ?? "null"); } catch { /* Invalid facts fail closed. */ }
-    const choice = fact("choice");
-    const menuItem = (label, predicate) => proof(el.getAttribute("role") === "menuitem" && !!menu &&
-      choice === label && !has("data-z51-action"), predicate);
-    const card = ["oc", "clip", "still", "capture", "graphic", "placeholder", "needfind", "undefined"].includes(visual?.kind) &&
-      ["placed", "waiting", "standalone"].includes(visual?.placement) &&
-      typeof visual?.pinned === "boolean";
-    const restrictChange = menu?.getAttribute("aria-label") === "Change type" && card && (visual.kind === "oc" || visual.pinned ||
-      visual.placement === "standalone" || (visual.placement === "waiting" && choice === "Visual Undefined"));
-    const changeLabels = { clip: "Footage", oc: "On Camera", still: "Still Image", capture: "Web Capture",
-      graphic: "Graphic", placeholder: "Onscreen Placeholder", needfind: "Need to Find", undefined: "Visual Undefined" };
-    const cardMenu = !!menu?.getAttribute("aria-label")?.endsWith(" actions") && card;
-    const graphicMenu = !!parent("[data-z73-graphic-menu]");
+    const scriptRoot = parent("[data-audit-editing]");
+    // The script page draws these inert, and a writable session's controllers connect them.
+    const notEditing = control => proof(control && scriptRoot, fact("editing", scriptRoot) === "false");
     const rangeCard = parent("[data-z41-card]");
     const selection = parent("[data-cmt-selbar]");
     const noComment = (fact("comment-account", selection) === "false" || fact("comment-range", selection) === "false") &&
       ["true", "false"].includes(fact("comment-account", selection)) && ["true", "false"].includes(fact("comment-range", selection));
     const stash = parent("[data-audit-stash-writable]");
+    const extras = parent("[data-z68-extras]");
+    const quote = parent("[data-z42-card]");
     const history = parent("[data-z62-history]");
     const sortTrial = parent("[data-audit-trial-supported]");
     const sortRow = marker => proof(has(marker) && sortTrial, fact("trial-supported", sortTrial) === "false");
@@ -64,6 +54,9 @@ export function collectUnavailable(root = document) {
       case "settings.catalog.no-limit.no-client": return catalog("no-limit", "input", "radio");
       case "settings.catalog.description.no-client": return catalog("description", "textarea");
       case "settings.catalog.join-policy.no-client": return catalog("join-policy", "input", "checkbox");
+      case "settings.catalog.keywords.no-client": return ["input", "button"].includes(el.tagName.toLowerCase()) ?
+        catalog("keywords", el.tagName.toLowerCase()) : null;
+      case "settings.catalog.rights-basis.no-client": return button ? catalog("rights-basis", "button") : catalog("rights-basis", "input", "radio");
       case "settings.catalog.ownership.no-client": return catalog("ownership", "button", "button");
       case "audio.trim.no-verified-geometry": {
         const panel = parent("[data-z70-dark-panel]");
@@ -106,17 +99,6 @@ export function collectUnavailable(root = document) {
       case "stash.item-menu.read-only": return proof(button && has("data-more") && stash, fact("stash-writable", stash) === "false");
       case "comments.thread.no-controller": return ctrl("data-cmt-item");
       case "script.selection.comment.no-capability": return proof(button && attr("data-cmt-selbtn") === "comment" && selection, noComment);
-      case "script.menu.card.reselect.no-controller": return menuItem("Reselect range", cardMenu && ["clip", "still"].includes(visual.kind) && visual.words === true && visual.reselect === false);
-      case "script.menu.card.trim.no-selector": return menuItem("Trim", cardMenu && visual.kind === "clip" && visual.trim === false);
-      case "script.menu.card.change.restricted": return menuItem("Change type…", cardMenu && visual.placement !== "standalone" && (visual.kind === "oc" || visual.pinned));
-      case "script.menu.card.delete.restricted": return menuItem("Delete", cardMenu && visual.placement !== "standalone" && visual.standalone === false && visual.kind === "oc");
-      case "script.menu.change.still.restricted": return menuItem("Still Image", restrictChange);
-      case "script.menu.change.placeholder.restricted": return menuItem("Onscreen Placeholder", restrictChange);
-      case "script.menu.change.needfind.restricted": return menuItem("Need to Find", restrictChange);
-      case "script.menu.change.undefined.restricted": return menuItem("Visual Undefined", restrictChange);
-      case "script.menu.change.restricted": return menuItem(choice, Object.values(changeLabels).includes(choice) && changeLabels[visual?.kind] !== choice && restrictChange);
-      case "script.menu.graphic.lower-third.no-controller": return menuItem("EV24 Lower third", graphicMenu && fact("lower-third-controller", menu) === "false");
-      case "script.menu.graphic.table.no-controller": return menuItem("EV24 Table", graphicMenu && fact("table-controller", menu) === "false");
       case "sorting.toolbar.move-to.no-trial": return ctrl("data-omoveto");
       case "sorting.toolbar.undo.no-trial": return ctrl("data-oundo");
       case "sorting.toolbar.discard.no-trial": return ctrl("data-odiscard");
@@ -126,8 +108,21 @@ export function collectUnavailable(root = document) {
       case "sorting.row.select.no-trial": return sortRow("data-ogutter");
       case "sorting.row.move.no-trial": return sortRow("data-ohandle");
       case "sorting.section.move.no-trial": return sortRow("data-osechandle");
-      case "stash.menu.place.restricted": return proof(button && attr("data-sact") === "place" && parent("[data-smenu]"), fact("operation") === "false");
-      case "stash.menu.copy.restricted": return proof(button && attr("data-sact") === "copy" && parent("[data-smenu]"), fact("operation") === "false");
+      case "stash.menu.no-operation": return proof(button && has("data-sact") && parent("[data-smenu]"), fact("operation") === "false");
+      case "stash.section-fold.no-controller": return proof(button && has("data-sechead") && stash, fact("stash-folding", stash) === "false");
+      case "script.card.menu.not-editing": return notEditing(button && has("data-vmore"));
+      case "script.card.camera.not-editing": return notEditing(button && has("data-frame"));
+      case "script.card.type-picker.not-editing": return notEditing(has("data-sel"));
+      case "script.card.hold-duration.not-editing": return notEditing(has("data-holdin"));
+      case "script.row.add-visual.not-editing": return notEditing(button && has("data-addvisual"));
+      case "script.selection.row-shape.no-controller": return proof(button && selection && ["split", "joinprev", "joinnext"].includes(attr("data-cmt-selbtn")),
+        fact("row-shape", selection) === "false");
+      case "script.row.comment.no-account": return ctrl("data-cmt-addrow");
+      case "script.card.comment-marker.no-thread": return ctrl("data-cmt-marker");
+      case "extras.restore.not-editing": return proof(button && has("data-xrestore") && extras, fact("stash-writable", extras) === "false");
+      case "extras.menu.not-editing": return proof(button && has("data-more") && extras, fact("stash-writable", extras) === "false");
+      case "library.quote.uses.none": return proof(button && has("data-q30used") && quote,
+        noController || quote?.getAttribute("data-z42-use-count") === "0");
       case "comments.status.no-controller": return ctrl("data-cmt-resolve");
       case "history.close.restore-pending": return proof(button && has("data-r32hist-close") && history, fact("restore-pending", history) === "true");
       case "history.cancel.restore-busy": return proof(button && has("data-z62-restore-cancel") && history, fact("restore-busy", history) === "true");

@@ -1,3 +1,5 @@
+import { cssZoom } from "./css-zoom.js";
+
 // #1984: a Research clip logged before its words were timed uses its captions'
 // edges. The clip is usable, but In and Out can't be set from its transcript.
 export const APPROXIMATE_TIMES = "Approximate times. Set In and Out by ear.";
@@ -49,9 +51,11 @@ export function approximateTimesMark(document) {
   function place() {
     if (!tip || !mark.isConnected) { hide(); return; }
     const at = mark.getBoundingClientRect(), size = tip.getBoundingClientRect(), view = document.defaultView;
+    // Text size zooms the script and the sidebar, and with them the lengths set here (#2228).
+    const zoom = cssZoom(tip, size) || 1;
     const below = at.bottom + 3, above = at.top - size.height - 3;
-    tip.style.left = Math.max(8, Math.min(at.left, view.innerWidth - size.width - 8)) + "px";
-    tip.style.top = (below + size.height > view.innerHeight - 8 ? above : below) + "px";
+    tip.style.left = Math.max(8, Math.min(at.left, view.innerWidth - size.width - 8)) / zoom + "px";
+    tip.style.top = (below + size.height > view.innerHeight - 8 ? above : below) / zoom + "px";
     // Scrolled away under the panel's edge, the mark takes its tip with it until it is back.
     const seen = document.elementFromPoint((at.left + at.right) / 2, (at.top + at.bottom) / 2);
     tip.style.visibility = seen && mark.contains(seen) ? "visible" : "hidden";
