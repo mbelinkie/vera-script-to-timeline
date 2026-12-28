@@ -148,13 +148,13 @@ def check(request: Json, reply: Reply) -> Json:
     }
 
 
-def _sound_preview(source: Path, sha256: str, cache: Path) -> Json:
+def _sound_preview(source: Path, sha256: str, cache: Path, pending_prefix: str) -> Json:
     """A small listening version. Plain samples would be the original again."""
     folder = cache / "sound" / sha256.removeprefix("sha256:")
     if not folder.is_dir():
         folder.parent.mkdir(parents=True, exist_ok=True)
         # Built aside and moved into place, so a folder here is always whole.
-        pending = Path(tempfile.mkdtemp(prefix=".pending-", dir=folder.parent))
+        pending = Path(tempfile.mkdtemp(prefix=pending_prefix, dir=folder.parent))
         try:
             wav = pending / "samples.wav"
             run_tool(
@@ -211,15 +211,17 @@ def prepare(request: Json, reply: Reply) -> Json:
     """
     path, cache = _present(Path(request["path"])), Path(request["cache"])
     sha256 = request["sha256"]
+    owner = request.get("pendingPrefix")
+    pending_prefix = f"{owner}{os.getpid()}-" if owner else ".pending-"
     if request["kind"] == "sound":
         _unchanged(path, sha256)
-        previews = _sound_preview(path, sha256, cache)
+        previews = _sound_preview(path, sha256, cache, pending_prefix)
         _unchanged(path, sha256)
         return {"previews": previews, "previewProblem": None}
     if not _evenly_timed(path, request["videoStream"]):
         raise Refused("uneven_frame_rate")
     try:
-        previews = _clip_previews(path, request, cache, reply)
+        previews = _clip_previews(path, request, cache, reply, pending_prefix)
     except MediaPreparationError as error:
         if error.code in _PREVIEW_CODES:
             raise
@@ -228,7 +230,9 @@ def prepare(request: Json, reply: Reply) -> Json:
     return {"previews": previews, "previewProblem": None}
 
 
-def _clip_previews(path: Path, request: Json, cache: Path, reply: Reply) -> Json:
+def _clip_previews(
+    path: Path, request: Json, cache: Path, reply: Reply, pending_prefix: str
+) -> Json:
     steps = len(REVIEW_STAGES) + 1
     progress = {"event": "progress", "stage": "preparing", "steps": steps}
     reply({**progress, "step": 1})
@@ -247,6 +251,7 @@ def _clip_previews(path: Path, request: Json, cache: Path, reply: Reply) -> Json
             source,
             stage,
             cache_root=cache,
+            pending_prefix=pending_prefix,
             # Named by content: the maker refuses to replace another file's record.
             output_path=Path(request["folder"])
             / f"preview-{request['sha256'][7:23]}-{stage}.json",

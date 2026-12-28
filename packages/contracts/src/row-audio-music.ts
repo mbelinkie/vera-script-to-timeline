@@ -104,6 +104,16 @@ export function resolveMusicFadeOutFrames(fadeOutMs: number, cueFrames: number, 
   return Number((requested + units - 1n) / units);
 }
 
+/**
+ * Resolve keeps at most cue length - 1 frames of fade-in plus fade-out, and
+ * silently shortens the rest (measured on Studio 21.2.0 build 6, #1194). Ask
+ * for no more than it will hold, taking the frame from the fade-out.
+ * `fit_fade_out_frames` in v2_package.py recomputes this for the package check.
+ */
+export function fitRowAudioFadeOutFrames(fadeInFrames: number, fadeOutFrames: number, cueFrames: number): number {
+  return Math.max(0, Math.min(fadeOutFrames, cueFrames - 1 - fadeInFrames));
+}
+
 /** A default fade rounds up to whole frames, then shortens to the room the cue has. */
 export function defaultRowAudioFadeFrames(milliseconds: number, roomFrames: number, rate: RationalRate): number {
   const units = 1000n * BigInt(rate.denominator);

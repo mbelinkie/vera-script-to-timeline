@@ -424,10 +424,10 @@ def _speech_overlap_warning(span_id: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("role", "settings", "fades", "mutation", "error"),
     [
-        ("music", {}, (12, 12), None, None),
+        ("music", {}, (12, 11), None, None),
         ("music", {"fadeInMs": 0}, (0, 12), None, None),
         ("music", {"fadeInFrames": 6}, (6, 12), None, None),
-        ("music", {"fadeOutMs": 1000}, (0, 24), None, None),
+        ("music", {"fadeOutMs": 1000}, (0, 23), None, None),
         ("ambience", {}, (10, 10), None, None),
         ("effects", {}, (0, 0), None, None),
         ("dialogue", {}, (0, 0), None, None),
@@ -988,7 +988,9 @@ def test_dialogue_signed_word_range_and_native_refusal(
     [
         ("root-child-overlay-return", "word", (500, 12), (24, 24), (10, 24)),
         ("root-child-overlay-return", "row", (3000, 72), (0, 96), (0, 96)),
-        ("intentional-slate", "row", (3000, 75), (0, 75), (0, 75)),
+        # A fade over the whole cue: Resolve holds length - 1 frames of fades,
+        # so the 6-frame fade-in leaves 68 of 75 (#1194).
+        ("intentional-slate", "row", (3000, 68), (0, 75), (0, 75)),
     ],
 )
 def test_music_package_delivers_exact_pins_and_explicit_fades(
@@ -1302,7 +1304,7 @@ def test_music_package_rejects_mutated_data(tmp_path: Path, mutation: str) -> No
 def test_music_otio_verifier_rejects_rehashed_tampering(
     tmp_path: Path, mutation: str
 ) -> None:
-    case, _, _ = _music_package_case(tmp_path, fade_out=(3000, 75))
+    case, _, _ = _music_package_case(tmp_path, fade_out=(3000, 68))
     built = case.build()
     root = built.project_root / BUILD_DIRECTORY / built.build_id
     otio_path = root / OTIO_FILENAME

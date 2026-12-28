@@ -19,7 +19,8 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
+import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
@@ -949,6 +950,7 @@ export function createAuthoringHandler(
   readReplacementReceipt?: (request: FootageReplacementRequest) =>
     ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
   localActorId?: () => Promise<string>,
+  prepareStashWordPlacements?: import("./account-session.js").AccountAuthoring["prepareStashWordPlacements"],
 ) {
   const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
@@ -1673,7 +1675,11 @@ export function createAuthoringHandler(
         }
         // The normal authorized document PUT still uses the original revision.
         const outcome = body.outcome as "all" | "edits_only" | "sorting_only" | undefined;
-        return researchResponse(200, trial.accept(baseline, outcome ?? (legacy ? "sorting_only" : "all")));
+        const { stashWordPlacements, ...accepted } = trial.accept(baseline, outcome ?? (legacy ? "sorting_only" : "all"));
+        if (accepted.ok && accepted.changed && stashWordPlacements?.length) {
+          await prepareStashWordPlacements?.(projectId, request.headers.get("x-vera-write-session") || undefined, stashWordPlacements);
+        }
+        return researchResponse(200, accepted);
       } catch {
         return researchResponse(503, { error: "sorting_trial_unavailable" });
       }
@@ -2787,6 +2793,30 @@ export function createAuthoringHandler(
               throw error;
             }
           }
+          if (rowCommand.kind === "edit_presenter_choices" &&
+              body.expectedRowEditRevision === (document.rowEditRevision ?? 0) &&
+              rowCommand.changes.some((change) => change.kind === "set_shortlist" && !change.shortlisted)) {
+            const read = (part: string) => projects(new Request(
+              `${origin}/v1/projects/${document.projectId}/presenter-recordings${part}`, { headers: { authorization } }));
+            const response = await read("");
+            if (!response.ok) return response;
+            const { recordings } = await response.json() as PresenterRecordingsV1;
+            const soundHashes = new Set(recordings.filter((recording) => !recording.hasPicture).map(({ file }) => file.sha256));
+            const paired = recordings.filter((recording) => recording.hasPicture && recording.sync.state === "paired" &&
+              recording.separateSound && soundHashes.has(recording.separateSound.sha256));
+            const usedHashes = new Set(paired.map((recording) => recording.separateSound!.sha256));
+            const relevant = [...paired, ...recordings.filter((recording) => !recording.hasPicture && usedHashes.has(recording.file.sha256))];
+            const fetched = await Promise.all([...new Set(relevant.map(({ latestAnalysisId }) => latestAnalysisId))]
+              .map((id) => read(`/analyses/${id}`)));
+            const failure = fetched.find((analysis) => !analysis.ok);
+            if (failure) return failure;
+            const analyses = await Promise.all(fetched.map((analysis) => analysis.json() as Promise<PresenterAnalysisV1>));
+            const result = applyRowEditV2(document, body.expectedRowEditRevision, rowCommand,
+              undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+              presenterPairedTakeIds({ recordings, analyses }));
+            if (result.ok) lastSplit = null;
+            return Response.json(result);
+          }
           let needsProjectHold = false;
           const blocks = document.activeDraft.blocks;
           if (rowCommand.kind === "add_visual_to_wordless_row") {
@@ -3008,7 +3038,13 @@ export function createAuthoringHandler(
           }
         }
         const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
-        if (result.ok) lastSplit = null;
+        if (result.ok) {
+          lastSplit = null;
+          if (result.stashWordPlacements?.length) await prepareStashWordPlacements?.(document.projectId,
+            request.headers.get("x-vera-write-session") || undefined, result.stashWordPlacements);
+        }
+        delete result.stashWordPlacements;
+        delete result.reversibleStashCopyId;
         return Response.json(result);
       } catch {
         return Response.json({ error: "invalid_command" }, { status: 400 });

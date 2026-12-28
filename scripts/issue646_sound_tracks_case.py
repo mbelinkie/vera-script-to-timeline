@@ -75,7 +75,9 @@ EXPECTED: dict[str, tuple[int, int, int, int, float, int, int]] = {
 }
 # Two music cues at once, and no effect: A5, A6 and later A8 are in use, so the
 # second one takes A7, which no label in this script has declared.
-SECOND_MUSIC = (7, 24, 48, 0, -12, 12, 12)
+# Its one second is as long as both default fades, so the fade-out gives up a
+# frame: Resolve holds at most length - 1 frames of fades.
+SECOND_MUSIC = (7, 24, 48, 0, -12, 12, 11)
 # Both speech cues play over narration. The second starts on a section marker's
 # frame, so only the first gets a timeline marker of its own.
 SPEECH_WARNINGS = 2
