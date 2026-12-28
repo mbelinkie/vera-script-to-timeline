@@ -4,6 +4,8 @@ const panel = "[data-z74-transition-panel]";
 const divider = from => `[data-z20-gap-from="${rowId(from)}"]`;
 // The row before each state's cut. 3b has no app counterpart; its region says why.
 const dividers = { "1a": 1, "1b": 1, "2a": 2, "2b": 3, "3a": 4, "builds-today": 1 };
+// Opening the panel, or the project's list, asks the host what it offers. That read is a POST.
+const readPosts = [/^\/authoring\/projection$/u];
 const stateOf = region => region.state?.startsWith("s18.") ? region.state.slice(4) : null;
 
 // Each state is reached with an author's own clicks on a separate saved project.
@@ -13,7 +15,7 @@ export const stateHook = {
     const state = stateOf(region);
     if (state === "4a") return {
       query: {}, label: "isolated saved transitions, the project's list in Project settings",
-      provisionFixture: provisionZ74.both,
+      provisionFixture: provisionZ74.both, readPosts,
       async setup({ page }) {
         await page.locator("[data-gear]").click();
         await page.locator('[data-set-sub="trlist"]').click();
@@ -27,8 +29,7 @@ export const stateHook = {
     const saved = from > 1;
     return {
       query: {}, label: "isolated saved transitions, opened from the divider", provisionFixture: provisionZ74[saved ? from : "none"],
-      // Opening the panel asks the host what it offers. That read is a POST.
-      readPosts: [/^\/authoring\/projection$/u],
+      readPosts,
       async setup({ page }) {
         await page.route("**/authoring/projection", async route => {
           // The browser's own same-origin headers, which an intercepted request leaves out.
