@@ -202,7 +202,7 @@ describe("catalog Members controller", () => {
           request.mockResolvedValueOnce(session()).mockResolvedValueOnce(Response.json(invitations));
       }
     };
-    return { controller, request, lifetime, recheckAccess, read, revoke: () => { allowed = false; controller.accessChanged(); } };
+    return { controller, request, lifetime, recheckAccess, read, revoke: () => { allowed = false; controller.accessChanged(); }, restore: () => { allowed = true; controller.accessChanged(); } };
   };
   it("enables only a consistent current Producer roster and blocks owner/stale-object writes", async () => {
     const { controller, request, read } = setupController();
@@ -275,6 +275,22 @@ describe("catalog Members controller", () => {
     expect(controller.state().snapshot).toBeNull();
     expect(controller.state().draft.email).toBe("");
     expect(controller.invite("person@example.org", "researcher")).toBeUndefined();
+  });
+  it("discards an old membership read even if Producer access returns before it resolves", async () => {
+    const { controller, request, revoke, restore, read } = setupController();
+    let finish!: (response: Response) => void;
+    request.mockResolvedValueOnce(session()).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const running = controller.refresh();
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    revoke();
+    restore();
+    finish(Response.json([{ id: projectId, name: "Project", version: 1, currentUserRole: "owner" }]));
+    await running;
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(controller.state().snapshot).toBeNull();
+    read();
+    await controller.refresh();
+    expect(controller.state().snapshot?.members).toEqual([owner, member]);
   });
   it("does not deliver late reads after project disposal", async () => {
     const { controller, request, lifetime } = setupController();
