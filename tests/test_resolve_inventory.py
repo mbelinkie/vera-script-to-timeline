@@ -465,8 +465,10 @@ def test_a_cancelled_render_proves_nothing() -> None:
         "my_vimeo",
         "Frame.io",
         "TikTok",
+        "Replay",
         "Replay - 1080p",
         "Presentation",
+        "Presentations",
         "presentations - 1080p",
         "Team Dropbox MP4",
     ],
@@ -480,7 +482,14 @@ def test_presets_that_may_upload_are_never_rendered(name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["Instant Replay MP4", "Client Presentation", "Replays MP4"]
+    "name",
+    [
+        "Instant Replay MP4",
+        "Replay Highlights MP4",
+        "Client Presentation",
+        "Presentation Master",
+        "Replays MP4",
+    ],
 )
 def test_a_local_preset_with_an_ordinary_word_in_its_name_can_be_tested(
     name: str,
