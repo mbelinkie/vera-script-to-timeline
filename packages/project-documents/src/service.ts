@@ -1658,6 +1658,9 @@ export class ProjectDocumentService {
     const document = checkedDocument(input.document, projectId);
     assertNoNewYouTubePresentations(document.document);
     const settings = input.settings === undefined ? undefined : checkedSettings(input.settings, projectId);
+    if (settings?.settings.schemaVersion === "authoring-project-settings/v2" && settings.settings.renderPresets?.entries.length) {
+      throw new ProjectDocumentInputError("Add render presets after creating and pairing the project.");
+    }
     const createDigest = fingerprint({ projectId, title, document: document.document, settings: settings?.settings ?? null });
     const creator = actorId(principal);
     return await this.transaction(async (db) => {
@@ -1692,7 +1695,6 @@ export class ProjectDocumentService {
       assertPageWrites(undefined, document.document);
       await this.assertQuoteDefault(projectId, creator, settings?.settings);
       await this.assertCountdown(projectId, creator, settings?.settings);
-      await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",

@@ -93,6 +93,16 @@ describe("project render presets through the account host", () => {
     const otherProject = await createProject();
     await report([found(main)], await pair(otherProject), otherProject);
     await refuse(main, 0, "no_paired_computer");
+    const unauthorizedCreate = await fetch(h.origin + "/v1/projects", { method: "POST",
+      headers: { "content-type": "application/json", authorization: h.bearers.outsider! },
+      body: JSON.stringify({
+        projectId: otherProject, clientRequestId: randomUUID(), title: "Synthetic project",
+        document: { ...h.document, projectId: otherProject, id: randomUUID() },
+        settings: { schemaVersion: "authoring-project-settings/v2", id: randomUUID(), projectId: otherProject,
+          version: 1, settingsHash: hash("c"), renderPresets: { entries: [main], defaultId: null } },
+      }),
+    });
+    expect([unauthorizedCreate.status, await unauthorizedCreate.json()]).toEqual([400, { error: "invalid_request" }]);
     const computer = await pair();
     await refuse(main, 0, "inventory_not_checked");
 
