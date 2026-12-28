@@ -462,7 +462,7 @@ function savedCardLabel(document: ScriptDocumentV2, { blockId, cardId }: Extract
   const match = matches[0];
   if (rows.length !== 1 || matches.length !== 1 || !match) throw anchorConflict();
   const { payload: card, clip, stillTitle } = match;
-  if (card.kind === "on_camera") return "On Camera";
+  if (card.kind === "on_camera") return "On Camera" + (card.framing ? (card.framing === "tight" ? " · Tight" : " · Wide") : "");
   if (card.kind === "undefined") return card.description.trim() || "Visual";
   const labels: Record<string, string> = { clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic" };
   const description = card.source.kind === "unresolved_visual" ? card.source.description : undefined;
@@ -470,13 +470,32 @@ function savedCardLabel(document: ScriptDocumentV2, { blockId, cardId }: Extract
     .map(value => value?.trim()).find(Boolean) || "Visual";
 }
 
+function savedRowLabel(document: ScriptDocumentV2, rowId: string): string {
+  const row = document.activeDraft.blocks.find(block => block.id === rowId);
+  const words = (block: NonNullable<typeof row>) => ("text" in block ? block.text ?? "" : "")
+    .replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u).filter(Boolean);
+  const own = row ? words(row) : [];
+  if (!own.length) return row?.type === "section" ? row.title : "New empty row";
+  const phrase = (tokens: string[]) => tokens.join(" ").replace(/[.,;:]+$/u, "");
+  if (own.length <= 5) return phrase(own);
+
+  // r36 uses the first differing words after the longest shared opening in Draft or Stash.
+  let shared = 0;
+  for (const other of [...document.activeDraft.blocks, ...(document.stash ?? []).flatMap(bundle => bundle.rows)]) {
+    if (other.id === rowId) continue;
+    const tokens = words(other);
+    let prefix = 0;
+    while (prefix < own.length && prefix < tokens.length && own[prefix] === tokens[prefix]) prefix++;
+    shared = Math.max(shared, prefix);
+  }
+  if (shared < 5 || shared === own.length) return phrase(own.slice(0, 5)) + "…";
+  return phrase(own.slice(0, 3)) + "… " + phrase(own.slice(shared, shared + 5)) + (own.length > shared + 5 ? "…" : "");
+}
+
 function savedReattachmentLabel(document: ScriptDocumentV2, { anchor, quotedText }: CommentAttachmentV2, cardLabel: string): string {
   const quote = (text: string) => "“" + text + "”";
-  const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
-  const row = document.activeDraft.blocks.find(block => block.id === rowId);
-  const rowWords = row && "text" in row && typeof row.text === "string" ? row.text.replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u) : [];
-  const opening = rowWords.slice(0, 5).join(" ").replace(/[.,;:]+$/u, "") + (rowWords.length > 5 ? "…" : "");
-  const rowLabel = quote(opening || (row?.type === "section" ? row.title : "New empty row"));
+  const rowLabel = anchor.kind === "card" ? "" :
+    quote(savedRowLabel(document, anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId));
   const label = (anchor.kind === "card" ? quote(cardLabel) : anchor.kind === "text" ? quote(quotedText ?? "") + " in " + rowLabel :
     anchor.kind === "between_blocks" ? "the gap before " + rowLabel : "the whole row " + rowLabel).replace(/\s+/gu, " ");
   if (label.length <= MAX_COMMENT_TARGET_LABEL_UNITS) return label;

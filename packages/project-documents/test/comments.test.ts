@@ -388,7 +388,35 @@ describe("durable anchored comments", () => {
 
   });
 
-  it("retains each saved target through edits, deletion, another reattachment and a folded reload", async () => {
+  it("distinguishes saved rows that share the same opening when reattaching to words", async () => {
+    const h = await setup();
+    const orphan = create(h.anchors[0]!);
+    await operation(h, h.editor, 0, orphan);
+    const document = structuredClone(h.document);
+    const second = document.activeDraft.blocks[1] as NarrationBlockV2;
+    const targets = ["When the harbor bell sounded at dawn.", "When the harbor bell sounded after dark."]
+      .map((line, index) => {
+        const row = structuredClone(second);
+        row.primaryVisualSequence!.id = id();
+        row.primaryVisualSequence!.slots[0]!.id = id();
+        let offset = 0;
+        return { ...row, id: id(), orderKey: "c" + index, text: line, tokens: line.split(" ").map(value => {
+          const token = { id: id(), value, startOffset: offset, endOffset: offset + value.length };
+          offset = token.endOffset + 1;
+          return token;
+        }) };
+      });
+    document.activeDraft.blocks = targets;
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: id(), document });
+    const target = targets[0]!;
+    const tokenId = target.tokens[0]!.id;
+    await operation(h, h.editor, 2, { kind: "reattach", threadId: orphan.threadId,
+      anchor: { kind: "text", blockId: target.id, startTokenId: tokenId, endTokenId: tokenId } });
+    const saved = await h.comments.getComments(h.projectId, h.viewer);
+    expect(saved.threads[0]?.history[1]?.targetLabel).toBe("“When” in “When the harbor… at dawn”");
+  });
+
+  it.each(["Harbor repair footage", "On Camera · Tight"])("retains %s through edits, deletion, reattachment and a folded reload", async cardTitle => {
     const h = await setup();
     const [first, second] = h.document.activeDraft.blocks as NarrationBlockV2[];
     const orphan = create(h.anchors[0]!);
@@ -411,12 +439,16 @@ describe("durable anchored comments", () => {
     const visualRow = structuredClone(first!);
     const visual = visualRow.primaryVisualSequence!.slots[0]!;
     if (visual.kind !== "content" || visual.payload.kind !== "visual") throw new Error("Expected a visual fixture.");
-    visual.payload.displayName = "Harbor repair footage";
+    if (cardTitle === "On Camera · Tight") {
+      visual.payload = { kind: "on_camera", presenterChoiceId: null, framing: "tight" };
+    } else {
+      visual.payload.displayName = cardTitle;
+    }
     await save(2, [visualRow]);
     const card = { kind: "reattach", threadId: orphan.threadId, anchor: h.anchors[1] };
     const attachedCard = await operation(h, h.editor, 5, card);
     const originalHistory = await history();
-    expect(originalHistory.map(step => step.targetLabel)).toEqual([undefined, savedRow.targetLabel, "“Harbor repair footage”"]);
+    expect(originalHistory.map(step => step.targetLabel)).toEqual([undefined, savedRow.targetLabel, "“" + cardTitle + "”"]);
     const { rows: [head] } = await h.db.query<{ state_json: string }>("SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId]);
     const receipts = new Map([created, attachedRow, attachedCard].map(({ commentRevision, digest }) => [commentRevision, digest]));
     const folded = compactCommentStateV2(deserializeCommentStateV2(head!.state_json), false, receipts);
