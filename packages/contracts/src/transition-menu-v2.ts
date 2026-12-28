@@ -164,8 +164,10 @@ function availabilityForPlacement(
       return unavailable("Edge Wipe requires Studio 21.2.0 build 6 and a qualified picture-and-narration OTIO Build without black-bar removal.");
     }
   } else {
-    const builds = placement === "opening" ? TRANSITION_MENU_BUILDS_V2.openingFade : TRANSITION_MENU_BUILDS_V2.crossDissolve;
-    if (!builds.some(build => build === target.build) || target.directCompositionQualified !== true) {
+    const qualified =
+      (placement !== "opening" && TRANSITION_MENU_BUILDS_V2.crossDissolve.some(build => build === target.build)) ||
+      (placement !== "adjacent" && TRANSITION_MENU_BUILDS_V2.openingFade.some(build => build === target.build));
+    if (!qualified || target.directCompositionQualified !== true) {
       return unavailable("Cross Dissolve requires a qualified Studio 21.1.1 build 10 or 21.2.0 build 6 direct Build.");
     }
   }
