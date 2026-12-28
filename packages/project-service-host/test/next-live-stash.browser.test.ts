@@ -197,6 +197,11 @@ it("#2241 stashes Sorting rows by drag and keyboard, puts one back, discards, th
     };
     const back = async (action: "data-oaccept" | "data-odiscardall") => {
       await a.locator("[data-oback]").click();
+      // Discard asks once more; Playwright answers No unless told otherwise.
+      if (action === "data-odiscardall") a.once("dialog", dialog => {
+        expect(dialog.message()).toBe("Discard all Sorting changes?");
+        void dialog.accept();
+      });
       await a.locator(`[${action}]`).click();
       await a.locator("[data-oback]").waitFor({ state: "detached" });
     };
