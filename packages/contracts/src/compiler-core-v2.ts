@@ -799,9 +799,6 @@ function bindArticleFrames(dependencies: CompilerDependenciesV2, articles: Retur
   for (const shot of expected) {
     const event = events.find(item => item.eventId === shot.eventId)!;
     event.articleFrameComposite = { inventoryHash: delivery.inventoryHash, shot };
-    // A verified staging inventory is not an admitted package/native delivery.
-    // Keep the report blocked until the package consumes this distinct route.
-    diagnostics.push(spotlightUnavailable(shot.payloadId, "Article frames are verified but the Build package delivery is not available."));
   }
 }
 

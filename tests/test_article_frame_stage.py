@@ -218,7 +218,7 @@ def test_compile_port_rechecks_frames_before_binding(staging, monkeypatch):
         assert binding["baseDependenciesHash"] == "sha256:" + hash_file(dependencies)
         assert binding["documentBytesHash"] == "sha256:" + hash_file(document)
         calls.append(derived)
-        raise BuildJobError("package delivery is not available")
+        raise BuildJobError("synthetic compiler failure")
 
     monkeypatch.setattr(build_compile_stage, "invoke_bridge", compiler)
     port = build_compile_stage.CompileStagePort()
@@ -228,7 +228,7 @@ def test_compile_port_rechecks_frames_before_binding(staging, monkeypatch):
     index = stage.stage_article_frames(
         snapshot, dependencies, directory, renew=lambda: None, verify_only=False
     )
-    with pytest.raises(BuildJobError, match="package delivery is not available"):
+    with pytest.raises(BuildJobError, match="synthetic compiler failure"):
         port.execute(context, snapshot)
     assert len(calls) == 1
     assert not any(path.exists() for path in port.paths(context, snapshot).values())
@@ -240,12 +240,12 @@ def test_compile_port_rechecks_frames_before_binding(staging, monkeypatch):
     assert len(calls) == 1
 
 
-def test_package_does_not_admit_a_staging_only_article_binding():
+def test_package_rejects_malformed_article_binding():
     from vera_timeline_agent.v2_package import V2PackageError, _validate_inputs
 
-    with pytest.raises(V2PackageError, match="article frame sequence package delivery"):
+    with pytest.raises(V2PackageError):
         _validate_inputs({}, {"articleFrameDelivery": {}}, {"events": []}, {})
-    with pytest.raises(V2PackageError, match="article frame sequence package delivery"):
+    with pytest.raises(V2PackageError):
         _validate_inputs({}, {}, {"events": [{"articleFrameComposite": {}}]}, {})
 
 

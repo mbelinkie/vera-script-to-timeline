@@ -347,8 +347,51 @@ def test_frozen_article_without_legacy_cues_reads_exact_raster(tmp_path: Path) -
 
 
 @pytest.mark.slow
-def test_frozen_page_inputs_reach_verified_stage_receipts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("article", [False, True], ids=["legacy", "article"])
+def test_frozen_page_inputs_reach_verified_stage_receipts(
+    tmp_path: Path, article: bool
+) -> None:
     case = _Case(tmp_path)
+    if article:
+        # Two word holds separated by a recorded word: an eased zoom with a
+        # highlight that fades in during the move. Keep the old cue provenance.
+        first, middle, last = [case._cue(i, {})["anchor"] for i in range(3)]
+        source = case.payload["source"]
+        case.payload["articlePresentation"] = {
+            "captureId": source["captureId"],
+            "captureVersion": source["revisionHash"],
+            "rasterDigest": source["rasterDigest"],
+            "frames": [
+                {
+                    "id": _id(880),
+                    "first": first,
+                    "last": first,
+                    "crop": {"x": 0, "y": 0, "width": 1280},
+                    "outgoing": "ease",
+                },
+                {
+                    "id": _id(881),
+                    "first": last,
+                    "last": last,
+                    "crop": {"x": 120, "y": 40, "width": 800},
+                    "outgoing": "ease",
+                },
+            ],
+            "groups": [
+                {
+                    "id": _id(882),
+                    "on": middle,
+                    "fadeInSeconds": 0.3,
+                    "fadeOutSeconds": 0.3,
+                    "boxes": [
+                        {"id": _id(883), "x": 160, "y": 100, "width": 200, "height": 60}
+                    ],
+                }
+            ],
+        }
+        del case.document["liveContentHash"]
+        case.document["liveContentHash"] = _compiler_hash(case.document)
+        case.dependencies["document"]["contentHash"] = case.document["liveContentHash"]
     authored = canonical_json_bytes(case.document)
     dependencies = canonical_json_bytes(case.dependencies)
     digest = identity_hash("submission")
@@ -476,11 +519,35 @@ def test_frozen_page_inputs_reach_verified_stage_receipts(tmp_path: Path) -> Non
         for event in compiled["events"]
         if event["provenance"]["payloadId"] == case.payload["payloadId"]
     )
-    assert page["pageSpotlight"]["appearance"] == APPEARANCE
-    with pytest.raises(WorkflowV2Error, match=re.escape(SPOTLIGHT_REFUSAL)):
-        attest_package_v2(
-            package_root(context, snapshot), tmp_path / "attestation.json"
+    root = package_root(context, snapshot)
+    if article:
+        from vera_timeline_agent.article_frame_package import (
+            NATIVE_REFUSAL,
+            sequence_frame_location,
         )
+
+        assert "pageSpotlight" not in page
+        shot = page["articleFrameComposite"]["shot"]
+        assert shot["captureId"] == case.payload["articlePresentation"]["captureId"]
+        assert verify_v2_package(root).build_id == snapshot.build_id
+        first_frame = root / sequence_frame_location(page["eventId"], 0)[1]
+        last_frame = (
+            root / sequence_frame_location(page["eventId"], shot["frameCount"] - 1)[1]
+        )
+        with (
+            Image.open(first_frame) as first_picture,
+            Image.open(last_frame) as last_picture,
+        ):
+            assert first_picture.size == last_picture.size
+            assert first_picture.tobytes() != last_picture.tobytes()
+            # Outside the highlight the page is dimmed on the final frame.
+            assert first_picture.getpixel((0, 0)) != last_picture.getpixel((0, 0))
+        with pytest.raises(WorkflowV2Error, match=re.escape(NATIVE_REFUSAL)):
+            attest_package_v2(root, tmp_path / "attestation.json")
+    else:
+        assert page["pageSpotlight"]["appearance"] == APPEARANCE
+        with pytest.raises(WorkflowV2Error, match=re.escape(SPOTLIGHT_REFUSAL)):
+            attest_package_v2(root, tmp_path / "attestation.json")
 
 
 @pytest.fixture(autouse=True)

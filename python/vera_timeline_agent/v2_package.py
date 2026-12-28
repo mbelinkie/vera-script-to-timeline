@@ -669,14 +669,6 @@ def _validate_inputs(
     manifest: JsonObject,
     report: JsonObject,
 ) -> None:
-    # An inspected staging sequence is not yet a qualified package/native route.
-    # Both direct package creation and package readback must refuse it, even if
-    # handed an otherwise self-consistent ready report.
-    if "articleFrameDelivery" in dependencies or any(
-        isinstance(event, dict) and "articleFrameComposite" in event
-        for event in manifest.get("events", [])
-    ):
-        raise _error("article frame sequence package delivery is not available")
     # The pure provenance resolver does not grant evidence-export permission.
     if (
         dependencies.get("graphicProvenanceSnapshots")
@@ -1033,14 +1025,47 @@ def _validate_manifest_semantics(
                 collect_visuals(nested)
 
     collect_visuals(cast(JsonObject, document["activeDraft"])["blocks"])
-    if any(
-        event["kind"] in ("primary_visual", "overlay_visual")
-        and authored_visuals.get(event["provenance"].get("payloadId"), {}).get(
-            "articlePresentation"
+    # Packaging is not native placement admission. Require the distinct composite
+    # for every authored article event, and never attach one to a plain still.
+    delivery = dependencies.get("articleFrameDelivery")
+    shots = delivery["shots"] if delivery is not None else []
+    article_events = []
+    for event in manifest["events"]:
+        payload_id = event["provenance"].get("payloadId")
+        article = authored_visuals.get(payload_id, {}).get("articlePresentation")
+        expected = bool(
+            article and event["kind"] in ("primary_visual", "overlay_visual")
         )
-        for event in manifest["events"]
+        if is_article_event(event) != expected:
+            raise _error("article presentation needs its exact frame sequence")
+        if not expected:
+            continue
+        composite = event["articleFrameComposite"]
+        shot = composite["shot"]
+        if (
+            delivery is None
+            or composite["inventoryHash"] != delivery["inventoryHash"]
+            or shot not in shots
+            or shot["payloadId"] != payload_id
+            or shot["eventId"] != event["eventId"]
+            or shot["recordRange"] != event["recordRange"]
+            or shot["frameRate"] != manifest["timeline"]["frameRate"]
+            or any(
+                shot[key] != article[key]
+                for key in ("captureId", "captureVersion", "rasterDigest")
+            )
+            or "pageSpotlight" in event
+            or "ordinaryPdfComposite" in event
+            or is_page_event(event)
+        ):
+            raise _error(
+                "article frame sequence differs from its authored capture or event"
+            )
+        article_events.append(shot)
+    if len(article_events) != len(shots) or any(
+        shots.count(shot) != 1 for shot in article_events
     ):
-        raise _error("article presentation needs its qualified frame sequence")
+        raise _error("article frame sequence coverage differs from the manifest")
     # A shot with frozen PDF pictures shows exactly those, or nothing ships.
     try:
         check_pdf_events(manifest, dependencies)
@@ -1521,7 +1546,11 @@ def _validate_manifest_semantics(
                 and "ordinaryPdfComposite" not in event
                 and (
                     payload is None
-                    or (payload.get("pageCues") and not is_spotlight_event(event))
+                    or (
+                        payload.get("pageCues")
+                        and not is_spotlight_event(event)
+                        and not is_article_event(event)
+                    )
                     or "imageMotion" not in payload
                 )
             ):
@@ -1635,7 +1664,10 @@ def _validate_manifest_semantics(
                     f"visual event {event_id} preparation binding is missing or stale"
                 )
             _check_still_background(
-                treatment, binding, dependencies["authoringDefaults"], timeline
+                treatment,
+                binding,
+                {} if is_article_event(event) else dependencies["authoringDefaults"],
+                timeline,
             )
             if event.get("sourceTimeMapping") != binding.get("timeMapping"):
                 raise _error(
@@ -6290,6 +6322,7 @@ def _package_status(manifest: JsonObject) -> str:
     waits = any(
         is_page_event(event)
         or is_spotlight_event(event)
+        or is_article_event(event)
         or "levelPoints" in (event.get("music") or {})
         for event in manifest["events"]
     )

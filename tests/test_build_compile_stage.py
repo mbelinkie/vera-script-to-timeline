@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
-from vera_timeline_agent.build_compiler_bridge import BlockedBuildReport, invoke_bridge
+from vera_timeline_agent.build_compiler_bridge import invoke_bridge
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.build_stage_receipt import hash_file
 
@@ -164,7 +164,7 @@ def test_article_sample_bridge_renders_exact_frozen_capture(tmp_path: Path) -> N
         assert rendered.size == (128, 72)
         assert rendered.getpixel((64, 36)) == (200, 200, 200)
     # The pure compiler boundary must pin the raw document and base dependency
-    # bytes even though the delivery/package route remains deliberately blocked.
+    # bytes even when verified frame delivery is ready for packaging.
     shot = {
         **{key: plan[key] for key in ("payloadId", "eventId", "mediaReferenceId")},
         **plan["plan"]["pin"],
@@ -183,13 +183,11 @@ def test_article_sample_bridge_renders_exact_frozen_capture(tmp_path: Path) -> N
     derived.write_text(json.dumps({**dependencies, "articleFrameDelivery": delivery}))
     with pytest.raises(BuildJobError, match="does not bind the exact base"):
         invoke_bridge("compile", doc, derived)
-    with pytest.raises(
-        BlockedBuildReport, match="package delivery is not available"
-    ) as error:
-        invoke_bridge("compile", doc, derived, article_base_dependencies=deps)
+    compiled = invoke_bridge("compile", doc, derived, article_base_dependencies=deps)
+    assert compiled.result["report"]["status"] == "ready"
     event = next(
         event
-        for event in error.value.response.result["manifest"]["events"]
+        for event in compiled.result["manifest"]["events"]
         if event["eventId"] == shot["eventId"]
     )
     assert event["articleFrameComposite"] == {

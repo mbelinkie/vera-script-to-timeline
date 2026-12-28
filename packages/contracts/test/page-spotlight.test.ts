@@ -136,7 +136,7 @@ describe("compiler Spotlight refusals", () => {
     expect(result.report.diagnostics.some(item => /Build renderer is not available/u.test(item.message))).toBe(true);
   });
 
-  it("binds an exact article inventory to its event, but does not admit a package", () => {
+  it("binds an exact article inventory to a ready package event", () => {
     const { document, dependencies } = pageInputs("ready", true);
     const planned = planArticleShotsV2(document, dependencies);
     if (!planned.ok) throw new Error(JSON.stringify(planned.diagnostics));
@@ -151,10 +151,9 @@ describe("compiler Spotlight refusals", () => {
     };
     const bound = compileTimelineV2(document, dependencies);
     if (!bound.ok) throw new Error(JSON.stringify(bound.diagnostics));
-    expect(bound.report.status).toBe("blocked");
+    expect(bound.report.status, JSON.stringify(bound.report.diagnostics)).toBe("ready");
     expect(bound.manifest.events.find(event => event.eventId === eventId)?.articleFrameComposite)
       .toEqual({ inventoryHash: hash, shot });
-    expect(bound.report.diagnostics.some(item => /package delivery is not available/u.test(item.message))).toBe(true);
     for (const bad of [{ ...shot, eventId: id(998) }, { ...shot, frameCount: shot.frameCount + 1 },
       { ...shot, captureVersion: "other" }, { ...shot, recordRange: { ...shot.recordRange, startFrame: shot.recordRange.startFrame + 1 } }]) {
       dependencies.articleFrameDelivery.shots = [bad];
