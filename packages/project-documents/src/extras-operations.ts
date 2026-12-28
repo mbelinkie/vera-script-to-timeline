@@ -4,7 +4,7 @@ import {
   type RowEditCommandV2,
   type RowEditResultV2,
 } from "@vera/contracts/authoring-v2";
-import type { ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import type { ResearchClipSnapshotV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { duplicateExtrasRows, type ExtrasDuplicateCommand } from "./extras-duplicate.js";
 
 /** Extras currently uses the existing Stash backing store, NOT the reserved v2 extras field. */
@@ -32,9 +32,9 @@ export function stashClipTrimRow(document: ScriptDocumentV2, command: StashClipT
   if (row?.type === "visual_only") return row;
 }
 
-export function supportedStashClipTrim(row: VisualOnlyBlockV2): boolean {
+export function supportedStashClipTrim(row: VisualOnlyBlockV2): row is VisualOnlyBlockV2 & { researchClip: ResearchClipSnapshotV2 } {
   const pin = row.researchClip;
-  return !!pin && /^[A-Za-z0-9_-]{11}$/u.test(pin.video.youtubeVideoId) &&
+  return !!pin && "loggedSelection" in pin && /^[A-Za-z0-9_-]{11}$/u.test(pin.video.youtubeVideoId) &&
     pin.loggedSelection.exportEndMs <= 86_400_000 && row.payload.pictureKind === "clip" &&
     !!row.frameBinding && !!row.visualOnlyTiming.selectedSourceRange && !row.payload.youtubePresentation;
 }

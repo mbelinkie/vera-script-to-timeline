@@ -450,15 +450,15 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       expectedRevision: basis.model.rowEditRevision ?? 0, expectedRowIds: basis.members.map(row => row.id) });
     if (!opened) closeAuxiliary();
   }
-  function openClip(basis) {
+  function openClip(basis, state) {
     const savedRow = basis.entry.row;
     const pin = savedRow.researchClip;
     if (!pin) return;
     const id = basis.entry.rowId;
     const bundle = basis.model.stash?.find(bundle => bundle.rows.some(row => row.id === id));
-    const expectedDigest = edits.state()?.digest;
+    const { settled, revision, digest: expectedDigest } = state;
     const binding = savedRow.frameBinding, range = savedRow.visualOnlyTiming?.selectedSourceRange;
-    const canTrim = edits.writable && bundle && !basis.groupId && expectedDigest && binding && range &&
+    const canTrim = edits.writable && settled && bundle && !basis.groupId && expectedDigest && binding && range && pin.loggedSelection &&
       savedRow.payload?.pictureKind === "clip" && !savedRow.payload.youtubePresentation;
     const opener = findTrigger(host, id);
     const anchor = opener?.closest("[data-cmt-stash]");
@@ -475,7 +475,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         binding, range, logged: pin.loggedSelection,
         save: frames => edits.placement({ kind: "trim_stash_clip", bundleId: bundle.id, rowId: id,
           rowVersion: savedRow.version, researchProjectId: pin.researchProjectId, clipId: pin.clipId,
-          clipVersion: pin.clipVersion, expectedDigest, ...frames }, "Trim saved clip", {
+          clipVersion: pin.clipVersion, expectedRevision: revision, expectedDigest, ...frames }, "Trim saved clip", {
           undoFocus: focusFor(id), redoFocus: focusFor(id),
         }),
       } } : {}),
@@ -484,12 +484,13 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   }
   function dispatch(id, action) {
     if (["place", "copy"].includes(action.key)) { showModal(id, action.key === "copy"); return; }
-    const basis = stashActionBasis(edits.state()?.document, id);
+    const state = edits.state();
+    const basis = stashActionBasis(state?.document, id);
     if (!basis || !stashMenuItems(basis.model, id).some(item => item.key === action.key && item.wired)) return;
     const actions = actionsFor(basis);
     switch (action.key) {
       case "edit": void editSaved(basis, actions); break;
-      case "open": openClip(basis); break;
+      case "open": openClip(basis, state); break;
       case "move":
         showChoices(basis, "Move to section", basis.sections.map(section => ({ label: section.title, value: section.id })),
           "Move", sectionId => actions.moveOutline(id, stashSectionDestination(basis, sectionId), basis.model));

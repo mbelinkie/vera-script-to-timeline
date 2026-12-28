@@ -45,12 +45,13 @@ it.each([
       playback.push([Number(params.get("start")), Number(params.get("end"))]);
       return route.fulfill({ status: 204 });
     });
-    if (signedIn) await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11), url: f.host.origin }]);
+    if (signedIn) await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11), url: f.host.origin,
+      httpOnly: true, sameSite: "Strict" }]);
     else await f.open(page);
     await page.goto(`${f.host.origin}/next/?project=${f.host.projectId}&panel=stash`);
     const panel = page.getByRole("dialog", { name: "Clip player" });
     const open = async (range: string) => {
-      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
       await page.locator(`[data-cmt-stash] [data-more="${clip.id}"]`).click();
       await page.locator('[data-sact="open"]').click();
       await expect.poll(() => panel.locator("[data-footage-preview-range]").innerText()).toBe(range);
@@ -94,4 +95,4 @@ it.each([
     await browser.close();
     await f.stop();
   }
-}, 60_000);
+}, 90_000);

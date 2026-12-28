@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { validateScriptDocumentV2, type RowStashBundleV2 } from "@vera/contracts/v2";
 import { expect, it } from "vitest";
 
 import { researchRangeFixture } from "./research-range-fixture.js";
@@ -12,13 +13,15 @@ it("refuses a saved Stash trim without edit permission, a current basis, or a su
     const document = structuredClone(initial.document);
     const clip = document.activeDraft.blocks.pop()!;
     const note = document.activeDraft.blocks.shift()!;
-    if (clip.type !== "visual_only" || !clip.researchClip) throw new Error("Missing the saved clip");
-    const bundle = { id: randomUUID(), rows: [clip, note], supportingItems: [],
+    if (clip.type !== "visual_only" || !clip.researchClip || note.type !== "narration") throw new Error("Missing the saved rows");
+    const bundle: RowStashBundleV2 = { id: randomUUID(), rows: [clip, note], supportingItems: [],
       originalGap: { sectionId: null, afterRowId: null, beforeRowId: document.activeDraft.blocks[0]!.id } };
     document.stash = [bundle];
-    document.stashOutline = [{ rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null },
-      { rowId: note.id, kind: "note", parentRowId: null, sectionId: null }];
+    document.stashOutline = [{ rowId: clip.id, kind: "row", parentRowId: null, sectionId: null },
+      { rowId: note.id, kind: "row", parentRowId: null, sectionId: null }];
     const save = async () => {
+      const validation = validateScriptDocumentV2(document);
+      expect(validation.valid, JSON.stringify(validation.diagnostics)).toBe(true);
       await documents.putDocument(projectId, actors.owner!, {
         expectedRevision: (await f.head()).revision, clientMutationId: randomUUID(), document,
       });
@@ -43,6 +46,7 @@ it("refuses a saved Stash trim without edit permission, a current basis, or a su
     expect(await post(before, { bundleId: randomUUID() })).toMatchObject({ status: 409 });
     expect(await post(before, { rowVersion: clip.version + 1 })).toMatchObject({ status: 409 });
     expect(await post(before, { clipVersion: clip.researchClip.clipVersion + 1 })).toMatchObject({ status: 409 });
+    expect(await post(before, { expectedDigest: "sha256:" + "0".repeat(64) })).toMatchObject({ status: 409 });
     f.change();
     expect(await post(before)).toMatchObject({ status: 409, body: { operationCode: "STASH_CLIP_VERSION_STALE" } });
     expect(await f.head()).toEqual(before);

@@ -1257,10 +1257,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
 
   // The exact same snapshot guard protects direct group Restore and ordinary
   // saved placement. The group command is atomic, not a series of row moves.
-  function placementCommand(script, intent, refreshDraft = false, headDigest) {
+  function placementCommand(script, intent, refreshDraft = false, head) {
     if (intent?.kind === "trim_stash_clip") {
-      if (intent.expectedDigest !== headDigest) throw Error("The saved script changed. Reopen the clip player.");
-      return intent;
+      const { expectedRevision, ...operation } = intent;
+      if (expectedRevision !== head.revision || operation.expectedDigest !== head.digest)
+        throw Error("The saved script changed. Reopen the clip player.");
+      return operation;
     }
     if (intent?.kind === "duplicate_within_stash") {
       if (script.projectId !== intent.projectId || script.id !== intent.documentId ||
@@ -1286,7 +1288,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     let saved;
     // The Stash and the chosen place must still be as they were. What someone else
     // types in the script meanwhile does not make this a different choice.
-    const command = (script, head) => placementCommand(script, intent, true, head.digest);
+    const command = (script, head) => placementCommand(script, intent, true, head);
     const verify = intent.kind === "trim_stash_clip" ? script => savedStashTrim(script, intent) : undefined;
     try { saved = await live.saveExtras(command, { recordHistory: true }, verify); }
     catch (error) { return refuse(error.message || "Choose the Stash material again."); }
@@ -1966,7 +1968,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const prior = document, basisRevision = revision, basisDigest = digest;
         let operation;
         try {
-          operation = placementCommand(prior, intent, false, basisDigest);
+          operation = placementCommand(prior, intent, false, { revision: basisRevision, digest: basisDigest });
         } catch (error) {
           return refuse(error.message || "Choose the Stash material again.");
         }
