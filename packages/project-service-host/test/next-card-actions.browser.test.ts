@@ -165,7 +165,23 @@ it("#2226 Comment posts on the exact card and its marker opens that discussion a
       anchor: { kind: "card", blockId: rowId, cardId: original.id } },
       messages: [{ body: "Check this exact picture" }] }]);
     await reload(page);
-    await footage(page, rowId).locator("[data-cmt-marker]").click();
+    // #2227: Close goes back to the marker when it opened the panel, and to the toolbar when the toolbar did.
+    const marker = footage(page, rowId).locator("[data-cmt-marker]"), close = page.locator("#next-side-panel [data-cmt-side-close]");
+    const focused = (selector: string) => page.evaluate(name => document.activeElement?.matches(name) ?? false, selector);
+    await page.goto(page.url().replace("panel=comments", "panel=closed"));
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    for (const press of [() => marker.click(), () => marker.press("Enter")]) {
+      await press();
+      await page.locator("[data-cmt-panel]").filter({ hasText: "Check this exact picture" }).waitFor();
+      await close.click();
+      await close.waitFor({ state: "hidden" });
+      await expect.poll(() => focused("[data-z31-footage] [data-cmt-marker]"), poll).toBe(true);
+    }
+    await page.locator("#next-z11-row2 [data-cmt-view-btn]").click();
+    await close.click();
+    await close.waitFor({ state: "hidden" });
+    await expect.poll(() => focused("[data-cmt-view-btn]"), poll).toBe(true);
+    await marker.click();
     await expect.poll(() => page.locator("[data-cmt-msgs]").innerText(), poll).toContain("Check this exact picture");
     await capture(page, "06-comment-discussion");
   });
