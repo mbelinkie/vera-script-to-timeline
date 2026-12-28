@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+import { presenterEdit } from "@vera/contracts/presenter-edit";
 import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1, PresenterRecordingsV1,
   ScriptDocumentV2 } from "@vera/contracts/v2";
 import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
@@ -15,13 +17,17 @@ import { nudgedAnalysis, type PresenterImport, presenterScriptInput } from "../s
 import { accountFixture } from "./account-fixture.js";
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 60_000 });
+vi.mock(import("node:fs"), async (load) => {
+  const actual = await load();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const python = process.env.VERA_PROOF_PYTHON ?? join(repository, ".venv", "bin", "python");
 const worker = fileURLToPath(new URL("./presenter-import-worker.py", import.meta.url));
 const LINES = ["The gate opened at dawn. Nobody came back.", "We never found out why."];
 
-type View = ReturnType<PresenterImport["view"]> & { chosen?: { added: number; alreadyListed: string[] } };
+type View = Awaited<ReturnType<PresenterImport["view"]>> & { chosen?: { added: number; alreadyListed: string[] } };
 type FileView = View["files"][number];
 
 /** Two rows: the first covered by a picture, the second on camera. */
@@ -177,6 +183,160 @@ it("lists what it finds while one file is unreadable, one matches nothing and on
   } finally { await t.stop(); }
 });
 
+it("lists the takes from a later paired clip once, keeping the sound analysis addressable", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("ZOOM0001.wav");
+    const sound = t.named(await t.until({ "ZOOM0001.wav": "done" }), "ZOOM0001.wav");
+    const { document } = await t.h.documents.getDocument(t.h.projectId, t.h.actors.owner!);
+    const rows = async () => {
+      const { recordings } = await t.catalogue();
+      const analyses = await Promise.all(recordings.map(({ latestAnalysisId }) => t.analysis(latestAnalysisId)));
+      return presenterEdit(document, { recordings, analyses }).rows;
+    };
+    expect((await rows())[0]!.takes.map(({ recordingId }) => recordingId)).toEqual([sound.published!.recordingId]);
+
+    await t.pick("A001.mov", "ZOOM0001.wav");
+    const clip = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
+    expect(clip.sync).toMatchObject({ state: "paired", soundFileId: sound.fileId });
+    const expected = [clip.published!.recordingId];
+    expect((await rows())[0]!.takes.map(({ recordingId }) => recordingId)).toEqual(expected);
+    await t.h.restart();
+    expect((await rows())[0]!.takes.map(({ recordingId }) => recordingId)).toEqual(expected);
+    expect((await t.analysis(sound.published!.analysisId)).takes).toHaveLength(1);
+  } finally { await t.stop(); }
+});
+
+it("clears the saved sound-only shortlist entry using the paired clip take", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("ZOOM0001.wav");
+    const sound = t.named(await t.until({ "ZOOM0001.wav": "done" }), "ZOOM0001.wav");
+    const { document } = await t.h.documents.getDocument(t.h.projectId, t.h.actors.owner!);
+    const rowId = document.activeDraft.blocks[0]!.id;
+    const soundTakeId = (await t.analysis(sound.published!.analysisId)).takes[0]!.takeId;
+    const session = await t.h.request("/authoring/session", "editor", {
+      method: "POST", headers: { "x-vera-launch": t.h.host.authoringLaunchCode! },
+    });
+    expect(session.status).toBe(200);
+    const { sessionProof } = await session.json() as { sessionProof: string };
+    const shortlist = async (current: ScriptDocumentV2, takeId: string, shortlisted: boolean) => {
+      const response = await t.h.request("/authoring/command", "editor", {
+        method: "POST", headers: { "content-type": "application/json", "x-vera-session": sessionProof },
+        body: JSON.stringify({ document: current, expectedRowEditRevision: current.rowEditRevision ?? 0,
+          command: { kind: "edit_presenter_choices", changes: [{ kind: "set_shortlist", rowId, takeId, shortlisted }] } }),
+      });
+      const result = await response.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      return result.document;
+    };
+    const listed = await shortlist(document, soundTakeId, true);
+    expect((listed.activeDraft.blocks[0] as NarrationBlockV2).presenterShortlist).toEqual([{ id: soundTakeId }]);
+
+    await t.pick("A001.mov", "ZOOM0001.wav");
+    const clip = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
+    const { recordings } = await t.catalogue();
+    const analyses = await Promise.all(recordings.map(({ latestAnalysisId }) => t.analysis(latestAnalysisId)));
+    const clipTakeId = (await t.analysis(clip.published!.analysisId)).takes[0]!.takeId;
+    const takes = { recordings, analyses };
+    expect(presenterEdit(listed, takes).rows[0]!.takes).toMatchObject([{ takeId: clipTakeId, shortlisted: true }]);
+    const cleared = await shortlist(listed, clipTakeId, false);
+    expect((cleared.activeDraft.blocks[0] as NarrationBlockV2).presenterShortlist).toBeUndefined();
+    expect(presenterEdit(cleared, takes).rows[0]!.takes).toMatchObject([{ takeId: clipTakeId, shortlisted: false }]);
+  } finally { await t.stop(); }
+});
+
+it.each([
+  ["pickups.wav", ["sound"]],
+  ["A001.mov", ["a".repeat(64), "audio", "bundles"]],
+] as const)("cleans unfinished previews after cancelling %s during preparation", async (name, previewPath) => {
+  const t = await importHost();
+  try {
+    const parent = join(t.root, t.h.projectId, "previews", ...previewPath);
+    const finished = join(parent, "b".repeat(32), "audio.m4a");
+    await mkdir(join(finished, ".."), { recursive: true });
+    await writeFile(finished, "finished preview");
+    await writeFile(join(t.root, "..", "hang-prepare"), "");
+    await t.pick(name);
+    await t.until({ [name]: "preparing" });
+    const marker = join(t.root, "..", "prepare.json");
+    await expect.poll(() => existsSync(marker), { timeout: 30_000 }).toBe(true);
+    const { pending, pid } = JSON.parse(await readFile(marker, "utf8")) as { pending: string; pid: number };
+    const neighbor = join(pending, "..", `.pending-${randomUUID()}-${process.pid}-other`);
+    await mkdir(neighbor);
+    expect(await readFile(join(pending, "samples.wav"), "utf8")).toBe("unfinished decoded speech");
+    expect(t.named(await t.act("cancel"), name).status).toBe("cancelled");
+    await expect.poll(() => existsSync(pending), { timeout: 15_000 }).toBe(false);
+    expect(ended(pid)).toBe(true);
+    expect(existsSync(neighbor)).toBe(true);
+    expect(await readFile(finished, "utf8")).toBe("finished preview");
+  } finally { await t.stop(); }
+});
+
+it("removes a stopped worker's unfinished preview when the service starts", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("damaged.mov");
+    await t.until({ "damaged.mov": "cant_read" });
+    await t.h.host.stop();
+    const parent = join(t.root, t.h.projectId, "previews", "sound");
+    const pending = join(parent, ".pending-leftover");
+    const active = join(parent, `.pending-${randomUUID()}-${process.pid}-active`);
+    for (const folder of [pending, active]) {
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "samples.wav"), "unfinished decoded speech");
+    }
+    await t.h.restart();
+    expect(existsSync(pending)).toBe(false);
+    expect(existsSync(active)).toBe(true);
+  } finally { await t.stop(); }
+});
+
+it("recognizes an unchanged original after its modification time changes", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("pickups.wav");
+    const original = join(t.originals, "pickups.wav");
+    const before = t.named(await t.until({ "pickups.wav": "done" }), "pickups.wav");
+    const { atime, mtimeMs } = await stat(original);
+    await utimes(original, atime, new Date(mtimeMs + 10_000));
+    const touched = await fingerprint(original);
+    expect(touched.mtimeMs).not.toBe(mtimeMs);
+    expect(t.named(await t.view(), "pickups.wav")).toMatchObject({ available: true, published: before.published });
+
+    const edited = await readFile(original);
+    edited[edited.length - 1] = edited[edited.length - 1]! ^ 1;
+    await writeFile(original, edited);
+    await utimes(original, atime, new Date(touched.mtimeMs));
+    expect(t.named(await t.view(), "pickups.wav").available).toBe(false);
+    expect(t.runs()).toBe(1);
+  } finally { await t.stop(); }
+});
+
+it("retries the original's checksum after a temporary read error", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("pickups.wav");
+    const before = t.named(await t.until({ "pickups.wav": "done" }), "pickups.wav");
+    const original = join(t.originals, "pickups.wav");
+    const { atime, mtimeMs } = await stat(original);
+    await utimes(original, atime, new Date(mtimeMs + 10_000));
+    await t.h.restart();
+
+    const read = vi.mocked(createReadStream);
+    read.mockImplementationOnce(() => {
+      const stream = new Readable({ read() { this.destroy(Object.assign(new Error("Temporary read error"), { code: "EIO" })); } });
+      return stream as ReturnType<typeof createReadStream>;
+    });
+    expect(t.named(await t.view(), "pickups.wav").available).toBe(false);
+    expect(t.named(await t.view(), "pickups.wav")).toMatchObject({ available: true, published: before.published });
+    expect(t.runs()).toBe(1);
+  } finally {
+    vi.mocked(createReadStream).mockReset();
+    await t.stop();
+  }
+});
+
 it("moves the sound without touching a choice, and can go back", async () => {
   const t = await importHost();
   try {
@@ -231,8 +391,11 @@ it("stops the speech engines on cancel, and carries on after a restart without r
     const cancelled = await t.engine();
     await t.until({ "pickups.wav": "finding_takes" });
     const { fileId } = t.named(await t.view(), "pickups.wav");
+    const finding = join(t.root, t.h.projectId, fileId, "finding");
+    expect(readdirSync(finding, { recursive: true }).some((path) => String(path).endsWith(".wav"))).toBe(true);
     expect(t.named(await t.act("cancel"), "pickups.wav").status).toBe("cancelled");
     await expect.poll(() => ended(cancelled)).toBe(true);
+    await expect.poll(() => existsSync(finding), { timeout: 2_000 }).toBe(false);
     expect(t.named(await t.view(), "A001.mov")).toMatchObject({ status: "done", published: done.published });
 
     await rm(join(t.root, "..", "engine.pid"));
