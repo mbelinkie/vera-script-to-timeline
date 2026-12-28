@@ -904,8 +904,11 @@ def update_once(
         if evaluation.blockers:
             raise NeedsAction("; ".join(evaluation.blockers) + "; nothing was changed")
         shape = evaluation.extra
-        starts = {
-            edit["resolveItemId"]: edit["startFrame"]
+        moved_music = {
+            edit["resolveItemId"]: (
+                edit["startFrame"],
+                edit["startFrame"] + edit["durationFrames"],
+            )
             for edit in shape["batch"].ops
             if edit.get("preserveTrim")
         }
@@ -919,8 +922,9 @@ def update_once(
                 and old_span[1] - old_span[0] != new_span[1] - new_span[0]
                 and any(
                     (old_span[0] < end and start < old_span[1])
-                    or (new_span[0] < end and starts.get(uid, start) < new_span[1])
+                    or (new_span[0] < new_end and new_start < new_span[1])
                     for uid, (start, end) in trimmed_music.items()
+                    for new_start, new_end in [moved_music.get(uid, (start, end))]
                 )
             ):
                 update_warnings.append(
@@ -1142,9 +1146,9 @@ def update_once(
                     uid_by_event=uid_by_event,
                     changed_events=changed_events,
                     hand_music_ends={
-                        uid: hand_music_ends[uid]
+                        uid: moved_music.get(uid, trimmed_music[uid])[1]
                         for uid in uid_by_event.values()
-                        if uid in hand_music_ends
+                        if uid in trimmed_music
                     },
                     items=native.live_items(timeline),
                     archive_name=archive_name,

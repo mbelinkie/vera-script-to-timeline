@@ -212,6 +212,7 @@ def _retime_row(
     kind_of_change: str | None,
     hand_music_ends: Mapping[str, int] | None = None,
     edited_music_cues: Collection[str] = (),
+    music_over_resized_rows: Collection[str] = (),
 ) -> tuple[str | None, list[dict[str, Any]], list[str]]:
     """Per-clip moves, resizes and replacements for one row on 21.2."""
     row_id = row["rowId"]
@@ -248,8 +249,10 @@ def _retime_row(
             saved = saved_items[old["id"]]
             uid = saved["resolveItemId"]
             hand_end = hand_music_ends.get(uid) if hand_music_ends else None
+            slide = slides(old, new) and uid not in music_over_resized_rows
             if (
                 hand_end is not None
+                and not slide
                 and old["v2Event"]["music"]["spanId"] in edited_music_cues
             ):
                 return (
@@ -275,12 +278,14 @@ def _retime_row(
                     [],
                 )
             seen = observed.get(uid)
-            if hand_end is None and slides(old, new):
+            if slide:
                 # Any clip can slide as it stands, hand work and all.
                 edit, problem = _slide(old, new, saved, seen)
                 if problem is not None:
                     return problem, [], []
                 if edit is not None:
+                    if hand_end is not None:
+                        edit["preserveTrim"] = True
                     edits.append(edit)
                 continue
             source, old_source = sources[new["sourceId"]], old_sources[old["sourceId"]]
@@ -807,6 +812,33 @@ def plan_rows(
         for item in row["items"]
     }
     observed_rows = {row.get("rowId"): row["items"] for row in observation["rows"]}
+    music_over_resized_rows = set()
+    if hand_music_ends:
+        old_spans = row_extents(baseline_manifest)
+        new_spans = row_extents(current_manifest)
+        resized = [
+            (old_spans[row], new_spans[row])
+            for row in old_spans.keys() & new_spans.keys()
+            if old_spans[row][1] - old_spans[row][0]
+            != new_spans[row][1] - new_spans[row][0]
+        ]
+        new_events = {event["id"]: event for event in current_view["events"]}
+        for old in baseline_view["events"]:
+            if old["kind"] != "music":
+                continue
+            saved = saved_items[old["id"]]
+            uid = saved["resolveItemId"]
+            new = new_events.get(old["id"])
+            if uid not in hand_music_ends or new is None:
+                continue
+            start, end = saved["startFrame"], hand_music_ends[uid]
+            shift = new["recordRange"]["startFrame"] - old["recordRange"]["startFrame"]
+            if any(
+                (old_row[0] < end and start < old_row[1])
+                or (new_row[0] < end + shift and start + shift < new_row[1])
+                for old_row, new_row in resized
+            ):
+                music_over_resized_rows.add(uid)
     sources = {source["id"]: source for source in current_view["sources"]}
     old_sources = {source["id"]: source for source in baseline_view["sources"]}
     old_labels = _row_labels(baseline_document)
@@ -875,6 +907,7 @@ def plan_rows(
                 kind_of_change=changes.kind(row_id),
                 hand_music_ends=hand_music_ends,
                 edited_music_cues=edited_music_cues,
+                music_over_resized_rows=music_over_resized_rows,
             )
         elif row["scriptChange"] == "added":
             refusal = f"This row is new in the script. {_NO_MOVE}"

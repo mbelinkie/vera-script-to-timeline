@@ -177,6 +177,60 @@ def test_a_song_that_runs_out_early_keeps_its_end_and_a_usable_baseline(
     _assert_reads_back(case)
 
 
+@pytest.mark.parametrize("length", [6, 14, 25])
+def test_a_hand_trimmed_music_bed_slides_whole_after_an_earlier_length_change(
+    length: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(
+        tmp_path, monkeypatch, FOUR, [(1, length), *FOUR[1:]], bed=(2, 3, 60)
+    )
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    right_offset = bed.GetRightOffset()
+    report = case.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"], case.said
+    assert (bed.GetStart(), bed.GetEnd()) == (length, length + 15)
+    assert bed.GetRightOffset() == right_offset
+    assert "music may need a look" not in " ".join(report.get("warnings", [])).lower()
+    assert timeline_baseline.load_baseline(case.output).hand_music_ends[bed.uid] == (
+        length + 15
+    )
+
+
+def test_an_unselected_cue_edit_does_not_block_sliding_a_hand_trimmed_music_bed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _compiled(monkeypatch, "build-1", FOUR, bed=(2, 3, 60), cue=19)
+    new = _compiled(
+        monkeypatch, "build-2", [(1, 14), *FOUR[1:]], bed=(2, 3, 60), cue=17
+    )
+    case = Finished(tmp_path, monkeypatch, old, new)
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    report = case.run(["1"])
+    assert report["status"] == "updated" and report["baselineSaved"], case.said
+    assert [row["rowId"] for row in report["rowsUpdated"]] == [compiler.row_id(1)]
+    assert (bed.GetStart(), bed.GetEnd()) == (14, 28)
+
+
+def test_a_hand_trimmed_music_bed_keeps_its_end_when_rows_under_it_trade_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(
+        tmp_path,
+        monkeypatch,
+        FOUR,
+        [(1, 14), (2, 14), (3, 6), (4, 10)],
+        bed=(2, 3, 60),
+    )
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    report = case.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"], case.said
+    assert (bed.GetStart(), bed.GetEnd()) == (14, 25)
+    assert "music may need a look" in " ".join(report["warnings"]).lower()
+
+
 @pytest.mark.parametrize(("row", "length"), [(1, 14), (2, 14), (2, 2)])
 def test_a_hand_trimmed_music_bed_keeps_its_end_and_the_report_says_to_check_it(
     row: int, length: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
