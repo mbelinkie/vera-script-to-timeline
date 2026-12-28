@@ -528,6 +528,37 @@ def test_a_project_without_the_recording_source_is_refused_before_building() -> 
         pc.check_project(resolve, "P", recording)
 
 
+def test_a_same_named_project_switch_during_conform_refuses_before_selecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve, project, edit, row_map, recording = _built()
+    _, replacement, _, _, _ = _built()
+    project_id, before = pc.check_project(resolve, "P", recording)
+    get_setting = edit.GetSetting
+
+    def switch_project(key: str) -> str:
+        resolve.project = replacement
+        return get_setting(key)
+
+    monkeypatch.setattr(edit, "GetSetting", switch_project)
+
+    with pytest.raises(pc.ConformError, match="differs from the pinned project"):
+        pc.conform_timeline(
+            resolve,
+            "P",
+            edit.name,
+            recording,
+            pc.plan_takes(SNAPSHOT, MANIFEST),
+            row_map,
+            before,
+            project_id=project_id,
+        )
+
+    assert project.current is replacement.current is None
+    assert edit.tracks["video"][1][0].clip.name == "oc1"
+    assert resolve.saved == 0
+
+
 def test_report_lists_takes_and_rows_left_on_the_temporary_voice() -> None:
     plan = pc.plan_takes(SNAPSHOT, MANIFEST)
     text = pc.report(pc.Conformed("P", "New cut", plan.takes, ("row-2",)))

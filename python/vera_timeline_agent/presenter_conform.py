@@ -484,6 +484,7 @@ def conform_timeline(
         if profile is not None:
             framings = validate_profile(project, recording, compound, profile)
             _require_edit_context(timeline, profile["context"])
+        _current(resolve, project_name, project_id)
         _must(project.SetCurrentTimeline(timeline), "selecting the new timeline")
         found = {
             item.GetUniqueId(): item
