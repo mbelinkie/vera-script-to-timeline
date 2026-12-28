@@ -1,4 +1,5 @@
 import { rightsBasisLabels } from "./catalog-settings-client.js";
+import { savedTime } from "./setting-controller.js";
 import { button, card, cardHead, note, show, unwired } from "./settings-dom.js";
 
 const descriptions = {
@@ -6,8 +7,7 @@ const descriptions = {
   licensed_or_public_domain: "The footage is licensed for this use, or is in the public domain.",
   permission_on_file: "The rights holder gave permission, and it’s kept on file.",
 };
-const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const exportsLabel = count => count === 1 ? "export" : "exports";
 const earlierExports = count => count + " earlier " + exportsLabel(count) + (count === 1 ? " keeps " : " keep ");
 const saveRefused = "The catalog refused the save.";
@@ -57,7 +57,7 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly, drafts }) 
   const canRetrySave = () => writable() && !!recovery.pending;
   let current, choice, changing = false, busy = false;
   function showReceipt({ before, receipt }) {
-    const savedAt = time.format(new Date(receipt.confirmedAt));
+    const savedAt = savedTime(new Date(receipt.confirmedAt));
     const previous = before.basis ?
       " The " + earlierExports(receipt.previousExportsCovered) + rightsBasisLabels[before.basis] + "." : "";
     if (current.version > receipt.version) {

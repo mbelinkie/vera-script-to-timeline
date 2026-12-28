@@ -37,7 +37,7 @@ function catalog(kind: Project["kind"] = "shared",
   let refused = false, dropDescriptionReply = false;
   const descriptionReceipts = new Map<string, { body: Description; project: Project }>();
   async function open(who: CatalogPerson, sessionAs = who, sharedCatalog = true) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ timezoneId: "America/New_York" });
     page.setDefaultTimeout(10_000);
     try {
       await page.route(origin + "/**", route => reject(route, 404));
@@ -651,7 +651,8 @@ function rightsCatalog() {
   let refused = false, archived = false, readFailed = false, replyLost = false;
   function confirm(basis: Basis, who: CatalogPerson, exportsCovered = 0) {
     current = { version: current.version + 1, exportsCovered, state: "confirmed", basis,
-      confirmedAt: "2026-12-27T09:20:00.000Z", confirmedBy: { userId: ids[who], displayName: "Synthetic " + who } };
+      // 7:20 pm on December 27 in New York, already the next day in UTC.
+      confirmedAt: "2026-12-28T00:20:00.000Z", confirmedBy: { userId: ids[who], displayName: "Synthetic " + who } };
   }
   const fake = catalog("shared", async (page, root, who) => {
     await page.route("**" + root + "/rights-basis", async route => {
@@ -732,7 +733,7 @@ it("explicitly confirms a rights basis, only changes it after asking, and reload
     await change.click();
     await startChange.waitFor();
     expect(await row.getByRole("status").textContent()).toBe(
-      "Saved 09:20 · new exports and paid online work run under Licensed or public domain. The 1 earlier export keeps Fair use (research and commentary).");
+      "Saved 7:20 pm · new exports and paid online work run under Licensed or public domain. The 1 earlier export keeps Fair use (research and commentary).");
     expect(fake.writes[1]).toMatchObject({ basis: "licensed_or_public_domain", expectedVersion: 1, expectedExportsCovered: 1 });
     expect(fake.writes[1]!.idempotencyKey).not.toBe(fake.writes[0]!.idempotencyKey);
 
@@ -851,7 +852,7 @@ it("replays the original rights command after a lost reply and rereads the curre
     fake.failReads(false);
     await retry.click();
     await expect.poll(() => status.textContent()).toBe(
-      "Saved 09:20 · Licensed or public domain is now in effect. The 2 earlier exports keep Fair use (research and commentary).");
+      "Saved 7:20 pm · Licensed or public domain is now in effect. The 2 earlier exports keep Fair use (research and commentary).");
     expect(await row.locator(".ps-rights-current strong").textContent()).toBe("Licensed or public domain");
     expect(fake.writes).toEqual([fake.writes[0], fake.writes[0]]);
     expect(await retry.count()).toBe(0);
