@@ -104,6 +104,45 @@ const note = locator => locator.evaluate(el => {
   return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
+// The local Producer seed has no signed-in comment capability. Its transparent
+// graphic can be deleted, but cannot be converted, trimmed, stashed or commented on.
+// Opening and dismissing the real menu must not activate the lower-third editor
+// or change even the unsaved writer state/Undo history.
+async function assertMenuRoundTrip(next, menu, activate, keyboard = false) {
+  const popup = next.locator("[data-menu-pop]");
+  const fields = next.locator("[data-z72-panel]");
+  const writer = () => next.evaluate(async () => {
+    const { document, undo, revision, save } = (await import("/next/app.js")).currentEdits();
+    return { document, undo, revision, save };
+  });
+  const before = await writer();
+  assert.equal(before.save, "saved");
+  assert.equal(await popup.count(), 0);
+  assert.equal(await fields.count(), 0);
+  assert.equal(await menu.getAttribute("data-z33-unwired"), null);
+  assert.equal(await menu.getAttribute("aria-haspopup"), "menu");
+  assert.equal(await menu.getAttribute("aria-label"), "Visual actions: Delete");
+  assert.equal(await menu.getAttribute("aria-expanded"), "false");
+  await activate();
+  assert.equal(await popup.count(), 1);
+  assert.equal(await popup.getAttribute("aria-label"), "Graphic actions");
+  assert.equal(await menu.getAttribute("aria-expanded"), "true");
+  const items = popup.locator("[role=menuitem]");
+  assert.deepEqual(await items.allInnerTexts(), ["Delete"]);
+  assert.equal(await items.getAttribute("data-z51-action"), "delete");
+  assert.equal(await items.getAttribute("aria-disabled"), null);
+  assert.equal(await items.getAttribute("data-z51-unwired"), null);
+  if (keyboard) assert.equal(await items.evaluate(el => el === document.activeElement), true);
+  assert.equal(await fields.count(), 0);
+  assert.deepEqual(await writer(), before);
+  await next.keyboard.press("Escape");
+  assert.equal(await popup.count(), 0);
+  assert.equal(await menu.getAttribute("aria-expanded"), "false");
+  assert.equal(await menu.evaluate(el => el === document.activeElement), true);
+  assert.equal(await fields.count(), 0);
+  assert.deepEqual(await writer(), before);
+}
+
 // The manifest's own app setup must reach the design's state on the real page: the whole
 // card on screen, and no unavailable note (which would be drawn over the capture).
 async function assertCaptureState(page, region, viewport) {
@@ -230,8 +269,8 @@ export default {
   },
   async afterLoad({ next, viewport, saved }, { expected }) {
     await assertGraphic(next, expected, viewport, defaultState);
-    // Writers open the lower third's fields from its card (#1176), so the card says nothing. Its ⋯ is still
-    // inert: DF-51 does not resolve overlay events.
+    // Writers open the lower third's fields from its card (#1176). Its ⋯ now
+    // opens the independent graphic-actions menu (#2428).
     const shown = locator => locator.evaluate(el => getComputedStyle(el).opacity);
     const card = next.locator(selector);
     const menu = card.locator("[data-vmore]");
@@ -242,7 +281,8 @@ export default {
     assert.equal(await note(card), null);
     assert.equal(await shown(menu), "1");
     await menu.hover();
-    assert.equal(await note(menu), '"Not available yet"');
+    assert.equal(await note(menu), null);
+    assert.equal(await menu.getAttribute("data-z33-unwired"), null);
     assert.equal(await note(card), null);
     await next.mouse.move(0, 0);
     assert.equal(await note(menu), null);
@@ -268,10 +308,10 @@ export default {
     }
     await next.keyboard.press("Tab");
     assert.equal(await menu.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(menu), '"Not available yet"');
-    for (const key of ["Enter", " "]) {
-      await next.keyboard.press(key);
-      assert.equal(await next.locator("[data-menu-pop]").count(), 0);
+    assert.equal(await note(menu), null);
+    assert.equal(await menu.getAttribute("data-z33-unwired"), null);
+    for (const key of ["Enter", "Space"]) {
+      await assertMenuRoundTrip(next, menu, () => next.keyboard.press(key), true);
     }
     await next.evaluate(() => document.activeElement?.blur());
     await assertGraphic(next, expected, viewport, defaultState);
@@ -318,9 +358,8 @@ export default {
     } finally { await handle.dispose(); }
     const beforeClick = requests.length;
     const menu = next.locator(selector + " [data-vmore]");
-    // Overlay events have no DF-51 menu target, including in a writable session.
-    await menu.click();
-    assert.equal(await next.locator("[data-menu-pop]").count(), 0);
+    // Native pointer activation opens the same menu without saving anything.
+    await assertMenuRoundTrip(next, menu, () => menu.click());
     assert.equal(requests.length, beforeClick);
     assert.equal(next.url(), url);
     await assertGraphic(next, expected, viewport, defaultState);
