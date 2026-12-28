@@ -787,7 +787,8 @@ it("measures a published take before saving it and preserves the manual pace", a
         hasPicture: true, pictureSize: { width: 1920, height: 1080 }, frameRate: "24/1", durationMs: 60_000,
         shotOn: "2026-12-26", shotAt: null, sync: { state: "not_needed", offsetMs: null } }],
       sentences: [{ rowId: row.id, words }],
-      takes: [{ rowId: row.id, recordingSha256: sha256, order: 1, span, readings: [{
+      takes: [{ rowId: row.id, recordingSha256: sha256, order: 1, span,
+        said: { firstHeard: 0, words: words.map(({ text }) => text) }, readings: [{
         sentenceIndex: 0, cut: span, noCutReason: null, reachesStart: true, reachesEnd: true, quietGaps: [], differences: [],
         said: { firstHeard: 0, words: words.map(({ text }) => text) },
         words: words.map(({ id }, i) => ({ scriptWordId: id, camera: "on", heard: { first: i, last: i },

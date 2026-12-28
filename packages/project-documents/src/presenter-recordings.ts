@@ -232,6 +232,7 @@ export function checkedPresenterSubmission(input: unknown, projectId: string): P
     if (order.has(take.order)) refuse("take_order", { take: i });
     order.set(take.order, take.span.startFrame);
     const read = new Set<number>();
+    const takeSpeech = take.said;
     take.readings.forEach((reading, j) => {
       const where = { take: i, reading: j };
       const sentence = input.sentences[reading.sentenceIndex];
@@ -240,6 +241,12 @@ export function checkedPresenterSubmission(input: unknown, projectId: string): P
       }
       read.add(reading.sentenceIndex);
       checkReading(reading, sentence, facts, take.span, where);
+      if (takeSpeech) {
+        const offset = reading.said.firstHeard - takeSpeech.firstHeard;
+        if (offset < 0 || reading.said.words.some((word, index) => word !== takeSpeech.words[offset + index])) {
+          refuse("take_said_words", where);
+        }
+      }
     });
   });
   for (const order of orders.values()) {
@@ -338,7 +345,23 @@ const verified = <T>(json: string, digest: string): T => {
   return JSON.parse(json) as T;
 };
 
-/** A take ID keeps the timing and words of its first publication, even after reanalysis. */
+function paceSample(take: PublishedTake, recording: Recording): PresenterPaceSample | undefined {
+  if (!take.said) return;
+  const words = take.said.words.join(" ").replace(/\[[^\]]*\]/gu, " ")
+    .split(/\s+/u).filter((word) => /[\p{L}\p{N}]/u.test(word));
+  if (!words.length) return;
+  const text = [...words.join(" ")];
+  const frameMs = msPerFrame(recording.frameRate);
+  const startMs = Math.round(take.span.startFrame * frameMs);
+  const durationMs = Math.round((take.span.endFrame - take.span.startFrame) * frameMs);
+  return {
+    takeId: take.takeId, recordingName: recording.file.name, takeNumber: take.number, shotOn: recording.shotOn,
+    startMs, durationMs, spokenWords: words.length, excerpt: text.length > 140 ? text.slice(0, 140).join("").trimEnd() + "…" : text.join(""),
+    wordsPerMinute: durationMs > 0 ? Math.round(words.length / (durationMs / 60_000)) : 0,
+  };
+}
+
+/** Use the first published whole-take speech and its matching frame span. */
 export async function presenterPaceSamples(db: SqlClient, projectId: string, takeId?: string): Promise<PresenterPaceSample[]> {
   const analyses = await db.query<AnalysisRow & { take_ids: string[] }>(
     "SELECT a.analysis_json,a.content_digest,array_agg(t.take_id::text) AS take_ids " +
@@ -348,35 +371,41 @@ export async function presenterPaceSamples(db: SqlClient, projectId: string, tak
     "GROUP BY a.project_id,a.analysis_id ORDER BY a.sequence DESC",
     [projectId, takeId ?? null],
   );
-  return analyses.rows.flatMap(({ analysis_json, content_digest, take_ids }) => {
-    const { recordings, takes } = verified<PresenterAnalysisV1>(analysis_json, content_digest);
+  const samples: PresenterPaceSample[] = [];
+  const withoutSpeech = new Map<string, string>();
+  function collect(row: AnalysisRow, selected: ReadonlySet<string> | ReadonlyMap<string, string>, firstPublication: boolean) {
+    const { recordings, takes } = verified<PresenterAnalysisV1>(row.analysis_json, row.content_digest);
     const byId = new Map(recordings.map((recording) => [recording.recordingId, recording]));
-    const selected = new Set(take_ids);
-    return takes.filter((take) => selected.has(take.takeId)).flatMap((take) => {
+    for (const take of takes) {
+      if (!selected.has(take.takeId)) continue;
       const recording = byId.get(take.recordingId);
       if (!recording) throw unavailable();
-      const heard = new Map<number, string>();
-      for (const { said } of take.readings) {
-        said.words.forEach((word, index) => heard.set(said.firstHeard + index, word));
+      if (!take.said) {
+        if (firstPublication) withoutSpeech.set(take.takeId, take.recordingId);
+        continue;
       }
-      const indices = [...heard.keys()].sort((a, b) => a - b);
-      // Sentence readings can skip heard words between them. Their partial transcript
-      // cannot measure the whole take. This also excludes takes without readings.
-      if (!indices.length || indices.at(-1)! - indices[0]! + 1 !== indices.length) return [];
-      const words = indices.map((index) => heard.get(index)!)
-        .join(" ").replace(/\[[^\]]*\]/gu, " ").split(/\s+/u).filter((word) => /[\p{L}\p{N}]/u.test(word));
-      if (!words.length) return [];
-      const text = [...words.join(" ")];
-      const frameMs = msPerFrame(recording.frameRate);
-      const startMs = Math.round(take.span.startFrame * frameMs);
-      const durationMs = Math.round((take.span.endFrame - take.span.startFrame) * frameMs);
-      return [{
-        takeId: take.takeId, recordingName: recording.file.name, takeNumber: take.number, shotOn: recording.shotOn,
-        startMs, durationMs, spokenWords: words.length, excerpt: text.length > 140 ? text.slice(0, 140).join("").trimEnd() + "…" : text.join(""),
-        wordsPerMinute: durationMs > 0 ? Math.round(words.length / (durationMs / 60_000)) : 0,
-      }];
-    });
-  });
+      withoutSpeech.delete(take.takeId);
+      const sample = paceSample(take, recording);
+      if (sample) samples.push(sample);
+    }
+  }
+  for (const row of analyses.rows) collect(row, new Set(row.take_ids), true);
+  if (withoutSpeech.size) {
+    // Old analyses hold only sentence readings. A later publication can supply
+    // the full speech without changing the take's permanent ID or old records.
+    const later = await db.query<AnalysisRow>(
+      "SELECT a.analysis_json,a.content_digest FROM stt_presenter_analyses a " +
+      "WHERE a.project_id=$1 AND EXISTS (SELECT 1 FROM stt_presenter_analysis_recordings r " +
+      "WHERE r.project_id=a.project_id AND r.analysis_id=a.analysis_id AND r.recording_id=ANY($2::uuid[])) " +
+      "ORDER BY a.sequence",
+      [projectId, [...new Set(withoutSpeech.values())]],
+    );
+    for (const row of later.rows) {
+      collect(row, withoutSpeech, false);
+      if (!withoutSpeech.size) break;
+    }
+  }
+  return samples;
 }
 
 export class PresenterRecordingsService {
@@ -777,9 +806,9 @@ export class PresenterRecordingsService {
 
     const newReadings: object[] = [];
     let place = 0;
-    const takes = submission.takes.map(({ recordingSha256, readings, rowId, order, span }, index): PublishedTake => {
+    const takes = submission.takes.map(({ recordingSha256, readings, rowId, order, span, said }, index): PublishedTake => {
       const { recordingId } = bySource.get(recordingSha256)!, { takeId, number } = numbers.get(index)!;
-      return { takeId, rowId, number, recordingId, order, span, readings: readings.map((evidence) => {
+      return { takeId, rowId, number, recordingId, order, span, ...(said && { said }), readings: readings.map((evidence) => {
         const at = place++, old = kept.get(at);
         const reading = { readingId: old ?? this.newId(), ...evidence };
         if (old === undefined) {
