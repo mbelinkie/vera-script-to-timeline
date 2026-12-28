@@ -2535,3 +2535,59 @@ test("#2252 the writer sends one exact word cut and one save, Undo restores both
   assert.deepEqual(refused.w.read().document, f.document);
   w.dispose(); refused.w.dispose();
 });
+
+test("article presentation uses exact saved word witnesses and one queued Page write with Undo and Redo", async () => {
+  const card = { rowId: "r", occurrenceId: "slot", payloadId: "p" };
+  const pin = { captureId: "capture", revisionId: "capture-revision", rasterDigest: "sha256:raster" };
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "capture",
+    source: { kind: "capture_revision", captureId: pin.captureId, revisionId: pin.revisionId,
+      identity: { rasterDigest: pin.rasterDigest } } };
+  const document = { ...doc({ ...row("r", "The light"), version: 1,
+    primaryVisualSequence: { slots: [{ id: "slot", kind: "content", payload }] } }), id: "document", rowEditRevision: 0 };
+  const digestFor = r => "sha256:" + String(r).repeat(64);
+  let head = { revision: 4, digest: digestFor(4), document };
+  const anchor = { blockId: "r", tokenId: "word", quotedWord: "The", affinity: "before", anchorVersion: 1 };
+  const ref = { tokenId: "word", transcriptVersionId: "document", trackId: "r", trackVersion: 1 };
+  const word = { ordinal: 0, text: "The", ref };
+  const frame = { id: "frame", first: word, last: word, crop: { x: 0, y: 0, width: 1920 }, outgoing: "ease" };
+  const project = () => ({ kind: "article", anchors: [anchor],
+    identity: { projectId, documentId: "document", rowId: "r", rowVersion: 1, payloadId: "p", placementId: "p",
+      revision: head.revision, digest: head.digest, rowEditRevision: head.document.rowEditRevision },
+    saved: { capture: pin, frames: [frame], groups: [] }, capture: { pin },
+    timing: { status: "word", sourceBasis: { holds: [{ text: "The", ref }] } }, resolution: { status: "ready" } });
+  const writes = [];
+  const request = async (path, init) => {
+    if (init.method === "GET") return { ok: true, json: async () => head };
+    const body = JSON.parse(init.body);
+    assert.equal(body.expectedRevision, head.revision);
+    assert.equal(body.expectedDigest, head.digest);
+    assert.equal(body.occurrenceId, "p");
+    if (path.endsWith("/article-presentation")) return { ok: true, json: async () => project() };
+    assert.ok(path.endsWith("/operations"));
+    writes.push(body);
+    const next = structuredClone(head.document);
+    next.rowEditRevision++;
+    const p = next.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload;
+    if (body.command.kind === "undo") delete p.articlePresentation;
+    else p.articlePresentation = body.command.presentation;
+    head = { revision: head.revision + 1, digest: digestFor(head.revision + 1), document: next };
+    return { ok: true, json: async () => ({ revision: head.revision, digest: head.digest }) };
+  };
+  const writer = createScriptWriter({ projectId, head, request, headers: {} });
+  const basis = await writer.articlePresentation(card);
+  assert.ok(basis);
+  const bad = { ...frame, first: { ...word, text: "different" } };
+  assert.equal((await writer.setArticlePresentation(card, basis, [bad], [], "Framing")).ok, false);
+  assert.equal(writes.length, 0);
+  assert.equal((await writer.setArticlePresentation(card, basis, [frame], [], "Framing")).ok, true);
+  assert.deepEqual(writes[0].command.presentation.frames[0].first, anchor);
+  assert.equal(writes[0].command.presentation.captureVersion, pin.revisionId);
+  assert.equal((await writer.setArticlePresentation(card, basis, [frame], [], "Framing")).ok, false);
+  assert.equal(writes.length, 1);
+  assert.equal(writer.articleHistoryAvailable(card, "undo"), true);
+  assert.equal((await writer.undo()).ok, true);
+  assert.equal(writes[1].command.kind, "undo");
+  assert.equal(writer.articleHistoryAvailable(card, "redo"), true);
+  assert.equal((await writer.redo()).ok, true);
+  assert.deepEqual(writes[2].command, writes[0].command);
+});

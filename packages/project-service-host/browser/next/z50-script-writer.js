@@ -14,6 +14,7 @@ import { lowerThirdCommand } from "./z72-lower-third-action.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveLibraryPlacement, preparedLibraryUse, resolvePickerTarget, resolveStillCard, resolveMoveRow, captureNarratedCard, captureReplacement } from "./z53-card-drag-model.js";
 import { documentStashSnapshot, captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
+import { articleEdit, articleProjectionMatches } from "./article-presentation-model.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
 import { rangeChoiceBody, rangeFailure, rangeRefusal, savedRangeUse } from "./z36-range-model.js";
@@ -1140,9 +1141,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     try { return await pageAnswer(route, basis.body); }
     catch { return { ok: false, message: "The page capture could not be confirmed." }; }
   }
-  async function pageRequest(route, occurrenceId, command, mutationId, expectedPayload) {
+  async function pageRequest(route, occurrenceId, command, mutationId, expectedPayload, expectedHead) {
     if (blocked() || !await pageHead()) return refuse("Finish saving before changing this page.");
-    if (pageMoved(occurrenceId, expectedPayload)) return refuse(pageRefusal[409]);
+    if (pageMoved(occurrenceId, expectedPayload) ||
+        expectedHead && (revision !== expectedHead.revision || digest !== expectedHead.digest)) return refuse(pageRefusal[409]);
     const body = { occurrenceId, expectedRevision: revision, expectedDigest: digest, command,
       ...(mutationId ? { clientMutationId: mutationId } : {}) };
     for (let attempt = 0; attempt < (mutationId ? 2 : 1); attempt++) {
@@ -1152,12 +1154,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return mutationId ? refuse("Page save could not be confirmed. Reload the saved script.", true) :
       { ok: false, message: "The page capture could not be confirmed." };
   }
-  async function pageWrite(occurrenceId, command, expectedPayload) {
+  async function pageWrite(occurrenceId, command, expectedPayload, expectedHead) {
     group = null;
     trustedPending = true; changed();
     try {
       const mutationId = newId();
-      const result = await pageRequest("operations", occurrenceId, command, mutationId, expectedPayload);
+      const result = await pageRequest("operations", occurrenceId, command, mutationId, expectedPayload, expectedHead);
       if (!result.ok) return result;
       const originalRevision = revision;
       const receipt = result.value;
@@ -1180,6 +1182,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (direction === "undo") {
       command = { kind: "undo", originalRevision: page.originalRevision, originalMutationId: page.mutationId,
         originalCommand: page.command };
+    } else if (page.command.kind === "article_presentation") {
+      command = page.command;
     } else {
       const preview = await pageRequest("preview", page.occurrenceId, { kind: "preview", jobId: page.command.jobId });
       if (!preview.ok || preview.value.identity?.revisionId !== page.command.revisionId ||
@@ -1187,7 +1191,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return refuse("The exact capture is no longer available.");
       command = { ...page.command, expectedPreviousSelectionId: preview.value.expectedPreviousSelectionId };
     }
-    const result = await pageWrite(page.occurrenceId, command);
+    const result = await pageWrite(page.occurrenceId, command, undefined, headNow());
     if (result.ok) entry.page = { ...page, ...result, command: direction === "undo" ? page.command : command };
     return result;
   }
@@ -1579,6 +1583,54 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         return result;
       }, false, null, true);
+    },
+    async articlePresentation(card, signal) {
+      await settled();
+      if (signal?.aborted || !read().writable || read().save !== "saved") return null;
+      const head = live ? await live.shownHead() : headNow();
+      if (!head) return null;
+      try {
+        const result = await pageAnswer("article-presentation", { occurrenceId: card.payloadId,
+          expectedRevision: head.revision, expectedDigest: head.digest, command: { kind: "article_presentation" } });
+        const now = live ? await live.shownHead() : headNow();
+        return result.ok && !signal?.aborted && read().writable && read().save === "saved" &&
+          articleProjectionMatches(now, projectId, card, result.value) ? result.value : null;
+      } catch { return null; }
+    },
+    setArticlePresentation(card, projection, frames, groups, label, focus) {
+      const target = structuredClone(card);
+      const identity = structuredClone(projection?.identity);
+      const pin = structuredClone(projection?.saved?.capture);
+      const presentation = articleEdit(projection, frames, groups);
+      return run(async () => {
+        if (!presentation || !await pageHead() || !articleProjectionMatches(headNow(), projectId, target,
+          { kind: "article", identity, saved: { capture: pin }, capture: { pin } }))
+          return refuse("The saved article changed. Reopen Page presentation.");
+        const command = { kind: "article_presentation", presentation };
+        const result = await pageWrite(target.payloadId, command, undefined, identity);
+        if (!result.ok) return result;
+        const entry = { focus, label: label || "Edit Page presentation", page: { occurrenceId: target.payloadId, command, ...result } };
+        if (live) live.recordSaved(entry.label, { ...entry, replay: direction => replayPage(entry, direction) });
+        else { undo.push(entry); redo.length = 0; }
+        historyChanged(); changed();
+        return { ...result, undoToken: undoEpoch };
+      });
+    },
+    articleHistoryAvailable(card, direction) {
+      const entry = (live ? live.top(direction) : (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1))?.page;
+      return read().save === "saved" && read().writable && entry?.occurrenceId === card.payloadId &&
+        entry.command.kind === "article_presentation";
+    },
+    articleHistory(card, projection, direction, epoch) {
+      return run(async () => {
+        const entry = (live ? live.top(direction) : (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1))?.page;
+        if (epoch !== undoEpoch || entry?.occurrenceId !== card.payloadId ||
+            entry.command.kind !== "article_presentation" || !await pageHead() ||
+            !articleProjectionMatches(headNow(), projectId, card, projection))
+          return refuse("Page presentation history changed. Reopen the editor.");
+        if (live) return liveHistory(direction, 1);
+        return direction === "undo" ? historyStep(undo, redo) : historyStep(redo, undo);
+      });
     },
     pageCapture(occurrenceId, command, expectedPayload) {
       const route = ["job", "preview", "current"].includes(command.kind) ? command.kind : "acquire";

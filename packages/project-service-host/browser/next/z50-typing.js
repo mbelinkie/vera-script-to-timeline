@@ -556,6 +556,22 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
+    articlePresentation: (card, signal) => writer?.articlePresentation(card, signal),
+    async setArticlePresentation(card, projection, frames, groups, label, focus) {
+      const owner = writer;
+      if (!owner) return { ok: false };
+      const result = await owner.setArticlePresentation(card, projection, frames, groups, label, focus);
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen Page presentation." };
+    },
+    articleHistoryAvailable(card, direction) {
+      return !!writer?.articleHistoryAvailable(card, direction);
+    },
+    async articleHistory(card, projection, direction) {
+      const owner = writer;
+      if (!owner || !["undo", "redo"].includes(direction)) return { ok: false };
+      const result = await owner.articleHistory(card, projection, direction, owner.read().undoEpoch);
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen Page presentation." };
+    },
     pageCapture(occurrenceId, command, expectedPayload) {
       return writer?.read().writable ? writer.pageCapture(occurrenceId, command, expectedPayload) : Promise.resolve({ ok: false });
     },
