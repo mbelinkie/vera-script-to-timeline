@@ -49,12 +49,12 @@ async function assertCards(next, expected, viewport, viewer = false) {
         block.getAttribute("data-z20-block") === row && block.parentElement.id === "z20-script" &&
         [...right.children].filter(node => node.getAttribute("data-rowstrip") === row).length === 1,
       variant: el.getAttribute("data-df-variant"), slot: el.getAttribute("data-slot"),
-      // Not wired yet: r36's semantics and focus order stay; every control is marked for the
-      // "Not available yet" note, and nothing is disabled, editable or linked.
+      // Unwired controls retain r36's semantics and unavailable note. The
+      // standalone Hold field may be wired when its saved timing permits.
       inert: !el.hasAttribute("aria-disabled") && el.tabIndex === 0 &&
         // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
-        [...el.querySelectorAll("button:not([data-vmore]):not([data-reselect]),input,select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
-        [...el.querySelectorAll("input")].every(node => node.readOnly) &&
+        [...el.querySelectorAll("button:not([data-vmore]):not([data-reselect]),input:not([data-holdin]),select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
+        [...el.querySelectorAll("input")].every(node => !node.disabled && node.readOnly === node.hasAttribute("data-z32-unwired")) &&
         [...el.querySelectorAll("button")].every(node => node.type === "button") &&
         !el.querySelector("[contenteditable],img,[href],[src]"),
       viewerStill: viewer && attr("kind") === "still" && attr("placement") !== "standalone"
