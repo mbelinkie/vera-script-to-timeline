@@ -150,7 +150,9 @@ describe("recorded-conform-snapshot/2", () => {
 
   it("uses temp narration for a missing reading and never accepts a suggestion on export", () => {
     const { document, takes } = mixed();
-    row(document).presenterReadings![0]!.readingId = fresh();
+    const firstChoice = row(document).presenterReadings?.[0];
+    if (!firstChoice) throw new Error("Expected a saved choice in the mixed row fixture.");
+    firstChoice.readingId = fresh();
     const snapshot = freeze(document, takes);
     expect(snapshot.plays).toMatchObject([
       { kind: "temp_narration", sentence: 1, reason: "missing_reading", text: "One two." }, { kind: "take" },
