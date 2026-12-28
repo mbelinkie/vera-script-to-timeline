@@ -87,7 +87,9 @@ export function transitionPanel(root, edits, openMenu) {
     const draw = (title, ...content) => {
       heading.textContent = title;
       status.textContent = "";
-      panel.replaceChildren(panel.firstChild, route(), ...content.filter(Boolean), status);
+      // The header stays in place, so whoever is on it keeps the keyboard.
+      while (panel.lastChild !== panel.firstChild) panel.lastChild.remove();
+      panel.append(route(), ...content.filter(Boolean), status);
       place();
     };
 
@@ -125,8 +127,10 @@ export function transitionPanel(root, edits, openMenu) {
         node.disabled = !at(delta);
         return node;
       };
+      const longest = Math.max(0, ...legal.filter(choice => choice.alignment === values.alignment).map(choice => choice.durationFrames),
+        transitionFit(projection).fits ? values.durationFrames : 0);
       const input = el("input", "z74-frames", { type: "text", inputmode: "numeric", value: values.durationFrames,
-        "aria-label": "Duration in frames", "aria-describedby": "z74-fit" });
+        "aria-label": "Duration in frames, even numbers" + (longest ? ", up to " + longest + " here" : ""), "aria-describedby": "s18-fit" });
       const error = el("span", "z74-error", { role: "alert" });
       error.hidden = true;
       const commit = () => {
@@ -138,13 +142,11 @@ export function transitionPanel(root, edits, openMenu) {
         if (choice) void apply(choice);
       };
       input.addEventListener("change", commit);
-      const longest = Math.max(0, ...legal.filter(choice => choice.alignment === values.alignment).map(choice => choice.durationFrames),
-        transitionFit(projection).fits ? values.durationFrames : 0);
       return el("div", "z74-field", {},
-        el("div", "z74-line", {}, el("span", "z74-label", { id: "z74-duration" }, "Duration"),
-          el("div", "z74-stepper", { role: "group", "aria-labelledby": "z74-duration" },
+        el("div", "z74-line", {}, el("span", "z74-label", { id: "s18-dur" }, "Duration"),
+          el("div", "z74-stepper", { role: "group", "aria-labelledby": "s18-dur" },
             step("−", "Two frames shorter", -2), input, step("+", "Two frames longer", 2), el("span", "z74-unit", {}, "frames"))),
-        el("span", "z74-fit", { id: "z74-fit" }, longest ? "Cross Dissolve " + alignText(values.alignment) + ": up to " + longest + " frames available here." :
+        el("span", "z74-fit", { id: "s18-fit" }, longest ? "Cross Dissolve " + alignText(values.alignment) + ": up to " + longest + " frames available here." :
           "No other length is available " + alignText(values.alignment) + " here."), error);
     };
     const alignment = (values, legal) => {
@@ -152,16 +154,16 @@ export function transitionPanel(root, edits, openMenu) {
       const bar = el("span", "z74-bar-fill");
       bar.style.left = 50 - left * 50 + "%";
       return el("div", "z74-field z74-align", {},
-        el("div", "z74-line", {}, el("span", "z74-label", { id: "z74-alignment" }, "Alignment"),
-          el("div", "z74-segments", { role: "group", "aria-labelledby": "z74-alignment", "aria-describedby": "z74-split" },
+        el("div", "z74-line", {}, el("span", "z74-label", { id: "s18-al" }, "Alignment"),
+          el("div", "z74-segments", { role: "group", "aria-labelledby": "s18-al", "aria-describedby": "s18-split" },
             ...alignments.map(([key, label]) => {
               const on = values.alignment === key;
               const choice = legal.find(value => value.durationFrames === values.durationFrames && value.alignment === key);
-              return button("z74-segment", label, () => { if (!on) return submit("edit_row_transition", { settings: choice }); },
+              return button("z74-segment", el("span", "", {}, label), () => { if (!on) return submit("edit_row_transition", { settings: choice }); },
                 { "aria-pressed": on, "aria-disabled": on || choice ? undefined : true });
             }))),
         el("div", "z74-split", {}, el("div", "z74-bar", { "aria-hidden": "true" }, bar, el("span", "z74-bar-cut")),
-          el("span", "z74-split-text", { id: "z74-split", "aria-live": "polite" }, splitText(values))));
+          el("span", "z74-split-text", { id: "s18-split", "aria-live": "polite" }, splitText(values))));
     };
     const warning = (values, legal, problem) => {
       const shorter = legal.find(choice => choice.alignment === values.alignment && choice.durationFrames < values.durationFrames);

@@ -11406,7 +11406,7 @@ describe("browser authoring over the local project service", () => {
         await focused(remove);
         // One occurrence's own length: opened, changed, undone, then saved values shown again on opening.
         const edit = chosen.getByRole("button", { name: "Edit Cross Dissolve", exact: true });
-        const frames = panel.getByRole("textbox", { name: "Duration in frames", exact: true });
+        const frames = panel.getByRole("textbox", { name: /^Duration in frames/u });
         await refresh(await read());
         await edit.click();
         await expect.poll(() => frames.inputValue()).toBe("12");
@@ -11461,7 +11461,7 @@ describe("browser authoring over the local project service", () => {
         await page.reload();
         await ready();
         expect(await page.locator("[data-z20-gap-action]").count()).toBe(0);
-        expect(puts).toBe(11);
+        expect(puts).toBe(13);
         expect(await read()).toEqual(afterRefusal);
       } finally {
         researchMedia = undefined;

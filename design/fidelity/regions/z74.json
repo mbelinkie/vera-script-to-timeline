@@ -11,7 +11,7 @@
         "entry": "default"
       },
       "state": "s18.1b",
-      "note": "The whole popover.",
+      "note": "The whole popover. Pending: rows are named by their words (r36), the length of footage around the cut is not sent to the page, and each choice shows its own values instead of issue numbers.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -28,7 +28,7 @@
     {
       "id": "s18.dfz-z74-add.close",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -59,7 +59,7 @@
         "entry": "default"
       },
       "state": "s18.2a",
-      "note": "The whole popover.",
+      "note": "The whole popover. Pending: as add.panel; the effect line leaves out the Resolve build, and the longest length named is the 24 frames the host checks, not the footage limit.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -76,7 +76,7 @@
     {
       "id": "s18.dfz-z74-dissolve.close",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -107,7 +107,7 @@
         "entry": "default"
       },
       "state": "s18.2b",
-      "note": "The whole popover.",
+      "note": "The whole popover. Pending: as dissolve.panel. Edge Wipe has one verified length and alignment, so they are fixed values, not controls the host would refuse.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -124,7 +124,7 @@
     {
       "id": "s18.dfz-z74-wipe.close",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -155,7 +155,7 @@
         "entry": "default"
       },
       "state": "s18.3a",
-      "note": "The whole popover.",
+      "note": "The whole popover. Pending: as dissolve.panel. The warning carries the host’s own reason with its frame counts.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -172,7 +172,7 @@
     {
       "id": "s18.dfz-z74-short.close",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -203,7 +203,7 @@
         "entry": "default"
       },
       "state": "s18.1b",
-      "note": "Cut, chosen.",
+      "note": "Cut, chosen. Pending: the design gives the empty number and the tick a different inner structure.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -220,7 +220,7 @@
     {
       "id": "s18.dfz-z74-add.help",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -244,7 +244,7 @@
     {
       "id": "s18.dfz-z74-add.foot",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -275,7 +275,7 @@
         "entry": "default"
       },
       "state": "s18.2a",
-      "note": "Duration label, stepper and box.",
+      "note": "Duration label, stepper and box. Pending: the longest length named is the 24 frames the host checks; the design’s sample says 72.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -285,14 +285,14 @@
       },
       "app": {
         "state": "next-project",
-        "selector": "[data-z74-transition-panel] .z74-line:has(> #z74-duration)"
+        "selector": "[data-z74-transition-panel] .z74-line:has(> #s18-dur)"
       },
       "alignPageY": true
     },
     {
       "id": "s18.dfz-z74-dissolve.alignment",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -323,7 +323,7 @@
         "entry": "default"
       },
       "state": "s18.3a",
-      "note": "Duration label, stepper and box.",
+      "note": "Duration label, stepper and box. Pending: the design lets the author step to 22 frames, which would not fit either. The app offers only lengths that fit.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -333,7 +333,7 @@
       },
       "app": {
         "state": "next-project",
-        "selector": "[data-z74-transition-panel] .z74-line:has(> #z74-duration)"
+        "selector": "[data-z74-transition-panel] .z74-line:has(> #s18-dur)"
       },
       "alignPageY": true
     },
@@ -347,7 +347,7 @@
         "entry": "default"
       },
       "state": "s18.3a",
-      "note": "Alignment, bar and split.",
+      "note": "Alignment, bar and split. Pending: Ends at cut would not fit here, so the app dims it; the design leaves it pressable.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -364,7 +364,7 @@
     {
       "id": "s18.dfz-z74-wipe.angle",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -388,7 +388,7 @@
     {
       "id": "s18.dfz-z74-dissolve.actions",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
@@ -419,7 +419,7 @@
         "entry": "default"
       },
       "state": "s18.2a",
-      "note": "The picture-only note and Done.",
+      "note": "The picture-only note and Done. Pending: identical structure; a few corner pixels round differently because the panel is a different height.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -443,7 +443,7 @@
         "entry": "default"
       },
       "state": "s18.2b",
-      "note": "Change effect and Remove transition.",
+      "note": "Change effect and Remove transition. Pending: identical structure; a few corner pixels round differently because the panel is a different height.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -460,7 +460,7 @@
     {
       "id": "s18.dfz-z74-wipe.end",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
