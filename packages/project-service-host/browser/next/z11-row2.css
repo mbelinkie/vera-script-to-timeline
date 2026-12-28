@@ -27,6 +27,10 @@
   border-color: #c49b50;
   box-shadow: 0 0 0 1px #c49b50;
 }
+/* Keep the compact toolbar on one line with the takes and Recording buttons. */
+#next-z11-row2 [data-df-variant="1024x768"] [data-r33side] > button {
+  padding-inline: 7px;
+}
 /* r36's style-hover and style-focus for row 2 (S03 Integrated Authoring r36.dc.html). */
 #next-z11-row2 [data-undo]:hover,
 #next-z11-row2 [data-otosort]:hover,
