@@ -1970,6 +1970,21 @@ export interface OriginalVisualCueV2 {
    * @minItems 1
    */
   tokenIds: [string, ...string[]];
+  /**
+   * Exact historical On Camera intervals inside this visual; Stash may coalesce those passages into ordinary camera coverage.
+   *
+   * @minItems 1
+   */
+  cameraCutaways?: [
+    {
+      startTokenId: string;
+      endTokenId: string;
+    },
+    ...{
+      startTokenId: string;
+      endTokenId: string;
+    }[],
+  ];
 }
 export interface StashSectionV2 {
   id: string;

@@ -353,6 +353,8 @@ export type VisualSequenceEditCommandV2 =
       slotId: string;
       startTokenId: string;
       endTokenId: string;
+      /** Exact Stash Restore: retain interior pictures and recorded camera cutaways. */
+      restoreCutaways?: { startTokenId: string; endTokenId: string }[];
     }
   | {
       /**

@@ -19,7 +19,7 @@ import { instantiate as pageShell } from "./z56-sort-page.generated.js";
 import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
 import { draftGapChoices } from "../stash-actions.js";
 import { confirmSortingSources } from "./z68-research.js";
-import { extraCueRows, extraCueSelection, extraTransferOperations } from "./z68-extras-model.js";
+import { canAttachExtraToWords, extraCueRows, extraCueSelection, extraTransferOperations } from "./z68-extras-model.js";
 import { pressedWithoutPointer } from "./sidebar-navigation.js";
 import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
 import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
@@ -758,7 +758,7 @@ export function chooseExtraDestination(document, trial, source) {
     } finally { running = false; }
   }
   const row = basis.stash?.flatMap(bundle => bundle.rows).find(row => row.id === source.id);
-  if (!source.groupId && row?.type === "visual_only" && !row.clearedNarration && !row.additionalVisuals?.length) {
+  if (canAttachExtraToWords(row, source)) {
     for (const target of extraCueRows(basis)) {
       button("data-extra-attach-row", target.text, () => {
         for (const element of dialog.querySelectorAll("[data-extra-attach-row], [data-extra-gap], [data-extra-word-picker]")) element.remove();

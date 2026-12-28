@@ -791,6 +791,48 @@ describe("#578 stash one visual", () => {
     }
   });
 
+  it.each(["visual", "camera"] as const)("#2239 restores a parent without removing its %s cutaway", kind => {
+    const nested = rowOf(1, TEN, [
+      { at: 0, visual: "F" }, { at: 2, visual: "S1", in: "F" },
+      { at: 5, resume: "R1", of: "F" }, { at: 8, onCamera: "OC1" },
+    ]);
+    if (kind === "camera") {
+      placed(documentOf([nested]), 1, "S1")!.payload = { kind: "on_camera", presenterChoiceId: null, framing: "tight" };
+    }
+    const original = documentOf([nested]);
+    const before = cards(original, 1);
+    const saved = act(original, stash("F", 1)).document;
+    const cue = saved.stash![0]!.originalVisualCue!;
+    expect(cue.cameraCutaways).toEqual(kind === "camera"
+      ? [{ startTokenId: word(original, 1, 2), endTokenId: word(original, 1, 4) }] : undefined);
+    const returnedId = id(60_003);
+    const inserted = act(saved, { kind: "insert_stash_visual", stashRowId: id(60_002),
+      destinationRowId: rowId(1), destinationSlotId: returnedId }).document;
+    const attached = act(inserted, { kind: "attach_visual_to_words", blockId: rowId(1), slotId: returnedId,
+      startTokenId: cue.startTokenId, endTokenId: cue.endTokenId,
+      restoreCutaways: cue.cameraCutaways ?? [] }).document;
+    const receiver = find(attached, 1);
+    const projection = projectPrimarySequenceV2(attached).rows.find(row => row.blockId === receiver.id)!;
+    expect(projection.cards.map(card => [card.kind, card.startTokenIndex, card.endTokenIndexExclusive]))
+      .toEqual([["visual", 0, 2], [kind === "camera" ? "on_camera" : "visual", 2, 5],
+        ["visual", 5, 8], ["on_camera", 8, 10]]);
+    expect(projection.cards.filter(card => card.slotId === returnedId)).toHaveLength(2);
+    expect(receiver.unattachedVisuals ?? []).toEqual([]);
+    if (kind === "visual") {
+      expect(placed(attached, 1, "S1")).toMatchObject({ relation: { kind: "cutaway", parentSlotId: returnedId },
+        payload: placed(original, 1, "S1")!.payload });
+      expect(before).toContain("S1 2-5");
+    } else {
+      const cut = receiver.primaryVisualSequence!.slots.find(slot => slot.kind === "content" &&
+        slot.relation.kind === "cutaway" && slot.relation.parentSlotId === returnedId);
+      expect(cut).toMatchObject({ payload: { kind: "on_camera", framing: "tight" } });
+      const invalid = structuredClone(saved);
+      invalid.stash![0]!.originalVisualCue!.cameraCutaways![0].startTokenId = cue.startTokenId;
+      expect(deserializeAuthoringDocumentV2(JSON.stringify(invalid))).toMatchObject({ ok: false,
+        diagnostics: [expect.objectContaining({ code: "STASH_VISUAL_CUE_INVALID" })] });
+    }
+  });
+
   it("keeps missing historical references readable, rejects malformed cues, and preserves old JSON", () => {
     const stashed = act(twoRows(), stash("F", 1)).document;
     const cue = stashed.stash![0]!.originalVisualCue!;

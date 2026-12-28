@@ -692,7 +692,7 @@ describe("browser Sorting trial HTTP boundary", () => {
       destinationRowId: row.id, destinationSlotId } };
     const attach = { kind: "visual", expectedSequenceVersion: receiving.primaryVisualSequence.version + 1,
       command: { kind: "attach_visual_to_words", blockId: row.id, slotId: destinationSlotId,
-        startTokenId: originCue.startTokenId, endTokenId: originCue.endTokenId } };
+        startTokenId: originCue.startTokenId, endTokenId: originCue.endTokenId, restoreCutaways: originCue.cameraCutaways ?? [] } };
     const batch = { kind: "batch", operations: [insert, attach] };
     const body = { expectedRevision: f.head.revision, expectedDigest: f.head.digest, operations: [batch],
       action: "accept", outcome: "all" };

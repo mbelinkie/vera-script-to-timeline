@@ -602,12 +602,18 @@ class RowGapV2(TypedDict):
     beforeRowId: EntityId | None
 
 
+class CameraCutaway(TypedDict):
+    startTokenId: EntityId
+    endTokenId: EntityId
+
+
 class OriginalVisualCueV2(TypedDict):
     rowId: EntityId
     sectionId: EntityId | None
     startTokenId: EntityId
     endTokenId: EntityId
     tokenIds: list[EntityId]
+    cameraCutaways: NotRequired[list[CameraCutaway]]
 
 
 class OriginalFollowingSection(TypedDict):

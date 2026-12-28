@@ -414,7 +414,15 @@ function validateDocumentV2(
     const cue = bundle.originalVisualCue;
     if (cue) {
       const row = bundle.rows[0];
-      if (bundle.rows.length !== 1 ||
+      let previousEnd = 0;
+      const invalidCutaway = (cue.cameraCutaways ?? []).some(range => {
+        const start = cue.tokenIds.indexOf(range.startTokenId);
+        const end = cue.tokenIds.indexOf(range.endTokenId);
+        const invalid = start <= previousEnd || end < start || end >= cue.tokenIds.length - 1;
+        previousEnd = end;
+        return invalid;
+      });
+      if (invalidCutaway || bundle.rows.length !== 1 ||
           !(row?.type === "visual_only" && !row.additionalVisuals?.length && !row.clearedNarration || stashedResearchStillV2(row)) ||
           bundle.supportingItems.length ||
           bundle.originalGap || bundle.originalFollowingSection ||

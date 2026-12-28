@@ -96,7 +96,7 @@ test("a captured cue is not refreshed after an asynchronous decision; changed St
     { kind: "command", command: { kind: "insert_stash_visual", stashRowId: "saved",
       destinationRowId: "receiving-row", destinationSlotId: "restored-slot" } },
     { kind: "visual", expectedSequenceVersion: 8, command: { kind: "attach_visual_to_words",
-      blockId: "receiving-row", slotId: "restored-slot", startTokenId: "word-0", endTokenId: "word-2" } },
+      blockId: "receiving-row", slotId: "restored-slot", startTokenId: "word-0", endTokenId: "word-2", restoreCutaways: [] } },
   ]);
   target(doc).version++;
   assert.equal(build().chooseDestination, true);

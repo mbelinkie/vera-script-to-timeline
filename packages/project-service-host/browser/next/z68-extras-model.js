@@ -308,24 +308,32 @@ export function resolveExtraCueRestore(document, intent, makeId) {
     return { ok: false, chooseDestination: true, message: "The original words changed. Choose a destination in Sorting." };
   if (!same(fresh.source, intent.source) || !same(fresh.rowIds, intent.rowIds))
     return { ok: false, message: "The saved item changed. Choose it again." };
-  const batch = extraTransferOperations(document, fresh.source, { cue: intent.cue }, makeId);
+  const batch = extraTransferOperations(document, fresh.source, { cue: intent.cue, restoreOriginal: true }, makeId);
   return batch ? { ok: true, batch } : { ok: false, message: "The saved visual could not be restored." };
+}
+
+export function canAttachExtraToWords(row, source) {
+  return !source.groupId && !!row && (row.type === "visual_only" && !row.clearedNarration &&
+    !row.additionalVisuals?.length || !!stashedStill(row));
 }
 
 export function extraTransferOperations(document, source, choice, makeId) {
   if (!sameExtraSource(document, source)) return null;
-  const row = document.stash.flatMap(bundle => bundle.rows).find(row => row.id === source.id);
+  const bundle = document.stash.find(bundle => bundle.rows.some(row => row.id === source.id));
+  const row = bundle?.rows.find(row => row.id === source.id);
   if (choice?.cue) {
-    if (source.groupId || !(row.type === "visual_only" && !row.clearedNarration && !row.additionalVisuals?.length || stashedStill(row))) return null;
+    if (!canAttachExtraToWords(row, source)) return null;
     const cue = selectedDropPlacement(document, choice.cue);
     if (!cue) return null;
+    if (choice.restoreOriginal && !same(originalCueSelection(document, bundle.originalVisualCue), choice.cue)) return null;
     const slotId = makeId();
     return { kind: "batch", operations: [
       { kind: "command", command: { kind: "insert_stash_visual", stashRowId: source.id,
         destinationRowId: cue.rowId, destinationSlotId: slotId } },
       { kind: "visual", expectedSequenceVersion: cue.expectedSequenceVersion + 1,
         command: { kind: "attach_visual_to_words", blockId: cue.rowId, slotId,
-          startTokenId: cue.startTokenId, endTokenId: cue.endTokenId } },
+          startTokenId: cue.startTokenId, endTokenId: cue.endTokenId,
+          ...(choice.restoreOriginal ? { restoreCutaways: bundle.originalVisualCue.cameraCutaways ?? [] } : {}) } },
     ] };
   }
   if (!choice?.gap) return null;
@@ -379,6 +387,30 @@ export function matchesExtraCueRestore(before, batch, result) {
   const end = spoken.findIndex(token => token.id === attach.endTokenId);
   const projection = projectReturnCards(row, rows);
   const cards = projection.cards.filter(card => card.slotId === slot.id);
-  return projection.renderable && start >= 0 && end >= start && cards.length > 0 &&
-    cards[0].startTokenIndex === start && cards.at(-1).endTokenIndexExclusive === end + 1;
+  if (!projection.renderable || start < 0 || end < start || !cards.length ||
+      cards[0].startTokenIndex !== start || cards.at(-1).endTokenIndexExclusive !== end + 1) return false;
+  if (attach.restoreCutaways !== undefined) {
+    const previous = projectReturnCards(prior, priorRows);
+    if (!previous.renderable) return false;
+    const intervals = (list, id) => list.filter(card => card.slotId === id)
+      .map(card => [card.startTokenIndex, card.endTokenIndexExclusive]);
+    for (const existing of prior.primaryVisualSequence.slots.filter(item => item.kind === "content" && item.payload.kind !== "on_camera")) {
+      const nextSlot = row.primaryVisualSequence.slots.find(item => item.kind === "content" && item.id === existing.id);
+      if (!nextSlot || !same(nextSlot.payload, existing.payload)) return false;
+      // If the restored card is inside a surviving parent, it makes a hole in
+      // that parent's appearance, not in any of the other pictures.
+      const old = intervals(previous.cards, existing.id);
+      const expected = old.flatMap(([from, to]) => from < start && end + 1 < to
+        ? [[from, start], [end + 1, to]] : [[from, to]]);
+      if (!same(intervals(projection.cards, existing.id), expected)) return false;
+    }
+    for (const range of attach.restoreCutaways) {
+      const from = spoken.findIndex(token => token.id === range.startTokenId);
+      const to = spoken.findIndex(token => token.id === range.endTokenId) + 1;
+      if (from <= start || to <= from || to > end ||
+          !projection.cards.some(card => card.kind === "on_camera" &&
+            card.startTokenIndex <= from && card.endTokenIndexExclusive >= to)) return false;
+    }
+  }
+  return true;
 }
