@@ -1247,9 +1247,21 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return { ...result, ...(labelRefresh !== priorRefresh ? { refreshCatalog: true } : {}) };
   }
 
+  function savedStashTrim(script, operation) {
+    const row = script.stash?.find(bundle => bundle.id === operation.bundleId)?.rows.find(row => row.id === operation.rowId);
+    const range = row?.visualOnlyTiming?.selectedSourceRange;
+    return row?.version === operation.rowVersion + 1 && row.researchClip?.clipVersion === operation.clipVersion &&
+      row.researchClip.clipId === operation.clipId && row.researchClip.researchProjectId === operation.researchProjectId &&
+      range?.startFrame === operation.startFrame && range.durationFrames === operation.endFrame - operation.startFrame;
+  }
+
   // The exact same snapshot guard protects direct group Restore and ordinary
   // saved placement. The group command is atomic, not a series of row moves.
-  function placementCommand(script, intent, refreshDraft = false) {
+  function placementCommand(script, intent, refreshDraft = false, headDigest) {
+    if (intent?.kind === "trim_stash_clip") {
+      if (intent.expectedDigest !== headDigest) throw Error("The saved script changed. Reopen the clip player.");
+      return intent;
+    }
     if (intent?.kind === "duplicate_within_stash") {
       if (script.projectId !== intent.projectId || script.id !== intent.documentId ||
           documentStashSnapshot(script) !== intent.stashSnapshot ||
@@ -1274,8 +1286,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     let saved;
     // The Stash and the chosen place must still be as they were. What someone else
     // types in the script meanwhile does not make this a different choice.
-    const command = script => placementCommand(script, intent, true);
-    try { saved = await live.saveExtras(command, { recordHistory: true }); }
+    const command = (script, head) => placementCommand(script, intent, true, head.digest);
+    const verify = intent.kind === "trim_stash_clip" ? script => savedStashTrim(script, intent) : undefined;
+    try { saved = await live.saveExtras(command, { recordHistory: true }, verify); }
     catch (error) { return refuse(error.message || "Choose the Stash material again."); }
     if (!saved.ok) return refuse(saved.message);
     const { clientMutationId: originalMutationId, operation: originalOperation } = saved;
@@ -1953,7 +1966,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const prior = document, basisRevision = revision, basisDigest = digest;
         let operation;
         try {
-          operation = placementCommand(prior, intent);
+          operation = placementCommand(prior, intent, false, basisDigest);
         } catch (error) {
           return refuse(error.message || "Choose the Stash material again.");
         }
@@ -1966,6 +1979,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         try {
           const response = await send(path + "/extras-operations", "POST", body);
           if (response.status === 409) {
+            if (operation.kind === "trim_stash_clip") {
+              return refuse("The saved clip or script changed. Reopen the clip player.");
+            }
             failure = "conflict";
             return { ok: false, message: conflictSave };
           }
@@ -1984,7 +2000,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               saving || dirty || pending || saved?.projectId !== projectId || saved.document?.projectId !== projectId ||
               saved.document.id !== prior.id || saved.document.schemaVersion !== "script-document/v2" ||
               !Array.isArray(saved.document.activeDraft?.blocks) || !Array.isArray(saved.document.activeDraft?.supportingItems) ||
-              saved.revision !== receipt.revision || saved.digest !== receipt.digest) {
+              saved.revision !== receipt.revision || saved.digest !== receipt.digest ||
+              operation.kind === "trim_stash_clip" && !savedStashTrim(saved.document, operation)) {
             return uncertain();
           }
           undo.push({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus });

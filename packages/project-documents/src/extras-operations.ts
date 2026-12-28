@@ -4,13 +4,44 @@ import {
   type RowEditCommandV2,
   type RowEditResultV2,
 } from "@vera/contracts/authoring-v2";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { duplicateExtrasRows, type ExtrasDuplicateCommand } from "./extras-duplicate.js";
 
 /** Extras currently uses the existing Stash backing store, NOT the reserved v2 extras field. */
 export type ExtrasStorageCommand = Extract<RowEditCommandV2, {
   kind: "stash_rows" | "restore_stash" | "restore_stash_rows" | "place_stash_rows" | "place_stash_group";
 }>;
+
+export interface StashClipTrimCommand {
+  kind: "trim_stash_clip";
+  bundleId: string;
+  rowId: string;
+  rowVersion: number;
+  researchProjectId: string;
+  clipId: string;
+  clipVersion: number;
+  expectedDigest: string;
+  startFrame: number;
+  endFrame: number;
+}
+
+type ExtrasOperation = ExtrasStorageCommand | ExtrasDuplicateCommand | StashClipTrimCommand;
+
+export function stashClipTrimRow(document: ScriptDocumentV2, command: StashClipTrimCommand): VisualOnlyBlockV2 | undefined {
+  const row = document.stash?.find(bundle => bundle.id === command.bundleId)?.rows.find(row => row.id === command.rowId);
+  if (row?.type === "visual_only") return row;
+}
+
+export function supportedStashClipTrim(row: VisualOnlyBlockV2): boolean {
+  const pin = row.researchClip;
+  return !!pin && /^[A-Za-z0-9_-]{11}$/u.test(pin.video.youtubeVideoId) &&
+    pin.loggedSelection.exportEndMs <= 86_400_000 && row.payload.pictureKind === "clip" &&
+    !!row.frameBinding && !!row.visualOnlyTiming.selectedSourceRange && !row.payload.youtubePresentation;
+}
+
+export function stashClipTrimLocked(document: ScriptDocumentV2, rowId: string): boolean {
+  return !!document.stashGroups?.some(group => group.rowIds.includes(rowId));
+}
 
 const UUID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
 
@@ -91,7 +122,15 @@ export function parseExtrasStorageCommand(value: unknown): ExtrasStorageCommand 
 }
 
 /** Duplicate is a separate exact operation: never cast it as a row-engine command. */
-export function parseExtrasOperationCommand(value: unknown): ExtrasStorageCommand | ExtrasDuplicateCommand | null {
+export function parseExtrasOperationCommand(value: unknown): ExtrasOperation | null {
+  if (exactObject(value, ["kind", "bundleId", "rowId", "rowVersion", "researchProjectId", "clipId", "clipVersion",
+    "expectedDigest", "startFrame", "endFrame"]) && value.kind === "trim_stash_clip" &&
+    [value.bundleId, value.rowId, value.researchProjectId, value.clipId].every(id => typeof id === "string" && UUID.test(id)) &&
+    [value.rowVersion, value.clipVersion, value.startFrame, value.endFrame].every(n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0) &&
+    Number(value.rowVersion) > 0 && Number(value.clipVersion) > 0 && Number(value.endFrame) > Number(value.startFrame) &&
+    typeof value.expectedDigest === "string" && /^sha256:[0-9a-f]{64}$/u.test(value.expectedDigest)) {
+    return value as unknown as StashClipTrimCommand;
+  }
   if (exactObject(value, ["kind", "rowIds", "destination"]) &&
       value.kind === "duplicate_stash_rows" && rowIds(value.rowIds) && gap(value.destination)) {
     return value as ExtrasDuplicateCommand;
@@ -103,7 +142,7 @@ export function parseExtrasOperationCommand(value: unknown): ExtrasStorageComman
 /** History carries only the identity and exact operation of a saved revision. */
 export function parseExtrasHistoryCommand(value: unknown): {
   direction: "undo" | "redo"; originalMutationId: string;
-  originalOperation: ExtrasStorageCommand | ExtrasDuplicateCommand;
+  originalOperation: ExtrasOperation;
 } | null {
   if (!exactObject(value, ["kind", "direction", "originalMutationId", "originalOperation"]) ||
       value.kind !== "extras_history" || (value.direction !== "undo" && value.direction !== "redo") ||
@@ -119,7 +158,7 @@ export function applyExtrasStorageOperation(
   const refused = (code: string, message: string): RowEditResultV2 => ({
     ok: false, document, diagnostics: [{ code, message, jsonPath: "/stash" }],
   });
-  let command: ExtrasStorageCommand | ExtrasDuplicateCommand | null;
+  let command: ExtrasOperation | null;
   try {
     command = parseExtrasOperationCommand(rawCommand);
   } catch {
@@ -127,6 +166,21 @@ export function applyExtrasStorageOperation(
   }
   if (!command) return refused("EXTRAS_COMMAND_INVALID", "Provide a supported whole-row Extras operation with exact identifiers and locations.");
   if (command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash") return duplicateExtrasRows(document, command, allocateId);
+  if (command.kind === "trim_stash_clip") {
+    const row = stashClipTrimRow(document, command);
+    if (!row || row.version !== command.rowVersion || row.researchClip?.clipId !== command.clipId ||
+        row.researchClip?.researchProjectId !== command.researchProjectId || row.researchClip?.clipVersion !== command.clipVersion) {
+      return refused("ROW_REVISION_STALE", "This saved clip changed. Reopen its player.");
+    }
+    if (stashClipTrimLocked(document, row.id)) {
+      return refused("STASH_GROUP_ATOMIC_REQUIRED", "This clip is locked to its saved group.");
+    }
+    if (!supportedStashClipTrim(row)) {
+      return refused("STASH_CLIP_TRIM_UNSUPPORTED", "This saved clip does not support trimming.");
+    }
+    return applyRowEditV2(document, document.rowEditRevision ?? 0, { kind: "trim_research_clip", clipRowId: row.id,
+      edge: "range", startFrame: command.startFrame, endFrame: command.endFrame });
+  }
   try {
     const edited = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
     if (!edited.ok) return edited;

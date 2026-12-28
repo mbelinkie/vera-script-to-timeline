@@ -591,7 +591,8 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           operation: data.operation,
           recordHistory: data.recordHistory,
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
+        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead),
+        deps.researchChoices && (pin => deps.researchChoices!.verifyCurrentTrimPin(principal, pin))));
       }
       const dictionary = PROJECT_DICTIONARY_PATH.exec(path);
       if (dictionary) {

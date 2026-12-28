@@ -451,9 +451,15 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!opened) closeAuxiliary();
   }
   function openClip(basis) {
-    const pin = basis.entry.row.researchClip;
+    const savedRow = basis.entry.row;
+    const pin = savedRow.researchClip;
     if (!pin) return;
     const id = basis.entry.rowId;
+    const bundle = basis.model.stash?.find(bundle => bundle.rows.some(row => row.id === id));
+    const expectedDigest = edits.state()?.digest;
+    const binding = savedRow.frameBinding, range = savedRow.visualOnlyTiming?.selectedSourceRange;
+    const canTrim = edits.writable && bundle && !basis.groupId && expectedDigest && binding && range &&
+      savedRow.payload?.pictureKind === "clip" && !savedRow.payload.youtubePresentation;
     const opener = findTrigger(host, id);
     const anchor = opener?.closest("[data-cmt-stash]");
     if (!opener || !anchor) return;
@@ -464,7 +470,16 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       loadClip: async () => {
         const clip = await edits.stashClip(pin);
         return clip && playedClip(clip, basis.entry.row);
-      }, onClose: () => closeAuxiliary() });
+      },
+      ...(canTrim ? { trim: {
+        binding, range, logged: pin.loggedSelection,
+        save: frames => edits.placement({ kind: "trim_stash_clip", bundleId: bundle.id, rowId: id,
+          rowVersion: savedRow.version, researchProjectId: pin.researchProjectId, clipId: pin.clipId,
+          clipVersion: pin.clipVersion, expectedDigest, ...frames }, "Trim saved clip", {
+          undoFocus: focusFor(id), redoFocus: focusFor(id),
+        }),
+      } } : {}),
+      onClose: () => closeAuxiliary() });
     auxiliary = { id, destroy: player.destroy, resize: player.resize };
   }
   function dispatch(id, action) {
