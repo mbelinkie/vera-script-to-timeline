@@ -1590,8 +1590,13 @@ def test_other_resolve_version_is_refused_before_any_read(
 ) -> None:
     case = Case(tmp_path, monkeypatch, SWAP)
     case.resolve.version = [21, 1, 2, 3, ""]
-    with pytest.raises(NeedsAction, match="only been measured"):
+    with pytest.raises(NeedsAction) as refused:
         case.run("safe")
+    assert str(refused.value) == (
+        "unsupported connected Resolve edition or build. "
+        "Found Resolve Studio 21.1.2 build 3. "
+        "VERA accepts Resolve Studio 21.1.1 build 10, 21.2.0 build 6."
+    )
 
 
 def test_non_picture_change_is_refused() -> None:

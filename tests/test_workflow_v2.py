@@ -5221,12 +5221,18 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
         (
             ("21.2.0", "7"),
             [_issue769_opening()],
-            "unsupported connected Resolve edition or build",
+            "unsupported connected Resolve edition or build. "
+            "Found Resolve Studio 21.2.0 build 7. "
+            "VERA accepts Resolve Studio 21.1.0 build 14, "
+            "21.1.1 build 10, 21.2.0 build 6.",
         ),
         (
             ("21.2.0", "7"),
             [_issue769_two_sided()],
-            "unsupported connected Resolve edition or build",
+            "unsupported connected Resolve edition or build. "
+            "Found Resolve Studio 21.2.0 build 7. "
+            "VERA accepts Resolve Studio 21.1.0 build 14, "
+            "21.1.1 build 10, 21.2.0 build 6.",
         ),
     ],
 )
@@ -5668,7 +5674,11 @@ def test_issue1076_named_cut_still_refuses_unsupported_identity(
     )
     assert result["status"] == "stopped_safely"
     assert result["partialTargetRetained"] is False
-    assert result["refusal"] == "unsupported connected Resolve edition or build"
+    assert result["refusal"] == (
+        "unsupported connected Resolve edition or build. "
+        "Found Resolve Studio 21.2.0 build 7. "
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+    )
     assert adapter.calls == ["connected_facts"]
 
 

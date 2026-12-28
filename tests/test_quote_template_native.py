@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -7,12 +8,34 @@ from typing import Any
 import pytest
 from test_issue629_quote_box_native import _Item, _quote
 from test_quote_template_registry import fixture, proof
+from vera_timeline_agent import build_timeline_once, quote_template_cli, workflow_v2
 from vera_timeline_agent import quote_box_native as native
-from vera_timeline_agent import workflow_v2
 from vera_timeline_agent.quote_template_registry import (
+    QuoteRegistryError,
     profile_digest,
     validate_profile,
 )
+
+
+def test_install_reports_the_unqualified_connected_studio_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Resolve:
+        def GetProductName(self) -> str:
+            return "DaVinci Resolve Studio"
+
+        def GetVersion(self) -> list[int | str]:
+            return [21, 2, 1, 7, ""]
+
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", lambda _: Resolve())
+    monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
+    with pytest.raises(QuoteRegistryError) as refused:
+        quote_template_cli._probe(b"", {}, None)
+    assert str(refused.value) == (
+        "unsupported connected Resolve edition or build. "
+        "Found Resolve Studio 21.2.1 build 7. "
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+    )
 
 
 def _custom(tmp_path: Path) -> tuple[Any, Any, dict[str, Any], Path]:

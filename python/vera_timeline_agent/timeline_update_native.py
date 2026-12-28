@@ -19,7 +19,6 @@ from .observe_timeline_cli import _vera_stamps
 from .production_notes import without_notes
 from .workflow_v2 import _read_track_items
 
-MEASURED_VERSION = [21, 1, 1, 10]
 # What the snapshot can compare, and what no scripting call exposes (#327).
 READABLE = (
     "clip position, length, track and source",
