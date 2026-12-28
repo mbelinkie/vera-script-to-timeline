@@ -1,4 +1,4 @@
-import { cssZoom } from "./z34-connectors.js";
+import { cssZoom } from "./css-zoom.js";
 
 // #1984: a Research clip logged before its words were timed uses its captions'
 // edges. The clip is usable, but In and Out can't be set from its transcript.
