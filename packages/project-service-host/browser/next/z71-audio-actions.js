@@ -1,6 +1,8 @@
 import { audioChoice, audioPlacementTarget } from "./z71-audio-placement.js";
 import { readSelection } from "./z51-selection-toolbar.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
+import { appendImportMark, audioMarks } from "./library-import-mark.js";
+import { importMark } from "./library-import-provenance.js";
 
 // S17 r11's Library item: "Audio file · Research · 1 min 0 s".
 function lengthText(ms) {
@@ -8,10 +10,11 @@ function lengthText(ms) {
   return !(ms > 0) ? null : seconds >= 60 ? Math.floor(seconds / 60) + " min " + (seconds % 60) + " s" : seconds + " s";
 }
 
+// Someone who can't edit still sees the project's sounds, without a way to place them.
 export function mountAudioActions(ctx) {
-  if (!ctx.edits?.writable) return;
+  const reader = !ctx.edits?.writable;
   const { document, frame, edits, savedProject } = ctx;
-  const root = ctx.requireSlot("z20Root");
+  const root = reader ? null : ctx.requireSlot("z20Root");
   const list = ctx.slots.get("libraryFootage");
   const abort = new AbortController(), options = { signal: abort.signal };
   const buttons = new Map();
@@ -19,7 +22,7 @@ export function mountAudioActions(ctx) {
   status.setAttribute("role", "status");
   status.setAttribute("data-z71-placement-status", "");
   let section, pending = false;
-  const current = () => !abort.signal.aborted && edits.writable;
+  const current = () => !abort.signal.aborted && (reader || edits.writable);
   const remember = () => {
     const raw = readSelection(root, document.getSelection(), { caret: true })?.target;
     return audioPlacementTarget(edits.state()?.document, raw);
@@ -96,9 +99,9 @@ export function mountAudioActions(ctx) {
     }
     for (const [node] of buttons) if (!node.isConnected) buttons.delete(node);
   }
-  const observer = new MutationObserver(refresh);
-  observer.observe(frame, { childList: true, subtree: true });
-  refresh();
+  const observer = reader ? null : new MutationObserver(refresh);
+  observer?.observe(frame, { childList: true, subtree: true });
+  if (!reader) refresh();
 
   // Audio verification is independent of footage readiness. Never delay the
   // editor mount while a Research media catalog is being read.
@@ -109,7 +112,7 @@ export function mountAudioActions(ctx) {
       try {
         let offset = 0;
         const note = document.createElement("p");
-        note.textContent = "Audio files. Place on selected words adds a ♪ cue; timing is set in Trim and timing.";
+        note.textContent = reader ? "Audio files." : "Audio files. Place on selected words adds a ♪ cue; timing is set in Trim and timing.";
         const seen = new Set();
         while (offset !== null && current() && !seen.has(offset)) {
           seen.add(offset);
@@ -131,22 +134,28 @@ export function mountAudioActions(ctx) {
               list.before(section);
             }
             const item = document.createElement("div");
+            item.setAttribute("data-z71-audio-item", "");
+            const mark = importMark(entry.importProvenance, entry.importedByName, projectId, choice.itemId);
+            audioMarks.set(item, mark);
             const title = document.createElement("span");
             title.textContent = choice.title || "Audio";
             const about = document.createElement("span");
-            about.textContent = ["Audio file", "Research", lengthText(entry.selection.endMs - entry.selection.startMs)].filter(Boolean).join(" · ");
+            about.textContent = ["Audio file", mark ? null : "Research", lengthText(entry.selection.endMs - entry.selection.startMs)].filter(Boolean).join(" · ");
             item.append(title, about);
-            button(item, "Place on selected words", () => choice)
+            if (mark) appendImportMark(document, item, mark);
+            if (!reader) button(item, "Place on selected words", () => choice)
               .setAttribute("aria-label", "Place " + (choice.title || "audio") + " on selected words");
             section.append(item, note);
           }
+          // The Library filters these with everything else.
+          section?.dispatchEvent(new CustomEvent("vera:library-audio", { bubbles: true }));
           offset = Number.isSafeInteger(page.nextOffset) && page.nextOffset > offset ? page.nextOffset : null;
         }
       } catch { /* No actionable item from an unavailable catalog. */ }
     })();
   }
   ctx.defer(() => {
-    abort.abort(); observer.disconnect();
+    abort.abort(); observer?.disconnect();
     for (const b of buttons.values()) b.remove();
     section?.remove(); status.remove();
   });

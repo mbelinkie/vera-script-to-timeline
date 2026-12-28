@@ -237,6 +237,23 @@ test("#2226 picker retains repeated words and refuses stale catalog, destination
   assert.equal(currentVisualPicker(edits), null, "revoked intent cannot resurrect when access returns");
 });
 
+test("a picked clip can go in a gap of its own (#1259)", async () => {
+  const { captureGapTarget } = await import("../../packages/project-service-host/browser/next/z53-card-drag-model.js");
+  const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
+  const model = doc(), clip = { projectId: fresh(1), clipId: fresh(2), clipVersion: 3 };
+  const catalog = { status: "available", projectId: clip.projectId, cards: [clip] };
+  for (const [index, block] of model.activeDraft.blocks.entries()) block.id = fresh(200 + index);
+  const [first, second] = model.activeDraft.blocks;
+  const gap = { sectionId: null, afterRowId: first.id, beforeRowId: second.id };
+  const sent = [], destination = captureGapTarget(model, gap);
+  assert.equal(destination?.mode, "gap");
+  const writer = createScriptWriter({ projectId: model.projectId, head: { document: model, revision: 1, digest: "digest" }, headers: {},
+    newId: () => fresh(100), libraryCatalog: () => catalog,
+    request: async (path, options) => { sent.push([path, JSON.parse(options.body).placement]); return { ok: false, status: 403, json: async () => ({ error: "action_not_allowed" }) }; } });
+  await writer.drag({ kind: "library-picker", media: "clip", destination, source: captureLibraryCard(model, catalog, clip) });
+  assert.deepEqual(sent, [["/authoring/research-insert", { kind: "gap", destination: { ...gap } }]]);
+});
+
 test("#2226 Library picker sends exactly one authorized insert and one save; stale and refused choices never save", async () => {
   const { capturePickerTarget, captureStillCard } = await import("../../packages/project-service-host/browser/next/z53-card-drag-model.js");
   const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");

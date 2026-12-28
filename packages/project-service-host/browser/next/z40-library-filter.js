@@ -53,15 +53,18 @@ export function matchesQuery(fields, query) {
 }
 
 // Where the imported cards came from, by the project name stored at import.
-export function importOrigins(cards) {
-  const origins = new Map();
+// `origins` keeps the ones already seen while a list reloads.
+export function importOrigins(cards, origins = new Map()) {
   for (const { importMark: mark } of cards) if (mark) origins.set(mark.originProjectId, "From: " + mark.originProjectName);
   return [...origins].sort((a, b) => a[1].localeCompare(b[1]));
 }
 
+export function originAllows(mark, filters) {
+  return !filters.from || (filters.from === "this" ? !mark : mark?.originProjectId === filters.from);
+}
+
 function facetsAllow(card, filters) {
-  return metadataAllows(card, filters) &&
-    (!filters.from || (filters.from === "this" ? !card.importMark : card.importMark?.originProjectId === filters.from));
+  return metadataAllows(card, filters) && originAllows(card.importMark, filters);
 }
 
 const usageAllows = (use, count) => use === "all" || (use === "used") === count > 0;
@@ -100,11 +103,11 @@ export function countLine(filters, footage, quotes) {
     filters.kind === "footage" ? 0 : quotes.filter(quote => quoteShown(quote, filters)).length);
 }
 
-function formatCountLine(filters, footage, quotes, shownClips, shownQuotes) {
+function formatCountLine(filters, footage, quotes, shownClips, shownQuotes, used = { footage, quotes }) {
   const clipLine = (shownClips === footage.length ? footage.length + " clips" : shownClips + " of " + footage.length + " clips") +
-    " · " + footage.filter(card => card.scriptCount > 0).length + " used in the script. Click a clip to preview it.";
+    " · " + used.footage.filter(card => card.scriptCount > 0).length + " used in the script. Click a clip to preview it.";
   if (filters.kind === "footage") return clipLine;
-  const usedQuotes = quotes.filter(quote => quote.useCount > 0).length;
+  const usedQuotes = used.quotes.filter(quote => quote.useCount > 0).length;
   const quoteLine = plural(shownQuotes, "quote", "quotes") + (usedQuotes ? " · " + usedQuotes + " used" : "");
   if (filters.kind === "quotes") {
     return quoteLine + ". Drag a quote to a sentence boundary or the line between rows to insert it, or onto selected words to attach it.";
@@ -114,18 +117,20 @@ function formatCountLine(filters, footage, quotes, shownClips, shownQuotes) {
 
 // One pass over what is listed. quotes is null while the quote catalog is not
 // (yet) readable: the count then never claims a number of quotes.
-export function planLibrary(filters, footage, quotes) {
+// r36 counts every used item; r3's Library (`imports`) counts only the listed ones.
+export function planLibrary(filters, footage, quotes, { imports = false } = {}) {
   const clips = sortFootage(footage, filters.sort);
   const shownClips = clips.filter(card => footageShown(card, filters));
   const shownQuotes = (quotes ?? []).filter(quote => quoteShown(quote, filters));
+  const used = imports ? { footage: shownClips, quotes: shownQuotes } : undefined;
   return {
     footageOrder: clips.map(card => card.id),
     footageShown: new Set(shownClips.map(card => card.id)),
     quotesShown: new Set(shownQuotes.map(quote => quote.id)),
     quotesListOn: filters.kind !== "footage" && shownQuotes.length > 0,
-    count: quotes ? formatCountLine(filters, footage, quotes, shownClips.length, shownQuotes.length)
+    count: quotes ? formatCountLine(filters, footage, quotes, shownClips.length, shownQuotes.length, used)
       : filters.kind === "quotes" ? "Quotes unavailable"
-        : formatCountLine({ ...filters, kind: "footage" }, footage, [], shownClips.length, 0),
+        : formatCountLine({ ...filters, kind: "footage" }, footage, [], shownClips.length, 0, used),
   };
 }
 

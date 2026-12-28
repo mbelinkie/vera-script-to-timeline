@@ -1,5 +1,6 @@
 import { ownedQuoteCard } from "./z42-quotes.js";
 import { openLibraryImport } from "./library-import-entry.js";
+import { audioMarks } from "./library-import-mark.js";
 import { mountVisualPicker } from "./z51-library-picker.js";
 import * as shell from "./z40-library-shell.generated.js";
 import * as header from "./z40-library-header.generated.js";
@@ -12,7 +13,7 @@ import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
 import { closeSidebar, shouldMountLibrary } from "./sidebar-navigation.js";
 export { shouldMountLibrary } from "./sidebar-navigation.js";
 import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList, updateLibraryOptions } from "./z40-library-controls.js";
-import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, preferenceKey, displayPreferences, libraryFilterOptions, importOrigins, transcriptSnippet, SORTS, USES } from "./z40-library-filter.js";
+import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, preferenceKey, displayPreferences, libraryFilterOptions, importOrigins, originAllows, transcriptSnippet, SORTS, USES } from "./z40-library-filter.js";
 
 // The Show kind picks the lifted control tree: r30 styles the chosen kind.
 export const controlTemplates = Object.freeze({ all: controlsAll, footage: controlsFootage, quotes: controlsQuotes });
@@ -56,7 +57,7 @@ export function mountLibrary(ctx) {
   let stored = {};
   try { if (key) stored = JSON.parse(store?.getItem(key) ?? "{}"); } catch { /* No saved preferences. */ }
   const filters = initialFilters(stored);
-  const expanded = new Set();
+  const expanded = new Set(), origins = new Map();
   let options = { logger: [], label: [], from: [] };
   const importPort = () => { const port = ctx.slots.get("libraryImportDialog"); return typeof port?.open === "function" ? port : null; };
   const kept = ctx.carry?.(() => ({ actor, filters: { ...filters }, expanded: [...expanded] }));
@@ -83,16 +84,14 @@ export function mountLibrary(ctx) {
     const catalog = ctx.savedProject?.libraryFootage;
     const { clips, quoteCards } = listed(catalog, footageList, quoteList);
     const cards = [...clips, ...(quoteCards ?? [])];
-    options = { ...libraryFilterOptions(cards), from: importOrigins(cards) };
+    const audio = [...interior.querySelectorAll("[data-z71-audio-item]")].map(node => ({ node, importMark: audioMarks.get(node) }));
+    options = { ...libraryFilterOptions(cards), from: importOrigins([...cards, ...audio], origins) };
     // TL1258 r3's extra controls have a use only with the import dialog or an
-    // imported item. Any other Library keeps the approved r36 controls.
-    // They leave only once both catalogs settle: a script redraw empties the
-    // lists for a moment, and must not replace a box someone is typing in.
-    const settled = !ctx.scriptRemountToken && catalog?.status === "available" &&
-      clips.length === catalog.cards.length && quoteCards !== null;
-    const wanted = importPort() !== null || options.from.length > 0;
-    if (wanted ? !imports : imports && settled) {
-      imports = wanted;
+    // imported item; any other Library keeps the approved r36 controls. Once
+    // shown they stay: a script redraw empties the lists for a moment, and
+    // must not replace a box someone is typing in.
+    if (!imports && (importPort() || options.from.length)) {
+      imports = true;
       redrawControls();
     }
     // Once both catalogs settle, an obsolete option cannot silently keep
@@ -105,7 +104,7 @@ export function mountLibrary(ctx) {
     }
     updateLibraryOptions(filterBlock, options, filters, ctx.document);
     if (imports) syncImportControls();
-    const plan = planLibrary(filters, clips, quoteCards);
+    const plan = planLibrary(filters, clips, quoteCards, { imports });
     interior.setAttribute("data-z40-thumb", String(filters.thumb));
     if (filters.thumb >= 60) interior.setAttribute("data-z40-stack", "");
     else interior.removeAttribute("data-z40-stack");
@@ -137,6 +136,10 @@ export function mountLibrary(ctx) {
     }
     for (const card of clips) toggle(card.node, !plan.footageShown.has(card.id));
     for (const card of quoteCards ?? []) toggle(card.node, !plan.quotesShown.has(card.id));
+    const heard = audio.filter(item => originAllows(item.importMark, filters));
+    for (const item of audio) toggle(item.node, !heard.includes(item));
+    const audioSection = audio[0]?.node.parentElement;
+    if (audioSection) toggle(audioSection, !heard.length);
     // Z43 supplies positive evidence of a wholly empty authorized catalog.
     // Retain the real list slots and hide only their chrome; a search with
     // zero matches or an unread catalog is not a Library-wide empty state.
@@ -170,7 +173,7 @@ export function mountLibrary(ctx) {
     if (target.textContent !== line) target.textContent = line;
     // Wait for Z41's mounted inventory as well as the authorized read.
     const knownClips = catalog?.status === "available" && clips.length === catalog.cards.length ? clips : null;
-    const showNone = !empty && noMatch(filters, plan, knownClips, quoteCards);
+    const showNone = !empty && !(filters.from && heard.length) && noMatch(filters, plan, knownClips, quoteCards);
     toggle(none, !showNone);
     if (showNone) {
       const message = none.firstElementChild ?? none.children[0];
@@ -385,6 +388,7 @@ export function mountLibrary(ctx) {
   // re-render them on resize; filter whatever they put in the lists.
   if (view?.MutationObserver) {
     observer = new view.MutationObserver(apply);
+    interior.addEventListener("vera:library-audio", apply);
     observer.observe(footageList, { childList: true });
     observer.observe(quoteList, { childList: true, attributes: true, attributeFilter: ["data-z42-state"] });
   }

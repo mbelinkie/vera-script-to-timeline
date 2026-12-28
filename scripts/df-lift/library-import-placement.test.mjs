@@ -291,3 +291,24 @@ test("recapturing a different selection during target read retains the copy with
     assert.equal((await port.confirmPlacement({...input,destination:replacement},()=>assert.fail("duplicate submit"))).status,"duplicate");
   } finally { close(); }
 });
+
+test("a clip can be placed from the import window in its own row, on a row or on words; a still not in its own row", async () => {
+  const clips = { status: "available", projectId: id(2), cards: [{ projectId: id(2), clipId: id(6), clipVersion: 2 }] };
+  const stills = { status: "available", projectId: id(2), stills: [{ itemId: id(6), itemVersion: 2 }] };
+  const gap = { sectionId: null, afterRowId: row.id, beforeRowId: null };
+  for (const [kind, target, mode] of [["clip", { gap }, "gap"], ["clip", { rowId: row.id }, "unattached"],
+    ["clip", { rowId: row.id, selection: raw }, "selected"], ["still", { rowId: row.id }, "unattached"],
+    ["still", { rowId: row.id, selection: raw }, "selected"], ["still", { gap }, null],
+    ["clip", { gap: { ...gap, afterRowId: id(99) } }, null], ["clip", { rowId: id(99) }, null]]) {
+    const h = harness({ readTarget: async () => kind === "clip" ? clips : stills }), opened = [];
+    h.edits.captureSelection = async value => captureSelection(h.edits.state().document, value);
+    openLibraryImport({ edits: h.edits, savedProject: { libraryImport: h.ports } },
+      { open(port) { opened.push(port); return () => {}; } }, { opener: { isConnected: false }, query: "", current: () => true });
+    const destination = await opened[0].capturePlacement(kind, target);
+    assert.equal(destination?.mode ?? null, mode, kind + " " + mode);
+    if (!mode) continue;
+    assert.equal((await opened[0].confirmPlacement({ request, kind, destination }, async () => confirmed)).status, "placed", kind + " " + mode);
+    const intent = h.calls.find(call => call[0] === "drag")[1];
+    assert.deepEqual([intent.media, intent.destination], [kind, destination]);
+  }
+});

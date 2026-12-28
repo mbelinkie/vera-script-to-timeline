@@ -1,6 +1,7 @@
 // RS#292 owns the dialog and authenticated import transport. Until that
 // shared mount exists the Library shows its explicit unavailable message.
 import { createImportPlacement } from "./library-import-placement.js";
+import { captureGapTarget, capturePickerTarget } from "./z53-card-drag-model.js";
 import { currentVisualPicker } from "./z51-library-picker.js";
 import { audioPlacementTarget } from "./z71-audio-placement.js";
 
@@ -35,7 +36,15 @@ export function openLibraryImport(ctx, port, { opener, query, current }) {
           const generation = {};
           captures.set(kind, generation);
           let picker, destination;
-          if (kind === "clip" || kind === "still") {
+          if ((kind === "clip" || kind === "still") && raw) {
+            // The Place window's choice: { gap } for a row of its own, or { rowId, selection? }.
+            const model = ctx.edits.state()?.document;
+            if (raw.gap) destination = kind === "clip" ? captureGapTarget(model, raw.gap) : null;
+            else {
+              const range = raw.selection ? await ctx.edits.captureSelection(raw.selection) : null;
+              if (!raw.selection || range) destination = capturePickerTarget(ctx.edits.state()?.document, raw.rowId, range);
+            }
+          } else if (kind === "clip" || kind === "still") {
             picker = currentVisualPicker(ctx.edits);
             if (picker?.media === kind) destination = structuredClone(picker.destination);
           } else if (kind === "quote") destination = await ctx.edits.captureQuoteTarget(raw);

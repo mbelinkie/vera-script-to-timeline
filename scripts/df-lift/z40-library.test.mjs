@@ -9,6 +9,7 @@ import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from ".
 import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
 import { mountLibraryQuotes, renderQuoteCard } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
+import { audioMarks } from "../../packages/project-service-host/browser/next/library-import-mark.js";
 import { discoverStateHooks, resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const walk = node => node.children ? [node, ...node.children.flatMap(walk)] : [];
@@ -966,33 +967,51 @@ test("r3 import entry opens the shared dialog, also for a Viewer and an empty Li
   assert.equal(opened[0].current(), false);
 });
 
-test("r3 controls appear when the dialog arrives after the Library, and leave with it", () => {
+test("r3 controls appear when the dialog arrives after the Library", () => {
   const library = importLibrary();
   library.slots.set("libraryImportDialog", { open: () => () => {} });
   library.apply();
   assert.ok(library.panel.querySelector("[data-imp-entry]"));
   assert.ok(library.panel.querySelector("[data-fp-from]"));
   assert.equal(library.panel.querySelector("[data-fp-logger]").children[0].textContent, "Logged by: anyone");
-  library.slots.delete("libraryImportDialog");
-  library.apply();
-  for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, marker);
   library.dispose();
 });
 
-test("r3 controls stay the same nodes while a redraw or an unreadable catalog leaves the lists unsettled", () => {
+test("r3 controls stay the same nodes, with nothing lost, while a redraw reloads the lists", () => {
   const library = importLibrary({ port: { open: () => () => {} } });
   const search = library.panel.querySelector("[data-fp-q]"), quotes = library.slots.get("libraryQuotes");
   library.slots.delete("libraryImportDialog");
-  quotes.setAttribute("data-z42-state", "loading");
+  for (const state of ["loading", "unavailable", "available"]) {
+    quotes.setAttribute("data-z42-state", state);
+    library.apply();
+    assert.equal(library.panel.querySelector("[data-fp-q]"), search, state);
+  }
+  library.dispose();
+});
+
+test("an imported sound brings the From filter, which then hides sounds from elsewhere", () => {
+  const library = importLibrary(), { panel, slots, owner } = library;
+  const section = document.createElementNS("", "section"), sounds = [null, { originProjectId: "ferry", originProjectName: "Ferry" }].map(mark => {
+    const item = document.createElementNS("", "div");
+    item.setAttribute("data-z71-audio-item", "");
+    audioMarks.set(item, mark);
+    section.append(item);
+    return item;
+  });
+  slots.get("libraryFootage").parentElement.insertBefore(section, slots.get("libraryFootage"));
   library.apply();
-  assert.equal(library.panel.querySelector("[data-fp-q]"), search);
-  quotes.setAttribute("data-z42-state", "available");
-  library.ctx.scriptRemountToken = {};
+  const from = panel.querySelector("[data-fp-from]");
+  const hidden = () => [...sounds, section].map(node => node.hasAttribute("data-z40-hidden"));
+  const choose = value => { from.value = value; owner().listeners.get("change")({ target: from }); };
+  assert.deepEqual(hidden(), [false, false, false]);
+  choose("ferry");
+  assert.deepEqual(hidden(), [true, false, false]);
+  assert.equal(panel.querySelector("[data-fp-none]").hasAttribute("data-z40-hidden"), true);
+  choose("this");
+  assert.deepEqual(hidden(), [false, true, false]);
+  section.remove();
   library.apply();
-  assert.equal(library.panel.querySelector("[data-fp-q]"), search);
-  library.ctx.scriptRemountToken = null;
-  library.apply();
-  assert.equal(library.panel.querySelector("[data-fp-from]"), null);
+  assert.equal(from.value, "this");
   library.dispose();
 });
 

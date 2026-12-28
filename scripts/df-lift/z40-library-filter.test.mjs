@@ -176,6 +176,9 @@ test("r3 From filter lists stored origin names and separates native from importe
   const inventory = [native, imported], qs = [importedQuote, quotes[1]];
   assert.deepEqual(importOrigins([...inventory, ...qs]), [["origin", "From: Stored project"]]);
   assert.deepEqual(importOrigins([native]), []);
+  const used = [{ ...native, scriptCount: 1 }, { ...imported, scriptCount: 0 }], unused = [{ ...importedQuote, useCount: 0 }];
+  assert.match(planLibrary(filters({ from: "origin" }), used, unused, { imports: true }).count, /^1 quote · 1 of 2 clips · 0 used in the script/);
+  assert.match(planLibrary(filters({ from: "" }), used, unused, { imports: true }).count, /1 used in the script/);
   let plan = planLibrary(filters({ from: "origin" }), inventory, qs);
   assert.deepEqual([...plan.footageShown], [imported.id]);
   assert.deepEqual([...plan.quotesShown], [importedQuote.id]);

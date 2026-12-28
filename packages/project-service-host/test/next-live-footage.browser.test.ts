@@ -58,6 +58,11 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
         ...(imported ? { importProvenance: imported } : {}) })) : [];
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null),
+      ...(imported ? { audioSelections: () => Promise.resolve({ audio: [undefined, imported].map((importProvenance, index) => ({
+        status: "candidate" as const, ...(importProvenance ? { importProvenance } : {}),
+        selection: { researchProjectId: project!.id, itemId: randomUUID(), itemVersion: 1, sourceId: randomUUID(), sourceVersion: 1,
+          playbackHash: "a".repeat(64), role: "music" as const, title: index ? "Ferry horn" : "Harbor bell", startMs: 0, endMs: 60_000 },
+      })), nextOffset: null }) } : {}),
       ...(metadata ? {
         clips: (projectId: string) => Promise.resolve(structuredClone(metadataClips.filter(clip => clip.projectId === projectId))),
         setClipLabel: async (projectId: string, clipId: string, version: number, action: ResearchLabelAction,
@@ -390,6 +395,17 @@ it("marks imported Library items, filters by where they came from, and lets a Re
         await cited.waitFor();
         expect([await clip.locator("[data-amark]").innerText(), await cited.locator("[data-amark]").innerText()]).toEqual([mark, mark]);
         expect(await library.innerText()).not.toMatch(/Logged by Quote|logged \d/u);
+        const sound = page.locator("[data-z71-audio-item]", { hasText: "Ferry horn" });
+        const own = page.locator("[data-z71-audio-item]", { hasText: "Harbor bell" });
+        await sound.waitFor();
+        expect(await sound.locator("[data-amark]").innerText()).toBe(mark);
+        expect(await own.locator("[data-amark]").count()).toBe(0);
+        expect(await sound.getByRole("button").count()).toBe(who === "owner" ? 1 : 0);
+        await clip.locator("[data-ftitle]").click();
+        const preview = page.locator(".z55-player");
+        expect(await preview.locator("[data-amark]").innerText()).toBe(mark);
+        await page.keyboard.press("Escape");
+        await preview.waitFor({ state: "detached" });
         // No shared import dialog yet (Research #292), so no way in that leads nowhere.
         expect(await page.locator("[data-imp-entry]").count()).toBe(0);
         const places = library.locator("[data-fplace], [data-q30place]");
@@ -401,9 +417,11 @@ it("marks imported Library items, filters by where they came from, and lets a Re
         await from.selectOption("this");
         await expect.poll(() => clip.isVisible()).toBe(false);
         expect(await cited.isVisible()).toBe(false);
+        expect([await sound.isVisible(), await own.isVisible()]).toEqual([false, true]);
         await from.selectOption({ label: "From: " + origin });
         await expect.poll(() => clip.isVisible()).toBe(true);
         expect(await cited.isVisible()).toBe(true);
+        expect([await sound.isVisible(), await own.isVisible()]).toEqual([true, false]);
         if (narrow) expect(await filters.innerText()).toBe("Filters (1)");
         await page.locator("[data-fp-showall]").click();
         expect(await from.inputValue()).toBe("");

@@ -27,6 +27,8 @@ export function importedPlacementIdentity(request, receipt) {
 }
 
 export function resolveImportDestination(document, kind, destination) {
+  // A script row without words can't hold a Research still (WORDLESS_RESEARCH_STILL_UNSUPPORTED).
+  if (kind === "still" && destination?.mode === "gap") return null;
   if (kind === "clip" || kind === "still") return resolvePickerTarget(document, destination);
   if (kind === "quote") return resolveQuoteTarget(document, destination);
   if (kind === "audio") return selectedDropPlacement(document, destination);
