@@ -852,18 +852,20 @@ export async function openLiveScript({ document, frame, edits, access, project, 
    * first: nothing was written then, and it is prepared again on the newer script.
    * A lost answer is asked for again with the same ID, which can never save it twice.
    */
-  async function saveExtras(operation, more = {}) {
+  async function saveExtras(operation, more = {}, verify) {
     for (const stopAt = view.performance.now() + savingMs; view.performance.now() < stopAt && !signal.aborted;) {
       const at = await settledHead();
       if (!at) return { ok: false, message: unsettled };
+      const command = operation(at.document, at);
       const body = JSON.stringify({ expectedRevision: at.revision, clientMutationId: view.crypto.randomUUID(),
-        operation: operation(at.document), ...more, liveHead: { digest: at.digest, liveSequence: at.liveSequence } });
+        operation: command, ...more, liveHead: { digest: at.digest, liveSequence: at.liveSequence } });
+      const deliveryTimeout = command.kind === "trim_stash_clip" && command.binding ? 125_000 : acknowledgeMs;
       let response;
       for (let delivery = 0; delivery < deliveries && !signal.aborted; delivery++) {
         if (delivery) await new Promise(resolve => view.setTimeout(resolve, redeliverMs * delivery));
         response = await send(`/authoring/projects/${access.projectId}/document/extras-operations`, { method: "POST",
           credentials: "same-origin", cache: "no-store", redirect: "error", headers: { ...headers, "Content-Type": "application/json" },
-          body, signal: AbortSignal.any([signal, AbortSignal.timeout(acknowledgeMs)]) }).catch(() => undefined);
+          body, signal: AbortSignal.any([signal, AbortSignal.timeout(deliveryTimeout)]) }).catch(() => undefined);
         if (response && response.status < 500) break;
       }
       if (!response || response.status >= 500) return { ok: false, message: unknownOutcome };
@@ -873,9 +875,15 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           return { ok: false, message: unknownOutcome };
         // The durable receipt alone does not prove this editor has incorporated
         // the edit. Never enroll an Undo step against an unobserved revision.
-        if (!await until(() => extrasReceiptArrived(savedHead(), reply), savedHeadMs))
+        if (!await until(() => {
+          const head = savedHead();
+          return extrasReceiptArrived(head, reply) && (!verify || verify(head.document));
+        }, savedHeadMs))
           return { ok: false, committed: true, message: "The Stash action was saved, but this editor has not caught up. Reload before editing again." };
         return { ok: true, clientMutationId: sent.clientMutationId, operation: sent.operation, warnings: reply.warnings };
+      }
+      if (response.status === 409 && sent.operation.kind === "trim_stash_clip") {
+        return { ok: false, message: "The saved clip or script changed. Reopen the clip player." };
       }
       if (response.status === 409 && reply?.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE") {
         if (reply?.error !== "version_conflict") return { ok: false, message: unknownOutcome };
