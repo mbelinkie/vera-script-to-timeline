@@ -5,13 +5,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createPage } from "@vera/contracts/page-revision";
+import { createPage, oneBoxFromLines, pageRevisionHash, readPageRevision } from "@vera/contracts/page-revision";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import type { SavedPage } from "@vera/contracts/saved-page";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
+import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
-import type { DocumentView, PageForwardCommand } from "@vera/project-documents";
+import { sha256 as settingsHash, type DocumentView, type PageForwardCommand } from "@vera/project-documents";
 import { applyPublicCaptureMigration, CAPTURE_PROFILE_V2, CapabilitySigner, CaptureService,
   CaptureServiceError, MemoryImmutableObjectStore,
   OUTPUT_HEIGHT, OUTPUT_WIDTH, PooledCaptureDatabase, readPinnedLocalCapture, RestrictedRequestCipher, sha256 } from "@vera/public-page-capture";
@@ -76,6 +77,123 @@ it("ordinary QA launcher forwards trusted disposable Page capture infrastructure
     try { await host?.stop(); }
     finally { await h.stop(); await rm(directory, { recursive: true, force: true }); }
   }
+}, 90_000);
+
+it("forwards the frozen project's explicit Spotlight settings to the leased build", async () => {
+  const bytes = raster();
+  const at = "2026-12-15T01:00:00.000Z";
+  const history = createPage({ pageId: randomUUID(), sourceId: randomUUID(), savedAt: at,
+    capture: { captureId: randomUUID(), width: OUTPUT_WIDTH, height: OUTPUT_HEIGHT,
+      rasterDigest: "sha256:" + createHash("sha256").update(bytes).digest("hex") } });
+  const groupId = randomUUID(), base = history.revisions[0]!;
+  const lineBoxes = Array.from({ length: 200 }, (_, i) => ({ x: 100, y: 100 + i * 10, width: 600, height: 8 }));
+  const large: typeof base = { ...base, groups: [{ id: groupId, name: "Marked text",
+    regions: Array.from({ length: 260 }, () => ({ id: randomUUID(), kind: "text", shape: "lines",
+      box: oneBoxFromLines(lineBoxes, base.capture), lineBoxes })) }] };
+  const revision = readPageRevision({ ...large, revisionHash: pageRevisionHash(large) });
+  expect(Buffer.byteLength(JSON.stringify(revision))).toBeGreaterThan(2 * 1024 * 1024);
+  expect(Buffer.byteLength(JSON.stringify(revision))).toBeLessThan(4 * 1024 * 1024);
+  const researchFor = vi.fn().mockResolvedValue({
+    latestPage: vi.fn().mockResolvedValue(revision),
+    exactPageRaster: vi.fn().mockResolvedValue({ revision, bytes }),
+  });
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, { researchFor });
+  try {
+    const { projectId } = h;
+    const owner = h.actors.owner!;
+    const draft = structuredClone(h.document);
+    const row = draft.activeDraft.blocks[0];
+    const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+    if (row?.type !== "narration" || slot?.kind !== "content" || slot.payload.kind !== "visual")
+      throw new Error("Expected a narrated visual");
+    slot.payload = { ...slot.payload, pictureKind: "capture", sourceUsage: null,
+      source: { kind: "url", url: "https://example.com/spotlight" } };
+    await h.documents.putDocument(projectId, owner, { expectedRevision: 0, clientMutationId: randomUUID(), document: draft });
+    const occurrenceId = slot.payload.payloadId;
+    const word = row.tokens[0]!;
+    const sessionId = await h.auth.openWriteSession(projectId, owner);
+    const place = async (command: PageForwardCommand) => {
+      const current = await h.documents.getDocument(projectId, owner);
+      const response = await h.request(`/authoring/projects/${projectId}/document/page-authoring/operations`,
+        "owner", { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": sessionId },
+          body: JSON.stringify({ occurrenceId, expectedRevision: current.revision, expectedDigest: current.digest,
+            clientMutationId: randomUUID(), command }) });
+      expect(response.status, await response.text()).toBe(200);
+    };
+    await place({ kind: "insert_research", target: { researchProjectId: randomUUID(), sourceId: revision.sourceId,
+      pageId: revision.pageId, revision: revision.revision, revisionHash: revision.revisionHash },
+      framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } });
+    await place({ kind: "cues", expectedPin: { revision: revision.revision, revisionHash: revision.revisionHash,
+      placementVersion: 1, cuedGroupIds: [] }, cues: [{ id: randomUUID(), anchor: { blockId: row.id, tokenId: word.id,
+        affinity: "before", quotedWord: word.value, anchorVersion: 1 }, changes: [{ groupId, direction: "on" }] }] });
+    researchFor.mockClear();
+    const head = await h.documents.getDocument(projectId, owner);
+    const settingsId = randomUUID();
+    const appearance = { dimPercent: 31, featherPageUnits: 17 };
+    const saveSettings = (version: number, highlightAppearance?: typeof appearance) => h.documents.putSettings(projectId, owner, {
+      expectedSettingsRevision: version - 1, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v2", id: settingsId, projectId, version,
+        settingsHash: settingsHash(String(version)), ...(highlightAppearance && { highlightAppearance }) },
+    });
+    const post = async <T>(path: string, body: unknown) => {
+      const response = await fetch(h.origin + path, { method: "POST",
+        headers: { authorization: h.bearers.owner!, "content-type": "application/json" }, body: JSON.stringify(body) });
+      const result = await response.json() as T;
+      expect(response.ok, JSON.stringify(result)).toBe(true);
+      return result;
+    };
+    const project = `/v1/projects/${projectId}`;
+    const { offerToken } = await post<{ offerToken: string }>(`${project}/agent-pairing-offers`, {
+      agentLabel: "Synthetic Spotlight agent", protocolVersion: AGENT_PROTOCOL_VERSION,
+    });
+    const { agentToken, credentialVersion } = await post<{ agentToken: string; credentialVersion: number }>("/v1/agent-pairing/consume", {
+      projectId, offerToken, protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"],
+    });
+    const headers = { authorization: `Bearer ${agentToken}`, "x-agent-credential-version": String(credentialVersion) };
+    const claimBuild = async () => {
+      const { jobId } = await post<{ jobId: string }>(`${project}/builds`, {
+        buildClass: "preview", mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
+        idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false,
+      });
+      const base = `${h.origin}/v1/agent/projects/${projectId}/jobs/${jobId}`;
+      const claim = await fetch(`${base}/claim`, { method: "POST", headers });
+      const { leaseEpoch } = await claim.json() as { leaseEpoch: number };
+      expect(claim.ok).toBe(true);
+      return (resource = "frozen") => fetch(`${base}/leases/${leaseEpoch}/${resource}`, { headers });
+    };
+
+    await saveSettings(1);
+    const missing = await claimBuild();
+    expect((await missing()).status).toBe(200);
+    const pageRoute = `page-inputs/${occurrenceId}`;
+    expect((await missing(pageRoute)).status).toBe(409);
+    expect((await missing("countdown/0")).status).toBe(404);
+    expect(researchFor).not.toHaveBeenCalled();
+
+    await saveSettings(2, appearance);
+    const frozen = await claimBuild();
+    const manifest = await (await frozen()).json() as Record<string, unknown>;
+    expect(manifest.settingsRevision).toBe(2);
+    expect(manifest).not.toHaveProperty("pageInputs");
+    expect((await frozen(`page-inputs/${randomUUID()}`)).status).toBe(404);
+    expect(researchFor).not.toHaveBeenCalled();
+    const response = await frozen(pageRoute);
+    expect(response.status).toBe(200);
+    const transfer: unknown = await response.json();
+    expect(transfer).toMatchObject({ snapshotDigest: manifest.snapshotDigest, pageInputs: { handoff: {
+      contentHash: head.document.liveContentHash,
+      captures: [{ payloadId: occurrenceId, rasterDigest: revision.capture.rasterDigest,
+        spotlight: { revision, appearance } }],
+    } } });
+    expect(researchFor).toHaveBeenLastCalledWith(owner);
+    const recheck = await frozen();
+    expect(await recheck.json()).toEqual(manifest);
+    expect(researchFor).toHaveBeenCalledTimes(1);
+    // The retry uses the same frozen inputs even after the raster has entered the cache.
+    const reread = await frozen(pageRoute);
+    expect(reread.ok).toBe(true);
+    expect(await reread.json()).toEqual(transfer);
+  } finally { await h.stop(); }
 }, 90_000);
 
 function responseBarrier() {

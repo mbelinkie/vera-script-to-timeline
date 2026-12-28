@@ -137,3 +137,10 @@
   font: 500 11.5px/1.3 Inter, sans-serif;
   white-space: nowrap;
 }
+
+/* #2230: focus on an exact original row or Stash item, distinct from the
+   attached-comment highlight. Inset avoids shifting the approved layout. */
+#next-frame [data-comment-destination][data-comment-destination] {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+}

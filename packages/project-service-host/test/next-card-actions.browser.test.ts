@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
-import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
+import { researchClipTitleV2, transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -477,13 +477,15 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     const seed = await createPresentationSeed(root);
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
     const original = seed.document.activeDraft.blocks[1];
-    if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !original.researchClip || !original.frameBinding ||
+    const researchClip = original?.type === "visual_only" ? transcriptResearchClipV2(original.researchClip) : undefined;
+    if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !researchClip || !original.frameBinding ||
         !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
+    const sourceTitle = researchClipTitleV2(researchClip);
     const row = { ...narration("Here is the verified footage"), id: original.id };
     const slot = row.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw Error("Missing base slot");
     const range = original.visualOnlyTiming.selectedSourceRange;
-    slot.payload = { ...original.payload, pictureKind: "clip", source: original.payload.source, audioPolicy: "mute", researchClip: original.researchClip, frameBinding: original.frameBinding,
+    slot.payload = { ...original.payload, pictureKind: "clip", source: original.payload.source, audioPolicy: "mute", researchClip, frameBinding: original.frameBinding,
       selectedSourceRange: range, sourceUsage: { sourceInFrame: range.startFrame } };
     seed.document.activeDraft.blocks = [row, narration("A separate destination")];
     const validation = validateScriptDocumentV2(seed.document);
@@ -524,13 +526,13 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await page.locator("[data-r20rensave]").click();
       await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Harbor placement");
       await expect.poll(() => card.locator('[data-df-node="0.1.1.0"]').innerText(), poll).toBe("Harbor placement");
-      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + researchClipTitleV2(original.researchClip!));
+      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + sourceTitle);
       await capture(page, "03-verified-renamed");
       await action(page, rowId, "stash");
       const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
         .find(item => item.type === "visual_only" && item.payload.payloadId === original.payload.payloadId);
       await expect.poll(parked, poll).toMatchObject({ payload: { displayName: "Harbor placement" },
-        researchClip: original.researchClip, frameBinding: original.frameBinding, visualOnlyTiming: { selectedSourceRange: range } });
+        researchClip, frameBinding: original.frameBinding, visualOnlyTiming: { selectedSourceRange: range } });
       await page.locator(`[data-more="${(await parked())!.id}"]`).waitFor();
       await capture(page, "04-verified-stashed");
       await undo(page);

@@ -338,7 +338,7 @@ describe("durable anchored comments", () => {
     expect(stale.threads[0]?.attachment).toMatchObject({ status: "stale", quotedText: "blue world" });
     await expect(operation(h, h.editor, 2, { kind: "reattach", threadId: first.threadId,
       anchor: { kind: "block", blockId: id() } })).rejects.toMatchObject({ status: 400 });
-    await operation(h, h.editor, 2, { kind: "reattach", threadId: first.threadId, anchor: h.anchors[0] });
+    const repaired = await operation(h, h.editor, 2, { kind: "reattach", threadId: first.threadId, anchor: h.anchors[0] });
     expect((await h.comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment.status).toBe("attached");
     expect(await operation(h, h.editor, 0, first, initial.clientMutationId))
       .toEqual({ ...initial, duplicateDelivery: true });
@@ -353,6 +353,32 @@ describe("durable anchored comments", () => {
       "SELECT comment_revision::text AS revision FROM stt_comment_events ORDER BY comment_revision",
     );
     expect(events.rows.map(({ revision }) => revision)).toEqual(["1", "3"]);
+    const attached = await h.comments.getComments(h.projectId, h.viewer);
+    const undo = { kind: "reattach_history", threadId: first.threadId, originalOperationId: repaired.clientMutationId, direction: "undo" };
+    await expect(operation(h, h.owner, 3, undo)).rejects.toMatchObject({ status: 409 });
+    await expect(operation(h, h.viewer, 3, undo)).rejects.toMatchObject({ status: 403 });
+    await expect(operation(h, h.editor, 2, undo)).rejects.toMatchObject({ status: 409 });
+    await expect(operation(h, h.editor, 3, { ...undo, reattachHistory: {} })).rejects.toMatchObject({ status: 400 });
+    expect(await h.comments.getComments(h.projectId, h.viewer)).toEqual(attached);
+    const undone = await operation(h, h.editor, 3, undo);
+    expect(await operation(h, h.editor, 3, undo, undone.clientMutationId)).toEqual({ ...undone, duplicateDelivery: true });
+    const restored = await h.comments.getComments(h.projectId, h.viewer);
+    expect(restored.threads[0]?.attachment).toEqual(stale.threads[0]?.attachment);
+    expect(restored.threads[0]?.messages).toEqual(attached.threads[0]?.messages);
+    expect(restored.documentRevision).toBe(attached.documentRevision);
+    await expect(operation(h, h.editor, 4, undo)).rejects.toMatchObject({ status: 409 });
+    const redo = { ...undo, direction: "redo" };
+    const redone = await operation(h, h.editor, 4, redo);
+    expect(await operation(h, h.editor, 4, redo, redone.clientMutationId)).toEqual({ ...redone, duplicateDelivery: true });
+    const final = await reopened.getComments(h.projectId, h.viewer);
+    expect(final.threads[0]?.attachment).toEqual(attached.threads[0]?.attachment);
+    expect(final.threads[0]?.messages).toEqual(attached.threads[0]?.messages);
+    expect(final.documentRevision).toBe(attached.documentRevision);
+    expect(final.commentRevision).toBe(5);
+    await h.auth.changeMembership(h.projectId, h.owner, h.editor.principalId, null);
+    await expect(operation(h, h.editor, 4, redo, redone.clientMutationId)).rejects.toMatchObject({ status: 403 });
+    expect(await h.comments.getComments(h.projectId, h.viewer)).toEqual(final);
+
   });
 
   it.each(["stash_rows", "delete_rows"] as const)("reattaches only newly orphaned row and card comments after saved %s Undo", async (kind) => {
