@@ -374,10 +374,11 @@ it("becomes ready with each Library catalog read once, and also when Research re
   }, quoteText, true);
 }, 120_000);
 
-it("marks imported Library items, filters by where they came from, and lets a Viewer only read them (#1259)", async () => {
+it("marks imported Library items, filters by where they came from, and lets a Researcher or Viewer only read them (#1259)", async () => {
   const origin = "Ferry Strike Timeline", mark = `From ${origin} · Quote Logger · 8 Dec 2025`;
-  await footage(true, async ({ open }) => {
-    for (const who of ["owner", "viewer"]) {
+  await footage(true, async ({ h, open }) => {
+    await h.addResearcher();
+    for (const who of ["owner", "researcher", "viewer"]) {
       const page = await open(who, "&panel=library");
       const library = page.locator("#next-side-panel");
       const clip = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
@@ -392,12 +393,11 @@ it("marks imported Library items, filters by where they came from, and lets a Vi
         // No shared import dialog yet (Research #292), so no way in that leads nowhere.
         expect(await page.locator("[data-imp-entry]").count()).toBe(0);
         const places = library.locator("[data-fplace], [data-q30place]");
-        if (who === "viewer") expect(await places.count()).toBe(0);
-        else expect(await places.count()).toBeGreaterThan(1);
+        if (who === "owner") expect(await places.count()).toBeGreaterThan(1);
+        else expect(await places.count()).toBe(0);
         const narrow = viewport.width === 1024;
         expect(await filters.count()).toBe(narrow ? 1 : 0);
         if (narrow) await filters.click();
-        if (process.env.VERA_SHOTS) await library.screenshot({ path: `${process.env.VERA_SHOTS}/app-${viewport.width}-${who}.png` });
         await from.selectOption("this");
         await expect.poll(() => clip.isVisible()).toBe(false);
         expect(await cited.isVisible()).toBe(false);
