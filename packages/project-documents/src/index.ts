@@ -7,6 +7,7 @@ export * from "./version-storage.js";
 export * from "./comments.js";
 export * from "./api.js";
 export * from "./research-choices.js";
+export * from "./research-follow-up.js";
 export * from "./secondary-timing.js";
 export * from "./subtitle-copy.js";
 export * from "./presenter-recordings.js";

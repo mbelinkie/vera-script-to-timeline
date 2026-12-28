@@ -84,7 +84,7 @@ export function captureStashCard(doc, rowId, slotId, payloadId) {
   } else {
     // The wordless Stash representation cannot retain these saved-copy/cue
     // fields. Nor can an in-point-only clip retain a chosen duration.
-    if (payload.researchStill || payload.researchQuotePicture || payload.pagePin ||
+    if (payload.researchQuotePicture || payload.pagePin ||
         payload.pageCues?.length || payload.pageFraming) return null;
     if (payload.pictureKind === "clip") {
       const range = payload.selectedSourceRange;

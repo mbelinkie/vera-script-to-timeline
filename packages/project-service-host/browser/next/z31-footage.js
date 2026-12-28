@@ -31,7 +31,9 @@ function footageText(card) {
   const duration = standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";
-  const note = standalone
+  const note = card.localVideoId
+    ? "Local video in a visual-only row." + (card.audioPolicy === "mute" ? " No sound." : "")
+    : standalone
     ? "Visual-only footage row timed by its media. Program sound plays at full level; there are no narration anchors."
     : card.waiting ? "Waiting for words."
       : card.cutaway ? "Full-frame footage cutaway. Narration is VO until On Camera resumes."
@@ -204,8 +206,8 @@ export function jumpToFootageUse(root, savedDocument, snapshot, timers = globalT
   return flashScriptLocation(card ?? row, timers);
 }
 
-export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor") {
-  const cards = footageOccurrences(savedDocument, commentCounts);
+export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor", localFiles) {
+  const cards = footageOccurrences(savedDocument, commentCounts, localFiles);
   if (root.id !== "z20-script" || root.querySelector("[data-z31-footage]")) {
     throw new Error("Invalid or already populated footage root");
   }

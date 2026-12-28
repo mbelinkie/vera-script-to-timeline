@@ -323,18 +323,18 @@ test("checkpoint oracle independently proves both real fixture approvals and nam
   const rows = [
     { checkpointId: "ffffffff-ffff-ffff-ffff-ffffffffffff", name: "Cut for Dana",
       sourceRevision: 1, sourceDigest: digest, documentId: projectId, createdBy: "opaque-jonah",
-      createdByDisplayName: "Jonah Reyes", createdAt: "2026-12-09T12:00:00Z", approval: null },
+      createdByDisplayName: "Jonah", createdAt: "2026-12-09T12:00:00Z", approval: null },
     { checkpointId: projectId, name: "Approved review cut", sourceRevision: 0, sourceDigest: digest,
-      documentId: projectId, createdBy: "opaque-dana", createdByDisplayName: "Dana Pell",
-      createdAt: "2026-12-09T11:00:00Z", approval: { approvedBy: "opaque-dana", approvedAt: "2026-12-09T13:00:00Z" },
-      approvedByDisplayName: "Dana Pell" },
+      documentId: projectId, createdBy: "opaque-dana", createdByDisplayName: "Dana",
+      createdAt: "2026-12-09T04:59:00Z", approval: { approvedBy: "opaque-dana", approvedAt: "2026-12-09T13:00:00Z" },
+      approvedByDisplayName: "Dana" },
   ];
   const read = async () => (await checkpointOracle([response({ projectId, checkpoints: rows, nextBeforeCheckpointId: null }, 200, cpURL)],
-    cpURL, { ...saved, document: { id: projectId } })).rows;
+    cpURL, { ...saved, document: { id: projectId } }, undefined, new Date("2026-12-09T15:00:00Z"))).rows;
   const actual = await read();
   assert.deepEqual(actual.map(row => [row.name, row.attribution, row.approval]), [
-    ["Cut for Dana", "Revision 1 · Jonah Reyes · 07:00", "Not approved"],
-    ["Approved review cut", "Revision 0 · Dana Pell · 06:00", "Approved by Dana Pell"],
+    ["Cut for Dana", "Revision 1 · named by Jonah · Today, 07:00", "Not approved"],
+    ["Approved review cut", "Revision 0 · named by Dana · 23:59", "Approved by Dana"],
   ]);
   verifySeedCheckpoints(actual);
   const receipts = rows.map(({ checkpointId, sourceRevision, sourceDigest, createdBy, approval }) =>
@@ -346,7 +346,7 @@ test("checkpoint oracle independently proves both real fixture approvals and nam
     /matches immutable seed receipts/);
   assert.throws(() => verifySeedCheckpoints(actual.slice(0, 1)), /two real checkpoint/);
   delete rows[1].approvedByDisplayName;
-  assert.throws(() => verifySeedCheckpoints(actual.map((row, i) => i ? { ...row, approval: "Approved by Unknown author" } : row)), /Dana Pell/);
+  assert.throws(() => verifySeedCheckpoints(actual.map((row, i) => i ? { ...row, approval: "Approved by Unknown author" } : row)), /Approved by Dana/);
   assert.equal((await read())[1].approval, "Approved by Unknown author");
 });
 

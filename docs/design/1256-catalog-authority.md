@@ -751,10 +751,11 @@ identity, removal or migration rule.
   retired, with a permanent note. A service that dies during its own drain still
   keeps both closed until the operator recovers that same operation.
 - **A restore also disconnects every paired Chrome.**
-- **Permanent closure** is replayed only through a supplied closing step (#286).
-  Without one, a restore across a closure refuses.
+- **Permanent closure** (#286) is journaled as the removal of everyone. With the
+  journal, both restores replay it: a project deleted since the backup is closed again.
 
 Host wiring (launchd entries for Authoring and the broker, the host configuration
 and the scheduled commands) belongs to #287: Authoring cannot start in shared mode
-without the front door. Restoring when the original database is lost entirely is
-refused today, because the design's cross-check needs it.
+without the front door. When the original database is lost entirely, `restore`
+refuses and `restore-lost` is used instead: it lets in only the Owner the operator
+names for each project (Research `docs/design/1256-lost-original.md`).

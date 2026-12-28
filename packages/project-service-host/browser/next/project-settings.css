@@ -35,6 +35,9 @@
 .ps-card:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 .ps-card[data-sub="keywords"] { gap: 10px; }
 .ps-card[data-sub="pace"] { gap: 12px; }
+.ps-dictionary-heading { border-top: 1px solid #262b33; padding-top: 8px; }
+.ps-dictionary-list { display: grid; gap: 4px; list-style: none; padding: 3px; margin: 0; max-height: 220px; overflow: auto; }
+.ps-dictionary-word { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 3px 0; font: 500 12.5px/1.35 Inter, sans-serif; overflow-wrap: anywhere; }
 .ps-card.ps-own { margin-top: 16px; }
 .ps-group { display: grid; gap: 2px; margin-top: 18px; padding-top: 12px; border-top: 1px solid #262b33; }
 .ps-group:focus { outline: none; }
@@ -157,3 +160,12 @@
 .ps-closure-body { margin: 0; color: #c3c8d0; font: 400 12.5px/1.45 Inter, sans-serif; }
 .ps-closure-name { color: #f2efe8; overflow-wrap: anywhere; user-select: text; white-space: pre-wrap; }
 .ps-closure-actions { justify-content: flex-end; gap: 8px; }
+
+.ps-rights-chip { flex: 0 0 auto; padding: 3px 7px; border-radius: 4px; font: 600 11px/1.2 Inter, sans-serif; }
+.ps-rights-chip[data-state="not_confirmed"] { background: #262117; color: #f4e1b9; }
+.ps-rights-chip[data-state="confirmed"] { background: #1a2a21; color: #bfe3c9; }
+.ps-rights-body { display: grid; }
+.ps-rights-body > [role="status"]:not(:empty) { margin-top: 8px; }
+.ps-rights-current { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.ps-rights-unconfirmed, .ps-rights-question { color: #f2efe8; font: 500 12px/1.45 Inter, sans-serif; text-wrap: pretty; }
+.ps-rights-unconfirmed { padding: 8px 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; }

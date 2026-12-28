@@ -7,6 +7,7 @@ export interface StashRowEditorSaveMetadata {
   groupId: string | null;
   expectedRevision: number;
   expectedRowIds: string[];
+  stashSnapshot?: string;
 }
 
 export interface StashRowEditorOpenOptions {

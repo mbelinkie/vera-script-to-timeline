@@ -70,6 +70,10 @@
       "description": "Frozen Producer sound defaults (#646). Omitted keeps the earlier short fades and the refusal of unacknowledged speech over narration.",
       "$ref": "#/$defs/RowAudioTreatmentV2"
     },
+    "rowAudioDucking": {
+      "description": "Opt in to the offline music and ambience level curve under narration and speech. Prep Media does not set this input.",
+      "const": "speech-v1"
+    },
     "musicBindings": {
       "description": "Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.",
       "type": "array",
