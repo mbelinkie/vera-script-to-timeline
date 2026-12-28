@@ -85,15 +85,19 @@ it.each(Object.keys(SIZES) as Size[])("Show in Stash reveals the exact parked it
   });
 }, 120_000);
 
-it("Show in Stash unfolds only the section that holds the parked item", async () => {
+it.each([false, true])("Show in Stash unfolds only the folds that hold the parked item (grouped: %s)", async grouped => {
   await inFixture(async (f, browser) => {
     const head = await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!);
-    const target = {sectionId: randomUUID(), rowId: f.rows.s04!.id}, other = {sectionId: randomUUID(), rowId: f.rows.s03!.id};
+    const target = {sectionId: randomUUID(), rowId: f.rows.s04!.id, firstId: f.rows.s03!.id, groupId: randomUUID()};
+    const other = {sectionId: randomUUID(), rowId: f.rows.s02!.id, firstId: f.rows.s01!.id, groupId: randomUUID()};
     let edited = head.document;
-    for (const [title, {sectionId, rowId}] of [["Parked rows", target], ["Other rows", other]] as const) {
+    for (const [title, {sectionId, rowId, firstId, groupId}] of [["Parked rows", target], ["Other rows", other]] as const) {
       const commands: Parameters<typeof applyRowEditV2>[2][] = [{kind: "create_stash_section", sectionId, title},
-        {kind: "stash_rows", rowIds: [rowId], bundleId: randomUUID(),
-          destination: {sectionId, parentRowId: null, afterRowId: null, beforeRowId: null}}];
+        grouped
+          ? {kind: "stash_group_rows", rowIds: [firstId, rowId], bundleId: randomUUID(), groupId,
+            sectionId, parentRowId: null, afterRowId: null}
+          : {kind: "stash_rows", rowIds: [rowId], bundleId: randomUUID(),
+            destination: {sectionId, parentRowId: null, afterRowId: null, beforeRowId: null}}];
       for (const command of commands) {
         const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
         expect(result.ok).toBe(true);
@@ -106,8 +110,15 @@ it("Show in Stash unfolds only the section that holds the parked item", async ()
     const page = await f.open(browser, "editor", "1280x800", "&panel=stash");
     try {
       const fold = (id: string) => page.locator(`#next-side-panel [data-z44-section-fold="${id}"]`);
+      const groupFold = (id: string) => page.locator(`#next-side-panel [data-z44-group-fold="${id}"]`);
       const item = (id: string) => page.locator(`#next-side-panel [data-sitem="${id}"]`);
-      for (const {sectionId, rowId} of [target, other]) {
+      for (const {sectionId, rowId, groupId} of [target, other]) {
+        if (grouped) {
+          await groupFold(groupId).click();
+          expect(await groupFold(groupId).getAttribute("aria-expanded")).toBe("false");
+          expect(await item(rowId).count()).toBe(0);
+          if (sectionId === other.sectionId) continue;
+        }
         await fold(sectionId).click();
         await expect.poll(() => fold(sectionId).getAttribute("aria-expanded")).toBe("false");
         expect(await item(rowId).count()).toBe(0);
@@ -120,7 +131,12 @@ it("Show in Stash unfolds only the section that holds the parked item", async ()
       expect(await marked(page).getAttribute("data-sitem")).toBe(target.rowId);
       expect(await usefulView(item(target.rowId), "#next-side-panel")).toBe(true);
       expect(await fold(target.sectionId).getAttribute("aria-expanded")).toBe("true");
-      expect(await fold(other.sectionId).getAttribute("aria-expanded")).toBe("false");
+      if (grouped) {
+        expect(await groupFold(target.groupId).getAttribute("aria-expanded")).toBe("true");
+        expect(await groupFold(other.groupId).getAttribute("aria-expanded")).toBe("false");
+      } else {
+        expect(await fold(other.sectionId).getAttribute("aria-expanded")).toBe("false");
+      }
       expect(await item(other.rowId).count()).toBe(0);
       expect(await page.getByText("The original location is no longer available.").count()).toBe(0);
       expect(await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!)).toEqual(before);

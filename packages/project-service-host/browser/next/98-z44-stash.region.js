@@ -51,14 +51,16 @@ export default {
       toggle: id => toggle(foldState.folded, "data-z44-group-fold", id),
       toggleSection: id => toggle(foldState.foldedSections, "data-z44-section-fold", id) };
     let title, root, viewport, disposed = false;
-    // A folded section does not render its items, so the jump unfolds the one that
-    // holds the target. The target is the item itself, not its section, note
-    // attachment or action button.
+    // Find the target in the projection because folded sections and groups can
+    // hide it from the DOM. Open its folds before focusing the item.
     saved.revealCommentStash = rowId => {
       if (disposed) return false;
       const section = projectZ44(saved.head.document).sections
         .find(({ entries }) => entries.some(entry => entry.rowId === rowId));
-      if (section && foldState.foldedSections.delete(section.id)) render();
+      const entry = section?.entries.find(entry => entry.rowId === rowId);
+      const openedSection = section && foldState.foldedSections.delete(section.id);
+      const openedGroup = entry?.groupId && foldState.folded.delete(entry.groupId);
+      if (openedSection || openedGroup) render();
       return revealCommentTarget(root, "data-sitem", rowId);
     };
     const preferences = ctx.viewPreferences;
