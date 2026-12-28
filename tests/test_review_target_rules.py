@@ -237,7 +237,7 @@ def test_unedited_sound_tracks_show_no_changes_in_either_direction() -> None:
     assert seen["starts"] == {"r1": 0, "r2": 48}
 
 
-def test_a_youtube_page_turned_on_is_a_script_change() -> None:
+def test_changes_to_a_page_composite_are_script_changes() -> None:
     """#165: otherwise accepting Resolve's trim would drop the page unseen."""
 
     def manifest(**extra: object) -> Json:
@@ -260,4 +260,10 @@ def test_a_youtube_page_turned_on_is_a_script_change() -> None:
     }
     assert script_changes(case)["changed"] == {}
     case["currentManifest"] = manifest(youtubePageComposite={"version": 1})
+    assert script_changes(case)["changed"] == {"r1": {"clip"}}
+
+    case["baselineManifest"] = manifest(pageSpotlight={"cues": [{"frame": 1}]})
+    case["currentManifest"] = manifest(pageSpotlight={"cues": [{"frame": 1}]})
+    assert script_changes(case)["changed"] == {}
+    case["currentManifest"] = manifest(pageSpotlight={"cues": [{"frame": 2}]})
     assert script_changes(case)["changed"] == {"r1": {"clip"}}

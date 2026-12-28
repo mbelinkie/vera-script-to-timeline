@@ -798,6 +798,15 @@ export function createResearchClient(options: {
     source,
     readQuotePicture: quotePicture,
 
+    async myRoleChangedBy(projectId: string, membershipVersion: number): Promise<unknown> {
+      if (!UUID.test(projectId) || !Number.isInteger(membershipVersion) || membershipVersion < 1 ||
+          membershipVersion > 2_147_483_647) throw new Error("Invalid Research membership.");
+      const result = await requestJson(
+        `/api/authoring/projects/${projectId}/my-role-changed-by?membershipVersion=${membershipVersion}`,
+        undefined, AbortSignal.timeout(3_000), 4096);
+      return object(result) ? result.roleChangedBy : undefined;
+    },
+
     async quotes(projectId: string, offset: number): Promise<{ quotes: ResearchQuoteRecord[]; nextOffset: number | null }> {
       if (!UUID.test(projectId) || !Number.isSafeInteger(offset) || offset < 0 || offset > MAX_LIBRARY_OFFSET) {
         throw new Error("Invalid Research quote page.");

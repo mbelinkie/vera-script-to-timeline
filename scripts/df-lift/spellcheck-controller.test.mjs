@@ -55,7 +55,7 @@ function fixture() {
     visible(field, yes = true) { intersection([{ target: field, isIntersecting: yes, intersectionRect: bounds }]); },
     access(projectId, writable = true, accessId = 1) { controller.setAccess({ projectId, writable, accessId }); },
     enable(value) { enabled = value; preferenceListener(); },
-    event(type, target) { events.get(type)?.({ type, target }); },
+    event(type, target, detail) { events.get(type)?.({ type, target, detail }); },
     async run() { const pending = [...timers.values()]; timers.clear(); for (const fn of pending) fn(); await turn(); },
     mutate(field) { mutation([{ type: "characterData", target: { nodeType: 3, parentElement: field } }]); },
   };
@@ -128,6 +128,30 @@ test("dictionary addition requires matching receipt; ignore and visibility inval
   f.visible(f.first, false);
   f.jobs[1].resolve({ flags: f.jobs[1].job.tokens.map(flag) }); await turn();
   assert.equal(f.registry.has("vera-spelling"), false);
+  f.controller.dispose();
+});
+test("matching project dictionary notification rereads and rejects stale reads and worker replies", async () => {
+  const f = fixture();
+  const changed = projectId => f.event("vera-project-dictionary-changed", f.doc, { projectId });
+  f.access("p"); f.visible(f.first); await f.run();
+  changed("q"); await f.run();
+  assert.equal(f.reads.length, 1, "another project's event must not invalidate");
+  changed("p"); await f.run();
+  assert.equal(f.reads.length, 2);
+  f.reads[0].resolve(receipt("p", ["wrng"])); await turn();
+  assert.equal(f.jobs.length, 0, "superseded GET cannot restore an accepted word");
+  f.reads[1].resolve(receipt("p", ["wrng"])); await turn();
+  assert.deepEqual(f.jobs[0].job.accepted, ["wrng"]);
+  changed("p"); await f.run();
+  f.reads[2].resolve(receipt("p")); await turn();
+  assert.deepEqual(f.jobs[1].job.accepted, []);
+  f.jobs[1].resolve({ flags: f.jobs[1].job.tokens.map(flag) }); await turn();
+  assert.equal(f.registry.get("vera-spelling").size, 1, "removed word is flagged again");
+  f.jobs[0].resolve({ flags: [] }); await turn();
+  assert.equal(f.registry.get("vera-spelling").size, 1, "old acceptance cannot clear the new flag");
+  changed("q"); await f.run();
+  assert.equal(f.reads.length, 3);
+  assert.equal(f.registry.get("vera-spelling").size, 1);
   f.controller.dispose();
 });
 test("native spelling is disabled explicitly only on opted-in authored controls", () => {

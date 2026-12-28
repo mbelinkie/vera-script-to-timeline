@@ -368,6 +368,25 @@ export async function handleResearchLibraryMedia(
 
 function target(document: ScriptDocumentV2, selector: string, id: string) {
   const grouped = (rowId: string) => document.stashGroups?.some(group => group.rowIds.includes(rowId)) ?? false;
+  if (selector === "additionalPayloadId") {
+    // A dedicated read selector cannot accidentally address the row's first
+    // clip or reuse the narrated bind/trim command. Only active additional
+    // placements participate, even when several share a Research clip pin.
+    const owners = document.activeDraft.blocks.flatMap(row => row.type === "visual_only"
+      ? (row.additionalVisuals ?? []).filter(visual => visual.payload.payloadId === id).map(visual => ({ row, visual }))
+      : []);
+    if (owners.length !== 1) return undefined;
+    const { row, visual } = owners[0]!;
+    const pin = visual.researchClip && transcriptResearchClipV2(visual.researchClip);
+    if (!pin) return undefined;
+    return {
+      rowId: row.id, payloadId: visual.payload.payloadId, pin, bindable: false,
+      binding: visual.frameBinding, range: visual.visualOnlyTiming.selectedSourceRange,
+      narrated: false, audioPolicy: visual.payload.audioPolicy,
+      independentDuration: !!(visual.visualOnlyTiming.placementDuration || visual.visualOnlyTiming.matchAudioDuration),
+      attach: () => false,
+    };
+  }
   if (selector === "payloadId") {
     const owner = findPrimaryResearchOwnerV2(document, id);
     if (!owner?.payload.researchClip || !document.activeDraft.blocks.includes(owner.row)) return undefined;
@@ -394,14 +413,20 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
       },
     };
   }
-  const direct = document.activeDraft.blocks.find(block => block.id === id);
-  const note = document.activeDraft.blocks.find(block =>
+  const stashed = selector === "stashClipRowId";
+  const rows = stashed ? (document.stash ?? []).flatMap(bundle => bundle.rows) : document.activeDraft.blocks;
+  const direct = rows.find(block => block.id === id);
+  const note = stashed ? undefined : rows.find(block =>
     block.type === "narration" && block.attachedFootage?.clip.id === id);
   if (direct && note) return undefined;
   const attachment = note?.type === "narration" ? note : undefined;
   const row = direct ?? attachment?.attachedFootage?.clip;
   const pin = row?.type === "visual_only" ? transcriptResearchClipV2(row.researchClip) : undefined;
   if (row?.type !== "visual_only" || !pin) return undefined;
+  if (stashed && (grouped(row.id) || row.frameBinding || row.visualOnlyTiming.selectedSourceRange ||
+      row.payload.pictureKind !== "unresolved_visual" || row.payload.source.kind !== "unresolved_visual" ||
+      row.payload.youtubePresentation || !/^[A-Za-z0-9_-]{11}$/u.test(pin.video.youtubeVideoId) ||
+      pin.loggedSelection.exportEndMs > 86_400_000)) return undefined;
   const sequence = attachment?.primaryVisualSequence;
   const slot = sequence?.slots[0];
   const bindable = !grouped(attachment?.id ?? row.id) &&
@@ -617,9 +642,12 @@ export async function handleResearchMedia(
     if (!presentation) return response(503, { error: "youtube_presentation_unavailable" });
     return handlePresentationRead(request, value, config, research, projects, authorization, presentation);
   }
-  const selector = Object.hasOwn(value, "payloadId") ? "payloadId" : "clipRowId";
+  const selector = Object.hasOwn(value, "stashClipRowId") ? "stashClipRowId" :
+    Object.hasOwn(value, "additionalPayloadId") ? "additionalPayloadId" :
+    Object.hasOwn(value, "payloadId") ? "payloadId" : "clipRowId";
   const id = value[selector];
   const action = value.action;
+  const stashTrim = selector === "stashClipRowId";
   const preview = action === "saved" || action === "logged" || action === "frame";
   const keys = ["timelineProjectId", selector, "expectedRevision", "expectedDigest", "expectedRowEditRevision", "action",
     ...(action === "frame" ? ["frame"] : [])];
@@ -630,6 +658,7 @@ export async function handleResearchMedia(
       !Number.isSafeInteger(value.expectedRowEditRevision) || Number(value.expectedRowEditRevision) < 0 ||
       typeof value.expectedDigest !== "string" || !digest.test(value.expectedDigest) ||
       (action !== "bind" && action !== "describe" && !preview) ||
+      (stashTrim && action !== "describe") ||
       (action === "frame" && !Number.isSafeInteger(value.frame))) {
     return response(400, { error: "invalid_request" });
   }
@@ -645,7 +674,7 @@ export async function handleResearchMedia(
     // authorizes the source and establishes an exact match for the current revision.
     return isDeepStrictEqual(snapshotResearchCandidateV2(current), owner.pin);
   };
-  await research.authorizeTimelineProject(config.projectId, action === "bind" ? "edit_document" : "view_document");
+  await research.authorizeTimelineProject(config.projectId, action === "bind" || stashTrim ? "edit_document" : "view_document");
   const saved = await read();
   if (!saved.ok) return saved;
   const head = await saved.json() as SavedHead;
@@ -653,12 +682,12 @@ export async function handleResearchMedia(
   const owner = target(head.document, selector, id);
   if (!owner) return response(404, { error: "research_occurrence_unavailable" });
   if (!(await authorizeResearch(owner))) return response(409, { error: "research_pin_changed" });
-  if (action === "bind" && !owner.binding && !owner.bindable)
+  if (action === "bind" && (selector === "additionalPayloadId" || !owner.binding && !owner.bindable))
     return response(422, { error: "research_binding_unsupported" });
   const descriptorInput = { pin: owner.pin, rowId: owner.rowId, payloadId: owner.payloadId };
   try {
     const verified = await resolveResearchMedia(config, owner.pin, owner.rowId, owner.payloadId,
-      action === "bind" && !owner.binding, action === "describe", request.signal);
+      action === "bind" && !owner.binding, action === "describe" && !stashTrim, request.signal);
     request.signal.throwIfAborted();
     if (owner.binding && !isDeepStrictEqual(owner.binding, verified.binding)) {
       return response(409, { error: "research_media_changed" });
@@ -681,6 +710,7 @@ export async function handleResearchMedia(
     if (!latest.ok) return latest;
     if (!matches(await latest.json() as SavedHead)) return stale();
     request.signal.throwIfAborted();
+    if (stashTrim) return response(200, { binding: verified.binding, revision: head.revision, digest: head.digest });
     if (bytes) return new Response(new Uint8Array(bytes), { headers: {
       "Content-Type": action === "frame" ? "image/png" : "video/mp4", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
     } });

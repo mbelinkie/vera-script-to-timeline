@@ -22,6 +22,7 @@ import { projectPrimarySequenceV2, validateScriptDocumentV2 } from "./authoring-
 import { UNREADABLE_DOCUMENT_CODES_V2 } from "./authoring-v2-rows.js";
 import { readPrompterRow, type PrompterRowReading } from "./prompter-rows.js";
 import {
+  briefCameraCues,
   escapeCueText,
   renderPrompterText,
   type PrompterCamera,
@@ -111,7 +112,15 @@ interface SourceDocumentIdentity {
   liveContentHash: string;
 }
 
-const SETTING_NAMES = ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations"];
+const SETTING_NAMES = ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations", "simplifyCameraChanges"];
+
+export function isPrompterExportSettings(settings: unknown): settings is PrompterExportSettings {
+  return settings !== null && typeof settings === "object" && !Array.isArray(settings) &&
+    "includeSectionNavigation" in settings && typeof settings.includeSectionNavigation === "boolean" &&
+    "includeBeatNumbers" in settings && typeof settings.includeBeatNumbers === "boolean" &&
+    Object.entries(settings).every(([key, value]) =>
+      SETTING_NAMES.includes(key) && (typeof value === "boolean" || value === undefined));
+}
 /** A v1 script whose identities clash cannot be read; its other problems are worked around. */
 const UNREADABLE_DOCUMENT_CODE_V1 = /^SCHEMA_INVALID$|_ID_DUPLICATE$/u;
 
@@ -132,12 +141,7 @@ export function exportPrompter(
   input: unknown,
   settings: PrompterExportSettings,
 ): PrompterExportResult {
-  if (
-    typeof settings?.includeSectionNavigation !== "boolean" ||
-    typeof settings?.includeBeatNumbers !== "boolean" ||
-    !["boolean", "undefined"].includes(typeof settings.includeNonSpokenAnnotations) ||
-    Object.keys(settings).some((key) => !SETTING_NAMES.includes(key))
-  ) {
+  if (!isPrompterExportSettings(settings)) {
     return {
       ok: false,
       diagnostics: [
@@ -194,9 +198,12 @@ function createExport(
   }
   if (identityDiagnostics.length > 0) return { ok: false, diagnostics: identityDiagnostics };
   const text = renderPrompterText(
-    rows.map((row) => prompterItem(row, includeAnnotations)),
+    rows.map((row): PrompterItem => "direction" in row
+      ? { kind: "direction", sections: row.labelSections, text: row.direction }
+      : prompterSpokenItem(row, includeAnnotations, settings.simplifyCameraChanges)),
     settings.includeBeatNumbers,
   );
+  const { simplifyCameraChanges, ...legacySettings } = settings;
   const sidecar: PrompterExportV1 = {
     schemaVersion: "prompter-export/v1",
     sourceDocument: {
@@ -205,7 +212,7 @@ function createExport(
       liveHeadSequence: document.liveHeadSequence,
       contentHash: document.liveContentHash,
     },
-    settings: { ...settings },
+    settings: simplifyCameraChanges === true ? { ...legacySettings, simplifyCameraChanges } : legacySettings,
     textSha256: sha256(text),
     beats: plans.flatMap((plan) => sidecarBeats(plan, includeAnnotations)),
   };
@@ -343,12 +350,7 @@ function unresolvedPassages(states: readonly PrompterCamera[]): ResolvedRange[] 
   return passages;
 }
 
-function prompterItem(row: BlockPlan | DirectionPlan, includeAnnotations: boolean): PrompterItem {
-  if ("direction" in row) return { kind: "direction", sections: row.labelSections, text: row.direction };
-  return prompterSpokenItem(row, includeAnnotations);
-}
-
-function prompterSpokenItem(row: BlockPlan, includeAnnotations: boolean): PrompterSpokenItem {
+function prompterSpokenItem(row: BlockPlan, includeAnnotations: boolean, simplifyCameraChanges = false): PrompterSpokenItem {
   const { text, words, directions } = includeAnnotations
     ? row.reading
     : { text: row.block.text, words: row.block.tokens, directions: [] };
@@ -359,6 +361,7 @@ function prompterSpokenItem(row: BlockPlan, includeAnnotations: boolean): Prompt
     words: words.map(({ startOffset, endOffset }) => ({ start: startOffset, end: endOffset })),
     directions,
     cameras: row.states,
+    ...(simplifyCameraChanges ? { omittedCameraCues: briefCameraCues(row.block, row.states) } : {}),
     beatStarts: row.beats.map(({ start }) => start),
     notes: row.annotations
       .filter(({ annotation }) => includeAnnotations && annotation.includeInPrompter)

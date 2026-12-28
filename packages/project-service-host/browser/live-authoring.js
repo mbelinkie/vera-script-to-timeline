@@ -419,6 +419,15 @@ export async function captureSavedCommentAnchor(access, head, anchor, signal) {
     const row = head.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
     const liveRow = client.read().document?.activeDraft.blocks.find(block => block.id === anchor.blockId);
     if (!row || !liveRow || !module.sameJson(row, liveRow)) return null;
+    if (anchor.kind === "card") {
+      const ids = row.type === "narration" ? [
+        ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => slot.id),
+        ...(row.unattachedVisuals ?? []).map(item => item.slotId),
+      ] : row.type === "visual_only" ? [row.payload.payloadId,
+        ...(row.additionalVisuals ?? []).map(item => item.payload.payloadId)] : [];
+      if (head.document.activeDraft.blocks.filter(block => block.id === row.id).length !== 1 ||
+          ids.filter(id => id === anchor.cardId).length !== 1) return null;
+    }
     const result = await module.captureLiveCommentAnchor(client.doc, status, anchor);
     return exact() ? result : null;
   } finally {

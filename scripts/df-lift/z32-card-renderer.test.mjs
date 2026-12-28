@@ -16,7 +16,10 @@ const mockDocument = {
     querySelectorAll(selector) { return elements(this).filter(node => selector.split(", ").includes(node.tag)); },
     setAttribute(key, value) { this.attrs[key] = value; },
     removeAttribute(key) { delete this.attrs[key]; },
-    addEventListener() {},
+    addEventListener(type, listener) {
+      if (!this.events) Object.defineProperty(this, "events", { value: {} });
+      this.events[type] = listener;
+    },
     append(child) { adopt(child, this); this.children.push(child); },
     replaceWith(node) {
       adopt(node, this.parent);
@@ -116,6 +119,86 @@ test("viewer role is derived by caller, not query; waiting and missing media rem
   assert.equal(waiting.attrs["aria-label"], "Still Image, " + literal + ". Waiting to attach to words. — activate for details");
   assert.equal(createZ32Card(mockDocument, card(picked), "1280x800", "producer").attrs["data-z32-media"], "unavailable");
   assert.equal(createZ32Card(mockDocument, card(unpicked), "1280x800", "producer").attrs["data-z32-media"], "none");
+});
+
+test("#2248 the standalone Hold input saves only its exact placement; invalid, cancelled and duplicate edits do not write", async () => {
+  const calls = [];
+  const edits = { writable: true, async visual(...args) { calls.push(args); return { ok: true }; } };
+  const model = card(picked, { occurrenceId: "saved-payload", placement: "standalone", rowWords: false,
+    holdSeconds: "2.5", canEditHold: true });
+  const root = createZ32Card(mockDocument, model, "1280x800", "editor", edits);
+  root.isConnected = true;
+  const input = elements(root).find(n => n.tag === "input");
+  assert.equal(input.attrs["data-z32-unwired"], undefined);
+  assert.equal(input.attrs.readonly, undefined);
+  let message;
+  input.setCustomValidity = value => { message = value; };
+  input.reportValidity = () => assert.match(message, /positive/);
+  const key = key => input.events.keydown({ key, preventDefault() {}, stopPropagation() {} });
+  input.value = "1.0009";
+  await input.events.change();
+  assert.equal(input.value, "2.5");
+  input.value = "7";
+  await key("Escape");
+  assert.equal(input.value, "2.5");
+  input.value = "2.500";
+  await input.events.change();
+  assert.equal(input.value, "2.5");
+  assert.deepEqual(calls, []);
+  input.value = "1.001";
+  await key("Enter");
+  await input.events.change();
+  assert.deepEqual(calls, [["saved-row", {
+    kind: "set_visual_only_hold", rowId: "saved-row", payloadId: "saved-payload", holdSeconds: 1.001,
+  }, "Set visual hold"]]);
+  assert.equal(input.value, "1.001");
+  edits.writable = false;
+  input.value = "5";
+  await input.events.change();
+  assert.equal(input.value, "1.001");
+  assert.equal(calls.length, 1);
+  for (const role of ["editor", "producer", "viewer"]) {
+    const denied = createZ32Card(mockDocument, { ...model, canEditHold: false }, "1024x768", role, edits);
+    const field = elements(denied).find(n => n.tag === "input");
+    if (role === "viewer") assert.equal(field, undefined);
+    else assert.equal(field.attrs.readonly, "");
+  }
+  assert.equal(elements(createZ32Card(mockDocument, model, "1024x768", "editor", edits))
+    .find(n => n.tag === "input").attrs.readonly, "");
+  edits.writable = true;
+  assert.equal(elements(createZ32Card(mockDocument, model, "1024x768", "viewer", edits))
+    .find(n => n.tag === "input"), undefined);
+});
+
+test("#2248 a pending or refused hold cannot create a second write, and the default remains unset until edited", async () => {
+  const calls = [];
+  let resolve;
+  const edits = { writable: true, visual(...args) {
+    calls.push(args);
+    return new Promise(done => { resolve = done; });
+  } };
+  const model = card(picked, { occurrenceId: "saved-payload", placement: "standalone", rowWords: false,
+    holdSeconds: null, canEditHold: true });
+  const root = createZ32Card(mockDocument, model, "1024x768", "producer", edits);
+  root.isConnected = true;
+  const input = elements(root).find(n => n.tag === "input");
+  assert.equal(input.attrs.value, "");
+  assert.equal(input.attrs.readonly, undefined);
+  input.value = "4";
+  const commit = input.events.change();
+  assert.equal(input.readOnly, true);
+  const duplicate = input.events.change();
+  assert.equal(calls.length, 1);
+  await duplicate;
+  resolve({ ok: false });
+  await commit;
+  assert.equal(input.value, "");
+  assert.equal(input.readOnly, false);
+  root.isConnected = false;
+  input.value = "7";
+  const detached = input.events.change();
+  assert.equal(calls.length, 1);
+  await detached;
 });
 
 const named = node => elements(node).find(n => n.attrs.role === "img");
