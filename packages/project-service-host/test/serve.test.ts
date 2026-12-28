@@ -4552,6 +4552,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       settings_id: settingsId, settings_revision: "1", settings_json: settingsJson,
       content_digest: "sha256:" + createHash("sha256").update(settingsJson).digest("hex"),
     }] as never[]
+    }) : sql.includes("FROM stt_project_build_agents a LEFT JOIN stt_resolve_computers") ? Promise.resolve({ rows: []
     }) : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [{
       document_id: f.head.document.id, revision: String(f.head.revision),
       document_json: JSON.stringify(f.head.document), content_digest: f.head.digest,

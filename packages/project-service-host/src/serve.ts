@@ -20,7 +20,7 @@ import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   BuildRequestEmailDelivery, type AcceptedSourceAuthority, type BuildRequestEmailOptions, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
-  ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService,
+  ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService, readRenderPresetInventory,
   ProjectBuildRequestService, takeBackForProducerEdit } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
@@ -417,7 +417,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         const { role } = await auth.authorizeInTransaction(db, projectId,
           { principalKind: "user", principalId: actor }, "view_document");
         if (role === "producer") await takeBackForProducerEdit(db, projectId, actor);
-      });
+      }, (db, projectId) => readRenderPresetInventory(db, projectId, auth));
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const presenterImage = createPresenterImageHandler(auth, identity, documents, countdownStore.projectMediaRoot);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
