@@ -147,7 +147,7 @@ function createSession(document, schema) {
   // One change at a time. A change made while another is saving waits for it, and is applied to the result.
   async function save(state, build, label) {
     if (busy) { state.later.push([build, label]); return; }
-    if (!ctx.edits.writable) return;
+    if (!writable()) return;
     const intent = build(state);
     if (!intent) {
       const next = state.later.shift();
@@ -165,11 +165,12 @@ function createSession(document, schema) {
     if (active !== state && refused) {
       // It closed while its last change was being saved: bring it back, saying so, with the title that was typed.
       state.later = [];
-      if (present && !active && ctx.edits.writable) {
+      if (present && !active && writable()) {
         const writing = document.activeElement?.closest?.("[data-prose]");
-        start({ rowId: state.rowId, overlayId: state.overlayId, fromCard: state.fromCard, basis: state.basis, values: state.values, typed: state.typed, refused: state.typed }, writing ? undefined : "heading");
-        active.message = result.message || "The Table could not be saved.";
-        render();
+        if (start({ rowId: state.rowId, overlayId: state.overlayId, fromCard: state.fromCard, basis: state.basis, values: state.values, typed: state.typed, refused: state.typed }, writing ? undefined : "heading")) {
+          active.message = result.message || "The Table could not be saved.";
+          render();
+        } else keepWords(state);
       } else keepWords(state);
       return;
     }
@@ -606,6 +607,7 @@ function createSession(document, schema) {
       ctx.defer(() => ctx.slots.delete("tablePanel"));
     }
     ctx.defer(() => { if (!carried) { close(false); clearMarks(); } });
+    if (active && !writable()) { keepWords(active); close(false); }
     if (active?.overlayId && !busy && !refresh(active)) close(false);
     if (active) render(); else paintMarks();
   }

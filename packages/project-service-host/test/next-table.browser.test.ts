@@ -81,6 +81,13 @@ it("opens the exact saved Table card by mouse or keyboard, not another occurrenc
       await card.locator(".z73-card-summary").click();
       expect(await reader.locator(panel).count()).toBe(0);
     }
+    // A real script lock turns the editor's card into a read-only card.
+    const locked = await s.h.request(`/authoring/projects/${s.h.projectId}/script-lock`, "owner", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ locked: true }) });
+    expect(locked.status).toBe(200);
+    await expect.poll(() => cards[1]!.getAttribute("data-z73-open")).toBeNull();
+    await cards[1]!.locator(".z73-card-summary").click();
+    expect(await page.locator(panel).count()).toBe(0);
     expect(await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!).then(result =>
       result.document.activeDraft.blocks.flatMap(row => row.type === "narration" ? row.overlayEvents.flatMap(event => event.table ? [[event.id, event.table.values.title]] : []) : [])))
       .toEqual([[ids[0], "Table 1"], [ids[1], "Table 2"]]);
