@@ -23,8 +23,7 @@ async function inStore(mode, operation) {
 const startingWith = parts => IDBKeyRange.bound(parts, [...parts, []]);
 
 /**
- * A record is `{ id, items, counted, update, restoreRevision }`, or `{ id, items, copyOnly: true }`
- * once its words may only be copied: the page has said they were not saved, so they are never sent.
+ * A record holds a replayable update, words to copy, or an unapplied notice awaiting dismissal.
  */
 export function waitingEdits(projectId, actorId, storage = globalThis.localStorage) {
   // One at a time, so that a save cannot land after the removal that follows it.
@@ -49,6 +48,16 @@ export function waitingEdits(projectId, actorId, storage = globalThis.localStora
   const left = note("leftEdits"), told = note("othersEdits");
   return {
     save: record => next(() => inStore("readwrite", store => store.put({ ...record, stamp: crypto.randomUUID(), projectId, actorId }))),
+    /** Replace the replayable update only if another tab has not written a newer one. */
+    markUnapplied(record, outcome) {
+      const marker = { projectId, actorId, id: record.id, stamp: crypto.randomUUID(), items: [], counted: false, unapplied: outcome };
+      return next(() => inStore("readwrite", store => {
+        const request = store.get([projectId, actorId, record.id]);
+        request.onsuccess = () => {
+          if (request.result?.stamp === record.stamp) store.put(marker);
+        };
+      })).then(() => marker);
+    },
     remove,
     /** This account's own, except what it has already chosen to leave behind. */
     async load() {

@@ -24,6 +24,7 @@ import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAu
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
+import { isPrompterExportSettings } from "@vera/contracts/prompter-export";
 import { pickupSettings, prepareSavedPickups } from "./pickup-authoring.js";
 import {
   boundedResearchMemberName, publicResearchQuote, ResearchReadError, validResearchLabel, type createResearchClient, type ResearchQuoteRecord,
@@ -1688,20 +1689,10 @@ export function createAuthoringHandler(
       const requestedSettings = body.settings;
       const pickups = pickupsOnly ? pickupSettings(requestedSettings, body.pickups) : undefined;
       if (pickups === null) return prompterReply({ error: "invalid_prompter_export" }, 400);
-      if (requestedSettings !== undefined &&
-          (!record(requestedSettings) ||
-            !exact(requestedSettings, Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") ?
-              ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations"] :
-              ["includeSectionNavigation", "includeBeatNumbers"]) ||
-            typeof requestedSettings.includeSectionNavigation !== "boolean" ||
-            typeof requestedSettings.includeBeatNumbers !== "boolean" ||
-            (Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") &&
-              typeof requestedSettings.includeNonSpokenAnnotations !== "boolean"))) {
+      if (requestedSettings !== undefined && !isPrompterExportSettings(requestedSettings)) {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
       }
-      const settings = requestedSettings === undefined ?
-        { includeSectionNavigation: false, includeBeatNumbers: false } :
-        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean; includeNonSpokenAnnotations?: boolean };
+      const settings = requestedSettings ?? { includeSectionNavigation: false, includeBeatNumbers: false };
       try {
         const read = (part: string) => projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/${part}`, {
           method: "GET", headers: { authorization },

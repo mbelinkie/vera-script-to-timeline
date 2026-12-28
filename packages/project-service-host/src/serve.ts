@@ -378,7 +378,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     }
     if (idleFailed) throw new QaStartupRefusal();
-    const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode);
+    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
+    const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode, accountResearch?.readRoleChangedBy);
     const { researchMedia } = infrastructure;
     // Beside the private identity too, and away from every folder a build uses. A shared host has no
     // private identity file and is not the writer's own computer, so it never speaks.
@@ -449,7 +450,6 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     if (shared) await collaboration.resumePending();
     else await collaboration.recover();
-    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
     const accountResearchCatalog = accountResearch?.accountResearchCatalog ?? infrastructure.accountResearchCatalog;
     const researchChoicePort = accountResearch?.researchChoiceReadPort ?? infrastructure.researchChoiceReadPort ??
       (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
