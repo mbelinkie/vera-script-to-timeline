@@ -1,4 +1,4 @@
-import { mountVisualPicker } from "./z51-library-picker.js";
+import { currentVisualPicker, mountVisualPicker } from "./z51-library-picker.js";
 import * as shell from "./z40-library-shell.generated.js";
 import * as header from "./z40-library-header.generated.js";
 import * as controlsAll from "./z40-library-controls-default.generated.js";
@@ -282,6 +282,19 @@ export function mountLibrary(ctx) {
     apply();
   }
   render();
+  // A menu-started quote choice opens the actual saved quote list, even if
+  // the user's previous Library filter hid all quotes.
+  let lastQuotePick;
+  const revealQuotePicker = () => {
+    const pick = ctx.edits && currentVisualPicker(ctx.edits);
+    if (pick?.media === "quote" && pick !== lastQuotePick) {
+      lastQuotePick = pick;
+      setFilters({ kind: "quotes", query: "", use: "all", logger: "", label: "" });
+    } else if (pick?.media !== "quote") lastQuotePick = undefined;
+  };
+  ctx.document.addEventListener("vera:visual-picker", revealQuotePicker);
+  ctx.defer(() => ctx.document.removeEventListener("vera:visual-picker", revealQuotePicker));
+  revealQuotePicker();
   mountVisualPicker(ctx, interior, footageList);
   ctx.onResize(render);
   // Z41 and Z42 mount their cards after this (Z42 once its read settles) and

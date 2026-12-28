@@ -3,6 +3,7 @@
 import { readSelection } from "./z51-selection-toolbar.js";
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity } from "./z54-quote-placement-model.js";
 import { rowGaps } from "../row-model.js";
+import { currentVisualPicker, cancelVisualPicker } from "./z51-library-picker.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
 const key = value => JSON.stringify(value);
@@ -118,6 +119,10 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
   const cues = [];
   const model = () => edits.state()?.document;
   const live = () => !disposed && edits.writable;
+  const quotePick = () => {
+    const pick = currentVisualPicker(edits);
+    return pick?.media === "quote" ? pick : null;
+  };
   const acquire = () => { if (!hold) hold = edits.holdBlurRefresh(); };
   const release = focus => { const fn = hold; hold = null; void fn?.(focus); };
   const clearCues = () => { for (const node of cues.splice(0)) node.remove(); };
@@ -189,6 +194,7 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
     active = drag = null;
     clearCues();
     old?.dialog?.remove();
+    if (old?.picker && quotePick() === old.picker) cancelVisualPicker(edits, document);
     if (d) {
       stopEdge(d);
       d.cardRoot.removeAttribute("data-z54-dragging");
@@ -209,25 +215,29 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
   }
   async function commit(info, snapshot) {
     if (active !== info || info.submitted) return;
-    if (!live() || !info.current() || !resolveQuoteTarget(model(), snapshot)) { close(true); return; }
+    if (info.picker && quotePick() !== info.picker || !live() || !info.current() || !resolveQuoteTarget(model(), snapshot)) { close(true); return; }
     info.submitted = true;
     if (info.go) info.go.disabled = true;
     if (info.cancel) info.cancel.disabled = true;
     const undoFocus = snapshot.rowId ? { rowId: snapshot.rowId, offset: snapshot.selection.start } : null;
     try {
       await edits.placeQuote(info.card, snapshot, { undoFocus,
-        current: () => active === info && live() && info.cardRoot.isConnected && info.current() });
+        current: () => active === info && live() && info.cardRoot.isConnected && info.current() && (!info.picker || quotePick() === info.picker) });
     } finally {
       if (active === info) close(true);
     }
   }
   async function open(info) {
     if (active || drag || !start(info)) return;
-    const hit = remembered, snapshot = await hit?.pending;
+    const picker = info.picker = quotePick();
+    const hit = picker ? {
+      prose: [...root.querySelectorAll("[data-prose]")].find(node => node.getAttribute("data-prose") === picker.target.rowId),
+    } : remembered;
+    const snapshot = picker ? picker.target : await hit?.pending;
     if (active !== info || !live() || !info.current()) { if (active === info) close(false); return; }
     const valid = snapshot && resolveQuoteTarget(model(), snapshot) ? snapshot : null;
     const attach = valid?.kind === "selected_words";
-    cue(hit, valid);
+    if (!picker || hit?.prose) cue(hit, valid);
     const dialog = info.dialog = element(document, "div", "data-q30dlg");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "false");
@@ -245,7 +255,7 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
     const where = valid ? quoteDestinationText(model().activeDraft.blocks.find(b => b.id === valid.rowId), valid) : "";
     const sub = valid ? attach ? "Adds " + picture + " and a quote box " + where + "." :
       "Adds the quote " + where + " as spoken words in quotation marks, with " + picture + " and a quote box on those words." :
-      hit ? "The caret is inside a sentence or the selection is not available. Click just before a sentence (or at the end of the row) to insert, or select words to attach." :
+      picker ? "The selected words changed. Close and choose the words again." : hit ? "The caret is inside a sentence or the selection is not available. Click just before a sentence (or at the end of the row) to insert, or select words to attach." :
         "Click a sentence boundary in the script to insert, or select words to attach, then choose Place in script… again.";
     destination.setAttribute("id", "q30dlg-d");
     destination.append(element(document, "span", "data-q30destlabel", title), element(document, "span", null, sub));
@@ -364,12 +374,12 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
     button.setAttribute("aria-haspopup", "dialog");
     button.addEventListener("pointerdown", event => {
       if (event.button !== 0 || !current() || !live()) return;
-      const selected = native(); if (selected) remembered = capture(selected);
+      if (!quotePick()) { const selected = native(); if (selected) remembered = capture(selected); }
       event.preventDefault();
     });
     button.addEventListener("click", event => { event.stopPropagation(); void open(info()); });
     cardRoot.addEventListener("pointerdown", event => {
-      if (event.button !== 0 || event.target.closest("button,a,input,select,textarea") || active || drag || !live() || !current()) return;
+      if (event.button !== 0 || event.target.closest("button,a,input,select,textarea") || active || drag || quotePick() || !live() || !current()) return;
       const selected = native();
       if (selected) remembered = capture(selected);
       acquire(); event.preventDefault();

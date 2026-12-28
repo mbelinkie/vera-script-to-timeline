@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadError, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
-import type { FootageReplacementRequest } from "@vera/project-documents";
+import type { FootageReplacementRequest, ProjectQuoteTemplates } from "@vera/project-documents";
 import type { Page, Response as PlaywrightResponse } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
@@ -45,7 +45,7 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
 const longTranscript = "A documentary transcript about the harbor. ".repeat(12) + "Hidden lighthouse discovery.";
 let granted = true;
 async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false,
-  configure?: (document: ScriptDocumentV2) => void) {
+  configure?: (document: ScriptDocumentV2) => void, quoteTemplates?: ProjectQuoteTemplates) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
@@ -76,7 +76,7 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
     }
     configure?.(seed.document);
     await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
-      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
+      undefined, undefined, { ...infrastructure, ...(quoteTemplates ? { quoteTemplates } : {}), accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -848,6 +848,79 @@ it("attaches a quote to words while the other person types in another row", asyn
     await expect.poll(boxes, { timeout: 15_000 }).toEqual([before, 0, "Another row and B types on"]);
     expect(await status(a)).toBe("");
   });
+}, 120_000);
+
+it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, with cancel, Undo and unavailable template", async () => {
+  const projectRevisionId = "revision_" + "b".repeat(24);
+  const settingSha256 = "sha256:" + "c".repeat(64);
+  let templateAvailable = true;
+  await footage(true, async ({ h, rows, open }) => {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v2", id: randomUUID(), projectId: h.projectId,
+        version: 1, settingsHash: "sha256:" + "a".repeat(64), quoteTemplateProjectRevisionId: projectRevisionId } });
+    const page = await open("editor", "&panel=closed");
+    const before = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const row = before.activeDraft.blocks.find(block => block.id === rows[0])!;
+    if (row.type !== "narration") throw new Error("Missing narration");
+    const token = row.tokens[0]!;
+    const read = async () => {
+      const document = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+      const current = document.activeDraft.blocks.find(block => block.id === row.id);
+      if (current?.type !== "narration") throw new Error("Missing narration");
+      return { text: current.text, tokens: current.tokens, boxes: current.overlayEvents.filter(event => event.quoteBox) };
+    };
+    const choose = async () => {
+      await caret(page, row.id, token.startOffset, token.endOffset);
+      await prose(page, row.id).dispatchEvent("mouseup");
+      await page.locator('[data-cmt-selbtn="visual"]').click();
+      await page.locator('[data-z51-selection-menu] [data-z51-action="select:graphic"]').click();
+      // Before #2249 this exact menu item is absent.
+      await page.getByRole("menuitem", { name: /EV24 Quote Box/ }).click();
+      await page.locator("[data-z51-quote-picker]").waitFor();
+    };
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await choose();
+    await page.locator("[data-z51-quote-picker]").getByRole("button", { name: "Cancel" }).click();
+    expect(await read()).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
+    await choose();
+    // Moving the native caret to a different row must not retarget the picker.
+    await caret(page, rows[2]!, 0);
+    await card.locator("[data-q30place]").click();
+    expect(await page.locator("[data-q30destlabel]").innerText()).toBe("Attach quote · narration unchanged");
+    await page.locator("[data-q30cancel]").click();
+    await page.locator("[data-z51-quote-picker]").waitFor({ state: "hidden" });
+    expect(await read()).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
+    await choose();
+    await caret(page, rows[2]!, 0);
+    await card.locator("[data-q30place]").click();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(async () => (await read()).boxes.length, { timeout: 15_000 }).toBe(1);
+    const placed = await read();
+    expect(placed.text).toBe(row.text);
+    expect(placed.tokens).toEqual(row.tokens);
+    expect(placed.boxes[0]).toMatchObject({
+      timing: { start: { anchor: { tokenId: token.id } }, end: { anchor: { tokenId: token.id } } },
+      quoteBox: { researchQuoteId: quote.itemId, displayText: quoteText, speakerName: quote.speakerName,
+        speakerTitle: quote.speakerTitle, citationText, templateProjectRevisionId: projectRevisionId, templateRevision: settingSha256 },
+    });
+    expect(placed.boxes[0]!.quoteBox!.backgroundPayloadId).toBeTruthy();
+    await page.locator("[data-undo]").click();
+    await expect.poll(read, { timeout: 15_000 }).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
+    templateAvailable = false;
+    await choose();
+    await card.locator("[data-q30place]").click();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(() => status(page)).toContain("The saved quote template is unavailable");
+    expect(await read()).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
+    const viewer = await open("viewer");
+    const viewCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
+    await viewCard.waitFor();
+    expect(await viewCard.locator("[data-q30place]").count()).toBe(0);
+    expect(await prose(viewer, row.id).getAttribute("contenteditable")).not.toBe("true");
+    expect(await viewer.locator("[data-z51-quote-picker]").count()).toBe(0);
+  }, quoteText, false, undefined, { listSelectableQuoteTemplates: (_actor, projectId) => ({ ok: true,
+    value: templateAvailable ? [{ projectId, projectRevisionId, settingSha256, displayName: "Synthetic configured quote",
+      revisionLabel: "2", attribution: "separate" }] : [] }) });
 }, 120_000);
 
 it("navigates every Library quote use with keyboard and read-only access (#2245)", async () => {
