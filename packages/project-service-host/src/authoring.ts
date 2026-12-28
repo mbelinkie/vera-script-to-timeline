@@ -2508,6 +2508,9 @@ export function createAuthoringHandler(
             editSettings = { durationFrames: frames, alignment: resolvedAlignment };
           }
         }
+        // Say why the saved values no longer fit, so the author can fix them before a Build does.
+        const editFit = editSettings && editing?.fromRowId && divider && inputs !== undefined
+          ? resolveAuthoringTransitionSettingsV2(document, inputs, divider, editSettings) : undefined;
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
         const editQualified = transitionEvidence?.resolveTarget !== undefined;
@@ -2568,6 +2571,7 @@ export function createAuthoringHandler(
           transitionMenuEditable: editable,
           ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
           ...(editSettings ? { transitionEditSettings: editSettings } : {}),
+          ...(editFit?.ok === false ? { transitionEditProblem: editFit.reason } : {}),
           ...(editable ? {} : { transitionMenuUnavailableReason: savedTransitions ?
             "Manage the transition list in Project settings." : trustedAccountBrowser ?
               "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });

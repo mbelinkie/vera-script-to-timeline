@@ -79,10 +79,8 @@ const page = `<!doctype html><html lang="en"><head><meta charset="utf-8"><link r
 <link rel="stylesheet" href="/next/font.css"><style>body{margin:0}</style><script type="module" src="/test.js"></script></head>
 <body><div id="next-frame"></div></body></html>`;
 // The script page's own row regions and shells, with no header, side panel or saved-project service.
-// This fixture has no edits capability for any role, so it does not mount authoring gap panels.
 const mount = `import { regions } from "/next/regions-index.js";
 import { createRegionRuntime, loadStyles } from "/next/region-runtime.js";
-import { readOnlyReviewRegion } from "/next/review-rows.js";
 import { instantiate as sheet } from "/next/dfz-page-shell.generated.js";
 import { instantiate as body } from "/next/dfz-doc-body-shell.generated.js";
 const frame = document.getElementById("next-frame");
@@ -94,7 +92,7 @@ const shell = { id: "test-shell", styleOrder: 1, styles: ["dfz-page-shell.genera
     ctx.onResize(() => { for (const node of nodes) node.setAttribute("data-df-variant", ctx.viewport()); });
   } };
 const rows = ["z20-rows", "z21-narration", "z22-annotations", "z30-on-camera", "z32-cards", "z31-footage", "z33-graphics",
-  "z35-visual-chrome", "z34-connectors"].map(name => readOnlyReviewRegion(regions.find(region => region.id === name)));
+  "z35-visual-chrome", "z34-connectors"].map(name => regions.find(region => region.id === name));
 const runtime = createRegionRuntime({ document, frame, status: null, compact: matchMedia("(max-width: 1024px)"),
   params: new URLSearchParams(), edits: undefined }, [shell, ...rows]);
 const saved = await (await fetch(new URLSearchParams(location.search).get("script") ?? "/script.json")).json();

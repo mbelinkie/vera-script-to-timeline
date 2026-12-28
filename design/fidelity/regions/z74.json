@@ -1,0 +1,485 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s18.dfz-z74-add.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.1b",
+      "note": "The whole popover.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-add.close",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.1b",
+      "note": "The Close button.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] [data-f=\"px\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-close"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-dissolve.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2a",
+      "note": "The whole popover.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-dissolve.close",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2a",
+      "note": "The Close button.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] [data-f=\"px\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-close"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-wipe.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2b",
+      "note": "The whole popover.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-wipe.close",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2b",
+      "note": "The Close button.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] [data-f=\"px\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-close"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-short.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.3a",
+      "note": "The whole popover.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-short.close",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.3a",
+      "note": "The Close button.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] [data-f=\"px\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-close"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-add.cut",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.1b",
+      "note": "Cut, chosen.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] [data-f=\"pick-cut\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] [data-z74-choice=\"cut\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-add.help",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.1b",
+      "note": "What the list offers.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] > span"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-help"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-add.foot",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.1b",
+      "note": "Edit menu and Done.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] > div:last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-foot"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-dissolve.duration",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2a",
+      "note": "Duration label, stepper and box.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] div:has(> #s18-dur)"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-line:has(> #z74-duration)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-dissolve.alignment",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2a",
+      "note": "Alignment, bar and split.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] div:has(> div > #s18-al)"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-align"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-short.duration",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.3a",
+      "note": "Duration label, stepper and box.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] div:has(> #s18-dur)"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-line:has(> #z74-duration)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-short.alignment",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.3a",
+      "note": "Alignment, bar and split.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] div:has(> div > #s18-al)"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-align"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-wipe.angle",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2b",
+      "note": "The fixed Angle.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] [data-f=\"angle\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-angle"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-dissolve.actions",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2a",
+      "note": "Change effect and Remove transition.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] div:has(> [data-f=\"change\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-actions"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-dissolve.end",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2a",
+      "note": "The picture-only note and Done.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] > div:last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-end"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-wipe.actions",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2b",
+      "note": "Change effect and Remove transition.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] div:has(> [data-f=\"change\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-actions"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-wipe.end",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2b",
+      "note": "The picture-only note and Done.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] > div:last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-end"
+      },
+      "alignPageY": true
+    }
+  ]
+}

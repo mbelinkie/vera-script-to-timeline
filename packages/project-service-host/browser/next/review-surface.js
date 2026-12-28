@@ -8,7 +8,7 @@ import { instantiate as page } from "./dfz-page-shell.generated.js";
 import { instantiate as body } from "./dfz-doc-body-shell.generated.js";
 import { mountMarks, mountOverlayMarks, reviewSides } from "./review-marks.js";
 import { CHOICES, reviewStatus, reviewTotals, VERSION } from "./review-wording.js";
-import { addBadge, createReviewRows, readOnlyReviewRegion, reviewWindow } from "./review-rows.js";
+import { addBadge, createReviewRows, reviewWindow } from "./review-rows.js";
 import { mountInspection } from "./review-inspect.js";
 import { transitionWording } from "./review-transitions.js";
 import { reviewCommentLocations } from "./review-comments.js";
@@ -31,7 +31,7 @@ const SHOWS = { "Accept Resolve": "RESOLVE", "Keep current script": "SCRIPT", "C
 const rowRegion = id => {
   const region = regions.find(item => item.id === id);
   if (!region) throw new Error("The script page no longer has the region " + id);
-  return readOnlyReviewRegion(region);
+  return region;
 };
 // The review's own regions around the script page's: where rows mount, then the two passes of marks.
 const OWN = {

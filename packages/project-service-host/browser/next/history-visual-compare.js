@@ -1,6 +1,6 @@
 // Read-only saved comparison. The History owner supplies verified snapshots and
 // owns picker/Back/scope invalidation; this stage owns no requests or edits.
-import { readOnlyReviewRegion, reviewWindow } from "./review-rows.js";
+import { reviewWindow } from "./review-rows.js";
 import { mountMarks, mountOverlayMarks, reviewPassageMarks } from "./review-marks.js";
 import { isFootage, visualOrdinals, z32Kind } from "./z20-card-order.js";
 import { z32CardData } from "./z32-card-model.js";
@@ -197,14 +197,6 @@ const node = (document, tag, text, attrs = {}) => {
   return element;
 };
 
-export function historyRowRegions(regions, ids) {
-  return ids.map(id => {
-    const region = regions.find(item => item.id === id);
-    if (!region) throw Error("Missing shared review row region: " + id);
-    return readOnlyReviewRegion(region);
-  });
-}
-
 // The paired review's exact row regions and generated shell, but no
 // reconciliation rail, ghost copies, decisions, edits or live media capability.
 // A private stylesheet registry preserves the live editor's cascade.
@@ -214,7 +206,11 @@ async function mountSavedRows({ document, host, view, marks, revision, current, 
   const shadow = host.attachShadow({ mode: "open" });
   const stage = node(document, "div", null, { id: "review-stage", class: "review-stage review-half-width" });
   shadow.append(stage);
-  const chosen = historyRowRegions(regions, ROW_REGIONS);
+  const chosen = ROW_REGIONS.map(id => {
+    const region = regions.find(item => item.id === id);
+    if (!region) throw Error("Missing shared review row region: " + id);
+    return region;
+  });
   const shell = { id: "history-review-stage", styleOrder: 1,
     styles: ["dfz-page-shell.generated.css", "dfz-doc-body-shell.generated.css"],
     mount(ctx) {

@@ -20,6 +20,13 @@ export function transitionChoice(projection, entry, placement = "adjacent") {
   return projection.transitionMenuEditable && entry.id === crossDissolve && projection.legacyTransitionDefault ? { legacy: true } : null;
 }
 
+// Whether the saved values still fit the footage, in the host's own words when they do not.
+export function transitionFit(projection) {
+  const problem = projection?.transitionEditProblem;
+  return { fits: !!projection?.transitionEditSettings && !problem, problem,
+    short: !!problem?.startsWith("Insufficient source handles") };
+}
+
 export function transitionUses(document, menuId) {
   const effect = effectForMenuId(menuId);
   if (!effect) return [];

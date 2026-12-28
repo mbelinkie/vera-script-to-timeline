@@ -11371,7 +11371,21 @@ describe("browser authoring over the local project service", () => {
         expect(await addTransition.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe("none");
         await page.keyboard.press("Enter");
         const panel = page.locator("[data-z74-transition-panel]");
-        await panel.getByRole("button", { name: "Cross Dissolve", exact: true }).click();
+        const dissolve = panel.locator('[data-z74-choice="resolve/native/simple/cross-dissolve"]');
+        await dissolve.waitFor();
+        await focused(panel.getByRole("heading", { name: "Add transition", exact: true }));
+        // Closing without choosing saves nothing and returns to the divider, by key and by button.
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+        await focused(addTransition);
+        await page.keyboard.press("Enter");
+        await dissolve.waitFor();
+        await panel.getByRole("button", { name: "Close", exact: true }).click();
+        await focused(addTransition);
+        expect(await read()).toEqual(transitionBasis);
+        expect(puts).toBe(4);
+        await page.keyboard.press("Enter");
+        await dissolve.click();
         const applied = await waitRevision(before.revision + 5);
         const intent = applied.document.rowTransitions?.[0];
         expect(intent?.id).toEqual(expect.any(String));
@@ -11390,35 +11404,55 @@ describe("browser authoring over the local project service", () => {
         await redo();
         expect((await waitRevision(before.revision + 7)).document.rowTransitions).toEqual([intent]);
         await focused(remove);
+        // One occurrence's own length: opened, changed, undone, then saved values shown again on opening.
+        const edit = chosen.getByRole("button", { name: "Edit Cross Dissolve", exact: true });
+        const frames = panel.getByRole("textbox", { name: "Duration in frames", exact: true });
+        await refresh(await read());
+        await edit.click();
+        await expect.poll(() => frames.inputValue()).toBe("12");
+        expect(await panel.getByRole("button", { name: "Centered", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        await frames.fill("7");
+        await frames.press("Enter");
+        await expect.poll(() => panel.getByRole("alert").textContent()).toBe("Use an even number of frames.");
+        expect(puts).toBe(7);
+        await frames.fill("16");
+        await frames.press("Enter");
+        const changed = await waitRevision(before.revision + 8);
+        expect(changed.document.rowTransitions).toEqual([{ ...intent, settings: { durationFrames: 16, alignment: "center" } }]);
+        await focused(edit);
+        await undo();
+        expect((await waitRevision(before.revision + 9)).document.rowTransitions).toEqual([intent]);
+        await focused(edit);
         await page.reload();
         await ready();
         await remove.waitFor();
         expect(await chosen.locator("[data-z20-transition-id]").textContent()).toContain("Cross Dissolve");
         expect(await chosen.locator("[data-z20-transition-id]").getAttribute("data-z20-transition-id")).toBe(intent?.id);
         await remove.click();
-        expect((await waitRevision(before.revision + 8)).document.rowTransitions ?? []).toEqual([]);
+        expect((await waitRevision(before.revision + 10)).document.rowTransitions ?? []).toEqual([]);
         await focused(addTransition);
         await undo();
-        expect((await waitRevision(before.revision + 9)).document.rowTransitions).toEqual([intent]);
+        expect((await waitRevision(before.revision + 11)).document.rowTransitions).toEqual([intent]);
         await focused(remove);
         // A genuine unrelated structural edit makes the earlier trusted
         // evidence stale. The other exact clip pair must not acquire an intent.
         await divider(3).getByRole("button", { name: "Add row", exact: true }).click();
-        const staleBasis = await waitRevision(before.revision + 10);
+        const staleBasis = await waitRevision(before.revision + 12);
         const secondBlank = staleBasis.document.activeDraft.blocks.find(block => !oldIds.includes(block.id));
         expect(secondBlank).toMatchObject({ type: "narration", text: "" });
         await focused(page.locator(`[data-prose="${secondBlank?.id}"]`));
         await other.waitFor();
         await other.click();
         await expect.poll(() => panel.textContent()).toContain("Prepare current project timing and source evidence");
-        expect(await panel.getByRole("button", { name: "Cross Dissolve", exact: true }).isDisabled()).toBe(true);
+        expect(await dissolve.getAttribute("aria-disabled")).toBe("true");
+        await dissolve.click({ force: true });
         await panel.getByRole("button", { name: "Done", exact: true }).click();
         expect(await read()).toEqual(staleBasis);
-        expect(puts).toBe(10);
+        expect(puts).toBe(12);
         // The refused action did not create an Undo entry: the last real
         // insertion, not a transition, is the next thing Undo removes.
         await undo();
-        const afterRefusal = await waitRevision(before.revision + 11);
+        const afterRefusal = await waitRevision(before.revision + 13);
         expect(afterRefusal.document.activeDraft).toEqual(applied.document.activeDraft);
         expect(afterRefusal.document.rowTransitions).toEqual([intent]);
         const accessPattern = `**/authoring/projects/${projectId}/access`;

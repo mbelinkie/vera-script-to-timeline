@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { transitionKind } from "../../packages/project-service-host/browser/next/project-settings.js";
 import { createSettingController } from "../../packages/project-service-host/browser/next/setting-controller.js";
-import { crossDissolve, edgeWipe, transitionChoice } from "../../packages/project-service-host/browser/next/z74-transition-model.js";
+import { crossDissolve, edgeWipe, transitionChoice, transitionFit } from "../../packages/project-service-host/browser/next/z74-transition-model.js";
 
 const projectId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const mutationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -92,30 +92,20 @@ test("S18 modern occurrence choices prefer the qualified prefill and never inven
 });
 
 
-test("S18 authoring-only floating CSS does not prevent isolated read-only Review rows mounting", async () => {
-  const base = "../../packages/project-service-host/browser/next/";
-  const { default: rows } = await import(base + "50-z20-rows.region.js");
-  const { readOnlyReviewRegion } = await import(base + "review-rows.js");
-  const { orderedStyles } = await import(base + "region-runtime.js");
-  const shell = "z70-floating-shell.generated.css";
-  const shellOwner = { id: "z70-dark-panel", styleOrder: 170, styles: [shell], mount() {} };
-  const reviewRows = readOnlyReviewRegion(rows);
-  assert.deepEqual(orderedStyles([reviewRows]), rows.styles);
-  assert.equal(reviewRows.mount, rows.mount);
-  assert.ok(rows.sharedStyles.includes(shell), "authoring retains the registered shell dependency");
-  assert.throws(() => orderedStyles([rows]), /Invalid shared CSS: z20-rows/u);
-  assert.equal(orderedStyles([rows, shellOwner]).filter(file => file === shell).length, 1);
+test("S18 rows still mount in Review and History, which have no authoring panels", async () => {
+  const { default: rows } = await import("../../packages/project-service-host/browser/next/50-z20-rows.region.js");
+  const { orderedStyles } = await import("../../packages/project-service-host/browser/next/region-runtime.js");
+  // Both pages order the rows' styles without the floating-panel region that authoring has.
+  assert.deepEqual(orderedStyles([rows]), rows.styles);
+  assert.ok(rows.styles.includes("z74-transition-panel.css"));
 });
 
-
-test("S18 History saved-stage row selection excludes authoring-only CSS without dropping rows", async () => {
-  const base = "../../packages/project-service-host/browser/next/";
-  const { default: rows } = await import(base + "50-z20-rows.region.js");
-  const { historyRowRegions } = await import(base + "history-visual-compare.js");
-  const { orderedStyles } = await import(base + "region-runtime.js");
-  const chosen = historyRowRegions([rows], [rows.id]);
-  assert.deepEqual(orderedStyles(chosen), rows.styles);
-  assert.equal(chosen[0].mount, rows.mount);
-  assert.ok(rows.sharedStyles.includes("z70-floating-shell.generated.css"));
-  assert.throws(() => historyRowRegions([rows], ["missing"]), /Missing shared review row region/u);
+test("S18 says a saved transition no longer fits only when the host says so", () => {
+  const transitionEditSettings = { durationFrames: 24, alignment: "center" };
+  assert.deepEqual(transitionFit({ transitionEditSettings }), { fits: true, problem: undefined, short: false });
+  assert.deepEqual(transitionFit({}), { fits: false, problem: undefined, short: false });
+  const short = "Insufficient source handles or adjacent clip duration: incoming lead-in needs 12 frames (available 8).";
+  assert.deepEqual(transitionFit({ transitionEditSettings, transitionEditProblem: short }), { fits: false, problem: short, short: true });
+  const stale = "Prepare current project timing and source evidence before choosing a transition.";
+  assert.deepEqual(transitionFit({ transitionEditSettings, transitionEditProblem: stale }), { fits: false, problem: stale, short: false });
 });

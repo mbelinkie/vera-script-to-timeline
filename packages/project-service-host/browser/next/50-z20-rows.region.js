@@ -20,7 +20,6 @@ export default {
     "z20-section-controls.css",
     "z74-transition-panel.css",
   ],
-  sharedStyles: ["z70-floating-shell.generated.css"],
   mount(ctx) {
     const role = scriptPageRole(ctx.savedProject);
     const comments = ctx.savedProject.commentAccount ? {
@@ -32,7 +31,8 @@ export default {
     } : undefined;
     const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role, ctx.compact, comments);
     const disposeGaps = canEditAuthoring(role)
-      ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits, () => ctx.viewport()) : () => {};
+      ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits,
+        ctx.savedProject.projectSettings && (() => ctx.savedProject.projectSettings?.show("video", "trlist"))) : () => {};
     const disposeFirstRow = canEditAuthoring(role)
       ? mountFirstRow(root, ctx.savedProject.head.document, ctx.edits) : () => {};
     ctx.defer(() => {

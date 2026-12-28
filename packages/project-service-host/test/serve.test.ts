@@ -1268,6 +1268,15 @@ describe("browser transition menu commands (#1033)", () => {
     } };
     expect([...transitionMenu.inMenu, ...transitionMenu.outsideMenu].find(entry => entry.id === cross)?.recoveries,
       "retained edit recoveries").toContainEqual(settings);
+    // #1178: the author hears why saved values stopped fitting, and nothing while they still fit.
+    const fit = async (next: ScriptDocumentV2) => await (await authorized("projection", { document: next, includeTransitionMenu: true,
+      transitionDivider: { transitionId: pair.transitionId, fromRowId: source.id, toRowId: narrated.id } })).json() as Record<string, unknown>;
+    expect(await fit(curated.document)).not.toHaveProperty("transitionEditProblem");
+    const tooLong = structuredClone(curated.document);
+    tooLong.rowTransitions![0]!.settings = { durationFrames: 200, alignment: "center" };
+    saved.set(++revision, tooLong);
+    expect(await fit(tooLong)).toMatchObject({ transitionEditSettings: { durationFrames: 200, alignment: "center" },
+      transitionEditProblem: expect.stringMatching(/^Insufficient source handles/u) as unknown });
   });
 
   it("refuses a geometry-legal edit that the current Build target cannot deliver", async () => {

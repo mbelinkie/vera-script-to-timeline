@@ -334,6 +334,8 @@ test("page-Y alignment is opt-in and requires paired selectors", async () => {
     ...inputs.regions.regions.filter(region => region.id.startsWith("table-card.dfz-z73.")).map(region => region.id),
     ...inputs.regions.regions.filter(region => /^s17\.dfz-z72-(?:fields|lookup-unavailable)(?:\.|$)/u.test(region.id)).map(region => region.id),
     "s17.dfz-z72-template-missing",
+    // S18's review page draws its frame at a fractional height too (#1178).
+    ...inputs.regions.regions.filter(region => region.id.startsWith("s18.dfz-z74-")).map(region => region.id),
     // S04's review page draws its frame at a fractional height too (#1181).
     ...inputs.regions.regions.filter(region => region.id.startsWith("s04.dfz-z77.")).map(region => region.id),
     // F19's review page centres its dialog on a different fraction of a pixel (#1180).

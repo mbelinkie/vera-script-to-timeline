@@ -1,14 +1,18 @@
-// S18 r2: a single mount-owned transition surface using the shared dark shell.
-// All executable choices are bound to a saved-head host projection.
-import { createFloatingShell } from "./z70-floating-shell.js";
-import { crossDissolve, transitionChoice } from "./z74-transition-model.js";
+// S18 r2: the transition popover an author opens from one divider.
+// Every executable choice comes from a saved-head host projection.
+import { crossDissolve, transitionChoice, transitionFit } from "./z74-transition-model.js";
 
-const alignments = [["left", "Ends at cut"], ["center", "Centered"], ["right", "Starts at cut"]];
+const alignments = [["left", "Ends at cut", "ends at cut"], ["center", "Centered", "centered"], ["right", "Starts at cut", "starts at cut"]];
+const alignText = key => alignments.find(([id]) => id === key)?.[2] ?? key;
 const nameOf = entry => entry.descriptor?.effect ?? entry.id;
-const settingsLabel = settings => settings ? settings.durationFrames + " frames · " +
-  (alignments.find(([key]) => key === settings.alignment)?.[1] ?? settings.alignment) : "";
+const settingsLabel = settings => settings.durationFrames + " frames · " + alignText(settings.alignment);
+const before = ({ durationFrames, alignment }) => alignment === "left" ? durationFrames : alignment === "center" ? durationFrames / 2 : 0;
+const splitText = settings => {
+  const first = before(settings);
+  return first + " frame" + (first === 1 ? "" : "s") + " before · " + (settings.durationFrames - first) + " after";
+};
 
-export function transitionPanel(root, edits, viewport) {
+export function transitionPanel(root, edits, openMenu) {
   const doc = root.ownerDocument;
   let active;
   const close = (restore = true) => {
@@ -19,130 +23,187 @@ export function transitionPanel(root, edits, viewport) {
     if (restore && old.opener.isConnected) old.opener.focus();
     void old.release();
   };
-  const open = async (opener, capture, bound, names, mode = bound?.saved ? "settings" : "pick") => {
+  const el = (tag, cls, attrs = {}, ...children) => {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    for (const [key, value] of Object.entries(attrs)) if (value !== undefined) node.setAttribute(key, String(value));
+    node.append(...children.filter(child => child !== null && child !== undefined));
+    return node;
+  };
+  const open = async (opener, capture, bound, names) => {
     close(false);
     const frame = doc.getElementById("next-frame");
-    if (!frame || !edits.writable) return;
-    const panel = createFloatingShell(doc, viewport(), "Transitions");
-    panel.setAttribute("data-z74-transition-panel", "");
-    const heading = panel.querySelector("[data-f=ftitle]");
-    heading.id = "z74-transition-title";
-    panel.setAttribute("aria-labelledby", heading.id);
-    const closeButton = panel.querySelector("[data-f=fclose]");
-    for (const attr of ["aria-disabled", "tabindex", "disabled"]) closeButton.removeAttribute(attr);
-    const body = doc.createElement("div");
-    body.className = "z74-body";
-    panel.append(body);
+    if (!frame || !bound || !edits.writable) return;
+    const heading = el("h3", "z74-title", { id: "z74-transition-title", tabindex: "-1" });
+    const closeButton = el("button", "z74-close", { type: "button", "aria-label": "Close" }, "✕");
+    const status = el("span", "z74-note z74-status", { role: "status" }, "Reading saved transition choices…");
+    const panel = el("div", "z74-panel", { role: "dialog", "data-f": "float", "data-z74-transition-panel": "", "aria-labelledby": heading.id },
+      el("div", "z74-head", {}, heading, closeButton), status);
     const token = { panel, opener, release: edits.holdBlurRefresh(), busy: false };
     active = token;
     const current = () => active === token && root.isConnected && edits.writable;
-    const node = (tag, label, cls) => {
-      const el = doc.createElement(tag);
-      if (label !== undefined) el.textContent = label;
-      if (cls) el.className = cls;
-      return el;
+    const button = (cls, label, action, attrs = {}) => {
+      const node = el("button", cls, { type: "button", ...attrs }, ...(Array.isArray(label) ? label : [label]));
+      node.addEventListener("click", () => {
+        if (current() && !token.busy && node.getAttribute("aria-disabled") !== "true") void action();
+      });
+      return node;
     };
-    const say = (label, cls = "z74-note") => body.append(node("p", label, cls));
-    const group = () => { const el = node("div", undefined, "z74-group"); body.append(el); return el; };
-    const button = (parent, label, action, disabled = false, cls = "") => {
-      const el = node("button", label, cls);
-      el.type = "button";
-      el.disabled = disabled;
-      el.addEventListener("click", () => { if (current() && !token.busy) void action(); });
-      parent.append(el);
-      return el;
+    const place = () => {
+      const anchor = opener.getBoundingClientRect(), box = frame.getBoundingClientRect();
+      const lowest = box.height - panel.offsetHeight - 64; // Clear of the footer.
+      panel.style.top = Math.max(72, Math.min(anchor.bottom - box.top + 8, lowest)) + "px";
     };
-    const status = node("p", "Reading saved transition choices…", "z74-note");
-    status.setAttribute("role", "status");
-    body.append(status);
     closeButton.addEventListener("click", () => close());
     panel.addEventListener("keydown", event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
     });
+    const saved = bound.saved;
+    heading.textContent = saved ? "Transition" : "Add transition";
     frame.append(panel);
-    const anchor = opener.getBoundingClientRect(), box = frame.getBoundingClientRect();
-    panel.style.top = Math.max(72, Math.min(anchor.top - box.top, box.height - 220)) + "px";
-    closeButton.focus();
+    place();
+    heading.focus({ preventScroll: true });
     const review = await edits.transitionContext(capture, current);
     if (!current()) return;
     if (!review) { status.textContent = "The saved transition is unavailable. Close and reopen the divider."; return; }
-    const projection = review.projection;
-    const menu = projection.transitionMenu;
-    const selected = bound?.saved;
-    const view = mode;
-    const where = bound ? names.get(bound.from.id) + " → " + names.get(bound.to.id) : "";
-    const submit = async action => {
+    const { projection } = review, menu = projection.transitionMenu;
+    const submit = async (kind, options = {}) => {
       token.busy = true;
       panel.setAttribute("aria-busy", "true");
+      status.textContent = "";
       let result;
-      try { result = await action(); }
+      try { result = await edits.gapAction(capture, kind, { review, current, ...options }); }
       catch { result = { ok: false, message: "The transition change could not be saved." }; }
       if (!current()) return;
       token.busy = false;
       panel.removeAttribute("aria-busy");
       if (result?.ok || result?.committed) close();
-      else { status.textContent = result?.message || "The transition change was refused."; body.append(status); }
+      else status.textContent = result?.message || "The transition change was refused.";
     };
-    const applyGap = (kind, options = {}) => submit(() => edits.gapAction(capture, kind, { review, current, ...options }));
-    const render = () => {
-      body.replaceChildren();
-      heading.textContent = view === "menu" ? "Project transitions menu" : (selected ? "Transition · " : "Add transition · ") + where;
+    const route = () => el("div", "z74-route", {},
+      el("span", "z74-side", {}, "Out"), el("span", "z74-shot", {}, names.get(bound.from.id)),
+      el("span", "z74-arrow", { "aria-hidden": "true" }, "↓"), el("span", "z74-where", {}, "The cut between these rows"),
+      el("span", "z74-side", {}, "In"), el("span", "z74-shot", {}, names.get(bound.to.id)));
+    const draw = (title, ...content) => {
+      heading.textContent = title;
       status.textContent = "";
-      if (view !== "menu" && bound) {
-        say("Out · " + names.get(bound.from.id) + "\nIn · " + names.get(bound.to.id), "z74-route");
-      }
-      if (view === "pick") {
-        button(body, "Cut", () => selected ? applyGap("remove_row_transition") : close(), false, "z74-choice");
-        for (const entry of menu.inMenu) {
-          const choice = transitionChoice(projection, entry);
-          const label = nameOf(entry);
-          const item = button(body, label, () => applyGap("add_row_transition", { menuId: entry.id }), !choice || !!selected, "z74-choice");
-          item.setAttribute("data-z74-choice", entry.id);
-          const reason = choice ? (choice.legacy ? settingsLabel(projection.legacyTransitionDefault) : settingsLabel(choice.settings)) :
-            (entry.id === crossDissolve ? "Prepare current project timing and source evidence before choosing a transition." : entry.availability?.reason ?? "Not available at this divider.");
-          say(reason);
-        }
-        if (projection.transitionPrefill) {
-          const preferred = menu.inMenu.find(entry => entry.id === projection.transitionPrefill.id);
-          if (preferred) say("Project default · " + nameOf(preferred) + " · " + projection.transitionPrefill.startingDurationFrames + " frames");
-        }
-        say("Only effects verified for this project appear in this menu. Cut is always available.");
-      } else if (view === "settings" && selected) {
-        say(selected.effect, "z74-effect");
-        const saved = projection.transitionEditSettings;
-        const entry = [...menu.inMenu, ...menu.outsideMenu].find(item => item.id === crossDissolve);
-        if (!menu.inMenu.some(item => nameOf(item) === selected.effect)) say("No longer in this project’s menu. This use remains saved.");
-        if (selected.effect === "Edge Wipe") {
-          say(settingsLabel(selected.settings));
-          say("Angle · " + selected.settings.angle + "° · fixed");
-        } else if (saved) {
-          const legal = entry?.recoveries ?? [];
-          const apply = settings => applyGap("edit_row_transition", { settings });
-          const step = delta => legal.find(item => item.durationFrames === saved.durationFrames + delta && item.alignment === saved.alignment);
-          const row = group();
-          button(row, "−", () => apply(step(-2)), !step(-2)).setAttribute("aria-label", "Decrease duration by 2 frames");
-          row.append(node("span", saved.durationFrames + " frames"));
-          button(row, "+", () => apply(step(2)), !step(2)).setAttribute("aria-label", "Increase duration by 2 frames");
-          const alignment = group();
-          for (const [key, label] of alignments) {
-            const candidate = legal.find(item => item.durationFrames === saved.durationFrames && item.alignment === key);
-            const choice = button(alignment, label, () => apply(candidate), !candidate);
-            choice.setAttribute("aria-pressed", String(saved.alignment === key));
-          }
-          const recovery = legal.find(item => item.alignment === saved.alignment && item.durationFrames < saved.durationFrames);
-          if (recovery) button(body, "Shorten to " + recovery.durationFrames + " frames", () => apply(recovery));
-          say("Available changes are checked against the saved timing and target.");
-        } else say("Current timing evidence is unavailable; saved values are unchanged.");
-
-        button(body, "Remove transition", () => applyGap("remove_row_transition"));
-        // The existing backend cannot replace an occurrence with a different
-        // effect in a single command. Never simulate an atomic replacement.
-      }
-      if (view !== "menu") say("Manage the project transition list and defaults in Project settings.");
-      button(body, "Done", () => close());
-      body.append(status);
+      panel.replaceChildren(panel.firstChild, route(), ...content.filter(Boolean), status);
+      place();
     };
-    render();
+
+    const item = (number, name, sub, on, disabled, action, attrs = {}) => button("z74-choice", [
+      el("span", "z74-choice-line", {}, el("span", "z74-number", {}, number), el("span", "z74-choice-name", {}, name),
+        el("span", "z74-mark", {}, on ? "✓" : "")),
+      el("span", "z74-choice-sub", {}, sub),
+    ], action, { "aria-pressed": on, "aria-disabled": disabled, ...attrs });
+    const pick = () => {
+      const items = menu.inMenu.map((entry, index) => {
+        const mine = saved?.effect === nameOf(entry), choice = saved ? null : transitionChoice(projection, entry);
+        const preferred = projection.transitionPrefill?.id === entry.id ? "Project default · " : "";
+        const sub = mine ? "On this cut now" : saved ? "Choose Cut first, then add " + nameOf(entry) + "." :
+          choice ? preferred + settingsLabel(choice.legacy ? projection.legacyTransitionDefault : choice.settings) :
+            entry.availability?.available === false && projection.transitionMenuEditable !== true ? entry.availability.reason :
+              entry.id === crossDissolve ? "Prepare current project timing and source evidence before choosing a transition." :
+                entry.availability?.reason ?? "Not available at this divider.";
+        return item(String(index + 1), nameOf(entry), sub, mine, !mine && !choice,
+          () => mine ? settings() : submit("add_row_transition", { menuId: entry.id }), { "data-z74-choice": entry.id });
+      });
+      draw(saved ? "Change transition" : "Add transition",
+        el("div", "z74-choices", { role: "group", "aria-label": "Transition effect" },
+          item("", "Cut", "No transition.", !saved, false, () => saved ? submit("remove_row_transition") : close(), { "data-z74-choice": "cut" }), ...items),
+        el("span", "z74-help", {}, "Only effects verified for this project are offered, in the project’s order. Each use keeps its own values. Other installed effects aren’t listed."),
+        el("div", "z74-foot", {},
+          openMenu ? button("z74-link", "Edit this project’s menu…", () => { close(); openMenu(); }) : el("span"),
+          button("z74-button", "Done", () => close())));
+    };
+
+    const duration = (values, legal) => {
+      const at = delta => legal.find(choice => choice.durationFrames === values.durationFrames + delta && choice.alignment === values.alignment);
+      const apply = choice => submit("edit_row_transition", { settings: choice });
+      const step = (label, name, delta) => {
+        const node = button("z74-step", label, () => apply(at(delta)), { "aria-label": name });
+        node.disabled = !at(delta);
+        return node;
+      };
+      const input = el("input", "z74-frames", { type: "text", inputmode: "numeric", value: values.durationFrames,
+        "aria-label": "Duration in frames", "aria-describedby": "z74-fit" });
+      const error = el("span", "z74-error", { role: "alert" });
+      error.hidden = true;
+      const commit = () => {
+        if (!current() || token.busy) return;
+        const frames = Number(input.value.trim());
+        const choice = legal.find(value => value.durationFrames === frames && value.alignment === values.alignment);
+        error.hidden = !!choice || frames === values.durationFrames;
+        error.textContent = error.hidden ? "" : frames % 2 ? "Use an even number of frames." : "That length isn’t available at this cut.";
+        if (choice) void apply(choice);
+      };
+      input.addEventListener("change", commit);
+      const longest = Math.max(0, ...legal.filter(choice => choice.alignment === values.alignment).map(choice => choice.durationFrames),
+        transitionFit(projection).fits ? values.durationFrames : 0);
+      return el("div", "z74-field", {},
+        el("div", "z74-line", {}, el("span", "z74-label", { id: "z74-duration" }, "Duration"),
+          el("div", "z74-stepper", { role: "group", "aria-labelledby": "z74-duration" },
+            step("−", "Two frames shorter", -2), input, step("+", "Two frames longer", 2), el("span", "z74-unit", {}, "frames"))),
+        el("span", "z74-fit", { id: "z74-fit" }, longest ? "Cross Dissolve " + alignText(values.alignment) + ": up to " + longest + " frames available here." :
+          "No other length is available " + alignText(values.alignment) + " here."), error);
+    };
+    const alignment = (values, legal) => {
+      const left = before(values) / values.durationFrames;
+      const bar = el("span", "z74-bar-fill");
+      bar.style.left = 50 - left * 50 + "%";
+      return el("div", "z74-field z74-align", {},
+        el("div", "z74-line", {}, el("span", "z74-label", { id: "z74-alignment" }, "Alignment"),
+          el("div", "z74-segments", { role: "group", "aria-labelledby": "z74-alignment", "aria-describedby": "z74-split" },
+            ...alignments.map(([key, label]) => {
+              const on = values.alignment === key;
+              const choice = legal.find(value => value.durationFrames === values.durationFrames && value.alignment === key);
+              return button("z74-segment", label, () => { if (!on) return submit("edit_row_transition", { settings: choice }); },
+                { "aria-pressed": on, "aria-disabled": on || choice ? undefined : true });
+            }))),
+        el("div", "z74-split", {}, el("div", "z74-bar", { "aria-hidden": "true" }, bar, el("span", "z74-bar-cut")),
+          el("span", "z74-split-text", { id: "z74-split", "aria-live": "polite" }, splitText(values))));
+    };
+    const warning = (values, legal, problem) => {
+      const shorter = legal.find(choice => choice.alignment === values.alignment && choice.durationFrames < values.durationFrames);
+      const fix = (label, action) => button("z74-fix", label, action);
+      return el("div", "z74-warning", { role: "alert" },
+        el("span", "z74-warning-head", {}, "⚠ " + values.durationFrames + " frames don’t fit at this cut"),
+        el("span", "z74-warning-text", {}, problem),
+        el("div", "z74-actions", {},
+          shorter ? fix("Shorten to " + shorter.durationFrames + " frames", () => submit("edit_row_transition", { settings: shorter })) : null,
+          ...alignments.filter(([key]) => key !== values.alignment).map(([key, , text]) => {
+            const choice = legal.find(value => value.durationFrames === values.durationFrames && value.alignment === key);
+            return choice ? fix("Keep " + values.durationFrames + " frames, " + text, () => submit("edit_row_transition", { settings: choice })) : null;
+          }),
+          fix("Change to Cut", () => submit("remove_row_transition"))),
+        el("span", "z74-warning-note", {}, "Narration doesn’t move with any fix."));
+    };
+    const settings = () => {
+      const all = [...menu.inMenu, ...menu.outsideMenu], entry = all.find(value => nameOf(value) === saved.effect);
+      const wipe = saved.effect === "Edge Wipe", values = wipe ? saved.settings : projection.transitionEditSettings;
+      const legal = wipe ? [] : entry?.recoveries ?? [], fit = transitionFit(projection);
+      draw("Transition",
+        el("div", "z74-effect", {}, el("div", "z74-effect-line", {}, el("span", "z74-effect-name", {}, saved.effect),
+          entry?.availability?.available ? el("span", "z74-tag", {}, "In builds") : null),
+        el("span", "z74-kind", {}, entry?.descriptor ? "Native · " + entry.descriptor.category : "Unknown effect")),
+        menu.inMenu.some(value => nameOf(value) === saved.effect) ? null :
+          el("span", "z74-off-menu", {}, "No longer in this project’s menu. This use stays exactly as set; you can still " +
+            (wipe ? "" : "change its values or ") + "remove it."),
+        !wipe && values ? duration(values, legal) : null,
+        wipe && values.durationFrames ? el("div", "z74-line", {}, el("span", "z74-label", {}, "Duration"),
+          el("span", "z74-value", {}, settingsLabel(values))) : null,
+        !wipe && values ? alignment(values, legal) : null,
+        wipe && values.angle !== undefined ? el("div", "z74-line z74-angle", {}, el("span", "z74-label", {}, "Angle"),
+          el("span", "z74-angle-value", {}, el("span", "z74-value", {}, values.angle + "°"),
+            el("span", "z74-angle-note", {}, "The one verified setting. Other angles aren’t offered."))) : null,
+        !values ? el("span", "z74-note", {}, "Current timing evidence is unavailable; saved values are unchanged.") : null,
+        !wipe && values && fit.problem ? fit.short ? warning(values, legal, fit.problem) : el("span", "z74-note", {}, fit.problem) : null,
+        el("div", "z74-actions", {}, button("z74-button", "Change effect", () => { pick(); heading.focus({ preventScroll: true }); }),
+          button("z74-button", "Remove transition", () => submit("remove_row_transition"))),
+        el("div", "z74-end", {}, el("span", "z74-note", {}, "Picture only. Narration, clip sound, music and cue anchors are unchanged."),
+          button("z74-done", "Done", () => close())));
+    };
+    if (saved) settings(); else pick();
   };
   return { open, close };
 }

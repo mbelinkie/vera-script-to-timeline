@@ -5,13 +5,13 @@ import { captureGap, resolveGap } from "./z20-gap-model.js";
 import { z20Blocks } from "./z20-model.js";
 import { transitionPanel } from "./z74-transition-panel.js";
 
-export function mountGapControls(root, savedDocument, edits, viewport = () => "1280x800") {
+export function mountGapControls(root, savedDocument, edits, openMenu) {
   if (!edits?.writable) return () => {};
   const document = root.ownerDocument, view = document.defaultView;
   const bands = new Map([...root.children].map(band => [band.getAttribute("data-rowband"), band]));
   const names = new Map(z20Blocks(savedDocument).map(block => [block.id, block.name]));
   const surfaces = [], cleanups = [], focusReleases = [];
-  const transitions = transitionPanel(root, edits, viewport);
+  const transitions = transitionPanel(root, edits, openMenu);
   let disposed = false, gesture;
   const releasePointer = () => {
     const active = gesture;

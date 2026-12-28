@@ -1708,7 +1708,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.1b",
@@ -1728,7 +1728,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.2a",
@@ -1748,7 +1748,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.2b",
@@ -1768,7 +1768,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.3a",
@@ -1788,7 +1788,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.3b",
@@ -1808,7 +1808,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame", "unreachable": "The app has no opening fade or section-break divider: both are planned in #590, and the design marks them Planned." }
     },
     {
       "id": "s18.4a",
@@ -1828,7 +1828,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.builds-today",
@@ -1848,7 +1848,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "f19.flag",
