@@ -257,6 +257,18 @@ export class CollaborationClient {
   get changeCount(): number { return this.localSeq; }
   get storedChangeCount(): number { return this.ackedSeq; }
 
+  /** Check a change that added local Yjs structs against the durably stored live head. */
+  watchStoredChange(): () => boolean {
+    const doc = this.doc, clientId = doc.clientID, revision = this.restoreRevision;
+    const clock = Y.getState(doc.store, clientId);
+    return () => {
+      const status = this.status;
+      return this.doc === doc && this.hasCompletedHandshake && !this.awaitingRemoteStatus && status !== undefined &&
+        (status.restoreRevision ?? 0) === revision && clock > 0 &&
+        (Y.decodeStateVector(base64ToBytes(status.stateVector)).get(clientId) ?? 0) >= clock;
+    };
+  }
+
   /** Everything changed here that the server has not stored, for `adopt` on a later visit. */
   unsentUpdate(): { update: Uint8Array; restoreRevision: number } | undefined {
     if (!this.hasUnsyncedChanges || !this.isDocumentReady) return undefined;

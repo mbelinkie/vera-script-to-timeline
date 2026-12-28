@@ -358,6 +358,10 @@ def _changed(
     return merged, tied
 
 
+def _heard_words(h: Heard, start: int, end: int) -> Json:
+    return {"firstHeard": start, "words": [w["said"] for w in h.words[start:end]]}
+
+
 def _reading(
     sentence: Sentence, heard_of: list[list[int | None]], start: int, end: int, h: Heard
 ) -> Json:
@@ -403,10 +407,7 @@ def _reading(
         "sentenceIndex": sentence.index,
         "cut": cut and {"startFrame": cut["startFrame"], "endFrame": cut["endFrame"]},
         "noCutReason": problem,
-        "said": {
-            "firstHeard": start,
-            "words": [w["said"] for w in h.words[start:end]],
-        },
+        "said": _heard_words(h, start, end),
         "words": out_words,
         "differences": [
             {
@@ -650,6 +651,7 @@ def build_readings(
                 "recordingSha256": recording_sha256,
                 "order": order,
                 "span": _span(delivery, readings, heard),
+                "said": _heard_words(heard, *delivery["range"]),
                 "readings": readings,
             }
         )

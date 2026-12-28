@@ -418,10 +418,9 @@ async function writeGraphicLayer(writer, seed, rowsByKey) {
       invariant(row?.tokens.length, `graphic row ${entry.id} needs narration`);
       const last = overlayLastToken(row, visual);
       const anchor = (token, affinity) => ({ blockId: row.id, tokenId: token.id, affinity, anchorVersion: row.version, quotedWord: token.value });
-      // The design's card is a generic "Lower third"; the app's one template is EV24. Country
-      // "otis" needs no year, and no line is overridden, so the template writes its own text.
-      const values = { country: schema.values.if.properties.country.const, badgeOverrideAssetId: null };
-      for (const key of Object.keys(schema.values.properties)) if (!(key in values) && key !== "year") values[key] = null;
+      // Use the design's Switzerland 2024 example with automatic text and badge.
+      const values = { country: "switzerland", year: 2024, badgeOverrideAssetId: null };
+      for (const key of Object.keys(schema.values.properties)) if (!(key in values)) values[key] = null;
       const event = { id: seedId("lower-third", entry.id, visual.id), version: 1,
         timing: { kind: "timed", start: { kind: "word", anchor: anchor(row.tokens[visual.cue ?? 0], "before") },
           end: { kind: "audible_word_end", anchor: anchor(last, "after") } },
