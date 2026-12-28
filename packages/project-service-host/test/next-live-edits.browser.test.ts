@@ -1003,9 +1003,10 @@ it("#2251 splits selected words and joins either edge with stable anchors, Undo/
       if (!await page.locator("[data-cmt-list]").isVisible())
         await page.getByRole("button", { name: /^Comments/u }).first().click();
       await page.locator("[data-cmt-list]").waitFor();
-      const closed = page.locator('[data-cmt-grp][aria-expanded="false"]');
-      while (await closed.count()) await closed.first().click();
-      const thread = page.locator("[data-cmt-item]").filter({ hasText: "Keep this on two" });
+      const orphaned = page.locator('[data-cmt-grp="orph"]');
+      await orphaned.waitFor();
+      if (await orphaned.getAttribute("aria-expanded") === "false") await orphaned.click();
+      const thread = page.locator('[data-cmt-group="orph"] [data-cmt-item]').filter({ hasText: "“two”" });
       await expect.poll(() => thread.count()).toBe(1);
       const threadId = await thread.getAttribute("data-cmt-item");
       await thread.click();
