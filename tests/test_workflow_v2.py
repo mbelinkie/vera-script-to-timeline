@@ -4506,10 +4506,12 @@ def test_preflight_never_includes_row_map(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("version", "build", "allowed"),
     [
+        ("21.1.0", "14", True),
         ("21.1.1", "10", True),
         ("21.2.0", "6", True),
         ("21.2.0", "7", False),
         ("21.2.1", "6", False),
+        ("21.2.1", "7", False),
     ],
 )
 def test_resolve_212_general_build_admission_is_exact_and_prewrite(
@@ -5274,7 +5276,7 @@ def test_issue769_otio_incompatibility_text_reaches_the_cli(
 
 @pytest.mark.parametrize(
     ("identity", "qualified_route"),
-    [(("21.1.1", "10"), True), (("21.2.0", "6"), False), (("21.2.0", "7"), True)],
+    [(("21.1.1", "10"), True), (("21.2.0", "6"), False)],
 )
 def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
     tmp_path: Path,
@@ -5294,6 +5296,28 @@ def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
     assert "create_project" not in adapter.calls
     assert "import_verified_otio" not in adapter.calls
     assert "apply_v2_transition" not in adapter.calls
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize("version", ["21.2.0", "21.2.1"])
+def test_edge_wipe_reports_unsupported_studio_before_transition_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, version: str
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, (version, "7"), [_issue1034_wipe()], action=action
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert adapter.calls == ["connected_facts"]
+    with pytest.raises(NeedsAction) as refused:
+        build_timeline_once._require_workflow_status(
+            result, "verified" if action == "build" else "preflight_passed"
+        )
+    assert str(refused.value) == (
+        "unsupported connected Resolve edition or build. "
+        f"Found Resolve Studio {version} build 7. "
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+    )
 
 
 def _issue1034_wipe() -> dict[str, Any]:

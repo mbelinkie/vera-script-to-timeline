@@ -17,23 +17,43 @@ from vera_timeline_agent.quote_template_registry import (
 )
 
 
-def test_install_reports_the_unqualified_connected_studio_build(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("version", "build", "allowed"),
+    [
+        ("21.1.0", 14, True),
+        ("21.1.1", 10, True),
+        ("21.2.0", 6, True),
+        ("21.2.1", 7, False),
+    ],
+)
+def test_install_checks_connected_studio_build(
+    monkeypatch: pytest.MonkeyPatch, version: str, build: int, allowed: bool
 ) -> None:
     class Resolve:
         def GetProductName(self) -> str:
             return "DaVinci Resolve Studio"
 
         def GetVersion(self) -> list[int | str]:
-            return [21, 2, 1, 7, ""]
+            return [*map(int, version.split(".")), build, ""]
+
+        def GetCurrentPage(self) -> str:
+            assert allowed, (
+                "Quote install read the current page before verifying Studio support"
+            )
+            return "media"
 
     monkeypatch.setattr(build_timeline_once, "_external_resolve", lambda _: Resolve())
     monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
     with pytest.raises(QuoteRegistryError) as refused:
         quote_template_cli._probe(b"", {}, None)
+    if allowed:
+        assert (
+            str(refused.value) == "Open the Resolve Edit, Cut or Fusion page to install"
+        )
+        return
     assert str(refused.value) == (
         "unsupported connected Resolve edition or build. "
-        "Found Resolve Studio 21.2.1 build 7. "
+        f"Found Resolve Studio {version} build {build}. "
         "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
     )
 

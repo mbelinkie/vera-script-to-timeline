@@ -4869,13 +4869,20 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
+        if (
+            edition != "studio"
+            or not getattr(connected, "scripting_available", False)
+            or getattr(connected, "suffix", "")
+            or connected_identity not in BUILD_IDENTITIES
+        ):
+            result["refusal"] = unsupported_resolve_message(
+                edition, version, build, BUILD_IDENTITIES
+            )
+            raise WorkflowV2Error(result["refusal"])
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
             connected_identity not in EDGE_WIPE_IDENTITIES
-            or edition != "studio"
-            or not getattr(connected, "scripting_available", False)
-            or getattr(connected, "suffix", "")
             or existing_project is not None
             or external_scripting != "Local"
             or qualified_route is not QUALIFIED_CLI_ROUTE
@@ -4892,16 +4899,6 @@ def run_workflow_delivery_v2(
                     "Edge Wipe is unavailable with black-bar removal in the same "
                     "Build. Change Edge Wipe to Cut to build."
                 )
-            raise WorkflowV2Error(result["refusal"])
-        if (
-            edition != "studio"
-            or not getattr(connected, "scripting_available", False)
-            or getattr(connected, "suffix", "")
-            or connected_identity not in BUILD_IDENTITIES
-        ):
-            result["refusal"] = unsupported_resolve_message(
-                edition, version, build, BUILD_IDENTITIES
-            )
             raise WorkflowV2Error(result["refusal"])
         bar_removal_runtime_reason: str | None = None
         if has_bar_removal_candidate:
