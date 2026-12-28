@@ -459,10 +459,10 @@ const typedCardDoc = card => withRow({ ...typeDoc.activeDraft.blocks[0], text: s
 const changeIntent = basis => ({ kind: "card_type_intent", basis, slotId: "s1", payloadId: "still-payload", to: { type: "need_to_find" } });
 
 test("#2296 a stale document PUT never installs the reviewed replacement or creates Undo", async () => {
-  const original = structuredClone(typeDoc);
+  const original = globalThis.structuredClone(typeDoc);
   const old = original.activeDraft.blocks[0].primaryVisualSequence.slots[0];
   old.payload = { kind: "visual", pictureKind: "clip", payloadId: "old-payload", researchClip: { clipId: "pin" } };
-  const document = structuredClone(original);
+  const document = globalThis.structuredClone(original);
   document.activeDraft.blocks[0].primaryVisualSequence.slots[0] = {
     ...old, id: "new-slot", payload: { kind: "undefined", payloadId: "new-payload" },
   };
