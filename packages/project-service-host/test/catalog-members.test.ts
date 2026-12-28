@@ -35,7 +35,8 @@ function assertCommand(request: ReturnType<typeof vi.fn<typeof fetch>>, url: str
     expect(init?.body).toBeUndefined();
   } else {
     expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json");
-    expect(JSON.parse(String(init?.body))).toEqual(body);
+    if (typeof init?.body !== "string") throw new Error("Expected a serialized JSON command");
+    expect(JSON.parse(init.body)).toEqual(body);
   }
 }
 
