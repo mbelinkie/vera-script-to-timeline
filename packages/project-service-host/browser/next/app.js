@@ -399,7 +399,7 @@ function startClipBreaker(projectId, initialHead) {
     headers: requestHeaders, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
   });
   const game = mountClipBreaker({
-    dialog: document.getElementById("clip-breaker"), status: document.getElementById("clip-breaker-status"), heading: frame,
+    dialog: document.getElementById("clip-breaker"), status: document.getElementById("clip-breaker-status"), heading: status,
     async readBuild(id, signal) {
       const response = await read(`/authoring/projects/${id}/builds/latest-display`, signal);
       if (!response.ok) throw Object.assign(new Error("Build display unavailable"), { status: response.status });

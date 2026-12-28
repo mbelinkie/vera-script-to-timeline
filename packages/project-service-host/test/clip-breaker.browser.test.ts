@@ -104,6 +104,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       build.status = "failed";
       await game.waitFor({ state: "hidden" });
       expect(await status.isVisible()).toBe(false);
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("next-status");
 
       build.status = "running"; build.leaseEpoch++;
       await offer.waitFor();

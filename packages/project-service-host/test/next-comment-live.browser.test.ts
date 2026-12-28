@@ -424,9 +424,9 @@ it("takes a comment or a reply as posted once it is seen saved, when only its an
   });
 }, 90_000);
 
-/** A real mouse click between two letters of a row, at a saved-text offset. */
-async function clickAt(page: Page, rowId: string, at: number, clickCount = 1) {
-  const point = await prose(page, rowId).evaluate((root, at) => {
+/** A point between two letters of a row, at a saved-text offset. */
+function pointAt(page: Page, rowId: string, at: number) {
+  return prose(page, rowId).evaluate((root, at) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let offset = at;
     for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
@@ -440,8 +440,29 @@ async function clickAt(page: Page, rowId: string, at: number, clickCount = 1) {
     }
     throw new Error("Outside the row");
   }, at);
+}
+async function clickAt(page: Page, rowId: string, at: number, clickCount = 1) {
+  const point = await pointAt(page, rowId, at);
   await page.mouse.click(point.x, point.y, { clickCount });
 }
+
+it("lets a Viewer tab to Add comment after selecting words with the mouse", async () => {
+  await studio(["hello wide world"], async ({ rows, open }) => {
+    const page = await open("viewer");
+    const start = await pointAt(page, rows[0]!, 0);
+    const end = await pointAt(page, rows[0]!, 10);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(end.x, end.y, { steps: 5 });
+    await page.mouse.up();
+    const add = page.getByRole("button", { name: "Add comment", exact: true });
+    await add.waitFor();
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement?.getAttribute("data-cmt-selbtn"))).toBe("comment");
+    await page.keyboard.press("Enter");
+    await composer(page).waitFor();
+  });
+}, 60_000);
 const focusedControl = (page: Page) => page.evaluate(() => ["data-cmt-composer", "data-cmt-close", "data-cmt-item"]
   .find(name => document.activeElement?.hasAttribute(name)) ?? null);
 
