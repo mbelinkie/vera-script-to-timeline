@@ -12,6 +12,7 @@ class Settings(TypedDict):
     includeSectionNavigation: bool
     includeBeatNumbers: bool
     includeNonSpokenAnnotations: NotRequired[bool]
+    simplifyCameraChanges: NotRequired[bool]
 
 
 class PrompterBeatAnnotation(TypedDict):
