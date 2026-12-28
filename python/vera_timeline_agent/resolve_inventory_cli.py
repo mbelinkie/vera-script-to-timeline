@@ -1,6 +1,7 @@
 """Check what Resolve on this Mac offers, or test one item (#1317).
 
 check    read the lists and print the report; --send also sends it to VERA
+status   read only Resolve reachability and version; never send or store lists
 test     try the named items in a throwaway Resolve project, then remember
 record   save Resolve's raw answers, to replace the hand-written examples
 """
@@ -34,6 +35,7 @@ from .resolve_inventory import (
     TestNotRun,
     build_report,
     check,
+    check_reachability,
     run_test,
 )
 
@@ -96,6 +98,7 @@ def main(
     )
     parser.add_argument("--resolve-app", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status")
     checking = commands.add_parser("check")
     checking.add_argument("--send", metavar="URL", help="http://127.0.0.1:PORT")
     checking.add_argument("--project", help="VERA project id, with --send")
@@ -118,6 +121,19 @@ def main(
         from .resolve_inventory_native import NativeResolve
 
         port = NativeResolve(args.resolve_app)
+    if args.command == "status":
+        result = check_reachability(port)
+        receipt = {
+            "outcome": result.outcome,
+            "checkedAt": now()
+            .astimezone(UTC)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z"),
+        }
+        if result.outcome == "checked":
+            receipt |= {"edition": result.edition, "version": result.version}
+        print(json.dumps(receipt))
+        return 0
     remembered = RememberedTests(tests_file or Path.home() / _TESTS_FILE)
     try:
         if args.command == "record":

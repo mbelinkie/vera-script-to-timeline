@@ -53,6 +53,7 @@ import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
+import { localResolveCheckFromEnvironment, type ResolveCheckPort } from "./resolve-check.js";
 import { createYouTubePresentationCapturePorts } from "./youtube-presentation-capture.js";
 
 export class QaStartupRefusal extends Error {
@@ -139,6 +140,8 @@ export interface QaHostInfrastructure {
   previewVoice?: PreviewVoice | null;
   /** Add a file from this Mac (#85). Absent everywhere but the Mac install. */
   localFiles?: LocalFilesConfig;
+  /** Explicit builder-local native diagnostic, scoped to one authorized project and user. */
+  resolveCheck?: ResolveCheckPort;
 }
 
 /** Routes whose answer never comes from the current saved script: builds freeze their own
@@ -807,7 +810,9 @@ export async function serveQaFromEnvironment(
     const previewCache = cacheRoot ?? resolve(dirname(realpathSync(config.identityFile)), "preview-media-" + config.databaseName);
     const localFiles = researchCatalog &&
       localFilesFromEnvironment(env, config.identityFile, config.databaseName, protectedCheckoutRoots());
+    const resolveCheck = await localResolveCheckFromEnvironment(env, REPOSITORY_ROOT, protectedCheckoutRoots());
     return await startQaServer({ ...config, authoringToken }, {
+      ...(resolveCheck && { resolveCheck }),
       ...page,
       ...(localFiles ? { localFiles } : {}),
       problemReports,
