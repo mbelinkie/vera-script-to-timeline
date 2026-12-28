@@ -961,6 +961,7 @@ class CompilerDependenciesV2(TypedDict):
     missingResolveTransitions: NotRequired[list[Literal["Cross Dissolve", "Edge Wipe"]]]
     rowAudioLowAttenuationDb: NotRequired[float]
     rowAudioTreatment: NotRequired[RowAudioTreatmentV2]
+    rowAudioDucking: NotRequired[Literal["speech-v1"]]
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]

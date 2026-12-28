@@ -40,6 +40,13 @@ test("On Camera and the other kinds keep r36's conditions for each action", () =
   // A plain save cannot change a pinned Research clip in place; deleting it is fine.
   assert.deepEqual(items(cardMenu({ kind: "clip", words: true, pinned: true })).filter(([, , action]) => action),
     [["Delete", null, "delete"]]);
+  // #2330: in the middle of a visual it can be deleted, which gives the words back to that visual.
+  const middle = { ...oc, cutaway: true, placement: "placed" };
+  assert.deepEqual(items(cardMenu({ ...middle, commentAnchor: { kind: "card" } })),
+    [["Change type…", null, "type"], ["Comment", null, "comment"], ["Delete", null, "delete"]]);
+  assert.deepEqual(menuAction("delete", { visual: middle }, () => "unused"),
+    { command: { kind: "delete_visual", blockId: "r", slotId: "oc" }, label: "Delete On Camera" });
+  assert.equal(menuAction("delete", { visual: oc }, () => "unused"), null);
   assert.equal(cardMenu({ kind: "oc", words: true, cutaway: false }).label, "On Camera actions");
   // A Still Image without words has nothing to reselect; it has no media to trim.
   assert.deepEqual(cardMenu({ kind: "still", words: false, cutaway: false }).items.map(item => item.label),
@@ -263,7 +270,8 @@ test("return and overlay IDs do not resolve; unsupported direct picks fail close
   assert.equal(visualOf(d, "r1", "ret"), null);
   assert.equal(visualOf(d, "r1", "overlay"), null);
   const oc = visualOf(d, "r1", "s2");
-  assert.equal(menuAction("delete", { visual: oc }, () => "unused"), null);
+  assert.equal(menuAction("delete", { visual: { ...oc, cutaway: false } }, () => "unused"), null);
+  assert.deepEqual(menuAction("delete", { visual: oc }, () => "unused").command, { kind: "delete_visual", blockId: "r1", slotId: "s2" });
   assert.equal(menuAction("change:still", { visual: oc }, () => "unused"), null);
   assert.equal(menuAction("delete", {}, () => "unused"), null);
   assert.equal(menuAction("change:still", {}, () => "unused"), null);
@@ -783,7 +791,10 @@ test("standalone menus require an actual action; eligible Trim and narrated menu
         { payload: { ...clip, payloadId: "extra-clip" }, researchClip: pin }] },
     { id: "clip", type: "visual_only", state: "active", payload: clip, researchClip: pin },
     { id: "unbound", type: "visual_only", state: "active", payload: { ...clip, payloadId: "unbound-payload" } },
-    { ...row, unattachedVisuals: [{ slotId: "waiting", payload: { kind: "visual", pictureKind: "intentional_placeholder" } }] },
+    { ...row, unattachedVisuals: [{ slotId: "waiting", payload: { kind: "visual", pictureKind: "intentional_placeholder" } }],
+      // On Camera after the visual, not in the middle of it, has nothing to offer here.
+      primaryVisualSequence: { ...row.primaryVisualSequence, slots: row.primaryVisualSequence.slots.map(slot =>
+        slot.id === "s2" ? { ...slot, relation: { kind: "sequential" } } : slot) } },
   ] } };
   const footage = (rowId, id, payloadId) => ({ "data-z31-footage": "card", "data-z31-row": rowId,
     "data-z31-placement": id, "data-z31-payload": payloadId });

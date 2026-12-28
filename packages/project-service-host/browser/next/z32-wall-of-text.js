@@ -2,6 +2,20 @@ import { parseHoldSeconds } from "../visual-only-actions.js";
 
 // The edits session survives region redraws. Keep only unsaved textarea values.
 const draftsBySession = new WeakMap();
+export const wallControl = target => target?.closest?.('[data-z32-kind="wall-of-text"]');
+export function wallEditing(document) {
+  const active = document.activeElement;
+  return !!document.querySelector('[data-wall-copy="editable"][open], [data-wall-draft]') ||
+    !!(wallControl(active) && active.matches("input") && active.value !== active.defaultValue);
+}
+
+const wallSelector = id => `[data-z32-kind="wall-of-text"][data-z32-occurrence="${CSS.escape(id)}"]`;
+export function wallFocus(target) {
+  const card = wallControl(target);
+  if (!card || !target.matches("summary, input, textarea[readonly]")) return null;
+  const control = target.matches("input") ? "header input" : "[data-wall-copy] " + target.localName;
+  return wallSelector(card.dataset.z32Occurrence) + " " + control;
+}
 
 export function createWallOfTextCard(document, card, edits) {
   const { rowId, payloadId, copy, holdSeconds } = card;
@@ -25,7 +39,7 @@ export function createWallOfTextCard(document, card, edits) {
       const label = make("label", "Hold ");
       const input = make("input");
       input.inputMode = "decimal";
-      input.value = holdSeconds;
+      input.defaultValue = holdSeconds;
       input.addEventListener("change", () => {
         const seconds = parseHoldSeconds(input.value);
         if (seconds === null) {
@@ -55,6 +69,7 @@ export function createWallOfTextCard(document, card, edits) {
   details.append(label);
   root.append(details);
   if (!edits) return root;
+  details.dataset.wallCopy = "editable";
 
   const original = input.value;
   let drafts = draftsBySession.get(edits);
@@ -69,10 +84,12 @@ export function createWallOfTextCard(document, card, edits) {
     input.value = draft.text;
     details.open = true;
   }
+  details.toggleAttribute("data-wall-draft", !!draft);
   const save = make("button", "Save");
   const cancel = make("button", "Cancel");
   const status = make("span");
-  const summaryFocus = { selector: '[data-rowid="' + CSS.escape(rowId) + '"] [data-wall-copy] summary' };
+  const summary = details.querySelector("summary");
+  const summaryFocus = { selector: wallFocus(summary), options: { preventScroll: true } };
   status.setAttribute("role", "status");
   save.type = cancel.type = "button";
   const stale = () => draft && draft.base !== copy;
@@ -85,15 +102,18 @@ export function createWallOfTextCard(document, card, edits) {
       draft = undefined;
       status.textContent = "";
     } else drafts.set(key, draft);
+    details.toggleAttribute("data-wall-draft", !!draft);
     save.disabled = !draft || !!stale();
   });
   cancel.addEventListener("click", () => {
     drafts.delete(key);
     draft = undefined;
+    details.removeAttribute("data-wall-draft");
     input.value = original;
     save.disabled = true;
     status.textContent = "";
     details.open = false;
+    summary.focus({ preventScroll: true });
     void edits.refreshWallCopy(rowId, summaryFocus);
   });
   save.addEventListener("click", async () => {
@@ -102,8 +122,9 @@ export function createWallOfTextCard(document, card, edits) {
     status.textContent = "";
     const result = await edits.visual(rowId, { kind: "set_wall_of_text_copy", rowId, payloadId, text: input.value },
       "Edit Wall of Text copy",
-      summaryFocus, copy);
-    if (result.ok && drafts.get(key) === draft) drafts.delete(key);
+      summaryFocus, copy, () => {
+        if (drafts.get(key) === draft) drafts.delete(key);
+      });
     if (!result.ok && root.isConnected) {
       status.textContent = result.message || "Copy could not be saved. Your draft is still here.";
       save.disabled = cancel.disabled = input.readOnly = false;

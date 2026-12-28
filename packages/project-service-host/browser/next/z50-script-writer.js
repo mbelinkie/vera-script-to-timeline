@@ -61,7 +61,7 @@ import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDest
 import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
 import { renameFor, stashFor } from "./z51-card-action-model.js";
-import { captureSelection, selectionAction, rowAddAction } from "./z51-selection-model.js";
+import { captureSelection, selectionAction, rowAddAction, resolveRowTransform } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -77,6 +77,7 @@ const refusedStatuses = new Set([400, 413, 422]);
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
 const uncertainPlacement = "The Stash save outcome is unknown. Reload the saved script before editing again.";
 const uncertainRange = "The range change could not be confirmed. Reload the saved script before editing again.";
+const uncertainWallCopy = "Couldn’t read the saved Wall of Text. Reload the saved script before editing again.";
 // #1979: a live command prepared on a script someone else has since changed is
 // prepared again on the newer script. The browser never merges its result.
 const scriptMoved = new Error("The script changed while this edit was being prepared.");
@@ -360,8 +361,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!disposed && pending === mutation && failure === "failed") void save();
     });
   }
-  function discardRefusedWallCopy(rowId) {
-    if (!pendingWallCopy || !saveRefused || saving || rowId && pendingWallCopy.command.rowId !== rowId) return;
+  function discardRefusedWallCopy() {
+    if (!pendingWallCopy || !saveRefused || saving) return;
     pending = undefined;
     pendingWallCopy = null;
     failure = null;
@@ -371,7 +372,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   function save(explicitRetry = false) {
     if (live) return Promise.resolve();
-    if (blocked()) return saving ?? Promise.resolve();
+    if (blocked() || pendingWallCopy?.cancelling) return saving ?? Promise.resolve();
     if (saving) {
       // Try again can join an already-running background replay.
       if (explicitRetry && failure === "failed") {
@@ -397,8 +398,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       let acknowledgedMutation = null;
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
-        if (response.status === 409) { pendingTrim = null; failure = "conflict"; return; }
+        if (response.status === 409) { pendingTrim = null; saveRefused = false; failure = "conflict"; return; }
         const receipt = response.ok ? await response.json() : null;
+        if (pendingWallCopy?.cancelling) return;
         if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") {
           failure = "failed";
           saveRefused = refusedStatuses.has(response.status);
@@ -424,12 +426,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         saveRefused = false;
         retryable = true;
       } finally {
-        if (pendingWallCopy && failure === "conflict") {
-          pending = undefined;
-          pendingWallCopy = null;
-        }
         saving = null;
-        if (retryable) retryLater();
+        // Wall copy has explicit Save and Cancel. Leave replay up to the person editing it.
+        if (retryable && !pendingWallCopy) retryLater();
         changed();
       }
       // Only the exact retried trim may receive a delayed action receipt.
@@ -456,7 +455,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     }
     return refuse(movedMessage);
   }
-  const run = (task, isEdit = false, wallCopy = null, besideScript = false) => {
+  const enqueue = (task, isEdit, besideScript = false) => {
     if (disposed || live && !besideScript && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
@@ -467,20 +466,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // A command can still be applying after the preceding PUT finishes.
     // Do not announce a saved revision until the entire command queue drains.
     queued += 1;
-    const result = queue.then(live ? () => onLatestScript(task) : async () => {
-      if (pendingWallCopy) {
-        if (saving) await saving;
-        if (pendingWallCopy && same(wallCopy, pendingWallCopy.command)) {
-          const mutation = pending;
-          await save(true);
-          return pending || document !== mutation.document ? { ok: false, message: read().message }
-            : { ok: true, undoToken: undoEpoch };
-        }
-        discardRefusedWallCopy();
-        if (pendingWallCopy) return refuse("Confirm the Wall of Text save before editing the script.");
-      }
-      return task();
-    }).finally(() => {
+    const result = queue.then(live ? () => onLatestScript(task) : task).finally(() => {
       queued -= 1;
       if (live) document = latest();
       changed();
@@ -489,6 +475,85 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     changed();
     return result;
   };
+  const run = (task, isEdit = false, wallCopy = null, besideScript = false) => enqueue(live ? task : async () => {
+    if (pendingWallCopy) {
+      if (saving) await saving;
+      if (pendingWallCopy?.cancelling) return { ok: false, message: "Reading the saved Wall of Text." };
+      if (pendingWallCopy && same(wallCopy, pendingWallCopy.command) && !blocked()) {
+        const mutation = pending;
+        await save(true);
+        return pending || document !== mutation.document ? { ok: false, message: read().message }
+          : { ok: true, undoToken: undoEpoch };
+      }
+      discardRefusedWallCopy();
+      if (pendingWallCopy) return refuse(blocked() ? blockedMessage() : "Confirm the Wall of Text save before editing the script.");
+    }
+    return task();
+  }, isEdit, besideScript);
+
+  function cancelWallCopy(rowId) {
+    if (pendingWallCopy?.command.rowId !== rowId || pendingWallCopy.cancelling) return;
+    const copy = pendingWallCopy, mutation = pending;
+    copy.cancelling = true;
+    return enqueue(async () => {
+      if (saving) await saving;
+      // From this point even a failed read leaves no mutation that Retry can send.
+      pending = undefined;
+      pendingWallCopy = null;
+      const path = `/authoring/projects/${projectId}`;
+      const readSaved = async (suffix) => {
+        const response = await request(path + suffix, { method: "GET", credentials: "same-origin",
+          cache: "no-store", redirect: "error", headers, signal: answerDeadline(12_000) });
+        const saved = response.ok && await response.json();
+        if (saved?.projectId !== projectId || saved.document?.projectId !== projectId ||
+            saved.document.id !== document.id || !Array.isArray(saved.document.activeDraft?.blocks) ||
+            !Number.isSafeInteger(saved.revision) || !savedDigest.test(saved.digest)) throw new Error(uncertainWallCopy);
+        return saved;
+      };
+      try {
+        let saved = await readSaved("/document");
+        if (saved.revision < revision || saved.revision === revision && saved.digest !== digest)
+          return refuse(uncertainWallCopy, true);
+        const attemptedRevision = mutation.expectedRevision + 1;
+        let fenceId;
+        if (saved.revision === mutation.expectedRevision) {
+          // The original PUT can still be on its way to the host. Compete for
+          // the same revision with the exact saved document and a fresh ID.
+          // Once either PUT wins, the original can never commit another write.
+          fenceId = newId();
+          try {
+            await send(path + "/document", "PUT", { expectedRevision: saved.revision,
+              document: saved.document, clientMutationId: fenceId });
+          } catch { /* A lost reply here also requires reading the saved head. */ }
+          saved = await readSaved("/document");
+        }
+        if (saved.revision < attemptedRevision) return refuse(uncertainWallCopy, true);
+        let first;
+        try {
+          const candidate = await readSaved("/history/" + attemptedRevision);
+          if (candidate.revision === attemptedRevision && typeof candidate.attribution?.clientMutationId === "string" &&
+              (candidate.revision < saved.revision || candidate.digest === saved.digest)) first = candidate;
+        } catch { /* The head has advanced, even if attribution is unavailable. */ }
+        const landed = first?.attribution.clientMutationId === mutation.clientMutationId;
+        const onlyFence = !!fenceId && first?.attribution.clientMutationId === fenceId && saved.revision === attemptedRevision;
+        if (!onlyFence) {
+          // Snapshot undo from before someone else's save would overwrite their work.
+          redo.length = 0;
+          if (landed && saved.revision === attemptedRevision) undo.push(copy.entry);
+          else undo.length = 0;
+          historyChanged();
+        }
+        document = saved.document;
+        revision = saved.revision;
+        digest = saved.digest;
+        group = null;
+        failure = null;
+        saveRefused = false;
+        refusal = landed ? "Your Wall of Text copy was already saved. The card shows the latest saved text."
+          : first ? "" : "The card shows the saved text. The original Wall of Text save could not be confirmed.";
+      } catch { return refuse(uncertainWallCopy, true); }
+    });
+  }
 
   function captureQueuedTarget(target, capture) {
     if (!target || sortingOwner || restoreLock || blocked()) return Promise.resolve(null);
@@ -1744,6 +1809,33 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, focus };
       }).finally(() => words?.close());
     },
+    /** Selection-driven split/join is one canonical row command and Undo step. */
+    selectedRowTransform(intent) {
+      const captured = structuredClone(intent);
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (blocked() || !await acknowledged() || !read().writable)
+          return refuse("Finish saving the script before moving selected words.");
+        if (live && latest() !== document) throw scriptMoved;
+        const before = document;
+        const plan = resolveRowTransform(before, captured, newId);
+        if (!plan) return refuse("These selected words or their destination changed. Choose them again.");
+        const { command, label, undoFocus, focus } = plan;
+        let next;
+        try {
+          // Same host command path as Tab / Backspace; model owns visual,
+          // comment and recorded-word preservation and all timing refusals.
+          next = await apply(before, command);
+        } catch (error) { return refuse(error.message || "The selected words could not be moved."); }
+        if (blocked() || !read().writable || next.id !== before.id || same(next, before))
+          return refuse("The script changed or the row edit made no change.");
+        commit({ document: before, label, focus: undoFocus, reverseFocus: focus }, next);
+        changed();
+        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        return { ok: true, focus, label, undoToken: undoEpoch };
+      });
+    },
     // Private staged transforms are never saved until the captured Stash
     // command is admitted through the same serialized edit/history queue.
     async stageStash(current, command, splitProof, expectedSequenceVersion) {
@@ -2621,7 +2713,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
       return save(true);
     },
-    discardRefusedWallCopy,
+    cancelWallCopy,
     dispose() { disposed = true; pendingTrim = null; clearRetry(); live?.close(); },
     /** The shared script or its save state changed without a command here. */
     refresh() { if (!queued) document = latest(); changed(); },

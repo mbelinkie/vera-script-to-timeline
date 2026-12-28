@@ -348,7 +348,8 @@ it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer 
 }, 45_000);
 
 it("reattaches an unresolved orphan to one exact materialized card, not a payload alias or resolved thread", async () => {
-  const h = await accountFixture();
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    { editor: "Jonah Reed" });
   const client = new CollaborationClient();
   let socket: Awaited<ReturnType<typeof connectCollaborationSocket>> | undefined;
   try {
@@ -401,7 +402,8 @@ it("reattaches an unresolved orphan to one exact materialized card, not a payloa
     const after = await read(), old = before.threads.find(t=>t.id===threadId), attached = after.threads.find(t=>t.id===threadId);
     expect(attached?.attachment).toMatchObject({status:"attached",anchor:card,quotedText:null});
     expect(attached?.messages).toEqual(old?.messages);
-    expect(attached?.history.at(-1)?.kind).toBe("reattach");
+    expect(attached?.history.at(-1)).toMatchObject({kind:"reattach",actorId:h.actors.editor!.principalId,
+      authorLabel:"Jonah Reed",actedAt:expect.stringMatching(/^\d{4}-\d\d-\d\dT/u) as unknown});
     expect(after.threads.find(t=>t.id===resolvedId)).toEqual(before.threads.find(t=>t.id===resolvedId));
     const undo = {expectedCommentRevision:after.commentRevision,clientMutationId:randomUUID(),
       operation:{kind:"reattach_history",threadId,originalOperationId:body.clientMutationId,direction:"undo"}};
