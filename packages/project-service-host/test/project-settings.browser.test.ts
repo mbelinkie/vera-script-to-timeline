@@ -91,6 +91,37 @@ it.each(sizes)("shows the signed-in account and only its available email at $wid
   }
 }, 60_000);
 
+it.each(sizes)("opens Research’s downtime editor only for an Administrator at $width x $height (#2324)", async size => {
+  const editorPath = "/?plannedDowntime=edit";
+  for (const [who, plannedDowntime, canOpen] of [
+    ["owner", { canManage: true, notice: null, editorPath }, true],
+    ["owner", { canManage: true, notice: null }, false],
+    ["owner", { canManage: true, notice: null, editorPath, unavailable: true }, false],
+    ["editor", { canManage: false, notice: null, editorPath }, false],
+  ] as const) {
+    const { context, page } = await open(who, size, page => mockResearchSession(page, who, {
+      user: { id: h.actors[who]!.principalId, displayName: "Synthetic member" }, plannedDowntime,
+    }));
+    try {
+      await context.route(h.origin + editorPath, route => route.fulfill({ body: "Research downtime editor entry" }));
+      await page.locator("[data-acct-btn]").click();
+      const item = page.getByRole("menuitem", { name: /Planned downtime notice/ });
+      if (!canOpen) expect(await item.count()).toBe(0);
+      else {
+        expect(await item.isVisible()).toBe(true);
+        const opened = context.waitForEvent("page");
+        await page.keyboard.press("Home");
+        expect(await item.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        await page.keyboard.press("Enter");
+        const editor = await opened;
+        await editor.waitForURL(h.origin + editorPath);
+        expect(await editor.locator("body").innerText()).toBe("Research downtime editor entry");
+        expect(new URL(page.url()).pathname).toBe("/next/");
+      }
+    } finally { await context.close(); }
+  }
+}, 60_000);
+
 it.each(sizes)("shows Research rename attribution against the readback at $width x $height (#2325)", async size => {
   const path = `/authoring/projects/${h.projectId}`;
   let renamed = false;

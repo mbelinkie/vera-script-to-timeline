@@ -32,6 +32,7 @@ export function headerModel(receipt) {
       context.memberCount > 0 ? context.memberCount : null,
     account: local ? "Local browser" : signedIn ? accountName || "Account" : "Account unavailable",
     accountEmail: signedIn ? context.accountEmail ?? "" : "",
+    downtimeEditorPath: signedIn ? context.downtimeEditorPath : undefined,
     accountInitials: local ? "LB" : signedIn ? initials || "A" : "?",
     canSignOut: accountSignOutHeaders(receipt) !== null,
     saveStatus: isAuthoringReadOnly(role) ? "" : "Saved",

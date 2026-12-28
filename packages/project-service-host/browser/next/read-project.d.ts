@@ -6,6 +6,7 @@ type HeaderContext = {
   memberCount: number | null;
   accountName?: string;
   accountEmail?: string;
+  downtimeEditorPath?: string;
 };
 type SavedProject = { project: ProjectView; head: DocumentView };
 

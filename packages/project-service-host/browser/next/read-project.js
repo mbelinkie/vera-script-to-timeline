@@ -21,9 +21,12 @@ async function sharedAccountProfile(request, actorId) {
     const session = response.ok ? await response.json() : null;
     if (session?.authenticated !== true || session.user?.id !== actorId) return {};
     const { displayName, email } = session.user;
+    const downtime = session.plannedDowntime;
     return {
       ...(typeof displayName === "string" && displayName.trim() && { accountName: displayName.trim() }),
       ...(typeof email === "string" && email.trim() && { accountEmail: email.trim() }),
+      ...(downtime?.canManage === true && downtime.unavailable !== true && downtime.editorPath === "/?plannedDowntime=edit" &&
+        { downtimeEditorPath: downtime.editorPath }),
     };
   } catch { return {}; }
 }
