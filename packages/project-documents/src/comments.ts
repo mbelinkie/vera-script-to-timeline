@@ -94,12 +94,14 @@ export interface CommentView {
 }
 
 type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId"> & {
+  authorLabel?: string;
+  actedAt?: string;
   targetLabel?: string;
-  postedAt?: string;
 };
 /** Times are when the server saved each text. They come from its events, so they are never client-supplied. */
 export interface CommentVersionView { body: string; postedAt?: string }
 export type CommentMessageView = Omit<CommentMessageV2, "versions"> & {
+  authorLabel?: string;
   postedAt?: string;
   editedAt?: string;
   /** Earlier texts, newest first, for everyone who can see the thread. */
@@ -531,6 +533,8 @@ export class ProjectCommentService {
           }
           const threads: CommentThreadView[] = structuredClone(state.threads).map(thread => ({ ...thread, history: [],
             messages: thread.messages.map(message => messageView(message, times.get(message.id) ?? [])) }));
+          const attributed: Pick<CommentMessageView, "actorId" | "authorLabel">[] =
+            threads.flatMap(thread => thread.messages.filter(message => !message.deleted));
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
           const present = new Set(threads.flatMap(thread => thread.messages.map(({ id }) => id)));
@@ -538,14 +542,24 @@ export class ProjectCommentService {
             // An edit is shown with its message, as its earlier versions. A deleted reply leaves no trace.
             if ("threadId" in operation && operation.kind !== "edit" && operation.kind !== "delete" &&
                 !(operation.kind === "reply" && !present.has(operation.messageId))) {
+              const history = historyByThread.get(operation.threadId);
+              if (!history) continue;
               const entry: CommentHistoryEntry = { kind: operation.kind, actorId: operation.actorId };
-              if (operation.kind === "reattach") {
-                const postedAt = savedAt.get(revision);
-                if (postedAt !== undefined) entry.postedAt = postedAt;
-                if (operation.targetLabel !== undefined) entry.targetLabel = operation.targetLabel;
+              if (operation.kind === "resolve" || operation.kind === "reopen" || operation.kind === "reattach") {
+                const actedAt = savedAt.get(revision);
+                if (actedAt !== undefined) entry.actedAt = actedAt;
+                attributed.push(entry);
               }
-              historyByThread.get(operation.threadId)?.push(entry);
+              if (operation.kind === "reattach" && operation.targetLabel !== undefined) {
+                entry.targetLabel = operation.targetLabel;
+              }
+              history.push(entry);
             }
+          }
+          const names = await this.auth.historyAuthorNamesInTransaction(db, projectId, attributed.map(({ actorId }) => actorId));
+          for (const entry of attributed) {
+            const name = names.get(entry.actorId);
+            if (name !== undefined) entry.authorLabel = name;
           }
           for (const { attachment } of threads) {
             attachment.status = await currentStatus(attachment, live, head.document.id, head.revision);

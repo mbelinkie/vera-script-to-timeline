@@ -354,3 +354,52 @@ test("a late PUT response cannot publish a disposed acceptance or unlock the wri
   assert.equal(writer.read().writable, false);
   assert.equal(calls.some(c => c.method === "GET"), false);
 });
+
+test("held Extra does not write; stage/cancel/discard replay, Accept alone publishes", async () => {
+  const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const row = { id: "extra", type: "narration", text: "Saved words" };
+  const doc = { ...baseline, stash: [{ id: "bundle", rows: [row], supportingItems: [],
+    originalGap: { sectionId: null, afterRowId: "a", beforeRowId: "b" } }],
+    stashOutline: [{ rowId: "extra", kind: "row", sectionId: null, parentRowId: null }] };
+  const restored = { ...doc, rowEditRevision: 5, stash: [], stashOutline: [],
+    activeDraft: { ...doc.activeDraft, blocks: [doc.activeDraft.blocks[0], row, doc.activeDraft.blocks[1]] } };
+  const calls = [];
+  const pinned = { ...head, document: doc };
+  let saved = pinned;
+  const request = async (path, init) => {
+    const body = init.body && JSON.parse(init.body);
+    calls.push({ method: init.method, body });
+    if (init.method === "PUT") {
+      saved = { ...head, revision: 8, digest: nextDigest, document: body.document };
+      return response({ projectId, revision: 8, digest: nextDigest, clientMutationId: body.clientMutationId });
+    }
+    if (init.method === "GET") return response(saved);
+    const placed = body.action !== "discard" && body.operations.length > 0;
+    return response({ ok: true, document: placed ? restored : doc, movedRowIds: placed ? ["extra"] : [],
+      undoDepth: placed ? 1 : 0, changed: placed });
+  };
+  const writer = createScriptWriter({ projectId, head: structuredClone(pinned), headers, request });
+  const trial = createSortingTrial({ projectId, head: pinned, context: { role: "producer", mode: "local" },
+    headers, writer, request, newId: () => "fresh" });
+  const source = captureExtraSource(doc, row.id);
+  const choice = { gap: doc.stash[0].originalGap, draftSnapshot: JSON.stringify(doc.activeDraft) };
+  assert.ok(trial.holdExtra(source));
+  assert.equal(trial.read().pending, true);
+  assert.equal(calls.length, 0);
+  assert.equal((await trial.stageExtra(row.id, { ...choice, draftSnapshot: "stale" })).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal((await trial.stageExtra(row.id, choice)).ok, true);
+  assert.deepEqual(trial.read().placed, [row.id]);
+  assert.deepEqual(writer.read().document, doc);
+  assert.equal((await trial.cancelExtra(row.id)).ok, true);
+  assert.deepEqual(trial.read().document, doc);
+  assert.ok(trial.holdExtra(source));
+  assert.equal((await trial.discard()).ok, true);
+  assert.deepEqual(trial.read().held, []);
+  assert.ok(trial.holdExtra(source));
+  assert.equal((await trial.stageExtra(row.id, choice)).ok, true);
+  assert.equal(calls.filter(call => call.method === "PUT").length, 0);
+  assert.equal((await trial.accept()).ok, true);
+  assert.equal(calls.filter(call => call.method === "PUT").length, 1);
+  assert.deepEqual(writer.read().document, restored);
+});

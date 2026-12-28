@@ -351,7 +351,7 @@ describe("durable anchored comments", () => {
       history: [
         { kind: "create", actorId: h.editor.principalId },
         { kind: "reattach", actorId: h.editor.principalId, targetLabel: "“green world” in “hello green world”",
-          postedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/u) as unknown },
+          actedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/u) as unknown },
       ],
     });
     const events = await h.db.query<{ revision: string }>(
@@ -466,7 +466,7 @@ describe("durable anchored comments", () => {
     delete older.targetLabel;
     await install();
     expect(await history()).toEqual([originalHistory[0], {
-      kind: "reattach", actorId: h.editor.principalId, postedAt: savedRow.postedAt,
+      kind: "reattach", actorId: h.editor.principalId, actedAt: savedRow.actedAt,
     }, originalHistory[2]]);
   });
 

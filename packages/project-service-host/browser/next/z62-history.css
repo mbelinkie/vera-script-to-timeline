@@ -105,6 +105,7 @@
 }
 [data-z62-history][data-df-lift="z62-history"] [data-z62-approved="true"] [data-df-node="0.4.2"] {
   background: #eaf5ed;
+  border-color: #1f5a33;
   color: #1f5a33;
 }
 [data-z62-history][data-df-lift="z62-history"] [data-z62-approved="true"] [data-df-node="0.4.2.0"] {

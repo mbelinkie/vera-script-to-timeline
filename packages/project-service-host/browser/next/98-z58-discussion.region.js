@@ -1,3 +1,4 @@
+import { rowCommentAnchor } from "./z20-model.js";
 import { proseRange } from "./z51-selection-toolbar.js";
 import { cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";
 import { sameCommentAnchor } from "../comment-model.js";
@@ -248,7 +249,7 @@ function mountDiscussion(ctx) {
   const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
     work.sending, work.reattach, saved.commentAccount?.active, saved.commentAccount?.readOnly, statusAvailable(), navigation(), [...versions], failedReplies.get(openId)?.text,
     ...[work.editing, work.deleting].map(own => own && [own.messageId, own.status, own.denied])],
-    (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
+    (key, value) => ["statusTimeLabel", "timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
   // Opened by a click in words being edited, the discussion leaves focus and caret there.
@@ -315,7 +316,8 @@ function mountDiscussion(ctx) {
     const capture = event.detail;
     if (!alive || work.reattach || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.canComment ||
         capture?.projectId !== saved.head.projectId || capture.documentRevision !== saved.head.revision ||
-        !(capture.anchor?.kind === "text" && capture.liveText || capture.anchor?.kind === "card" && !capture.liveText)) return;
+        !(capture.anchor?.kind === "text" && capture.liveText || capture.anchor?.kind === "card" && !capture.liveText ||
+          capture.anchor?.kind === "block" && !capture.liveText && rowCommentAnchor(saved.head.document, capture.anchor.blockId))) return;
     if (createCapture && (createRetry || drafts.get(newId)?.text.trim()) &&
         !sameCommentAnchor(createCapture.anchor,capture.anchor)) {
       createNotice = "Finish or discard this draft before starting another discussion.";
@@ -384,9 +386,9 @@ function mountDiscussion(ctx) {
       if (refreshRequired) knownThen = saved.commentDiscussions;
       createStale = !!result.stale;
       createNotice = result.denied ? "Comment access changed. Reload before trying again." :
-        result.stale && result.refreshRequired ? "The script changed. Copy your draft, reload and select the words again." :
+        result.stale && result.refreshRequired ? (createCapture.anchor.kind === "block" ? "The script changed. Copy your draft, reload and choose the row again." : "The script changed. Copy your draft, reload and select the words again.") :
         result.refreshRequired ? (result.posted ? "Comment saved. Reload to see it." : "Couldn’t refresh comments. Reload before trying again.") :
-        result.stale ? (createCapture.anchor.kind === "card" ? "This visual changed. Copy your draft and select the visual again." : "These words changed. Copy your draft and select the words again.") :
+        result.stale ? (createCapture.anchor.kind === "block" ? "This row is no longer available. Copy your draft and choose a row again." : createCapture.anchor.kind === "card" ? "This visual changed. Copy your draft and select the visual again." : "These words changed. Copy your draft and select the words again.") :
         createRetry ? "Couldn’t confirm your comment. Try the same Post again." :
         result.keepsChanging ? "The script kept changing while this was posted. Post it again." :
         result.posted ? "" : "Comments changed. Review the latest discussion before trying again.";
@@ -403,8 +405,10 @@ function mountDiscussion(ctx) {
         // Never silently send this text as a reply. Keep it in the new draft.
         const full = taken().length === TYPE_ORDER.length;
         createStale = full;
-        createNotice = full ? "These words already have a comment, a citation and a production note. Copy your draft and open one of them." :
-          "Someone just added this type on these words. Choose another type.";
+        const wholeRow = createCapture.anchor.kind === "block";
+        createNotice = full ? (wholeRow ? "This row already has" : "These words already have") +
+          " a comment, a citation and a production note. Copy your draft and open one of them." :
+          "Someone just added this type on " + (wholeRow ? "this row" : "these words") + ". Choose another type.";
       }
     } finally {
       work.sending = false;

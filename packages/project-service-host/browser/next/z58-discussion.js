@@ -23,7 +23,7 @@ function byAttribute(element, name) {
 
 const HINT = "⌘↵ posts · Esc closes and keeps your draft";
 
-// r36's message body and any saved display labels.
+// A saved message or discussion event uses r36's author and time slots (`cmMsgs`).
 function message(document, viewport, entry, own = {}) {
   const template = entry.system ? system : person;
   const root = template.instantiate(document, viewport, {}, {shallow: true});
@@ -285,7 +285,8 @@ export function renderDiscussion(document, viewport, view, draft = "", actions =
     "0.0.0:data-cmt-close": "1", "0.0.0:aria-label": "Back to all comments. Your draft is kept.", "0.0.0.0:text": "‹ All comments",
     "0.1.0.0.0:text": view.kindLabel, "0.2:data-cmt-echo": "1", "0.2.0.0.0.0:text": view.context,
     "0.3:data-cmt-msgs": "1"};
-  if (view.resolved) Object.assign(values, {"0.1.1:data-cmt-status": "res", "0.1.1.0.0:text": view.statusLabel});
+  if (view.resolved) Object.assign(values, {"0.1.1:data-cmt-status": "res",
+    "0.1.1.0.0:text": [view.statusLabel, view.statusTimeLabel].filter(Boolean).join(" · ")});
   const root = template.instantiate(document, viewport, values, {shallow: true});
   root.append(template.instantiate(document, viewport, values, {path: "0.0"}));
   const header = template.instantiate(document, viewport, values, {path: "0.1"});

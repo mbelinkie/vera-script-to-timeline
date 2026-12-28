@@ -7,6 +7,8 @@ import { createEdits } from "../../packages/project-service-host/browser/next/z5
 import { captureSelection, resolveSelection, selectionHeading, selectionAction, selectionTypeAvailable, rowAddAction } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { captureMoveRow, captureNarratedCard } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { createScriptWriter, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
+import { savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
+import { createGraphicCard } from "../../packages/project-service-host/browser/next/z33-graphics.js";
 
 // DF-51 (#1158): the visual menus of S03 r29 as carried in r36 (baseVals menuItems).
 const items = menu => menu.items.map(({ label, meta, action }) => [label, meta ?? null, action]);
@@ -601,7 +603,7 @@ test("optimistic capture refuses an intervening queued non-typing action", async
 });
 
 // Minimal DOM contract: exercise the actual menu owner without launching a browser.
-function mountMenuFixture(savedDocument, controls = [], { withFootage = false, onReselect } = {}) {
+function mountMenuFixture(savedDocument, controls = [], { withFootage = false, onReselect, commentable, viewport = "1280x800" } = {}) {
   const listeners = new Map(), calls = [], footageCalls = [];
   const focusState = { active: undefined };
   let holds = 0;
@@ -614,6 +616,8 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
     hasAttribute(k) { return Object.hasOwn(this.attrs, k); }
     removeAttribute(k) { delete this.attrs[k]; }
     get attributes() { return Object.keys(this.attrs).map(name => ({ name })); }
+    get textContent() { return this.text ?? this.children.map(child => child.textContent).join(""); }
+    set textContent(value) { this.text = value; this.children = []; }
     append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
     contains(node) { return this === node || this.children.some(n => n.contains(node)); }
@@ -647,10 +651,15 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
     removeEventListener: name => listeners.delete(name) };
   const root = new Element("root");
   root.ownerDocument = doc;
-  const buttons = controls.map(({ rowId, id, marker = "data-z32-unwired", add = false, footage }) => {
+  const buttons = controls.map(({ rowId, id, marker = "data-z32-unwired", add = false, footage, graphic }) => {
     const rowNode = new Element("row");
     rowNode.setAttribute("data-rowid", rowId);
     root.append(rowNode);
+    if (graphic) {
+      const card = createGraphicCard(doc, graphic, viewport);
+      rowNode.append(card);
+      return card.querySelector("[data-vmore]");
+    }
     const button = new Element("button");
     button.setAttribute(add ? "data-addvisual" : "data-vmore", id);
     button.setAttribute(marker, "");
@@ -677,10 +686,64 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
       };
     }, visual: (...args) => { holdEvents.push("visual:" + holds); calls.push(args); } };
   if (withFootage) edits.openFootage = (...args) => footageCalls.push(args);
-  const owner = mountVisualMenus({ root, frame, edits, savedDocument, viewport: () => "1280x800", onReselect });
+  const owner = mountVisualMenus({ root, frame, edits, savedDocument, viewport: () => viewport, onReselect, commentable });
   return { owner, frame, scroller, edits, buttons, listeners, calls, footageCalls,
     get active() { return focusState.active; }, get holds() { return holds; }, holdEvents, Element };
 }
+
+test("a saved placed Graphic names its opened menu and an overlay keeps the design label", () => {
+  const payload = { kind: "visual", pictureKind: "graphic", payloadId: "placed-payload" };
+  const saved = { activeDraft: { blocks: [{
+    ...row, version: 1, primaryVisualSequence: { ...row.primaryVisualSequence, slots: [
+      { id: "placed", version: 1, kind: "content", payload, boundaryBefore: { kind: "row_start" } },
+    ] },
+    overlayEvents: [{ id: "overlay", payload: { ...payload, payloadId: "overlay-payload" } }],
+  }] }, id: "doc", projectId: "project" };
+  const f = mountMenuFixture(saved, savedGraphics(saved).map(graphic => ({ rowId: row.id, graphic })), { commentable: () => true });
+  try {
+    assert.equal(f.buttons.length, 2);
+    const [placed, overlay] = f.buttons;
+    const click = target => f.listeners.get("click")({ target, detail: 1 });
+    click(overlay);
+    assert.equal(f.frame.children.length, 0);
+    assert.equal(overlay.getAttribute("aria-label"), "Visual actions: Trim, Change type, Stash, Comment, Delete");
+    click(placed);
+    const menu = f.frame.querySelector("[data-menu-pop]");
+    assert.ok(menu, "the saved placed Graphic opens its menu");
+    const labels = menu.querySelectorAll("[role=menuitem]").map(item => item.textContent.replace(/…$/u, ""));
+    assert.deepEqual(labels, ["Change type", "Stash", "Comment", "Delete"]);
+    assert.equal(placed.getAttribute("aria-label"), "Visual actions: " + labels.join(", "));
+  } finally { f.owner(); }
+});
+
+test("Web Capture, Onscreen Placeholder, Need to Find and Visual Undefined name their mounted menu actions", () => {
+  const cases = [
+    ["Web Capture", { kind: "visual", pictureKind: "capture" }],
+    ["Web Capture", { kind: "visual", pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", wantedPictureKind: "capture" } }],
+    ["Onscreen Placeholder", { kind: "visual", pictureKind: "intentional_placeholder" }],
+    ["Need to Find", { kind: "visual", pictureKind: "unresolved_visual" }],
+    ["Visual Undefined", { kind: "undefined" }],
+  ];
+  for (const [name, payload] of cases) {
+    const slot = { ...row.primaryVisualSequence.slots[0], version: 1, payload: { ...payload, payloadId: "payload" } };
+    const saved = { id: "doc", projectId: "project", activeDraft: { blocks: [{ ...row, version: 1,
+      primaryVisualSequence: { ...row.primaryVisualSequence, slots: [slot] },
+    }] } };
+    const expected = payload.kind === "undefined" ? ["Change type", "Comment", "Delete"] : ["Change type", "Stash", "Comment", "Delete"];
+    for (const viewport of ["1280x800", "1024x768"]) {
+      const f = mountMenuFixture(saved, [{ rowId: row.id, id: slot.id }], { viewport, commentable: () => true });
+      try {
+        const [button] = f.buttons;
+        f.listeners.get("click")({ target: button, detail: 1 });
+        const menu = f.frame.querySelector("[data-menu-pop]");
+        assert.equal(menu?.getAttribute("aria-label"), name + " actions");
+        const labels = menu.querySelectorAll("[role=menuitem]").map(item => item.textContent.replace(/…$/u, ""));
+        assert.deepEqual(labels, expected);
+        assert.equal(button.getAttribute("aria-label"), "Visual actions: " + labels.join(", "));
+      } finally { f.owner(); }
+    }
+  }
+});
 
 test("excluded row card and add triggers remain unwired while active cards open", () => {
   const saved = { activeDraft: { blocks: [row, { ...row, id: "excluded", state: "excluded" }] } };
