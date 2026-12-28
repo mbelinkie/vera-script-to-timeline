@@ -472,12 +472,12 @@ function savedCardLabel(document: ScriptDocumentV2, { blockId, cardId }: Extract
 
 function savedRowLabel(document: ScriptDocumentV2, rowId: string): string {
   const row = document.activeDraft.blocks.find(block => block.id === rowId);
-  const words = (block: NonNullable<typeof row>) => ("text" in block ? block.text ?? "" : "")
+  const words = (block: NonNullable<typeof row>) => ("text" in block && typeof block.text === "string" ? block.text : "")
     .replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u).filter(Boolean);
   const own = row ? words(row) : [];
   if (!own.length) return row?.type === "section" ? row.title : "New empty row";
   const phrase = (tokens: string[]) => tokens.join(" ").replace(/[.,;:]+$/u, "");
-  if (own.length <= 5) return phrase(own);
+  if (own.length <= 5) return phrase(own) || "New empty row";
 
   // r36 uses the first differing words after the longest shared opening in Draft or Stash.
   let shared = 0;
