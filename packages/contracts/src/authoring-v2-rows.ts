@@ -2291,6 +2291,7 @@ export function applyRowEditV2(
   trustedTransitionSettings?: TrustedTransitionSettingsV2,
   trustedTransitionMenu?: TrustedTransitionMenuV2,
   trustedYouTubePresentation?: TrustedYouTubePresentationV2,
+  pairedPresenterTakeIds?: ReadonlyMap<string, string>,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -2575,7 +2576,7 @@ export function applyRowEditV2(
     else row.version++;
     markStashOriginEditedV2(row);
   } else if (command.kind === "edit_presenter_choices") {
-    const problem = applyPresenterChoicesV2(working, command, documentUuids(document));
+    const problem = applyPresenterChoicesV2(working, command, documentUuids(document), pairedPresenterTakeIds);
     if (problem) return { ok: false, document, diagnostics: [problem] };
   } else if (command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") {
     const error = editResearchStashItemsV2(working, command);

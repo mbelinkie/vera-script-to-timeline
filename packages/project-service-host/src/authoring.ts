@@ -19,7 +19,8 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
@@ -2774,6 +2775,30 @@ export function createAuthoringHandler(
               if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
               throw error;
             }
+          }
+          if (rowCommand.kind === "edit_presenter_choices" &&
+              body.expectedRowEditRevision === (document.rowEditRevision ?? 0) &&
+              rowCommand.changes.some((change) => change.kind === "set_shortlist" && !change.shortlisted)) {
+            const read = (part: string) => projects(new Request(
+              `${origin}/v1/projects/${document.projectId}/presenter-recordings${part}`, { headers: { authorization } }));
+            const response = await read("");
+            if (!response.ok) return response;
+            const { recordings } = await response.json() as PresenterRecordingsV1;
+            const soundHashes = new Set(recordings.filter((recording) => !recording.hasPicture).map(({ file }) => file.sha256));
+            const paired = recordings.filter((recording) => recording.hasPicture && recording.sync.state === "paired" &&
+              recording.separateSound && soundHashes.has(recording.separateSound.sha256));
+            const usedHashes = new Set(paired.map((recording) => recording.separateSound!.sha256));
+            const relevant = [...paired, ...recordings.filter((recording) => !recording.hasPicture && usedHashes.has(recording.file.sha256))];
+            const fetched = await Promise.all([...new Set(relevant.map(({ latestAnalysisId }) => latestAnalysisId))]
+              .map((id) => read(`/analyses/${id}`)));
+            const failure = fetched.find((analysis) => !analysis.ok);
+            if (failure) return failure;
+            const analyses = await Promise.all(fetched.map((analysis) => analysis.json() as Promise<PresenterAnalysisV1>));
+            const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand,
+              undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+              presenterPairedTakeIds({ recordings, analyses }));
+            if (result.ok) lastSplit = null;
+            return Response.json(result);
           }
           let needsProjectHold = false;
           const blocks = document.activeDraft.blocks;

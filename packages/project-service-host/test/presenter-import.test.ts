@@ -207,6 +207,45 @@ it("lists the takes from a later paired clip once, keeping the sound analysis ad
   } finally { await t.stop(); }
 });
 
+it("clears the saved sound-only shortlist entry using the paired clip take", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("ZOOM0001.wav");
+    const sound = t.named(await t.until({ "ZOOM0001.wav": "done" }), "ZOOM0001.wav");
+    const { document } = await t.h.documents.getDocument(t.h.projectId, t.h.actors.owner!);
+    const rowId = document.activeDraft.blocks[0]!.id;
+    const soundTakeId = (await t.analysis(sound.published!.analysisId)).takes[0]!.takeId;
+    const session = await t.h.request("/authoring/session", "editor", {
+      method: "POST", headers: { "x-vera-launch": t.h.host.authoringLaunchCode! },
+    });
+    expect(session.status).toBe(200);
+    const { sessionProof } = await session.json() as { sessionProof: string };
+    const shortlist = async (current: ScriptDocumentV2, takeId: string, shortlisted: boolean) => {
+      const response = await t.h.request("/authoring/command", "editor", {
+        method: "POST", headers: { "content-type": "application/json", "x-vera-session": sessionProof },
+        body: JSON.stringify({ document: current, expectedRowEditRevision: current.rowEditRevision ?? 0,
+          command: { kind: "edit_presenter_choices", changes: [{ kind: "set_shortlist", rowId, takeId, shortlisted }] } }),
+      });
+      const result = await response.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      return result.document;
+    };
+    const listed = await shortlist(document, soundTakeId, true);
+    expect((listed.activeDraft.blocks[0] as NarrationBlockV2).presenterShortlist).toEqual([{ id: soundTakeId }]);
+
+    await t.pick("A001.mov", "ZOOM0001.wav");
+    const clip = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
+    const { recordings } = await t.catalogue();
+    const analyses = await Promise.all(recordings.map(({ latestAnalysisId }) => t.analysis(latestAnalysisId)));
+    const clipTakeId = (await t.analysis(clip.published!.analysisId)).takes[0]!.takeId;
+    const takes = { recordings, analyses };
+    expect(presenterEdit(listed, takes).rows[0]!.takes).toMatchObject([{ takeId: clipTakeId, shortlisted: true }]);
+    const cleared = await shortlist(listed, clipTakeId, false);
+    expect((cleared.activeDraft.blocks[0] as NarrationBlockV2).presenterShortlist).toBeUndefined();
+    expect(presenterEdit(cleared, takes).rows[0]!.takes).toMatchObject([{ takeId: clipTakeId, shortlisted: false }]);
+  } finally { await t.stop(); }
+});
+
 it("recognizes an unchanged original after its modification time changes", async () => {
   const t = await importHost();
   try {
