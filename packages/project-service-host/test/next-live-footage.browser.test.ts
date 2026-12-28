@@ -733,6 +733,81 @@ it("attaches a quote to words while the other person types in another row", asyn
   });
 }, 120_000);
 
+it("navigates every Library quote use with keyboard and read-only access (#2245)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    const pill = card.locator("[data-q30used]");
+    await card.waitFor();
+    expect(await pill.count()).toBe(0);
+    const placements = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document
+      .activeDraft.blocks.flatMap(row => row.type === "narration" ? row.overlayEvents
+        .filter(event => event.quoteBox?.researchQuoteId === quote.itemId).map(event => event.id) : []);
+    const place = async (rowId: string) => {
+      const first = (await prose(page, rowId).textContent())!.split(" ")[0]!;
+      await caret(page, rowId, 0, first.length);
+      await card.locator("[data-q30place]").click();
+      await page.locator("[data-q30go]").click();
+    };
+    // Observe the actual landing animation, without replacing scrolling or animation.
+    const observe = (target: Page) => target.evaluate(() => {
+      // Save the original implementation; the wrapper forwards its actual receiver.
+      const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate")!.value as Element["animate"];
+      Element.prototype.animate = function (...args: Parameters<typeof animate>) {
+        const id = this.getAttribute("data-z33-card");
+        if (id) document.documentElement.setAttribute("data-test-quote-landing", id);
+        return animate.apply(this, args);
+      };
+    });
+    const landing = (target: Page) => target.locator("html").getAttribute("data-test-quote-landing");
+    await observe(page);
+    await place(rows[0]!);
+    await expect.poll(async () => (await placements()).length, { timeout: 15_000 }).toBe(1);
+    const first = (await placements())[0]!;
+    await expect.poll(() => pill.innerText()).toBe("Used once");
+    expect(await pill.getAttribute("data-z42-unwired")).toBeNull();
+    await pill.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => landing(page)).toBe(first);
+    expect(await page.locator("[data-q30uselist]").count()).toBe(0);
+
+    await place(rows[2]!);
+    await expect.poll(async () => (await placements()).length, { timeout: 15_000 }).toBe(2);
+    const second = (await placements())[1]!;
+    await expect.poll(() => pill.innerText()).toBe("Used 2 times");
+    await pill.focus();
+    await page.keyboard.press("Space");
+    const menu = page.locator("[data-q30uselist]");
+    await menu.waitFor();
+    const items = menu.getByRole("menuitem");
+    expect(await items.count()).toBe(2);
+    expect(await items.nth(0).innerText()).toContain("Use 1 · row 1");
+    expect(await items.nth(1).innerText()).toContain("Another row");
+    await page.keyboard.press("End");
+    expect(await items.nth(1).evaluate(node => node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    expect(await pill.evaluate(node => node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Enter");
+    await menu.waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => landing(page)).toBe(second);
+
+    const viewer = await open("viewer", "&panel=library");
+    await viewer.setViewportSize({ width: 1024, height: 768 });
+    const viewCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
+    await viewCard.waitFor();
+    expect(await viewCard.locator("[data-q30place]").count()).toBe(0);
+    await observe(viewer);
+    await viewCard.locator("[data-q30used]").click();
+    const viewMenu = viewer.locator("[data-q30uselist]");
+    await viewMenu.getByRole("menuitem").first().click();
+    await expect.poll(() => landing(viewer)).toBe(first);
+    expect(await placements()).toEqual([first, second]);
+  });
+}, 120_000);
+
 it("spell checks the narration around a quote, never the quote (#1888)", async () => {
   await footage(true, async ({ rows, open }) => {
     const page = await open("owner");
