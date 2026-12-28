@@ -51,3 +51,24 @@ it("reads the same saved edit for every member and refuses another project and s
     expect((await h.saved()).revision).toBe(head.revision);
   } finally { await h.stop(); }
 });
+
+it("keeps the full length of a chosen take left out of the latest analysis", async () => {
+  const h = await takesFixture();
+  try {
+    const original = await h.publish(0);
+    const { document } = await h.saved();
+    const row = narrationRow(document, 0);
+    const take = original.takes.find(take => take.rowId === row.id && take.number === 2)!;
+    const reading = take.readings[0]!;
+    choose(row, reading.readingId, original.sentences[reading.sentenceIndex]!.words);
+    await h.save(document);
+    const newer = await h.publish(0, other => other.span.startFrame !== take.span.startFrame);
+    expect(newer.takes.some(other => other.takeId === take.takeId)).toBe(false);
+
+    const response = await h.request(takesPath(h.projectId), "viewer");
+    expect(response.status).toBe(200);
+    const answer = await response.json() as PresenterTakesView;
+    expect(answer.edit.rows[0]?.takes).toContainEqual(expect.objectContaining({ takeId: take.takeId, inUse: [2] }));
+    expect(answer.takeLengthsMs[take.takeId]).toBeCloseTo(80 * 1001 / 24);
+  } finally { await h.stop(); }
+});

@@ -426,7 +426,12 @@ export class PresenterRecordingsService {
       const chosenIds = [...new Set(document.activeDraft.blocks.flatMap((row) =>
         row.type === "narration" ? (row.presenterReadings ?? []).map(({ readingId }) => readingId) : []))];
       const records = chosenIds.length === 0 ? [] : await this.readingRecords(db, projectId, chosenIds);
-      return { document, script: { documentId: head.document_id, revision, digest: head.content_digest }, recordings, analyses, records };
+      const chosenTakeIds = [...new Set(records.map(({ takeId }) => takeId))];
+      const retainedTakes = chosenTakeIds.length === 0 ? [] : (await db.query<Pick<KnownTake, "take_id" | "recording_id" | "start_frame" | "end_frame">>(
+        "SELECT take_id,recording_id,start_frame::text,end_frame::text FROM stt_presenter_takes WHERE project_id=$1 AND take_id=ANY($2::uuid[])",
+        [projectId, chosenTakeIds],
+      )).rows;
+      return { document, script: { documentId: head.document_id, revision, digest: head.content_digest }, recordings, analyses, records, retainedTakes };
     });
     const { document, script, recordings, analyses } = snapshot;
     const latest = new Map(recordings.map((recording) => [recording.recordingId, recording]));
@@ -435,8 +440,16 @@ export class PresenterRecordingsService {
       return recording?.latestAnalysisId === analysis.analysisId ?
         [[take.takeId, (take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate)]] : [];
     })));
+    const edit = presenterEdit(document, snapshot);
+    const inUse = new Set(edit.rows.flatMap(row => row.takes.filter(take => take.inUse.length).map(take => take.takeId)));
+    for (const take of snapshot.retainedTakes) {
+      const recording = latest.get(take.recording_id);
+      if (recording && inUse.has(take.take_id)) {
+        takeLengthsMs[take.take_id] ??= (Number(take.end_frame) - Number(take.start_frame)) * msPerFrame(recording.frameRate);
+      }
+    }
     return {
-      projectId, script, edit: presenterEdit(document, snapshot), takeLengthsMs,
+      projectId, script, edit, takeLengthsMs,
       recordings: recordings.map(({ recordingId, file, shotOn, hasPicture }) => ({ recordingId, name: file.name, shotOn, hasPicture })),
     };
   }

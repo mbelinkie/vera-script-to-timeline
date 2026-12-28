@@ -44,9 +44,10 @@ export async function takesFixture(crowded = false) {
       const { revision } = await saved();
       return h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: revision, clientMutationId: randomUUID(), document });
     },
-    async publish(index: number) {
+    async publish(index: number, keepTake: (take: PresenterAnalysisSubmissionV1["takes"][number]) => boolean = () => true) {
       const { digest, revision, document } = await saved();
       const submission = { ...sample.submissions[index]!, projectId: h.projectId,
+        takes: sample.submissions[index]!.takes.filter(keepTake),
         script: { documentId: document.id, revision, digest } };
       const response = await fetch(h.origin + `/v1/projects/${h.projectId}/presenter-recordings/analyses`, {
         method: "POST", headers: { authorization: h.bearers.editor!, "content-type": "application/json" },
