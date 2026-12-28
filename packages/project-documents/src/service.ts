@@ -61,6 +61,7 @@ import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersi
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
+import { assertRenderPresetChanges, viewRenderPresets, type ProjectRenderPresetsView, type ReadRenderPresetInventory } from "./render-presets.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
 import {
   checkedIdeas, checkedPromotionPositionV1, emptyIdeasV1, promoteIdeaToNoteV1,
@@ -470,6 +471,7 @@ export interface SettingsView {
   digest: string | null;
   settings: AuthoringProjectSettingsV2 | null;
   effective: EffectiveProjectSettings;
+  renderPresets?: ProjectRenderPresetsView;
 }
 export interface MutationReceipt {
   projectId: string;
@@ -815,6 +817,7 @@ export class ProjectDocumentService {
     private readonly historyAuthorNames?: HistoryAuthorNames,
     private readonly localRelinks?: LocalFileRelinkVerifier,
     private readonly onScriptEdit?: (db: SqlClient, projectId: string, actor: string) => Promise<void>,
+    private readonly readRenderPresetInventory?: ReadRenderPresetInventory,
   ) {}
 
   private async historyNames(db: SqlClient, projectId: string,
@@ -1689,6 +1692,7 @@ export class ProjectDocumentService {
       assertPageWrites(undefined, document.document);
       await this.assertQuoteDefault(projectId, creator, settings?.settings);
       await this.assertCountdown(projectId, creator, settings?.settings);
+      await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",
@@ -2223,7 +2227,9 @@ export class ProjectDocumentService {
           "FROM stt_project_settings WHERE project_id=$1",
         [projectId],
       );
-      return viewSettings(projectId, head.rows[0]);
+      const view = viewSettings(projectId, head.rows[0]);
+      if (!this.readRenderPresetInventory) return view;
+      return { ...view, renderPresets: viewRenderPresets(view.settings, await this.readRenderPresetInventory(db, projectId)) };
     });
   }
 
@@ -2963,6 +2969,7 @@ export class ProjectDocumentService {
       }
       const previous = current ? verifiedSettingsRow(projectId, current) : null;
       assertTransitionDefaultsRetained(previous, settings.settings);
+      await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, settings.settings, previous);
       await this.assertQuoteDefault(projectId, actor, settings.settings);
       await this.assertCountdown(projectId, actor, settings.settings, previous);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
@@ -3028,6 +3035,9 @@ export class ProjectDocumentService {
       }
       const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, nextValue);
       assertTransitionDefaultsRetained(headDoc, next.settings);
+      if (key === "renderPresets") {
+        await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, next.settings, headDoc);
+      }
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,

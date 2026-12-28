@@ -125,7 +125,7 @@ export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSetti
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
   "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
-  "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb",
+  "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb", "renderPresets",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -292,6 +292,14 @@ function checkSettingsSemantics(settings: V2, qualify: boolean): void {
     const ids = new Set(settings.transitions.entries.map(entry => entry.id));
     if (ids.size !== settings.transitions.entries.length) throw new ProjectDocumentInputError("Transition entries must be unique.");
     refuseMissingTransitionDefaults(settings.transitions.defaults, ids);
+  }
+  if (settings.renderPresets) {
+    const { entries, defaultId } = settings.renderPresets;
+    const ids = new Set(entries.map(entry => entry.id));
+    if (ids.size !== entries.length) throw new ProjectDocumentInputError("Render preset entries must be unique.");
+    if (defaultId !== null && !ids.has(defaultId)) {
+      throw new ProjectDocumentInputError("The default render preset must be in the project list.");
+    }
   }
   const measured = settings.narrationPace?.measured;
   if (measured && measured.wordsPerMinute !== Math.round(measured.spokenWords / (measured.durationMs / 60000))) {

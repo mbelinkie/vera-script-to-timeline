@@ -1,5 +1,6 @@
 import { transitionMenuAvailabilityV2, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import type { ProjectAuthorizationService, SqlClient } from "@vera/project-authorization";
+import type { RenderPresetInventory } from "@vera/project-documents";
 
 import type { AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { type BuildClock, tokenDigest, validProjectUuid } from "./pairing.js";
@@ -176,6 +177,8 @@ const REASONS: Readonly<Record<string, string>> = {
   preset_not_loaded: "Resolve didn't load this preset.",
   render_failed: "The test render didn't finish.",
   not_mp4: "The test render wasn't an MP4 file.",
+  no_paired_computer: "Pair a computer with this project to check Resolve for render presets.",
+  inventory_not_checked: "Check Resolve for render presets on the paired computer.",
 };
 const FIELD_LABELS: Readonly<Record<string, string>> = {
   quote: "quote", citation: "citation", speakerName: "speaker name", speakerTitle: "speaker title",
@@ -210,11 +213,12 @@ function buildPlaces(id: string, version: string): boolean {
     directCompositionQualified: true, edgeWipeCompositionQualified: true }).available;
 }
 
-/** The single rule for "did this pass here, and could Build use it?". Null means
- * yes. It is reported only: the transition menu and saving do not read it. */
+/** The single rule for "did this pass here, and could Build use it?". Null means yes. */
 function blocked(item: ItemRow, version: string): ResolveReason | null {
   if (item.missing_since !== null) return reason("missing");
   if (item.unsupported) return reason(item.unsupported.code, item.unsupported.missing);
+  if (item.kind === "render_preset" && item.fingerprint === null) return reason("preset_unreadable");
+  // The agent reports a render preset pass only after verifying MP4.
   const test = item.last_test;
   if (!test) return reason("not_tested");
   // A result for another Resolve build or an older file says nothing about this one.
@@ -226,6 +230,36 @@ function blocked(item: ItemRow, version: string): ResolveReason | null {
     if (!buildPlaces(item.item_id, version)) return reason("build_not_cleared");
   }
   return null;
+}
+
+/** Read one computer and its presets in the caller's settings transaction. */
+export async function readRenderPresetInventory(db: SqlClient, projectId: string): Promise<RenderPresetInventory> {
+  const { rows } = await db.query<Pick<ComputerRow, "agent_id" | "last_attempt_outcome" | "last_check_at" |
+    "resolve_version" | "lists"> & { item: ItemRow | null }>(
+    "WITH latest AS (" +
+      "SELECT a.id AS agent_id,c.last_attempt_outcome,c.last_check_at,c.resolve_version,c.lists " +
+      "FROM stt_project_build_agents a LEFT JOIN stt_resolve_computers c ON c.project_id=a.project_id AND c.agent_id=a.id " +
+      "WHERE a.project_id=$1 AND a.revoked_at IS NULL " +
+      "ORDER BY c.last_check_at DESC NULLS LAST,c.last_attempt_at DESC NULLS LAST,a.id LIMIT 1" +
+    ") SELECT latest.*,to_jsonb(i) AS item FROM latest LEFT JOIN stt_resolve_items i " +
+      "ON i.project_id=$1 AND i.agent_id=latest.agent_id AND i.kind='render_preset' ORDER BY i.name,i.item_id",
+    [projectId],
+  );
+  const computer = rows[0];
+  const list = computer?.lists?.render_preset;
+  const attempt = computer?.last_attempt_outcome;
+  const absentReason = !computer ? reason("no_paired_computer") :
+    list ? reason(list.reason ?? "missing") :
+    attempt && attempt !== "checked" ? attemptReason(attempt, false) : reason("inventory_not_checked");
+  const version = computer?.resolve_version;
+  const checkedAt = computer?.last_check_at;
+  const candidates = version && checkedAt ? rows.flatMap(({ item }) => {
+    if (!item) return [];
+    const why = blocked(item, version);
+    return [{ id: item.item_id, name: item.name, fingerprint: item.fingerprint,
+      reason: why ?? (iso(item.last_seen_at) === iso(checkedAt) ? null : absentReason) }];
+  }) : [];
+  return { computerId: computer?.agent_id ?? null, candidates, absentReason };
 }
 
 export interface ResolveInventoryItem {
