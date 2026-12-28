@@ -260,7 +260,10 @@ it("#2397 stashes and places a captured page with its pinned revision and framin
     const stashed = await parked();
     const placeIt = async () => {
       await page.locator(`[data-more="${stashed!.id}"]`).click();
-      await page.locator('[data-sact="place"]').click();
+      const menu = page.locator(`[data-smenu="${stashed!.id}"]`);
+      await menu.waitFor();
+      expect(await menu.locator('[data-sact="copy"]').count()).toBe(0);
+      await menu.locator('[data-sact="place"]').click();
       await page.locator("[data-place] [data-gap=" + JSON.stringify(JSON.stringify(["visual", destinationId])) + "]").click();
       await page.locator("[data-placego]").click();
     };
@@ -276,9 +279,15 @@ it("#2397 stashes and places a captured page with its pinned revision and framin
     await expect.poll(parked, poll).toEqual(stashed);
     await placeIt();
     await expect.poll(returned, poll).toEqual(payload);
+    const destinationCard = page.locator(`[data-z32-row="${destinationId}"][data-z32-kind="web-capture"]`);
+    await caret(page, destinationId, 0, "Place it".length);
+    await destinationCard.getByRole("button", { name: "Attach to words", exact: true }).click();
+    const placed = clip(h, destinationId);
+    await expect.poll(placed, poll).toMatchObject({ payload });
+    await expect.poll(returned, poll).toBeUndefined();
     await reload(page);
-    await page.locator(`[data-z32-row="${destinationId}"][data-z32-kind="web-capture"]`).waitFor();
-    await expect.poll(returned, poll).toEqual(payload);
+    await destinationCard.waitFor();
+    await expect.poll(placed, poll).toMatchObject({ payload });
   });
 }, 120_000);
 
