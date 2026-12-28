@@ -1,4 +1,5 @@
-import { createBlankNarrationRow } from "./rows-editor.js";
+import { documentStashSnapshot } from "./stash-actions.js";
+import { createBlankNarrationRow } from "./row-model.js";
 import { mountNarration } from "./narration-editor.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 
@@ -223,8 +224,12 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
           projection: projection?.rows?.find((row) => row.blockId === cell.closest("[data-row-id]")?.dataset.rowId),
           visualCommand: (command, caption) => stageVisualCommand(command, caption),
           requestRender: () => {
+            // The words lose focus when the editor closes, which asks for one more draw.
+            const drawing = session;
+            if (!drawing) return;
             const focus = captureFocus();
             void refreshProjection().then(() => {
+              if (session !== drawing) return;
               render();
               focusCaptured(focus);
             });
@@ -285,8 +290,8 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     const task = queued.then(async () => {
       if (!sessionAtInput || session !== sessionAtInput) return false;
       const current = getDocument();
-      if (current?.projectId !== sessionAtInput.projectId ||
-          (current?.rowEditRevision ?? 0) !== sessionAtInput.expectedRevision) {
+      if (current?.projectId !== sessionAtInput.projectId || current?.id !== sessionAtInput.documentId ||
+          documentStashSnapshot(current) !== sessionAtInput.stashSnapshot) {
         status.textContent = "The saved rows changed while you were editing. Reopen them before continuing.";
         return false;
       }
@@ -317,14 +322,17 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
           document.activeElement?.matches?.("[data-narration-editor]");
         if (!textOnly) {
           await refreshProjection();
+          if (session !== sessionAtInput) return false;
           render();
           if (!requestedFocus) focusCaptured(focusAtInput);
         }
         status.textContent = `${caption} staged. Save to keep the changes.`;
         return true;
       } catch (error) {
+        if (session !== sessionAtInput) return false;
         status.textContent = error?.message || "The saved row edit was refused.";
         await refreshProjection();
+        if (session !== sessionAtInput) return false;
         render();
         focusCaptured(focusAtInput);
         return false;
@@ -495,7 +503,6 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       return true;
     }
     const current = getDocument();
-    const actualRevision = current?.rowEditRevision ?? 0;
     const members = clone(currentMembers());
     const expectedRowIds = [...session.expectedRowIds];
     const expected = new Set(expectedRowIds);
@@ -505,7 +512,8 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     const membershipCurrent = session.groupId
       ? currentGroup && JSON.stringify(currentGroup.rowIds) === JSON.stringify(expectedRowIds)
       : members.length === 1 && currentStashRows.has(expectedRowIds[0]);
-    if (current?.projectId !== session.projectId || actualRevision !== session.expectedRevision || !membershipCurrent ||
+    if (current?.projectId !== session.projectId || current?.id !== session.documentId ||
+        documentStashSnapshot(current) !== session.stashSnapshot || !membershipCurrent ||
         [...expected].some((id) => !currentStashRows.has(id))) {
       status.textContent = "The saved rows changed while you were editing. Reopen them before saving.";
       return false;
@@ -522,6 +530,9 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       const result = await saveHandler(members, {
         groupId: session.groupId ?? null,
         expectedRevision: session.expectedRevision,
+        // The exact saved Stash this edit began from. A change to the script itself
+        // (someone else typing) moves the row revision but not these rows.
+        stashSnapshot: session.stashSnapshot,
         expectedRowIds,
       });
       if (session) {
@@ -570,6 +581,8 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       onSave: next.onSave,
       onStatus: next.onStatus,
       projectId: current.projectId,
+      documentId: current.id,
+      stashSnapshot: documentStashSnapshot(current),
       originalBundles: clone(current.stash ?? []),
       originalOutline: clone(current.stashOutline ?? []),
       originalSections: clone(current.stashSections ?? []),
@@ -604,10 +617,10 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
   function closeEditor() { requestClose(); }
 
   close.addEventListener("click", () => requestClose());
-  cancel.addEventListener("click", closeNow);
+  cancel.addEventListener("click", () => { if (!pending) closeNow(); });
   save.addEventListener("click", () => { closeAfterSave = true; void commit(); });
   promptSave.addEventListener("click", () => { closeAfterSave = true; void commit(); });
-  discard.addEventListener("click", closeNow);
+  discard.addEventListener("click", () => { if (!pending) closeNow(); });
   keep.addEventListener("click", () => {
     prompt.hidden = true;
     footer.hidden = false;

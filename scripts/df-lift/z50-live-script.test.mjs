@@ -1,7 +1,7 @@
 /* global AbortController, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changedTextRows, moveEdit, wordsMovedTo } from "../../packages/project-service-host/browser/next/live-script.js";
+import { changedTextRows, extrasReceiptArrived, matchesExtrasReceipt, moveEdit, wordsMovedTo } from "../../packages/project-service-host/browser/next/live-script.js";
 import { createSortingTrial } from "../../packages/project-service-host/browser/next/sorting-trial.js";
 import { createRestoreSession, restoreBasis } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
 import { createScriptWriter, textEditAt } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
@@ -222,6 +222,66 @@ test("a Restore whose request was lost lets go once the host says it was never s
   answer = () => Response.json({ error: "version_conflict" }, { status: 409 });
   await submit();
   assert.deepEqual([locked, session.snapshot().pending], [false, null]);
+});
+
+test("Extras completion requires the exact receipt and a caught-up saved head", () => {
+  const digest = "sha256:" + "a".repeat(64);
+  const receipt = { projectId: "p", clientMutationId: "m", revision: 5, digest };
+  assert.equal(matchesExtrasReceipt(receipt, "p", "m", 4), true);
+  for (const forged of [{ ...receipt, projectId: "other" }, { ...receipt, clientMutationId: "old" },
+    { ...receipt, revision: 4 }, { ...receipt, digest: "unverified" }, null]) {
+    assert.equal(matchesExtrasReceipt(forged, "p", "m", 4), false);
+  }
+  assert.equal(extrasReceiptArrived(null, receipt), false);
+  assert.equal(extrasReceiptArrived({ revision: 4, digest }, receipt), false);
+  assert.equal(extrasReceiptArrived({ revision: 5, digest: "sha256:" + "b".repeat(64) }, receipt), false);
+  assert.equal(extrasReceiptArrived({ revision: 5, digest }, receipt), true);
+  assert.equal(extrasReceiptArrived({ revision: 6, digest: "sha256:" + "b".repeat(64) }, receipt), true);
+});
+
+test("a shared Stash command retries only an unchanged source under peer typing and commits one history step", async () => {
+  const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "saved text")], supportingItems: [] }] };
+  let shared = original, prepared = 0, writable = true;
+  const committed = [];
+  const live = { document: () => shared, state: () => ({ writable, revision: 1, digest: "d", save: "saved", message: "" }),
+    labels: () => [], acknowledged: async () => true,
+    commit(basis, next, entry) { assert.equal(basis, shared); shared = next; committed.push(entry.label); return true; } };
+  const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+    request: async (_path, init) => {
+      const { document } = JSON.parse(init.body);
+      if (++prepared === 1) shared = { ...shared, activeDraft: { ...shared.activeDraft, blocks: [row("a", "peer text")] } };
+      return Response.json({ ok: true, document: { ...document, stash: [] } });
+    } });
+  const result = await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete saved", null, original);
+  assert.equal(result.ok, true);
+  assert.equal(prepared, 2);
+  assert.deepEqual(committed, ["Delete saved"]);
+  assert.equal(shared.activeDraft.blocks[0].text, "peer text");
+  assert.deepEqual(shared.stash, []);
+  writable = false;
+  assert.equal((await writer.stashCommand(() => assert.fail("read-only command"), "Delete", null, shared)).ok, false);
+  assert.equal(prepared, 2);
+});
+
+test("a Stash command refuses a changed saved branch or lost edit access during preparation", async () => {
+  for (const change of ["stash", "role"]) {
+    const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "before")], supportingItems: [] }] };
+    let shared = original, writable = true, prepared = 0, commitAttempts = 0;
+    const live = { document: () => shared, state: () => ({ writable, revision: 1, digest: "d", save: "saved", message: "" }),
+      labels: () => [], acknowledged: async () => true, commit() { commitAttempts++; return false; } };
+    const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+      request: async (_path, init) => {
+        const { document } = JSON.parse(init.body);
+        prepared++;
+        if (change === "role") writable = false;
+        else shared = { ...shared, stash: [{ ...shared.stash[0], rows: [row("saved", "peer edit")] }] };
+        return Response.json({ ok: true, document: { ...document, stash: [] } });
+      } });
+    assert.equal((await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original)).ok, false);
+    assert.equal(prepared, 1);
+    assert.equal(commitAttempts, 0, `${change}: stale or unauthorized preparation must not attempt a commit`);
+    assert.equal(shared.stash.length, 1);
+  }
 });
 
 test("a proven comment receipt records exactly one external history step, even before readback", async () => {
