@@ -669,8 +669,8 @@ test("#2249 menu picker freezes exact selected words, never re-captures a differ
 
 test("#2249 the real placement controller confirms only the menu picker anchors or refuses a stale picker", async () => {
   const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
-  const { beginVisualPicker, currentVisualPicker } = await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
-  for (const scenario of ["attach", "cancel", "stale"]) {
+  const { beginVisualPicker, currentVisualPicker, cancelVisualPicker } = await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  for (const scenario of ["attach", "cancel", "stale", "cancel-before-confirm", "role-revoked"]) {
     const f = domFixture();
     const ctx = { edits: f.edits, document: f.doc, savedProject: {} };
     assert.equal(beginVisualPicker(ctx, "quote", row.id, captureSelection(model, at(1,10))), true);
@@ -687,7 +687,9 @@ test("#2249 the real placement controller confirms only the menu picker anchors 
     } else {
       assert.equal(go.textContent, "Attach quote");
     }
-    await f.click(scenario === "attach" ? go : dialog.querySelector("[data-q30cancel]"));
+    if (scenario === "cancel-before-confirm") cancelVisualPicker(f.edits, f.doc);
+    if (scenario === "role-revoked") f.readOnly();
+    await f.click(["attach", "cancel-before-confirm", "role-revoked"].includes(scenario) ? go : dialog.querySelector("[data-q30cancel]"));
     assert.equal(f.writes.length, scenario === "attach" ? 1 : 0);
     if (scenario === "attach") {
       assert.deepEqual(f.writes[0].snapshot, pick.target);

@@ -903,7 +903,10 @@ it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, w
       quoteBox: { researchQuoteId: quote.itemId, displayText: quoteText, speakerName: quote.speakerName,
         speakerTitle: quote.speakerTitle, citationText, templateProjectRevisionId: projectRevisionId, templateRevision: settingSha256 },
     });
-    expect(placed.boxes[0]!.quoteBox!.backgroundPayloadId).toBeTruthy();
+    const backgroundId = placed.boxes[0]!.quoteBox!.backgroundPayloadId;
+    const savedRow = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === row.id);
+    expect(savedRow?.type === "narration" && savedRow.primaryVisualSequence?.slots.some(slot =>
+      slot.kind === "content" && slot.payload.payloadId === backgroundId)).toBe(true);
     await page.locator("[data-undo]").click();
     await expect.poll(read, { timeout: 15_000 }).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
     templateAvailable = false;
@@ -912,7 +915,7 @@ it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, w
     await page.locator("[data-q30go]").click();
     await expect.poll(() => status(page)).toContain("The saved quote template is unavailable");
     expect(await read()).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
-    const viewer = await open("viewer");
+    const viewer = await open("viewer", "&panel=library");
     const viewCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
     await viewCard.waitFor();
     expect(await viewCard.locator("[data-q30place]").count()).toBe(0);
