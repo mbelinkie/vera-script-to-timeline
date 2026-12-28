@@ -1317,13 +1317,14 @@ function compactNote(document: ScriptDocumentV2, rowId: string): NarrationBlockV
     ? row : null;
 }
 
-function hasExternalRowReferences(document: ScriptDocumentV2, rowId: string): boolean {
+function hasExternalRowReferences(document: ScriptDocumentV2, rowId: string, ignoreSavedNeighbours = false): boolean {
   if ((document.rowReferences ?? []).some((item) => item.rowId === rowId) ||
     (document.rowTransitions ?? []).some((item) => item.fromRowId === rowId || item.toRowId === rowId) ||
     (document.rowAudioSpans ?? []).some((item) => item.startRowId === rowId || item.endRowId === rowId)) return true;
   const rows = [...document.activeDraft.blocks, ...(document.stash ?? []).flatMap((bundle) => bundle.rows)];
   if (rows.some((row) => row.id !== rowId && row.type !== "section" &&
-    row.stashOrigin && [row.stashOrigin.parentRowId, row.stashOrigin.afterSiblingRowId, row.stashOrigin.beforeSiblingRowId].includes(rowId))) return true;
+    row.stashOrigin && [row.stashOrigin.parentRowId,
+      ...(ignoreSavedNeighbours ? [] : [row.stashOrigin.afterSiblingRowId, row.stashOrigin.beforeSiblingRowId])].includes(rowId))) return true;
   if ((document.stash ?? []).some((bundle) =>
     bundle.originalGap?.afterRowId === rowId || bundle.originalGap?.beforeRowId === rowId)) return true;
   return [document.activeDraft.supportingItems, ...(document.stash ?? []).map((bundle) => bundle.supportingItems)]
@@ -1337,9 +1338,12 @@ function removeOrdinaryStashClip(document: ScriptDocumentV2, rowId: string, incl
   const bundle = document.stash?.find((candidate) => candidate.rows.some((row) => row.id === rowId));
   const row = bundle?.rows.find((candidate) => candidate.id === rowId);
   // Do not silently migrate supporting-item or origin references into an embedded owner.
+  // A visual going onto words has no such owner. Another card's saved Stash position may
+  // still name it as a neighbour: old location evidence, which a return skips once the
+  // neighbour is gone, exactly as after deleting a saved row (see deleteRows).
   if (!entry || (entry.kind !== "clip" && !(includeSavedVisuals && entry.kind === "row")) ||
     !bundle || row?.type !== "visual_only" && !(includeSavedVisuals && row?.type === "narration" && stashedResearchStillV2(row)) ||
-    bundle.supportingItems.length > 0 || hasExternalRowReferences(document, rowId)) return null;
+    bundle.supportingItems.length > 0 || hasExternalRowReferences(document, rowId, includeSavedVisuals)) return null;
   bundle.rows = bundle.rows.filter((candidate) => candidate.id !== rowId) as typeof bundle.rows;
   document.stash = document.stash!.filter((candidate) => candidate.rows.length > 0);
   document.stashOutline = document.stashOutline!.filter((candidate) => candidate.rowId !== rowId);

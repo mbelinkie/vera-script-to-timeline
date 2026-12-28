@@ -1089,6 +1089,53 @@ describe("#2343 a Research still on words can be stashed and placed again", () =
     }
   });
 
+  describe("after the card saved beside it was placed as its own row", () => {
+    const clip = id(60_012), other = rowId(5);
+    /** Stash holds another saved row, the still and a trimmed Footage card, in that order; then the Footage is placed. */
+    const neighbourPlaced = () => {
+      const start = documentOf([
+        rowOf(1, TEN, [{ at: 0, visual: "F" }, { at: 4, onCamera: "OC1" }]),
+        rowOf(2, TEN, [{ at: 0, visual: "F" }, { at: 5, visual: "S2" }]),
+      ]);
+      placed(start, 1, "F")!.payload = structuredClone(payload);
+      start.stash = [{ id: id(60_021), rows: [rowOf(5, TEN, [{ at: 0, onCamera: "OC1" }])], supportingItems: [] }];
+      start.stashOutline = [{ rowId: other, kind: "row", parentRowId: null, sectionId: null }];
+      const still = act(start, { ...stash, afterRowId: other }).document;
+      const both = act(still, { kind: "stash_visual", rowId: rowId(2), slotId: slotId(2, "F"), bundleId: id(60_011),
+        stashRowId: clip, sectionId: null, parentRowId: null, afterRowId: id(60_002) }).document;
+      expect(both.stashOutline?.map((entry) => entry.rowId)).toEqual([other, id(60_002), clip]);
+      const result = act(both, { kind: "place_stash_rows", rowIds: [clip],
+        destination: { sectionId: null, afterRowId: null, beforeRowId: rowId(1) } }).document;
+      expect(result.activeDraft.blocks[0]).toMatchObject({ id: clip, stashOrigin: { afterSiblingRowId: id(60_002) } });
+      return result;
+    };
+
+    it("places on a row with words, and one Undo takes it back", () => {
+      const start = neighbourPlaced();
+      // act() also proves the one Undo, a valid script and an identical reload.
+      const result = act(start, insert).document;
+      expect(result.stashOutline?.map((entry) => entry.rowId)).toEqual([other]);
+      expect(find(result, 2).unattachedVisuals).toEqual([{ slotId: insert.destinationSlotId, version: 1, payload }]);
+      expect(result.activeDraft.blocks[0]).toEqual(start.activeDraft.blocks[0]);
+    });
+
+    it("lets the neighbour return to its own place in Stash", () => {
+      const result = act(act(neighbourPlaced(), insert).document,
+        { kind: "stash_rows", rowIds: [clip], bundleId: id(60_031) }).document;
+      expect(result.stashOutline).toEqual([
+        { rowId: other, kind: "row", parentRowId: null, sectionId: null },
+        { rowId: clip, kind: "clip", parentRowId: null, sectionId: null },
+      ]);
+    });
+
+    it("is still refused while a comment depends on it", () => {
+      const start = neighbourPlaced();
+      start.rowReferences = [{ id: id(60_041), kind: "comment", rowId: id(60_002), anchor: { kind: "row" } }];
+      expect(validateScriptDocumentV2(start).diagnostics.filter((item) => item.severity !== "warning")).toEqual([]);
+      refusedWith(start, insert, "STASH_VISUAL_UNAVAILABLE");
+    });
+  });
+
   it("still refuses a quote picture and leaves it on its words", () => {
     const { researchStill, ...plain } = payload;
     delete plain.showResearchStillCredit;
