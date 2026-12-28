@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createResearchClipOccurrenceV2, indexResearchClipUsageV2 } from "@vera/contracts/authoring-v2";
+import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadError, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
 import type { FootageReplacementRequest } from "@vera/project-documents";
@@ -44,7 +44,8 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
 
 const longTranscript = "A documentary transcript about the harbor. ".repeat(12) + "Hidden lighthouse discovery.";
 let granted = true;
-async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false) {
+async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false,
+  configure?: (document: ScriptDocumentV2) => void) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
@@ -73,10 +74,98 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
       const { id: rowId, orderKey, payload: { payloadId } } = clipOf(seed.document);
       seed.document.activeDraft.blocks[1] = createResearchClipOccurrenceV2({ rowId, orderKey, payloadId: payloadId, candidate: researchCandidate() });
     }
+    configure?.(seed.document);
     await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
       undefined, undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+it("opens the exact additional wordless logged footage by click and keyboard without editing its range (#2246)", async () => {
+  await footage(true, async ({ h, open }) => {
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = clipOf(before.document);
+    const [first, second] = row.additionalVisuals!;
+    // This is a placement/role regression, not a concurrent startup test. Keep
+    // both roles mounted, but avoid competing Chromium launches and first loads.
+    const page = await open("editor");
+    const viewer = await open("viewer");
+    const card = (page: Page, placement: string) => page.locator(
+      `[data-z31-footage][data-z31-row="${row.id}"][data-z31-placement="${placement}"]`);
+    const actual = panel(page);
+    const inspect = async (visual: typeof first, keyboard?: string) => {
+      const node = card(page, visual.payload.payloadId);
+      expect(await node.getAttribute("data-z31-clip")).toBe(visual.researchClip!.clipId);
+      const described = page.waitForResponse(response => {
+        const request = response.request();
+        if (!response.url().endsWith("/authoring/research-media") || request.method() !== "POST") return false;
+        const body = request.postDataJSON() as { action?: string; additionalPayloadId?: string };
+        return body.action === "describe" && body.additionalPayloadId === visual.payload.payloadId;
+      });
+      void described.catch(() => undefined); // The panel assertion may fail before the response arrives.
+      if (keyboard) { await node.focus(); await page.keyboard.press(keyboard); }
+      else await node.click();
+      await actual.waitFor({ state: "visible" });
+      expect(await node.getAttribute("data-z31-unwired")).toBeNull();
+      expect(await node.getAttribute("aria-expanded")).toBe("true");
+      const reply = await described;
+      expect(reply.status()).toBe(200);
+      expect(await reply.json()).toMatchObject({ bound: true, bindable: false, binding: visual.frameBinding,
+        savedRange: visual.visualOnlyTiming.selectedSourceRange });
+      const { startFrame, durationFrames } = visual.visualOnlyTiming.selectedSourceRange!;
+      expect(await range(page)).toContain(`Frames ${startFrame}–${startFrame + durationFrames}`);
+      expect(await actual.locator("[data-occurrence-toggle]").isVisible()).toBe(false);
+      expect(await actual.locator("[data-occurrence-bind]").isVisible()).toBe(false);
+      await expect.poll(() => actual.locator("[data-occurrence-play]").isEnabled(), { timeout: 20_000 }).toBe(true);
+      const played = page.waitForResponse(response => {
+        const request = response.request();
+        if (!response.url().endsWith("/authoring/research-media") || request.method() !== "POST") return false;
+        const body = request.postDataJSON() as { action?: string; additionalPayloadId?: string };
+        return body.action === "saved" && body.additionalPayloadId === visual.payload.payloadId;
+      });
+      void played.catch(() => undefined); // Retain the response assertion if the click succeeds.
+      await actual.locator("[data-occurrence-play]").click();
+      const playback = await played;
+      expect(playback.status()).toBe(200);
+      expect(playback.headers()["content-type"]).toBe("video/mp4");
+      await actual.locator('video[aria-label="Saved range video"]').waitFor({ state: "visible" });
+      await actual.locator("[data-occurrence-preview-close]").click();
+      expect(await node.evaluate(element => element === document.activeElement)).toBe(true);
+    };
+    await inspect(first);
+    await inspect(second!, "Enter");
+    await inspect(first, "Space");
+    // Keep the existing Viewer capability boundary. No writer/player controls
+    // are mounted on this read-only Script surface.
+    const viewerCard = card(viewer, first.payload.payloadId);
+    await viewerCard.click();
+    await viewerCard.focus();
+    await viewer.keyboard.press("Enter");
+    expect(await panel(viewer).count()).toBe(0);
+    expect(await viewerCard.getAttribute("data-z31-unwired")).not.toBeNull();
+
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const basis = { timelineProjectId: h.projectId, expectedRevision: before.revision, expectedDigest: before.digest,
+      expectedRowEditRevision: before.document.rowEditRevision ?? 0 };
+    const post = (body: object, who = "editor") => h.request("/authoring/research-media", who, {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease }, body: JSON.stringify(body) });
+    expect((await post({ ...basis, additionalPayloadId: row.payload.payloadId, action: "describe" })).status).toBe(404);
+    expect((await post({ ...basis, additionalPayloadId: randomUUID(), action: "describe" })).status).toBe(404);
+    expect((await post({ ...basis, additionalPayloadId: first.payload.payloadId, clipRowId: row.id, action: "describe" })).status).toBe(400);
+    expect((await post({ ...basis, expectedRevision: before.revision + 1, additionalPayloadId: first.payload.payloadId, action: "describe" })).status).toBe(409);
+    expect((await post({ ...basis, additionalPayloadId: first.payload.payloadId, action: "bind" })).status).toBe(422);
+    expect((await post({ ...basis, additionalPayloadId: first.payload.payloadId, action: "bind" }, "viewer")).status).toBe(403);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  }, quoteText, false, document => {
+    const row = clipOf(document);
+    const additional = (startFrame: number, durationFrames: number) => ({
+      payload: { ...structuredClone(row.payload), payloadId: randomUUID() },
+      researchClip: structuredClone(row.researchClip!), frameBinding: structuredClone(row.frameBinding!),
+      visualOnlyTiming: { kind: "visual_only" as const, selectedSourceRange: { startFrame, durationFrames } },
+    });
+    row.additionalVisuals = [additional(3, 2), additional(5, 2)];
+    expect(validateScriptDocumentV2(document).valid).toBe(true);
+  });
+}, 180_000);
 
 it("decodes actual PNG, JPEG and WebP bytes before publishing either picture route (#1332)", async () => {
   await footage(true, async ({ open }) => {
@@ -730,6 +819,81 @@ it("attaches a quote to words while the other person types in another row", asyn
     await a.locator("[data-undo]").click();
     await expect.poll(boxes, { timeout: 15_000 }).toEqual([before, 0, "Another row and B types on"]);
     expect(await status(a)).toBe("");
+  });
+}, 120_000);
+
+it("navigates every Library quote use with keyboard and read-only access (#2245)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    const pill = card.locator("[data-q30used]");
+    await card.waitFor();
+    expect(await pill.count()).toBe(0);
+    const placements = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document
+      .activeDraft.blocks.flatMap(row => row.type === "narration" ? row.overlayEvents
+        .filter(event => event.quoteBox?.researchQuoteId === quote.itemId).map(event => event.id) : []);
+    const place = async (rowId: string) => {
+      const first = (await prose(page, rowId).textContent())!.split(" ")[0]!;
+      await caret(page, rowId, 0, first.length);
+      await card.locator("[data-q30place]").click();
+      await page.locator("[data-q30go]").click();
+    };
+    // Observe the actual landing animation, without replacing scrolling or animation.
+    const observe = (target: Page) => target.evaluate(() => {
+      // Save the original implementation; the wrapper forwards its actual receiver.
+      const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate")!.value as Element["animate"];
+      Element.prototype.animate = function (...args: Parameters<typeof animate>) {
+        const id = this.getAttribute("data-z33-card");
+        if (id) document.documentElement.setAttribute("data-test-quote-landing", id);
+        return animate.apply(this, args);
+      };
+    });
+    const landing = (target: Page) => target.locator("html").getAttribute("data-test-quote-landing");
+    await observe(page);
+    await place(rows[0]!);
+    await expect.poll(async () => (await placements()).length, { timeout: 15_000 }).toBe(1);
+    const first = (await placements())[0]!;
+    await expect.poll(() => pill.innerText()).toBe("Used once");
+    expect(await pill.getAttribute("data-z42-unwired")).toBeNull();
+    await pill.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => landing(page)).toBe(first);
+    expect(await page.locator("[data-q30uselist]").count()).toBe(0);
+
+    await place(rows[2]!);
+    await expect.poll(async () => (await placements()).length, { timeout: 15_000 }).toBe(2);
+    const second = (await placements())[1]!;
+    await expect.poll(() => pill.innerText()).toBe("Used 2 times");
+    await pill.focus();
+    await page.keyboard.press("Space");
+    const menu = page.locator("[data-q30uselist]");
+    await menu.waitFor();
+    const items = menu.getByRole("menuitem");
+    expect(await items.count()).toBe(2);
+    expect(await items.nth(0).innerText()).toContain("Use 1 · row 1");
+    expect(await items.nth(1).innerText()).toContain("Another row");
+    await page.keyboard.press("End");
+    expect(await items.nth(1).evaluate(node => node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    expect(await pill.evaluate(node => node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Enter");
+    await menu.waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => landing(page)).toBe(second);
+
+    const viewer = await open("viewer", "&panel=library");
+    await viewer.setViewportSize({ width: 1024, height: 768 });
+    const viewCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
+    await viewCard.waitFor();
+    expect(await viewCard.locator("[data-q30place]").count()).toBe(0);
+    await observe(viewer);
+    await viewCard.locator("[data-q30used]").click();
+    const viewMenu = viewer.locator("[data-q30uselist]");
+    await viewMenu.getByRole("menuitem").first().click();
+    await expect.poll(() => landing(viewer)).toBe(first);
+    expect(await placements()).toEqual([first, second]);
   });
 }, 120_000);
 
