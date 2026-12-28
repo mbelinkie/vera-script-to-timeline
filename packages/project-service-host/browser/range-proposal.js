@@ -8,7 +8,8 @@ export function proposeVisualRange(row, slotId, startIndex, endIndexExclusive) {
       startIndex >= endIndexExclusive || endIndexExclusive > tokens.length) {
     return { ok: false, reason: "Choose at least one spoken word within this row." };
   }
-  if (current.startTokenIndex === startIndex && current.endTokenIndexExclusive === endIndexExclusive) {
+  // `restores`: On Camera sits in the middle of this visual, so its own range is a real choice.
+  if (!row.restores && current.startTokenIndex === startIndex && current.endTokenIndexExclusive === endIndexExclusive) {
     return { ok: false, reason: "This is already the visual's range." };
   }
   const startTokenId = tokens[startIndex]?.tokenId;

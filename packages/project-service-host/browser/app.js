@@ -7,6 +7,7 @@ import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { trackTypedDrafts } from "./typed-drafts.js";
 import { mountScriptLock } from "./next/z59-script-lock.js";
+import { mountBuildMessages } from "./next/build-messages.js";
 import { readRuntimePace } from "./next/footer.js";
 import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
@@ -4980,7 +4981,10 @@ function protectDraft(event) {
 window.addEventListener("beforeunload", protectDraft);
 async function connectBrowser() {
   await accountPanel.connect();
-  if (accountPanel.accountMode()) return;
+  if (accountPanel.accountMode()) {
+    mountBuildMessages(document.body);
+    return;
+  }
   try { sessionProof = localStorage.getItem(sessionKey) ?? ""; } catch { /* The current page can still connect. */ }
   const launchCode = new URLSearchParams(location.hash.slice(1)).get("launch");
   if (!launchCode) return;

@@ -13,8 +13,8 @@ export function recordingStatusKey(value) {
     : part);
 }
 
-export function pickupRequest(head, options, choices) {
-  return { ...prompterRequest(head, options), pickups: { includeContext: options.includeContext, choices } };
+export function pickupRequest(head, { includeSectionNavigation, includeNonSpokenAnnotations, includeContext }, choices) {
+  return { ...prompterRequest(head, { includeSectionNavigation, includeNonSpokenAnnotations }), pickups: { includeContext, choices } };
 }
 
 export function checkedPickups(script, head) {

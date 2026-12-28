@@ -18,6 +18,7 @@ from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
     quote_box_inputs,
+    resolve_studio_versions,
     studio_spike,
 )
 from vera_timeline_agent.build_compiler_bridge import BlockedBuildReport, BridgeOutput
@@ -380,7 +381,8 @@ def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
     # The Producer's defaults: an effect has no fade; a short bed fades at half.
     assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 0
     bed = events["music"]["music"]
-    assert bed["fadeInFrames"] == bed["fadeOutFrames"] == 12
+    # Resolve holds both fades only up to one frame less than the sound.
+    assert (bed["fadeInFrames"], bed["fadeOutFrames"]) == (12, 11)
     assert placed["eventId"] != events["music"]["eventId"]
     source_id = placed["provenance"]["sourceId"]
     verified = next(s for s in package.view["sources"] if s["id"] == source_id)
@@ -1662,15 +1664,33 @@ def _set_scripting_preference(
 
 
 @pytest.mark.parametrize(
-    ("version", "bundle_build", "runtime_version", "runtime_build", "mode", "allowed"),
+    (
+        "version",
+        "bundle_build",
+        "runtime_version",
+        "runtime_build",
+        "mode",
+        "allowed",
+        "widen_policy",
+    ),
     [
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "1", True),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "2", False),  # Network
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "0", False),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "bogus", False),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", None, False),  # unreadable
-        ("21.1.1", "21.1.10010", "21.1.1", "10", "2", True),  # 21.1.1 unchanged
-        ("21.1.1", "21.1.10010", "21.1.1", "10", None, True),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "1", True, False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "2", False, False),  # Network
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "0", False, False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "bogus", False, False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", None, False, False),  # unreadable
+        ("21.1.1", "21.1.10010", "21.1.1", "10", "2", True, False),
+        ("21.1.1", "21.1.10010", "21.1.1", "10", None, True, False),
+        pytest.param(
+            "21.1.1",
+            "21.1.10010",
+            "21.1.1",
+            "10",
+            "2",
+            False,
+            True,
+            id="newly-qualified-transition-build",
+        ),
     ],
 )
 def test_studio_212_requires_local_scripting_preference_before_any_write(
@@ -1682,7 +1702,17 @@ def test_studio_212_requires_local_scripting_preference_before_any_write(
     runtime_build: str,
     mode: str | None,
     allowed: bool,
+    widen_policy: bool,
 ) -> None:
+    if widen_policy:
+        monkeypatch.setattr(
+            resolve_studio_versions,
+            "RESTRICTED_TRANSITION_IDENTITIES",
+            (
+                *resolve_studio_versions.RESTRICTED_TRANSITION_IDENTITIES,
+                (runtime_version, runtime_build),
+            ),
+        )
     app, _ = _temporary_resolve_app(tmp_path)
     monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
     resolve = object()
@@ -1711,8 +1741,13 @@ def test_studio_212_requires_local_scripting_preference_before_any_write(
     if allowed:
         assert build_timeline_once._external_resolve() is resolve
     else:
-        with pytest.raises(NeedsAction, match="External scripting set to Local"):
+        with pytest.raises(
+            NeedsAction, match="External scripting set to Local"
+        ) as refused:
             build_timeline_once._external_resolve()
+        assert str(refused.value).startswith(
+            f"Studio {runtime_version} build {runtime_build} "
+        )
 
 
 def test_scripting_preference_conflicting_values_are_not_local(

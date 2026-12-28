@@ -1429,7 +1429,7 @@ describe("#100 verified A5 music compilation", () => {
       expectedRevision: 0, sourceInFrame: 24 }, deps);
     expect(trim).toMatchObject({ ok: true, undoLabel: "Change source trim" });
     expect(trim.document).toEqual({ ...doc, rowEditRevision: 1, rowAudioSpans: [{ ...span, timing: { ...timing, sourceInFrame: 24 } }] });
-    for (const [fadeOutMs, fadeOutFrames] of [[500, 12], [3000, 72]] as const) {
+    for (const [fadeOutMs, fadeOutFrames] of [[500, 12], [3000, 71]] as const) {
       const fade = editMusicCueSettingsV2(trim.document, 1, { kind: "set_music_cue_fade_out", cueId: span.id,
         expectedRevision: 1, fadeOutMs }, deps);
       expect(fade).toMatchObject({ ok: true, undoLabel: "Change fade" });
@@ -1491,7 +1491,7 @@ describe("#100 verified A5 music compilation", () => {
     expect(valid.document.rowAudioSpans![0]!.timing).toEqual({ ...span.timing, sourceInFrame: 18 });
     expect(compile(valid.document, deps).manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
       sourceRange: { startFrame: 18, endFrame: 90 }, recordRange: { startFrame: 54, endFrame: 126 },
-      music: { fadeOutFrames: 72 },
+      music: { fadeOutFrames: 65 },
     });
     const invalid = editMusicCueSettingsV2(doc, 0, { ...command, sourceInFrame: 24 }, deps);
     expect(invalid.ok).toBe(false);
@@ -5757,6 +5757,28 @@ describe("#1035 saved audio compatibility", () => {
   });
 
   const treatment = { defaultFadeMs: { music: 1000, ambience: 500, effects: 0, dialogue: 0 }, speechOverNarration: "warn" as const };
+  it("#646 only adds level points with the frozen ducking input", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const before = compileTimelineV2(doc, deps);
+    const after = compileTimelineV2(doc, { ...deps, rowAudioDucking: "speech-v1" });
+    if (!before.ok || !after.ok) throw new Error(JSON.stringify({ before, after }));
+    expect(after.report.status).toBe("ready");
+    expect(before.manifest.events.every((event) => event.music?.levelPoints === undefined)).toBe(true);
+    expect(after.manifest.events.find((event) => event.trackRole === "music")?.music?.levelPoints).toEqual([
+      { frameOffset: 0, gainMilliDb: -18_000 }, { frameOffset: 192, gainMilliDb: -18_000 },
+    ]);
+    expect(after.manifest.events.find((event) => event.trackRole === "ambience")?.music?.levelPoints).toEqual([
+      { frameOffset: 0, gainMilliDb: -24_000 }, { frameOffset: 138, gainMilliDb: -24_000 },
+    ]);
+    expect(after.manifest.events.filter((event) => event.trackRole !== "music" && event.trackRole !== "ambience"))
+      .toEqual(before.manifest.events.filter((event) => event.trackRole !== "music" && event.trackRole !== "ambience"));
+
+    spans[0]!.settings.level = "low";
+    const low = audioEvents(compileTimelineV2(doc, { ...deps, rowAudioDucking: "speech-v1" })).find((event) => event.trackRole === "music")?.music;
+    expect(low).toMatchObject({ gainDb: -27 });
+    expect(low).not.toHaveProperty("levelPoints");
+  });
+
   const fades = (result: ReturnType<typeof compileTimelineV2>, role: string) => {
     const music = audioEvents(result).find((event) => event.trackRole === role)?.music;
     return music && [music.fadeInFrames, music.fadeOutFrames];
@@ -5787,8 +5809,8 @@ describe("#1035 saved audio compatibility", () => {
     expect(build({ fadeInMs: 0 })).toEqual([0, 24]);
     expect(build({ fadeOutMs: 500 })).toEqual([24, 12]);
     expect(build({ fadeInFrames: 6 })).toEqual([6, 24]);
-    // An earlier Music record may save a fade-out as long as the whole cue.
-    expect(build({ fadeOutMs: 2000 })).toEqual([0, 48]);
+    // An earlier Music record may save a fade-out as long as the whole cue; Resolve holds one frame less.
+    expect(build({ fadeOutMs: 2000 })).toEqual([0, 47]);
     expect(build({}, 15)).toEqual([7, 7]);
     expect(build({}, 1)).toEqual([0, 0]);
   });

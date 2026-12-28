@@ -80,14 +80,29 @@
   display: block;
 }
 
-#next-z11-row2 :is([data-z11-viewer-comments], [data-z11-viewer-recording], [data-z11-viewer-closed]) [data-foot-btn] {
-  background: transparent;
+#next-z11-row2 :is([data-z11-viewer-stash], [data-z11-viewer-comments], [data-z11-viewer-recording], [data-z11-viewer-closed]) [data-foot-btn] {
+  background: #1c2028;
   border-top-color: transparent;
+  box-shadow: none;
 }
+#next-z11-row2 :is([data-z11-viewer-stash], [data-z11-viewer-comments], [data-z11-viewer-recording], [data-z11-viewer-closed]) [data-foot-btn],
+#next-z11-row2 :is([data-z11-viewer-stash], [data-z11-viewer-comments], [data-z11-viewer-recording], [data-z11-viewer-closed]) [data-foot-btn] > :first-child {
+  color: #e7e4dd;
+}
+#next-z11-row2 [data-z11-viewer-stash] [data-stash-btn],
 #next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn],
 #next-z11-row2 [data-z11-viewer-recording] [data-rec-btn] {
   background: #2e2717;
   border-top-color: #f4e1b9;
+  box-shadow: inset 0 -2px 0 #c49b50;
+}
+#next-z11-row2 [data-z11-viewer-stash] [data-stash-btn],
+#next-z11-row2 [data-z11-viewer-stash] [data-stash-btn] > :first-child,
+#next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn],
+#next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn] > :first-child,
+#next-z11-row2 [data-z11-viewer-recording] [data-rec-btn],
+#next-z11-row2 [data-z11-viewer-recording] [data-rec-btn] > :first-child {
+  color: #f4e1b9;
 }
 
 /* Closed reuses the Stash template's geometry. Match the inactive Stash

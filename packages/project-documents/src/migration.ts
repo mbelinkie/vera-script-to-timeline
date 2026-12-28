@@ -15,6 +15,10 @@ export const PROJECT_COMMENT_DELETION_MIGRATION = "stt_comment_deletion_010";
 const COMMENT_DELETION_SQL = readFileSync(new URL("../migrations/010_stt_comment_deletion.sql", import.meta.url), "utf8");
 export const PROJECT_COMMENT_DELETION_MIGRATION_DIGEST = createHash("sha256").update(COMMENT_DELETION_SQL).digest("hex");
 
+export const STASH_WORD_PLACEMENTS_MIGRATION = "stt_stash_word_placements_011";
+const STASH_WORD_PLACEMENTS_SQL = readFileSync(new URL("../migrations/011_stt_stash_word_placements.sql", import.meta.url), "utf8");
+export const STASH_WORD_PLACEMENTS_DIGEST = createHash("sha256").update(STASH_WORD_PLACEMENTS_SQL).digest("hex");
+
 export const PROJECT_HISTORY_MIGRATION = "stt_project_history_003";
 const HISTORY_SQL = readFileSync(new URL("../migrations/003_stt_project_history.sql", import.meta.url), "utf8");
 export const PROJECT_HISTORY_MIGRATION_DIGEST = createHash("sha256").update(HISTORY_SQL).digest("hex");
@@ -128,6 +132,34 @@ export async function applyProjectCommentsMigration(db: SqlClient): Promise<void
     throw error;
   }
   await applyProjectCommentDeletionMigration(db);
+  await applyStashWordPlacementsMigration(db);
+}
+
+async function applyStashWordPlacementsMigration(db: SqlClient): Promise<void> {
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT pg_advisory_xact_lock($1)", [38_000_011]);
+    const old = await db.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [STASH_WORD_PLACEMENTS_MIGRATION],
+    );
+    if (old.rows.length) {
+      if (old.rows[0]?.checksum !== STASH_WORD_PLACEMENTS_DIGEST || Number(old.rows[0]?.schema_version) !== 11) {
+        throw new Error("Stash word placements migration checksum mismatch");
+      }
+    } else {
+      if (db.exec) await db.exec(STASH_WORD_PLACEMENTS_SQL);
+      else await db.query(STASH_WORD_PLACEMENTS_SQL);
+      await db.query(
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,11,decode($2,'hex'))",
+        [STASH_WORD_PLACEMENTS_MIGRATION, STASH_WORD_PLACEMENTS_DIGEST],
+      );
+    }
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Runs straight after 002 wherever comments are installed; 002 itself is never rewritten. */

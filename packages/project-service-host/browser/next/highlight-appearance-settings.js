@@ -1,4 +1,4 @@
-import { readerView } from "./setting-controller.js";
+import { conflictAttribution, readerView, readConflictAttribution, settingsReadbackPath } from "./setting-controller.js";
 import { builder, button as makeButton, card, cardTitle, keepFocus, note, show } from "./settings-dom.js";
 // The browser runs unbundled JS. Keep these input constraints in sync with
 // @vera/contracts/highlight-appearance (covered by the controller tests).
@@ -35,14 +35,14 @@ export function createAppearanceSettings(access) {
     data = { ...data, ...patch };
     for (const listener of listeners) listener(state());
   };
-  const send = (method, body) => request(path, {
+  const send = (method, body, target = path) => request(target, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     signal: AbortSignal.timeout(12_000),
     headers: { ...access.headers, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  async function read() {
-    const response = await send("GET");
+  async function read(patch) {
+    const response = await send("GET", undefined, settingsReadbackPath(path, patch));
     if (!response.ok) throw new Error("Settings unavailable");
     const view = await response.json();
     const value = view?.effective?.highlightAppearance;
@@ -52,7 +52,9 @@ export function createAppearanceSettings(access) {
         (view.settingsRevision === 0 ? view.digest !== null || view.settings !== null : !digest(view.digest)) ||
         (hasStored && (!validPair(stored) || !same(stored, value))) ||
         (view.settingsRevision > 0 && (!view.settings || typeof view.settings !== "object" || Array.isArray(view.settings)))) throw new Error("Invalid settings receipt");
-    return { revision: view.settingsRevision, digest: view.digest, value: { ...value }, stored };
+    const current = { revision: view.settingsRevision, digest: view.digest, value: { ...value }, stored };
+    const attribution = patch && conflictAttribution(view.settingChange, current, patch.setting, same);
+    return attribution ? { ...current, attribution } : current;
   }
   const busy = () => ["loading", "saving"].includes(data.phase);
   async function reload({ preserveDraft = false } = {}) {
@@ -76,12 +78,24 @@ export function createAppearanceSettings(access) {
   }
   async function deliver(patch) {
     const value = patch.value;
+    const showConflict = (current, attribution = current.attribution) =>
+      emit({ phase: "conflict", current, message: (attribution ? `The current values were ${attribution.saved}.` :
+        "Settings changed elsewhere.") + " Review the current values before saving again." });
     emit({ phase: "saving", message: "Saving…" });
     let response;
     try {
       response = await send("PATCH", patch);
-    } catch {
+    } catch (error) {
       if (disposed) return;
+      if (error instanceof TypeError) {
+        const current = await read(patch).catch(() => null);
+        if (disposed) return;
+        if (current?.attribution && !same(current.stored, value)) {
+          pendingPatch = null;
+          showConflict(current);
+          return;
+        }
+      }
       pendingPatch = patch;
       emit({ phase: "uncertain", message: "Connection lost. Retry the same save, or read current settings." });
       return;
@@ -90,8 +104,8 @@ export function createAppearanceSettings(access) {
     pendingPatch = null;
     try {
       if (response.status === 409) {
-        const current = await read();
-        emit({ phase: "conflict", current, message: "Settings changed elsewhere. Review the current values before saving again." });
+        const current = await read(patch);
+        showConflict(current, current.attribution ?? await readConflictAttribution(response, current, patch.setting, same));
         return;
       }
       if (!response.ok) throw new Error("Write rejected");

@@ -4,6 +4,7 @@ import { mountPresenterImage } from "./presenter-image-settings.js";
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
+import { mountSpellcheckSettings } from "./spellcheck-settings.js";
 import { catalogNameLimit, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
@@ -11,6 +12,7 @@ import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
+import { mountCatalogKeywords } from "./catalog-keywords.js";
 import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
 import { mountClosureButton } from "./project-closure.js";
 import { createMemberControls, memberCodeNote } from "../member-controls.js";
@@ -24,7 +26,7 @@ export const sections = [
       ["limit", "Monthly limit"], ["transcripts", "Transcripts"]] },
   { id: "script", label: "Research & script", access: "Timing on each setting",
     subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["jumpcuts", "Allow jump cuts"],
-      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
+      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true], ["spellcheck", "Spell check"]] },
   { id: "video", label: "Video & audio", access: "Applies from the next build",
     subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
       ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
@@ -162,14 +164,12 @@ const silhouettes = {
   Tight: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2229%22%20r%3D%2224%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M26%2090c0-23%2024-35%2054-35s54%2012%2054%2035z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E",
 };
 
-function script({ h, add, settings, readOnly, drafts }) {
+function script({ h, add, settings, readOnly, drafts, parent }) {
   add(heading(h, "Research & script", "What people see while they research and write. Each setting says when a change shows up."));
-  add(card(h, "keywords", cardHead(h, "Keywords"),
+  const keywords = add(card(h, "keywords", cardHead(h, "Keywords"),
     note(h, "VERA marks these words in transcripts in Research, so the team can focus on what matters. They aren’t Labels: Labels are what people put on Library items. Matching ignores capitals and finds whole words and phrases; a phrase set to one language only matches transcripts in that language."),
-    when(h, "Marks Research transcripts after it’s saved. Match counts update in the background."),
-    !readOnly && h("div", "ps-keyword-add", null,
-      unwired(h("input", "ps-text ps-grow", { type: "text", "aria-label": "New keyword", placeholder: "Add a keyword, like rip current" })),
-      unwired(button(h, "Add", " ps-btn-gold ps-btn-tall")), unwired(button(h, "Add with details…", " ps-btn-tall")))));
+    when(h, "Marks Research transcripts after it’s saved. Match counts update in the background.")));
+  const releaseKeywords = mountCatalogKeywords(keywords, { h, settings, readOnly });
   const frame = name => {
     const picture = h("div", "ps-silhouette", { role: "img", "aria-label": "No presenter image. Neutral " + name + " silhouette." });
     picture.style.backgroundImage = 'url("' + silhouettes[name] + '")';
@@ -240,7 +240,10 @@ function script({ h, add, settings, readOnly, drafts }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return keep => { releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); };
+  const releaseSpellcheck = mountSpellcheckSettings(parent, settings.dictionary);
+  return keep => {
+    releaseKeywords?.(); releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); releaseSpellcheck();
+  };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };

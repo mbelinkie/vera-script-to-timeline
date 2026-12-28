@@ -141,7 +141,7 @@ export function mountPrompter(ctx) {
 
   // Only one explanation is open at a time, as in S04.
   let explained = null;
-  function option(key, name, label, explanation, isOn, toggle) {
+  function option(name, label, explanation, isOn, toggle) {
     const holder = el("div", "z77-option"), id = "s04-desc-" + name;
     const mark = el("span"), choice = button("", toggle, "z77-pill");
     choice.setAttribute("role", "checkbox");
@@ -167,7 +167,7 @@ export function mountPrompter(ctx) {
     draw();
     holder.append(choice, info, description);
     group.append(holder);
-    return { choice, draw, holder };
+    return { draw, holder };
   }
   function explain(show) {
     explained?.();
@@ -179,7 +179,7 @@ export function mountPrompter(ctx) {
     explain(null);
   });
   function setting(key, name, label, explanation) {
-    const { draw, holder } = option(key, name, label, explanation, () => options[key], () => {
+    const { draw, holder } = option(name, label, explanation, () => options[key], () => {
       options[key] = !options[key];
       draw();
       void prepare(false);
@@ -190,11 +190,8 @@ export function mountPrompter(ctx) {
     "Controls bracketed non-spoken items such as [PAUSE] and [SAY: …]. Spoken wording is identical either way.");
   setting("includeSectionNavigation", "sec", "Section labels",
     "Controls optional bracketed section labels such as [SECTION: Why the Signal Changes]. Spoken wording is identical either way.");
-  // Nothing simplifies camera changes yet, so this is S04's own "off" and says so.
-  const simplify = option("", "simp", "Simplify brief camera changes",
-    "Changes only the displayed and exported [OC] and [VO] markers. Narration is never rewritten or deleted and camera assignments in the script do not change. A brief change is an island of five spoken words or fewer that begins and ends inside one sentence and is surrounded by the same camera state; both markers are then omitted and the sentence reads under the surrounding state. Sentence and paragraph boundaries, one-way changes, longer islands, and unassigned states are never simplified.",
-    () => false, undefined);
-  simplify.choice.setAttribute("aria-disabled", "true");
+  const simplify = setting("simplifyCameraChanges", "simp", "Simplify brief camera changes",
+    "Changes only the displayed and exported [OC] and [VO] markers. Narration is never rewritten or deleted and camera assignments in the script do not change. A brief change is an island of five spoken words or fewer that begins and ends inside one sentence and is surrounded by the same camera state; both markers are then omitted and the sentence reads under the surrounding state. Sentence and paragraph boundaries, one-way changes, longer islands, and unassigned states are never simplified.");
   // In its place on Pickups only, so there are still three options.
   const context = setting("includeContext", "ctx", "Lines before and after",
     "Shows and copies the sentence before and after each passage, so the presenter knows what comes around it. In the copied text they are marked [B: …] and [A: …]. They aren’t read.");
@@ -229,9 +226,9 @@ export function mountPrompter(ctx) {
     root.toggleAttribute("data-pickups", pickupsMode());
     fullButton.setAttribute("aria-pressed", String(!pickupsMode()));
     pickupsButton.setAttribute("aria-pressed", String(pickupsMode()));
-    simplify.holder.remove();
+    simplify.remove();
     context.remove();
-    group.append(pickupsMode() ? context : simplify.holder);
+    group.append(pickupsMode() ? context : simplify);
     group.hidden = false;
     create.textContent = pickupsMode() ? "Create pickup script" : "Create prompter script";
     basisText.textContent = pickupsMode() ? "Pickups" : "Based on the current script";

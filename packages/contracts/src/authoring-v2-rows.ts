@@ -22,7 +22,7 @@ import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
 import {
   appendWordlessV2, defaultWordlessHoldV2, hasNondefaultAuthoredHoldV2, liftWordlessV2, newWallOfTextPlacementV2, newWordlessPlaceholderV2,
   LEGACY_VISUAL_HOLD_MS, NEW_VISUAL_HOLD_MS, preserveWordlessHoldV2,
-  promoteWordlessNarrationV2, toNarratedPlacementV2, wordlessPlacementsV2,
+  promoteWordlessNarrationV2, stashedResearchStillRowV2, stashedResearchStillV2, toNarratedPlacementV2, wordlessPlacementsV2,
 } from "./authoring-v2-wordless.js";
 import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
 import { pageCueRowPayloads, prunePageCues } from "./authoring-v2-page.js";
@@ -381,10 +381,21 @@ export type StashGroupCommandV2 = Extract<RowEditCommandV2, {
     "ungroup_stash_group" | "delete_stash_group" | "place_stash_group" | "save_stash_group";
 }>;
 
+/** Exact source and newly minted words from an executed Stash placement. */
+export interface StashWordPlacementV2 {
+  noteRowId: string;
+  sourceStamp: string;
+  tokenIds: string[];
+  /** Stash removed this exact placed copy and reused its source note. */
+  reversibleCopyId?: string;
+}
+
 export interface RowEditResultV2 {
   ok: boolean;
   document: ScriptDocumentV2;
   diagnostics: AuthoringDiagnosticV2[];
+  stashWordPlacements?: StashWordPlacementV2[];
+  reversibleStashCopyId?: string;
   placementCounts?: { copiedNotes: number; movedClips: number; movedSavedRows: number; skippedCompleted: number; attachedFootageCopies: number };
 }
 
@@ -1317,27 +1328,33 @@ function compactNote(document: ScriptDocumentV2, rowId: string): NarrationBlockV
     ? row : null;
 }
 
-function hasExternalRowReferences(document: ScriptDocumentV2, rowId: string): boolean {
+function hasExternalRowReferences(document: ScriptDocumentV2, rowId: string, ignoreSavedNeighbours = false): boolean {
   if ((document.rowReferences ?? []).some((item) => item.rowId === rowId) ||
     (document.rowTransitions ?? []).some((item) => item.fromRowId === rowId || item.toRowId === rowId) ||
     (document.rowAudioSpans ?? []).some((item) => item.startRowId === rowId || item.endRowId === rowId)) return true;
   const rows = [...document.activeDraft.blocks, ...(document.stash ?? []).flatMap((bundle) => bundle.rows)];
   if (rows.some((row) => row.id !== rowId && row.type !== "section" &&
-    row.stashOrigin && [row.stashOrigin.parentRowId, row.stashOrigin.afterSiblingRowId, row.stashOrigin.beforeSiblingRowId].includes(rowId))) return true;
+    row.stashOrigin && [row.stashOrigin.parentRowId,
+      ...(ignoreSavedNeighbours ? [] : [row.stashOrigin.afterSiblingRowId, row.stashOrigin.beforeSiblingRowId])].includes(rowId))) return true;
   if ((document.stash ?? []).some((bundle) =>
     bundle.originalGap?.afterRowId === rowId || bundle.originalGap?.beforeRowId === rowId)) return true;
   return [document.activeDraft.supportingItems, ...(document.stash ?? []).map((bundle) => bundle.supportingItems)]
     .some((items) => items.some((item) => supportingRows(item, rows).has(rowId)));
 }
 
-function removeOrdinaryStashClip(document: ScriptDocumentV2, rowId: string, includeSavedVisuals = false): VisualOnlyBlockV2 | null {
+function removeOrdinaryStashClip(document: ScriptDocumentV2, rowId: string, includeSavedVisuals?: false): VisualOnlyBlockV2 | null;
+function removeOrdinaryStashClip(document: ScriptDocumentV2, rowId: string, includeSavedVisuals: true): VisualOnlyBlockV2 | NarrationBlockV2 | null;
+function removeOrdinaryStashClip(document: ScriptDocumentV2, rowId: string, includeSavedVisuals = false): VisualOnlyBlockV2 | NarrationBlockV2 | null {
   const entry = document.stashOutline?.find((candidate) => candidate.rowId === rowId);
   const bundle = document.stash?.find((candidate) => candidate.rows.some((row) => row.id === rowId));
   const row = bundle?.rows.find((candidate) => candidate.id === rowId);
   // Do not silently migrate supporting-item or origin references into an embedded owner.
+  // A visual going onto words has no such owner. Another card's saved Stash position may
+  // still name it as a neighbour: old location evidence, which a return skips once the
+  // neighbour is gone, exactly as after deleting a saved row (see deleteRows).
   if (!entry || (entry.kind !== "clip" && !(includeSavedVisuals && entry.kind === "row")) ||
-    !bundle || row?.type !== "visual_only" ||
-    bundle.supportingItems.length > 0 || hasExternalRowReferences(document, rowId)) return null;
+    !bundle || row?.type !== "visual_only" && !(includeSavedVisuals && row?.type === "narration" && stashedResearchStillV2(row)) ||
+    bundle.supportingItems.length > 0 || hasExternalRowReferences(document, rowId, includeSavedVisuals)) return null;
   bundle.rows = bundle.rows.filter((candidate) => candidate.id !== rowId) as typeof bundle.rows;
   document.stash = document.stash!.filter((candidate) => candidate.rows.length > 0);
   document.stashOutline = document.stashOutline!.filter((candidate) => candidate.rowId !== rowId);
@@ -2291,6 +2308,7 @@ export function applyRowEditV2(
   trustedTransitionSettings?: TrustedTransitionSettingsV2,
   trustedTransitionMenu?: TrustedTransitionMenuV2,
   trustedYouTubePresentation?: TrustedYouTubePresentationV2,
+  pairedPresenterTakeIds?: ReadonlyMap<string, string>,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -2508,6 +2526,8 @@ export function applyRowEditV2(
   const blocks = working.activeDraft.blocks;
   let moved: Row[] = [];
   let placementCounts: RowEditResultV2["placementCounts"];
+  const stashWordPlacements: StashWordPlacementV2[] = [];
+  let reversibleStashCopyId: string | undefined;
   let operationDiagnostics: AuthoringDiagnosticV2[] = [];
   if (command.kind === "edit_youtube_presentation") {
     const owner = findYouTubePresentationOwnerV2(working, command.rowId, command.payloadId);
@@ -2575,7 +2595,7 @@ export function applyRowEditV2(
     else row.version++;
     markStashOriginEditedV2(row);
   } else if (command.kind === "edit_presenter_choices") {
-    const problem = applyPresenterChoicesV2(working, command, documentUuids(document));
+    const problem = applyPresenterChoicesV2(working, command, documentUuids(document), pairedPresenterTakeIds);
     if (problem) return { ok: false, document, diagnostics: [problem] };
   } else if (command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") {
     const error = editResearchStashItemsV2(working, command);
@@ -2788,6 +2808,8 @@ export function applyRowEditV2(
     markStashOriginEditedV2(updated);
     blocks[index] = updated;
     const checklist = stashChecklistV2(source);
+    stashWordPlacements.push({ noteRowId: source.id, sourceStamp: stashNoteContentStampV2(source),
+      tokenIds: copy.tokens.map(({ id }) => id) });
     // Once an inline occurrence exists, no reversible whole-row copy may
     // uncheck the note on return. Preserve manual history, but retire the
     // earlier automaticCopyId (if any).
@@ -2895,6 +2917,10 @@ export function applyRowEditV2(
           return refused(document, "ROW_REFERENCE_REVIEW_REQUIRED", "Review external row or visual references before removing this copy.");
         }
         blocks.splice(from, 1);
+        reversibleStashCopyId = onlyCopy.id;
+        if (onlyCopy.tokens.length) stashWordPlacements.push({ noteRowId: source.id,
+          sourceStamp: stashNoteContentStampV2(source), tokenIds: onlyCopy.tokens.map(({ id }) => id),
+          reversibleCopyId: onlyCopy.id });
         const checklist = stashChecklistV2(source);
         if (onlyCopy.stashOrigin?.completionCaused && checklist.completed &&
           checklist.automaticCopyId === onlyCopy.id &&
@@ -3829,11 +3855,11 @@ export function applyRowEditV2(
     const lifted = liftVisualV2(row, command.slotId, "stashed");
     if (isCoverageRefusalV2(lifted)) return { ok: false, document, diagnostics: [{ ...diagnostic(lifted.code, lifted.message), blockId: row.id, entityId: lifted.entityId ?? command.slotId }] };
     const visual = lifted.payload;
-    if (visual.researchStill || visual.researchQuotePicture) {
+    if (visual.researchQuotePicture) {
       return refused(document, "WORDLESS_RESEARCH_STILL_UNSUPPORTED",
         "Stash the whole row to keep this Research picture's saved-copy provenance.");
     }
-    if (visual.pagePin || visual.pageCues?.length || visual.pageFraming) {
+    if (visual.pageCues?.length || visual.pictureKind !== "capture" && (visual.pagePin || visual.pageFraming)) {
       return refused(document, "WORDLESS_PAGE_CAPTURE_UNSUPPORTED",
         "Stash the whole row to keep this page picture’s saved pin, cues and framing.");
     }
@@ -3845,7 +3871,7 @@ export function applyRowEditV2(
       : visual.selectedSourceRange || visual.sourceUsage) {
       return refused(document, "WORDLESS_SOURCE_UNSUPPORTED", "Keep the source usage in its current row until it can be transferred without losing timing.");
     }
-    const clip: VisualOnlyBlockV2 = {
+    const saved: Row = visual.researchStill ? stashedResearchStillRowV2(command.stashRowId, row.orderKey, command.slotId, visual) : {
       type: "visual_only", id: command.stashRowId, orderKey: row.orderKey, version: 1,
       payload: {
         kind: "visual", payloadId: visual.payloadId, pictureKind: visual.pictureKind, source: visual.source,
@@ -3854,6 +3880,9 @@ export function applyRowEditV2(
         ...(visual.imageMotion !== undefined ? { imageMotion: visual.imageMotion } : {}),
         ...(visual.displayName !== undefined ? { displayName: visual.displayName } : {}),
         ...(visual.youtubePresentation ? { youtubePresentation: structuredClone(visual.youtubePresentation) } : {}),
+        ...(visual.pagePin ? { pagePin: visual.pagePin } : {}),
+        ...(visual.pageCues ? { pageCues: visual.pageCues } : {}),
+        ...(visual.pageFraming ? { pageFraming: visual.pageFraming } : {}),
       },
       visualOnlyTiming: { kind: "visual_only", ...(footage ? { selectedSourceRange: visual.selectedSourceRange! } : {}) },
       ...(visual.researchClip ? { researchClip: visual.researchClip } : {}),
@@ -3862,8 +3891,8 @@ export function applyRowEditV2(
     // Footage arrives as a compact Stash clip; any other visual is an ordinary saved row holding that one picture.
     const compact = footage || visual.pictureKind === "unresolved_visual" && visual.researchClip !== undefined && visual.frameBinding === undefined;
     markStashOriginEditedV2(row);
-    entries.splice(insertAt, 0, { rowId: clip.id, kind: compact ? "clip" : "row", parentRowId: command.parentRowId, sectionId: command.sectionId });
-    (working.stash ??= []).push({ id: command.bundleId, rows: [clip], supportingItems: [] });
+    entries.splice(insertAt, 0, { rowId: saved.id, kind: compact ? "clip" : "row", parentRowId: command.parentRowId, sectionId: command.sectionId });
+    (working.stash ??= []).push({ id: command.bundleId, rows: [saved], supportingItems: [] });
   } else if (command.kind === "insert_stash_visual") {
     if (!exactKeys(command, ["kind", "stashRowId", "destinationRowId", "destinationSlotId"]) ||
       !uuid(command.stashRowId) || !uuid(command.destinationRowId) || !uuid(command.destinationSlotId)) {
@@ -3881,11 +3910,12 @@ export function applyRowEditV2(
     }
     ensureStashOutline(working);
     const source = stashRowById(working, command.stashRowId);
-    if (source?.type !== "visual_only" || source.clearedNarration || source.additionalVisuals?.length ||
+    const still = stashedResearchStillV2(source);
+    if (!source || !still && (source.type !== "visual_only" || source.clearedNarration || source.additionalVisuals?.length) ||
       (working.stashGroups ?? []).some((group) => group.rowIds.includes(command.stashRowId))) {
       return refused(document, "STASH_VISUAL_UNAVAILABLE", "Choose a single ungrouped stashed visual.");
     }
-    const converted = toNarratedPlacementV2(wordlessPlacementsV2(source)[0]!);
+    const converted = still ? { value: still } : toNarratedPlacementV2(wordlessPlacementsV2(source as VisualOnlyBlockV2)[0]!);
     if (!("value" in converted)) return refused(document, converted.code, converted.message);
     if (!removeOrdinaryStashClip(working, command.stashRowId, true)) {
       return refused(document, "STASH_VISUAL_UNAVAILABLE", "This visual has saved references that require restoring its whole row.");
@@ -3974,6 +4004,8 @@ export function applyRowEditV2(
           completed: true, manualRevision: checklist.manualRevision, automaticCopyId: copied.id,
         };
         copies.set(row.id, copied);
+        if (copied.tokens.length) stashWordPlacements.push({ noteRowId: row.id,
+          sourceStamp: copied.stashOrigin.sourceContentStamp!, tokenIds: copied.tokens.map(({ id }) => id) });
       } else if (row) {
         row.stashOrigin = origins.get(entry.rowId)!;
         if (row.type === "visual_only") delete row.stashChecklist;
@@ -4009,6 +4041,9 @@ export function applyRowEditV2(
   } else return refused(document, "ROW_COMMAND_INVALID", "Unknown row edit command.");
   if (command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") {
     refreshPartialRestoreBoundary(document, working, command.destination, moved);
+  }
+  if (moved.some((row) => stashedResearchStillV2(row))) {
+    return refused(document, "STASH_STILL_NEEDS_WORDS", "Place this Research still in a row with spoken words, so it keeps its Research record.");
   }
   const transitionOnly = command.kind === "set_transition_menu" || command.kind === "add_row_transition" || command.kind === "edit_row_transition" || command.kind === "remove_row_transition";
   if (!transitionOnly) {
@@ -4051,15 +4086,19 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
+  const stashEvidence = {
+    ...(stashWordPlacements.length ? { stashWordPlacements } : {}),
+    ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
+  };
   if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
     return saved
-      ? { ok: true, document: saved, diagnostics: operationDiagnostics }
+      ? { ok: true, document: saved, diagnostics: operationDiagnostics, ...stashEvidence }
       : refused(document, "ROW_CONTENT_INVALID", "The row edit must be losslessly representable as valid saved JSON.");
   }
-  return { ok: true, document: working, diagnostics: [], ...(placementCounts ? { placementCounts } : {}) };
+  return { ok: true, document: working, diagnostics: [], ...stashEvidence, ...(placementCounts ? { placementCounts } : {}) };
 }
 
 /** Serialized authoring drafts may contain unresolved intent; schema/identity corruption is refused. */

@@ -25,6 +25,7 @@ import {
   applyProjectSubtitleCopiesMigration,
   PROJECT_COMMENT_DELETION_MIGRATION,
   PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
+  STASH_WORD_PLACEMENTS_MIGRATION, STASH_WORD_PLACEMENTS_DIGEST,
   applyProjectDictionaryMigration,
   PROJECT_COMMENTS_MIGRATION,
   PROJECT_COMMENTS_MIGRATION_DIGEST,
@@ -64,6 +65,7 @@ import {
   PROJECT_BUILDS_MIGRATION_DIGEST,
   RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST,
   BUILD_REQUESTS_MIGRATION, BUILD_REQUESTS_MIGRATION_DIGEST,
+  BUILD_REQUEST_EMAIL_MIGRATION, BUILD_REQUEST_EMAIL_MIGRATION_DIGEST,
 } from "@vera/project-builds";
 
 import {
@@ -94,6 +96,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_settings_revisions",
   "stt_project_title_mutations",
   "stt_comment_heads",
+  "stt_stash_word_placements",
   "stt_comment_events",
   "stt_document_checkpoints",
   "stt_checkpoint_approvals",
@@ -140,6 +143,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: PROJECT_VERSION_STORAGE_MIGRATION, version: 9, checksum: PROJECT_VERSION_STORAGE_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
   { name: PROJECT_COMMENT_DELETION_MIGRATION, version: 10, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST },
+  { name: STASH_WORD_PLACEMENTS_MIGRATION, version: 11, checksum: STASH_WORD_PLACEMENTS_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
@@ -158,6 +162,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: RESOLVE_INVENTORY_MIGRATION, version: 1, checksum: RESOLVE_INVENTORY_MIGRATION_DIGEST },
   { name: PRODUCTION_NOTES_MIGRATION, version: 1, checksum: PRODUCTION_NOTES_MIGRATION_DIGEST },
   { name: BUILD_REQUESTS_MIGRATION, version: 1, checksum: BUILD_REQUESTS_MIGRATION_DIGEST },
+  { name: BUILD_REQUEST_EMAIL_MIGRATION, version: 1, checksum: BUILD_REQUEST_EMAIL_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ] as const;
@@ -275,6 +280,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_project_title_mutations: APPEND,
   stt_comment_heads: HEAD,
   stt_comment_events: COMMENT_LOG,
+  stt_stash_word_placements: ["SELECT", "INSERT", "DELETE"],
   stt_document_checkpoints: APPEND,
   stt_checkpoint_approvals: APPEND,
   stt_document_restores: APPEND,
