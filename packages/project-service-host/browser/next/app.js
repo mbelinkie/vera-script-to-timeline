@@ -67,10 +67,11 @@ const clipBreakerLifetime = new AbortController();
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
 let startSorting = () => null;
+const redrawView = () => edits.state() ? edits.show() : remount(savedProject.head.document, async () => {}).then(() => true);
 const views = createViewSwitch({ view: window, frame, params, runtime, edits, page: {
   project: () => savedProject, receipt: () => mountedReceipt, trial: () => sortTrial, get: () => sessionGet, ready: showReady,
   // Without a writer nothing else redraws the page, so there is nothing to wait for.
-  redraw: () => edits.state() ? edits.show() : remount(savedProject.head.document, async () => {}).then(() => true),
+  redraw: redrawView,
   sorting(open) {
     if (open && sortTrial && !sortTrial.read().accepted) return true;
     sortTrial?.dispose();
@@ -261,9 +262,14 @@ async function remount(scriptDocument, restore, wallAction) {
   const scroller = document.getElementById("next-page-scroller");
   const view = views.take();
   const scrollTop = view?.scrollTop ?? scroller?.scrollTop ?? 0;
+  const samePanel = !view?.changed.has("panel");
+  const library = samePanel && activeLoad?.library;
   const { revision, digest } = edits.state() ?? savedProject.head;
-  const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
-  const load = view ? beginView(project) : activeLoad;
+  const project = { ...(view?.project ?? savedProject), ...(library || {}),
+    head: { ...savedProject.head, document: scriptDocument, revision, digest } };
+  // History and Sorting keep the Library's initial read when the sidebar stays open.
+  const newViewLoad = view && !(samePanel && savedProject.libraryPending);
+  const load = newViewLoad ? beginView(project) : activeLoad;
   redrawing = project;
   let restoreWall, restoreReaders;
   try {
@@ -272,13 +278,18 @@ async function remount(scriptDocument, restore, wallAction) {
     const restorePanel = view?.changed.has("panel") ? () => {} : holdPanelPlace(document);
     restoreReaders = holdWallReaders(document);
     if (wallAction) restoreWall = holdWallActionPlace(document, wallAction);
-    const redraw = runtime.remount(regionReceipt(project), view?.changed);
+    // Keep the Library controls in place while the catalog's card owners redraw.
+    const redraw = runtime.remount(regionReceipt(project), view?.changed ?? (library ? new Set() : undefined));
     if (load) load.redraw = redraw;
     const { settled } = await redraw;
     if (activeLoad !== load) return;
     savedProject = project;
+    if (library) {
+      load.library = undefined;
+      load.libraryMounted = settled;
+    }
     restorePanel();
-    if (view) void finishLoad(load, settled).catch(() => { if (activeLoad === load) failProject(); });
+    if (newViewLoad) void finishLoad(load, settled).catch(() => { if (activeLoad === load) failProject(); });
   } catch {
     // The address already names the view: load it, as before #1982.
     if (view) location.reload();
@@ -296,6 +307,20 @@ async function remount(scriptDocument, restore, wallAction) {
   if (restoreWall) restoreWall();
   else if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
+}
+
+async function finishInitialLibrary(load, read, accessAtOpen) {
+  const catalog = await read;
+  if (activeLoad !== load) return;
+  // A read started under a different admission must not publish here.
+  const current = accessAtOpen.membershipVersion === membershipVersion &&
+    accessAtOpen.admissionGeneration === admissionGeneration &&
+    accessAtOpen.csrfToken === requestHeaders?.["X-VERA-CSRF"];
+  load.library = { ...(current && catalog), libraryPending: false };
+  while (activeLoad === load && load.library) {
+    if (!await redrawView()) await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  await load.libraryMounted;
 }
 
 // Read-only, page-owned jump. Recheck the current receipt immediately before
@@ -507,7 +532,17 @@ async function start() {
       }
     }
     const load = beginLoad(project);
-    await runtime.readRegions(project, sessionGet);
+    const libraryRead = shouldMountLibrary({ savedProject: project, params }) && (async () => {
+      // Keep only the fields added by the reads when merging into a later script.
+      const catalog = Object.create(project);
+      await runtime.readRegions(catalog, sessionGet, { background: true });
+      return { ...catalog };
+    })();
+    if (libraryRead) {
+      project.libraryPending = true;
+      void libraryRead.catch(() => {});
+    }
+    await runtime.readRegions(project, sessionGet, { background: false });
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
@@ -563,10 +598,16 @@ async function start() {
     if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
-    // The writer is already attached and mounted. Only the full-data signal
-    // waits for the optional hidden count; never reset a newer writer message.
-    if (load.badge && status.textContent === "Loading project…") status.textContent = "";
-    void finishLoad(load, settled).catch(() => {
+    // The live writer may redraw as soon as the script is mounted. Optional
+    // Library reads still contribute to the full-data readiness signal.
+    opened = true;
+    if (status.textContent === "Loading project…") status.textContent = "";
+    const catalogMounted = libraryRead && finishInitialLibrary(load, libraryRead, {
+      membershipVersion: verifiedMembershipVersion,
+      admissionGeneration: accountAccess?.admissionGeneration,
+      csrfToken: pictureHeaders["X-VERA-CSRF"],
+    });
+    void finishLoad(load, Promise.all([settled, catalogMounted])).catch(() => {
       if (activeLoad === load) failProject();
     });
     // Keep unsaved typing from being lost to a reload or a closed tab.
