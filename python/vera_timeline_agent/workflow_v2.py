@@ -5096,8 +5096,11 @@ def run_workflow_delivery_v2(
         }
         cast(Any, adapter).quote_templates = quote_templates
         cast(Any, adapter).lower_third_setting_path = lower_third_setting
-        cast(Any, adapter).lower_third_badge_hashes = package.lower_third_badge_hashes
-        cast(Any, adapter).lower_third_badges = package.lower_third_badges
+        if lower_third_setting is not None:
+            cast(
+                Any, adapter
+            ).lower_third_badge_hashes = package.lower_third_badge_hashes
+            cast(Any, adapter).lower_third_badges = package.lower_third_badges
         cast(Any, adapter)._v2_transition_plans = transition_plans
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:
