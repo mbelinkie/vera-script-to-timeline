@@ -1,3 +1,4 @@
+import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -297,7 +298,7 @@ export function createAccountAuthoringHandler(
         // unlike Restore they never mutate the live document or require a write lease.
         // Contributions read, or move one person's own reviewed position (#793).
         const headers = new Headers({ authorization: session.authorization });
-        for (const key of ["content-type", "x-vera-write-session"]) {
+        for (const key of ["content-type", "x-vera-write-session", ...(history ? [HISTORY_FIRST_NAMES] : [])]) {
           const value = request.headers.get(key);
           if (value) headers.set(key, value);
         }

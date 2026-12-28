@@ -33,6 +33,7 @@ function harness() {
   const pollQueued = vi.fn(async () => [jobId]);
   const claim = vi.fn(async () => ({ jobId, leaseEpoch: 1 }));
   const frozenForAgent = vi.fn(async () => ({ projectId, jobId, documentJson: "{}", settingsJson: "{}" }));
+  const frozenPageForAgent = vi.fn(async () => ({ snapshotDigest: sha256("snapshot"), pageInputs: "prepared" }));
   const countdownBytes = vi.fn((_project: string, _descriptor: unknown, ordinal: number) =>
     Buffer.from(ordinal === 0 ? '{"frames":[]}' : "synthetic frame"));
   const appendProgress = vi.fn(async () => "5");
@@ -44,7 +45,7 @@ function harness() {
     identity: { authenticate: async () => ({ issuer: "test", subject: "synthetic" }) },
     authorization: { authenticateRequest } as unknown as ProjectAuthorizationService,
     submissions: { submit, resume } as unknown as ProjectBuildSubmissionService,
-    status: { get, cancel, pollQueued, claim, frozenForAgent, appendProgress,
+    status: { get, cancel, pollQueued, claim, frozenForAgent, frozenPageForAgent, appendProgress,
       latestDisplay, latestMusicWarnings, publishMusicWarnings,
       inspectEvidence, reportBarResults } as unknown as ProjectBuildStatusService,
   });
@@ -57,7 +58,7 @@ function harness() {
       ...(body ? { body } : {}),
     }));
   }
-  return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent,
+  return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent, frozenPageForAgent,
     appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings, countdownBytes };
 }
 
@@ -94,6 +95,20 @@ describe("#382 private build transport boundary", () => {
     h.frozenForAgent.mockResolvedValue(frozen([]));
     expect((await send(1)).status).toBe(404);
     expect(h.countdownBytes).toHaveBeenCalledTimes(2);
+  });
+
+  it("scopes each frozen Page transfer to a lease and caps its size", async () => {
+    const h = harness(), payloadId = randomUUID();
+    const route = `/v1/agent/projects/${projectId}/jobs/${jobId}/leases/2/page-inputs/${payloadId}`;
+    const response = await h.send(route, "GET", machineToken);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(h.frozenPageForAgent).toHaveBeenCalledWith(
+      { projectId, agentToken: machineToken, credentialVersion: 1 }, jobId, 2, payloadId, expect.any(AbortSignal));
+    expect(h.frozenForAgent).not.toHaveBeenCalled();
+    h.frozenPageForAgent.mockResolvedValueOnce({ snapshotDigest: sha256("snapshot"), pageInputs: "x".repeat(5 * 1024 * 1024) });
+    expect((await h.send(route, "GET", machineToken)).status).toBe(413);
+    expect((await h.send(route, "POST", machineToken)).status).toBe(404);
   });
 
   it("authenticates producer/editor user before accepting JSON, with no anonymous alternate path", async () => {

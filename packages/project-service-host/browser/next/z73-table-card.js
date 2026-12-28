@@ -15,6 +15,42 @@ export function control(document, label, action, key, disabled = false) {
   button.addEventListener("click", action);
   return button;
 }
+
+// Only a Table with its actual editor mounted gets a second activation target.
+// Keep the explicit Edit table button and all card geometry as designed.
+export function setTableCardOpen(card, enabled) {
+  const button = card.querySelector("[data-z73-edit]");
+  if (enabled && button && !button.disabled) {
+    if (card.hasAttribute("data-z73-open")) return;
+    card.setAttribute("data-z73-open", "");
+    card.setAttribute("role", "button");
+    card.setAttribute("tabindex", "0");
+    card.setAttribute("aria-label", "Edit table · " + card.querySelector(".z73-card-summary").textContent);
+  } else if (card.hasAttribute("data-z73-open")) {
+    for (const attribute of ["data-z73-open", "role", "tabindex", "aria-label"]) card.removeAttribute(attribute);
+  }
+}
+
+// Do not turn a press on the card's other controls (including comments or
+// menus) into an editor open. Key presses belong only to the focused root;
+// the native Edit button already emits its own click.
+export function tableCardOpenTarget(event, root) {
+  if (event.defaultPrevented || !["click", "keydown"].includes(event.type)) return null;
+  const card = event.target.closest?.("[data-z73-open][data-z73-row]");
+  if (!card || !root.contains(card)) return null;
+  const button = card.querySelector("[data-z73-edit]");
+  if (!button || button.disabled) return null;
+  const rowId = card.getAttribute("data-z73-row"), overlayId = card.getAttribute("data-z33-card"), payloadId = card.getAttribute("data-z33-payload");
+  if (!rowId || !overlayId || !payloadId || card.closest("[data-rowid]")?.getAttribute("data-rowid") !== rowId ||
+      button.getAttribute("data-z73-edit") !== overlayId) return null;
+  if (event.type === "keydown") {
+    if (event.target !== card || !["Enter", " "].includes(event.key) || event.isComposing) return null;
+  }
+  const control = event.target.closest?.("button, a, input, select, textarea, summary, [role=button], [role=link], [role=menuitem], [data-vmore], [data-cmt-marker]");
+  if (control && control !== card && control !== button) return null;
+  return { rowId, overlayId, payloadId, fromCard: control !== button };
+}
+
 export function createTableCard(document, graphic, viewport, writable) {
   const card = el(document, "div", "z73-card");
   const values = graphic.table.values;
