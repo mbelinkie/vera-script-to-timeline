@@ -9,15 +9,25 @@ from __future__ import annotations
 
 import copy
 import json
+from contextlib import nullcontext
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_recorded_conform_cli import _case, _invoke
+from test_workflow_v2 import _FakeAdapter
+from vera_timeline_agent import build_timeline_once, package_cache, workflow_v2
 from vera_timeline_agent import presenter_conform as pc
 from vera_timeline_agent import presenter_source as ps
+from vera_timeline_agent.build_compiler_bridge import invoke_bridge
+from vera_timeline_agent.recorded_timing_adapter import (
+    silent_carrier,
+    write_silent_carrier,
+)
 from vera_timeline_agent.recorded_word_evidence import canonical_json, sha256
+from vera_timeline_agent.v2_package import _compiler_hash
 
 START = 86400
 NAMES = ps.Names.of("made-up")
@@ -418,8 +428,7 @@ MANIFEST: dict[str, Any] = {
 WHERE = {"n": ("audio", 2), "o": ("video", 2), "s": ("video", 2), "c": ("video", 2)}
 
 
-def _built() -> tuple[Resolve, Project, Timeline, dict[str, Any], ps.Recording]:
-    """A project holding the source, an earlier edit and the normal build."""
+def _source_project() -> Project:
     project = Project("P")
     source = Clip(NAMES.source)
     grade = Timeline(NAMES.grade_timeline, START, (3840, 2160))
@@ -427,6 +436,13 @@ def _built() -> tuple[Resolve, Project, Timeline, dict[str, Any], ps.Recording]:
     grade.add("audio", 1, source, 0, 360, 0)
     earlier = Timeline("Temp voice cut", 0, (1920, 1080))
     earlier.add("video", 1, Clip("old.mp4", "Video"), 0, 100, 0)
+    project.timelines = [grade, earlier]
+    return project
+
+
+def _built() -> tuple[Resolve, Project, Timeline, dict[str, Any], ps.Recording]:
+    """A project holding the source, an earlier edit and the normal build."""
+    project = _source_project()
     edit = Timeline("New cut", 0, (1920, 1080))
     rows: dict[str, list[dict[str, Any]]] = {}
     for event in MANIFEST["events"]:
@@ -450,7 +466,7 @@ def _built() -> tuple[Resolve, Project, Timeline, dict[str, Any], ps.Recording]:
                 "durationFrames": item.length,
             }
         )
-    project.timelines = [grade, earlier, edit]
+    project.timelines.append(edit)
     row_map = {"rows": [{"rowId": key, "items": items} for key, items in rows.items()]}
     recording = ps.Recording(
         Path("/media/made-up.mov"),
@@ -478,21 +494,15 @@ def test_plan_puts_each_take_on_its_row_and_replaces_only_its_stand_ins() -> Non
         pc.plan_takes(SNAPSHOT, longer)
 
 
-@pytest.mark.parametrize("rate", [Fraction(30), NTSC_2997])
-def test_takes_replace_the_stand_ins_and_survive_reopen(
-    tmp_path: Path, rate: Fraction
-) -> None:
-    paths, frozen = _frozen(tmp_path, rate, rate)
-    inputs = _prepare(paths, frozen, tmp_path / "build-inputs", rate=rate)
+def test_takes_replace_the_stand_ins_and_survive_reopen(tmp_path: Path) -> None:
+    paths, frozen = _frozen(tmp_path)
+    inputs = _prepare(paths, frozen, tmp_path / "build-inputs")
     recording = inputs.recording
     deps = json.loads((inputs.folder / "compiler-dependencies.json").read_bytes())
-    assert deps["timeline"]["frameRate"] == {
-        "numerator": rate.numerator,
-        "denominator": rate.denominator,
-    }
+    assert deps["timeline"]["frameRate"] == {"numerator": 30, "denominator": 1}
     assert deps["timeline"]["durationFrames"] == 270
     audio = deps["narrationTimingMaps"][0]["audio"]
-    assert Fraction(audio["durationSamples"], audio["sampleRate"]) == 60 / rate
+    assert Fraction(audio["durationSamples"], audio["sampleRate"]) == 2
     resolve, project, edit, row_map, _ = _built()
     plan_manifest = copy.deepcopy(MANIFEST)
     plan_manifest["timeline"] = deps["timeline"]
@@ -521,6 +531,150 @@ def test_takes_replace_the_stand_ins_and_survive_reopen(
     ]
     assert [i.clip.name for i in edit.tracks["video"][1]] == ["slate1", "oc2", "clip3"]
     assert [i.clip.name for i in edit.tracks["audio"][1]] == ["n2"]
+
+
+def _prepared_2997(tmp_path: Path) -> tuple[dict[str, Path], Path]:
+    paths, data = _case(tmp_path, NTSC_2997)
+    prepared = paths["prepared"]
+    doc, deps = data["document"], data["dependencies"]
+    for block in doc["activeDraft"]["blocks"]:
+        block["primaryVisualSequence"]["slots"][0]["payload"] = {
+            "kind": "on_camera",
+            "presenterChoiceId": None,
+        }
+    doc.pop("liveContentHash")
+    doc["liveContentHash"] = deps["document"]["contentHash"] = _compiler_hash(doc)
+    deps["occurrenceResolutions"] = []
+    deps["timeline"].update(
+        frameRate={"numerator": 30000, "denominator": 1001}, durationFrames=360
+    )
+    torso = (
+        Path(__file__).resolve().parents[1]
+        / "packages/contracts/src/assets/generic-torso-v1.svg"
+    )
+    deps["authoringDefaults"]["presenterStill"] = json.loads(
+        torso.with_suffix(".json").read_bytes()
+    )
+    carrier = silent_carrier(48000, 4 * 48000)
+    write_silent_carrier(carrier, prepared)
+    media = {}
+    for timing in deps["narrationTimingMaps"]:
+        timing["audioHash"] = timing["audio"]["audioHash"] = (
+            f"sha256:{carrier['sha256']}"
+        )
+        media[f"source:{timing['narrationAssetId']}"] = str(prepared / carrier["name"])
+    paths["script"].write_bytes(canonical_json(doc))
+    dependencies = prepared / "compiler-dependencies.json"
+    dependencies.write_bytes(canonical_json(deps))
+    # Prepare the still bindings from the authored cut. Its picture identities
+    # are carried through to the recorded cut, even as their spans change.
+    manifest = invoke_bridge("compile", paths["script"], dependencies).result[
+        "manifest"
+    ]
+    for event in manifest["events"]:
+        if event["kind"] == "placeholder":
+            media[f"event:{event['eventId']}"] = str(torso)
+    (prepared / "media-paths.json").write_bytes(canonical_json(media))
+    (prepared / "preparation-paths.json").write_text("{}")
+    frozen = paths["output_root"] / "frozen"
+    framing = tmp_path / "framing.json"
+    framing.write_text('{"row-3": "tight"}')
+    _invoke(paths, frozen, _no_manifest, framing)
+    return paths, frozen
+
+
+@pytest.mark.slow
+def test_presenter_build_delivers_a_2997_package_and_replaces_its_stand_ins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths, frozen = _prepared_2997(tmp_path)
+    project = _source_project()
+    resolve = Resolve(project)
+    recording = _recording(paths, rate=NTSC_2997)
+    monkeypatch.setattr(
+        pc,
+        "prepare_inputs",
+        partial(pc.prepare_inputs, probe_recording=lambda *_: recording),
+    )
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", lambda *_: resolve)
+    monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
+    monkeypatch.setattr(package_cache, "default_cache_root", lambda: tmp_path / "cache")
+
+    class ExistingAdapter(_FakeAdapter):
+        _v2_tracks: tuple[dict[str, Any], ...]
+
+        def preflight_existing_project(
+            self, name: str, settings: dict[str, str], timeline: str
+        ) -> None:
+            assert name == project.name and settings["timelineFrameRate"] == "29.97"
+            assert timeline not in {item.name for item in project.timelines}
+
+        def create_timeline(self, name: str) -> None:
+            self.edit = Timeline(name, 0, (1920, 1080))
+            project.timelines.append(self.edit)
+            self.items: dict[str, Item] = {}
+
+        def place_event(self, event: dict[str, Any]) -> None:
+            track = next(t for t in self._v2_tracks if t["id"] == event["trackId"])
+            span = event["recordRange"]
+            self.items[event["id"]] = self.edit.add(
+                track["kind"],
+                track["index"],
+                Clip(event["id"], "Video"),
+                0,
+                span["durationFrames"],
+                span["startFrame"],
+            )
+
+        def reopened_row_observation(self) -> dict[str, Any]:
+            readback = super().reopened_row_observation()
+            for observed in readback["observed"]:
+                item = self.items[observed["eventId"]]
+                observed.update(
+                    resolveItemId=item.uid,
+                    startFrame=item.GetStart(False),
+                    durationFrames=item.GetDuration(False),
+                )
+            return readback
+
+    monkeypatch.setattr(
+        workflow_v2, "PublicResolveAdapter", lambda _: ExistingAdapter()
+    )
+    output = tmp_path / "conformed"
+    conformed = pc.build(
+        frozen,
+        paths["prepared"],
+        recording.video,
+        recording.audio,
+        output,
+        project.name,
+        allow_unverified_2997=True,
+    )
+
+    assert conformed.temp_voice_rows == ("row-2",)
+    edit = project.timelines[-1]
+    assert conformed.timeline == edit.name
+    assert resolve.saved == 1 and project.current is edit
+    assert [
+        (item.left, item.length, item.record) for item in edit.tracks["video"][0]
+    ] == [(60, 60, 0), (180, 90, 180)]
+    assert [
+        (item.clip.name, item.left, item.length) for item in edit.tracks["audio"][0]
+    ] == [(NAMES.source, 60, 60), (NAMES.source, 180, 90)]
+    assert [item.props["ZoomX"] for item in edit.tracks["video"][0]] == [1.0, 2.0]
+    for kind in ("video", "audio"):
+        assert [(item.record, item.length) for item in edit.tracks[kind][1]] == [
+            (60, 120)
+        ]
+    manifest = json.loads((output / "build" / "timeline-manifest.json").read_bytes())
+    assert manifest["timeline"]["frameRate"] == {
+        "numerator": 30000,
+        "denominator": 1001,
+    }
+    assert manifest["timeline"]["durationFrames"] == 270
+    deps = json.loads((output / "inputs" / "compiler-dependencies.json").read_bytes())
+    audio = deps["narrationTimingMaps"][0]["audio"]
+    assert Fraction(audio["durationSamples"], audio["sampleRate"]) == 60 / NTSC_2997
 
 
 @pytest.mark.parametrize(
