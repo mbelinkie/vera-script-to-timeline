@@ -24,6 +24,54 @@ export function sampleArticle(input, t) {
   return { crop, groups, dimOpacity: max * (input.appearance?.dimPercent ?? 55) / 100, max };
 }
 
+// An estimated clock, never an authority for recorded Build timing.
+export function createArticlePreviewClock(use) {
+  if (!Number.isFinite(use?.startSeconds) || !Number.isFinite(use?.endSeconds) ||
+      use.endSeconds <= use.startSeconds) return null;
+  let time = use.startSeconds, end = use.endSeconds, previous, playing = false;
+  const clamp = value => Math.max(use.startSeconds, Math.min(use.endSeconds, value));
+  return {
+    get time() { return time; },
+    get playing() { return playing; },
+    pause() { playing = false; previous = undefined; },
+    seek(value) {
+      if (!Number.isFinite(value)) return;
+      this.pause(); time = clamp(value);
+    },
+    play(start, stop) {
+      if (!Number.isFinite(start) || !Number.isFinite(stop) || clamp(stop) <= clamp(start)) return;
+      time = clamp(start); end = clamp(stop); previous = undefined; playing = true;
+    },
+    advance(at) {
+      if (!playing || !Number.isFinite(at)) return;
+      if (previous !== undefined) time = Math.min(end, time + Math.max(0, at - previous) / 1000);
+      previous = at;
+      if (time >= end) this.pause();
+    },
+  };
+}
+
+// Shared by card playback and the editor's transport preview.
+export function paintArticleFrame(ctx, image, input, t, width, height) {
+  const shot = sampleArticle(input, t), { crop } = shot;
+  const s = width / crop.width;
+  const background = opacity => {
+    ctx.fillStyle = "white"; ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(image, -crop.x * s, -crop.y * s, input.page.width * s, input.page.height * s);
+    ctx.fillStyle = "rgba(0,0,0," + opacity + ")";
+    ctx.fillRect(0, 0, width, height);
+  };
+  background(shot.dimOpacity);
+  if (shot.dimOpacity > 0) {
+    for (const group of shot.groups.sort((a,b) => a.opacity-b.opacity)) {
+      if (group.opacity <= 0) continue;
+      ctx.save(); ctx.beginPath();
+      for (const b of group.boxes) ctx.rect((b.x-crop.x)*s, (b.y-crop.y)*s, b.width*s, b.height*s);
+      ctx.clip(); background(shot.dimOpacity * (1 - group.opacity / shot.max)); ctx.restore();
+    }
+  }
+}
+
 export function mountArticlePlayer(frame, projection, onClose) {
   const doc = frame.ownerDocument, win = doc.defaultView;
   const input = projection.resolution?.input, capture = projection.capture;
@@ -43,25 +91,7 @@ export function mountArticlePlayer(frame, projection, onClose) {
   let url, raf, disposed = false, playing = false, elapsed = 0, previous;
   const duration = input.use.endSeconds - input.use.startSeconds;
   function render(t) {
-    const shot = sampleArticle(input, input.use.startSeconds + t), { crop } = shot;
-    const s = canvas.width / crop.width;
-    const background = opacity => {
-      ctx.fillStyle = "white"; ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(image, -crop.x * s, -crop.y * s, input.page.width * s, input.page.height * s);
-      ctx.fillStyle = "rgba(0,0,0," + opacity + ")";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-    };
-    background(shot.dimOpacity);
-    if (shot.dimOpacity > 0) {
-      // Strongest highlight wins in intersections. Repaint the original
-      // image inside each clip, rather than accumulating translucent holes.
-      for (const group of shot.groups.sort((a,b) => a.opacity-b.opacity)) {
-        if (group.opacity <= 0) continue;
-        ctx.save(); ctx.beginPath();
-        for (const b of group.boxes) ctx.rect((b.x-crop.x)*s, (b.y-crop.y)*s, b.width*s, b.height*s);
-        ctx.clip(); background(shot.dimOpacity * (1 - group.opacity / shot.max)); ctx.restore();
-      }
-    }
+    paintArticleFrame(ctx, image, input, input.use.startSeconds + t, canvas.width, canvas.height);
     label.textContent = "Estimated timing · " + t.toFixed(1) + " / " + duration.toFixed(1) + " s · silent preview";
   }
   function tick(at) {

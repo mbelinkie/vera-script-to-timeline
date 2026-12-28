@@ -2658,3 +2658,53 @@ test("article shared controller sends one matched framing and imports a Research
   assert.notEqual(imported.boxes[0].id, group.boxes[0].id);
   assert.equal(imported.boxes[0].width, group.boxes[0].width);
 });
+
+test("article estimated preview clock seeks, pauses, resumes and clamps to the requested end", async () => {
+  const { createArticlePreviewClock } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  assert.equal(createArticlePreviewClock({ startSeconds: 2, endSeconds: 2 }), null);
+  const clock = createArticlePreviewClock({ startSeconds: 2, endSeconds: 7 });
+  assert.equal(clock.time, 2);
+  clock.seek(4);
+  clock.play(clock.time, 6);
+  clock.advance(100);
+  clock.advance(600);
+  assert.equal(clock.time, 4.5);
+  clock.pause();
+  clock.advance(1600);
+  assert.equal(clock.time, 4.5);
+  clock.play(clock.time, 6);
+  clock.advance(2000);
+  clock.advance(4000);
+  assert.equal(clock.time, 6);
+  assert.equal(clock.playing, false);
+  clock.seek(100);
+  assert.equal(clock.time, 7);
+  clock.seek(-1);
+  assert.equal(clock.time, 2);
+  clock.play(7, 7);
+  assert.equal(clock.playing, false);
+  clock.seek(NaN);
+  assert.equal(clock.time, 2);
+});
+
+test("article preview painter reuses sampled crop and repaints strongest overlapping highlights last", async () => {
+  const { paintArticleFrame } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  const calls = [], image = {};
+  const ctx = {
+    fillRect(...args) { calls.push(["fill", this.fillStyle, ...args]); },
+    drawImage(...args) { calls.push(["image", ...args]); },
+    save() { calls.push(["save"]); }, beginPath() {},
+    rect(...args) { calls.push(["rect", ...args]); }, clip() {},
+    restore() { calls.push(["restore"]); },
+  };
+  const input = { page: { width: 1000, height: 1200 },
+    frames: [{ crop: { x: -100, y: 20, width: 1000 }, hold: { startSeconds: 0, endSeconds: 5 } }],
+    groups: [
+      { boxes: [{ x: 50, y: 40, width: 100, height: 20 }], onSeconds: 0, fadeInSeconds: 1 },
+      { boxes: [{ x: 100, y: 40, width: 100, height: 20 }], onSeconds: 0, fadeInSeconds: 2 },
+    ] };
+  paintArticleFrame(ctx, image, input, 1, 1000, 562.5);
+  assert.deepEqual(calls.filter(c => c[0] === "image"), Array(3).fill(["image", image, 100, -20, 1000, 1200]));
+  assert.deepEqual(calls.filter(c => c[0] === "rect"), [["rect", 200, 20, 100, 20], ["rect", 150, 20, 100, 20]]);
+  assert.deepEqual(calls.filter(c => c[0] === "fill" && c[1].startsWith("rgba")).map(c => c[1]), ["rgba(0,0,0,0.55)", "rgba(0,0,0,0.275)", "rgba(0,0,0,0)"]);
+});

@@ -1,3 +1,4 @@
+import { createArticlePreviewClock, paintArticleFrame } from "./article-presentation-player.js";
 import { mountYouTubeViewport } from "./youtube-viewport.js";
 import { mountYoutubeTimeline, presetButton } from "./youtube-timeline.js";
 import { normalizedSupport, transitionTrimStatus } from "./youtube-trim-projection.js";
@@ -123,6 +124,7 @@ export function createPresentationEditorController({ projection, current, publis
     const sourceResolution = cropResolution(liveRect, projection.pageWidth, projection.pageHeight,
       projection.capture, projection.outputRaster);
     return {
+      articlePreviewInput: projection.kind === "article" && ready && imageSrc && !locked ? ready.input : null,
       selection, item, pending, transition, framings: projection.framings ?? [],
       matchFramings: projection.kind === "article" ? projection.matchFramings ?? [] : [],
       researchHighlights: projection.kind === "article" ? projection.savedHighlights ?? [] : [],
@@ -307,7 +309,8 @@ export function createPresentationEditorController({ projection, current, publis
       },
     },
     timelineCallbacks: {
-      // Transport requires the later genuine composite clock (#1522).
+      // The mount supplies an estimated article-only transport; YouTube
+      // still requires its genuine composite clock (#1522).
       onSeek() {}, onPlay() {}, onPause() {},
       onSelect(hit) { select(selectionFromTimeline(hit, selection, saved)); },
       onHoldEdge(sample) {
@@ -441,9 +444,15 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   make("h3", "yt-editor__heading", inspector, "Preview");
   const preview = make("div", "yt-editor__preview", inspector);
   const shot = make("img", "yt-editor__shot", preview); shot.alt = "Static audience camera view"; shot.hidden = true;
+  const composite = article ? make("canvas", "yt-editor__article-composite", preview) : null;
+  if (composite) {
+    composite.width = 960; composite.height = 540; composite.hidden = true;
+    composite.setAttribute("aria-label", "Estimated article camera and highlight preview");
+  }
+  const compositeContext = composite?.getContext("2d");
   const previewStatus = make("p", "yt-editor__preview-status", preview, "Capture unavailable");
   previewStatus.setAttribute("role", "status");
-  make("p", "yt-editor__hint", inspector, article ? "Estimated narration timing · static camera preview" : "Static camera preview · playback not available");
+  make("p", "yt-editor__hint", inspector, article ? "Estimated narration timing · silent preview" : "Static camera preview · playback not available");
   const cropWarning = make("p", "yt-editor__crop-warning", inspector);
   cropWarning.setAttribute("role", "status");
   cropWarning.setAttribute("aria-label", "Crop softness warning");
@@ -456,6 +465,43 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   let preferred;
   try { const stored = win.localStorage.getItem(WIDTH_KEY); preferred = stored === null ? undefined : Number(stored); } catch { /* UI only */ }
   let viewport, timeline, url, disposed = false, drag = null;
+  let clock = null, clockInput = null, clockState = null, raf = null;
+  const haltPreview = () => {
+    if (raf !== null) win.cancelAnimationFrame(raf);
+    raf = null; clock?.pause();
+  };
+  function clockAvailable() {
+    return !!(article && clock && clockInput && clockState?.timeline && clockState.viewport.imageSrc &&
+      !clockState.busy && !clockState.locked && !clockState.pending && compositeContext && current() && !disposed);
+  }
+  function updateTimeline() {
+    if (!clockState) return;
+    const model = clockState.timeline;
+    const available = clockAvailable();
+    timeline?.update(model && { ...model, clockAvailable: available,
+      sourceTimeSeconds: available ? clock.time : null, playing: available && clock.playing });
+  }
+  function paintTransport() {
+    if (!clockAvailable()) return;
+    paintArticleFrame(compositeContext, shot, clockInput, clock.time, composite.width, composite.height);
+    composite.hidden = false; shot.hidden = true; previewStatus.hidden = true;
+    updateTimeline();
+  }
+  function tick(at) {
+    raf = null;
+    if (!clockAvailable()) { haltPreview(); return; }
+    clock.advance(at); paintTransport();
+    if (clock.playing && clockAvailable()) raf = win.requestAnimationFrame(tick);
+  }
+  const transport = {
+    onSeek(value) { if (clockAvailable()) { haltPreview(); clock.seek(value); paintTransport(); } },
+    onPlay(start, end) {
+      if (!clockAvailable()) return;
+      haltPreview(); clock.play(start, end); paintTransport();
+      if (clock.playing) raf = win.requestAnimationFrame(tick);
+    },
+    onPause() { haltPreview(); if (clockAvailable()) paintTransport(); },
+  };
   const controller = createPresentationEditorController({ projection, current: () => !disposed && current(),
     preferred, close: onDone, publish: render, commit, history, historyAvailable,
     intent: detail => {
@@ -480,7 +526,15 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     if (!state.busy) revealFraming = false;
     lastSelectedCamera = selectedCamera;
     sourceStatus.hidden = !!state.viewport.imageSrc;
-    timeline?.update(state.timeline);
+    // An authoring change pauses playback and restores the editable crop.
+    haltPreview();
+    clockState = state;
+    if (clockInput !== state.articlePreviewInput) {
+      clockInput = state.articlePreviewInput;
+      clock = createArticlePreviewClock(clockInput?.use);
+    }
+    if (composite) composite.hidden = true;
+    updateTimeline();
     // The controller refuses these while saving. They stay focusable so keyboard undo remains inside the editor.
     for (const [node, blocked] of [[undo, !state.canUndo], [redo, !state.canRedo], [done, state.busy]])
       node.setAttribute("aria-disabled", String(blocked));
@@ -492,7 +546,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       shot.style.left = -100 * crop.x / crop.width + "%";
       shot.style.top = -100 * crop.y / crop.height + "%";
       shot.hidden = false; previewStatus.hidden = true;
-    }
+    } else if (article) { shot.hidden = true; previewStatus.hidden = false; }
+    if (clockAvailable() && !state.selection) paintTransport();
     const quality = state.cropResolution;
     const warningText = quality?.warning
       ? `This crop may look soft at ${Math.round(quality.outputWidth)} × ${Math.round(quality.outputHeight)} output. The capture provides ${Math.round(quality.sourceWidth)} × ${Math.round(quality.sourceHeight)} pixels for this frame.`
@@ -658,6 +713,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   });
   timeline = mountYoutubeTimeline(timelineMount, initial.timeline, {
     ...controller.timelineCallbacks,
+    ...(article ? transport : {}),
     onSelect(hit) { if (current() && !disposed) { controller.timelineCallbacks.onSelect(hit); viewport.revealSelection(); } },
   });
   render(initial);
@@ -749,7 +805,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
 
   return () => {
     if (disposed) return;
-    disposed = true; controller.dispose(); abort.abort(); observer.disconnect();
+    disposed = true; haltPreview(); controller.dispose(); abort.abort(); observer.disconnect();
     if (drag && divider.hasPointerCapture(drag.id)) divider.releasePointerCapture(drag.id);
     viewport.dispose(); timeline.dispose();
     shot.removeAttribute("src");
