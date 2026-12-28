@@ -177,10 +177,10 @@ export function paintFootageFrame(element, card, url) {
 export function jumpToFootage(root, clipId, index, timers = globalThis) {
   const card = [...root.querySelectorAll("[data-z31-footage]")]
     .filter(node => node.getAttribute("data-z31-clip") === clipId)[index];
-  return flashFootage(card, timers);
+  return flashScriptLocation(card, timers);
 }
 
-function flashFootage(card, timers) {
+export function flashScriptLocation(card, timers) {
   const scroller = card?.closest("[data-scroller]");
   if (!card || !scroller) return null;
   scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 90;
@@ -201,7 +201,7 @@ export function jumpToFootageUse(root, savedDocument, snapshot, timers = globalT
     node.getAttribute("data-z31-placement") === use.placementId &&
     node.getAttribute("data-z31-clip") === use.clipId &&
     node.getAttribute("data-z31-clip-version") === String(use.version));
-  return flashFootage(card ?? row, timers);
+  return flashScriptLocation(card ?? row, timers);
 }
 
 export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor") {
