@@ -18,8 +18,6 @@ test("r36 cmRMVals: an ordinary row offers Stash, audio, Delete row and Select r
     ["delete", "Delete row", "Asks first."],
     ["range", "Select range", "This row starts the range; the next row you choose in this section ends it."],
   ]);
-  // Only audio remains unwired.
-  assert.deepEqual(items.map(item => item.wired), [true, false, true, true]);
 });
 
 test("a row with no words names audio from the row's start, and an empty row deletes without asking", () => {
@@ -570,7 +568,8 @@ function draftMenuFixture() {
   host.append(root);
   host.getBoundingClientRect = () => ({ top: 0, left: 0 });
   host.clientWidth = 900; host.scrollTop = 0;
-  const model = { ...doc(row("a", "[pause]"), row("b", "Two"), row("c", "Three"),
+  const spoken = { ...row("b", "Two"), tokens: [{ id: "word-b", value: "Two", startOffset: 0, endOffset: 3 }] };
+  const model = { ...doc(row("a", "[pause]"), spoken, row("c", "Three"),
     { id: "section", type: "section", title: "Other" }, row("d", "Four")), id: "draft" };
   const buttons = {}, bands = {};
   for (const id of ["a", "b", "c", "d"]) {
@@ -579,21 +578,22 @@ function draftMenuFixture() {
     button.getBoundingClientRect = () => ({ bottom: 100, right: 800 });
     band.append(button); root.append(band);
   }
-  const calls = [], prompts = [], subscribers = new Set();
+  const calls = [], prompts = [], audioChoices = [], subscribers = new Set();
   let accept = true, resolve, resize;
   document.defaultView.confirm = message => { prompts.push(message); return accept; };
   const edits = { writable: true, state: () => ({ document: model }),
     subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
     action(...args) { calls.push(args); return new Promise(done => { resolve = done; }); } };
   const mount = () => mountRowMenu({ root, scroller: () => host, edits,
-    viewport: () => "1280x800", onResize: fn => { resize = fn; } });
+    viewport: () => "1280x800", onResize: fn => { resize = fn; },
+    openAudio: options => { audioChoices.push(options); } });
   let dispose = mount();
   const menu = () => host.querySelector("[data-cmt-rm]");
   const toolbar = () => root.querySelector("[data-z57-range]");
   const click = target => root.fire("click", { target });
   const open = id => click(buttons[id]);
   const pick = key => { const m = menu(); m.fire("click", { target: m.querySelector('[data-cmt-rm-item="' + key + '"]') }); };
-  return { document, root, host, model, edits, buttons, bands, calls, prompts, menu, toolbar, click, open, pick,
+  return { document, root, host, model, edits, buttons, bands, calls, prompts, audioChoices, menu, toolbar, click, open, pick,
     answer: value => { accept = value; },
     finish: async ok => { resolve({ ok }); await new Promise(done => setImmediate(done)); },
     start: id => { open(id); pick("range"); },
@@ -605,11 +605,13 @@ function draftMenuFixture() {
     remount: () => { dispose(); dispose = mount(); } };
 }
 
-test("Draft menu routes music to no write, blank delete to guarded delete, and Stash to its original command", async () => {
+test("Draft menu opens the audio chooser for that row, guards blank Delete, and keeps the Stash command", async () => {
   const f = draftMenuFixture();
-  f.open("a"); f.pick("music");
-  assert.ok(f.menu()); assert.equal(f.calls.length, 0);
-  f.pick("delete");
+  f.open("b"); f.pick("music");
+  assert.equal(f.menu(), null);
+  assert.equal(f.audioChoices[0].row.id, "b");
+  assert.equal(f.calls.length, 0);
+  f.open("a"); f.pick("delete");
   assert.equal(f.prompts.length, 0);
   assert.deepEqual(f.calls[0][0], { kind: "delete_rows", rowIds: ["a"] });
   assert.deepEqual(f.calls[0][2].rowIntent.rowIds, ["a"]);
