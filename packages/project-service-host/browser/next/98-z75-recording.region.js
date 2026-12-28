@@ -3,7 +3,7 @@ import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { keepRecordingRead, recordingRead, startRecordingRead } from "./recording-read.js";
 import { closeExtrasAddress, rememberArrival, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
-import { cssZoom } from "./z34-connectors.js";
+import { cssZoom } from "./css-zoom.js";
 import { createRecordingList, entryRange, lineBoxes } from "./z75-recording.js";
 
 const showing = ctx => Boolean(ctx.savedProject) &&

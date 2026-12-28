@@ -517,3 +517,27 @@
   outline: 2px solid #f4e1b9;
   outline-offset: 2px;
 }
+
+/* r32 expanded location chooser (carried into r36). */
+#next-side-panel [data-cmt-reat] {
+  display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid #e2e5e8;
+  min-width: 0; font: 500 11.5px/1.45 Inter, sans-serif; text-wrap: pretty;
+}
+#next-side-panel [data-cmt-reat] [data-cmt-reat-opt] {
+  width: 100%; height: auto; min-height: 28px; padding: 5px 9px;
+  text-align: left; white-space: normal; text-wrap: pretty; border-color: #c9cdd3;
+  font: 600 11.5px/1.35 Inter, sans-serif;
+}
+#next-side-panel [data-cmt-reat] [data-cmt-act] {
+  height: 28px; padding: 0 10px; border-color: #c9cdd3;
+  font: 600 12px/1 Inter, sans-serif;
+}
+#next-side-panel [data-cmt-reat] [data-cmt-act="attach"][aria-disabled="false"] {
+  border-color: #d1ad67; background: #c49b50; color: #17120a;
+}
+#next-side-panel [data-cmt-reat] [aria-disabled="true"] { color: #6b727c; cursor: not-allowed; }
+#next-side-panel [data-cmt-reat] [aria-pressed="true"] { border-color: #c49b50; }
+#next-side-panel [data-cmt-reat] button:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
+
+/* Staged, exact saved words stay visible when focus moves to the chooser. */
+::highlight(vera-reattach-selection) { background-color: #f2c85e; color: #201b12; }

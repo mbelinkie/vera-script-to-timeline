@@ -36,6 +36,10 @@
         "includeNonSpokenAnnotations": {
           "description": "False leaves stage directions and notes out of the text. Absent means true.",
           "type": "boolean"
+        },
+        "simplifyCameraChanges": {
+          "description": "True omits paired camera cues for assigned islands of at most five spoken words within one sentence. Absent means false.",
+          "type": "boolean"
         }
       }
     },

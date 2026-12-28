@@ -4,7 +4,7 @@ const record = value => value !== null && typeof value === "object" && !Array.is
 const revision = value => Number.isSafeInteger(value) && value >= 0;
 const digest = value => typeof value === "string" && value.length === 71 && /^sha256:[0-9a-f]{64}$/u.test(value);
 export const uuid = value => typeof value === "string" && value.length === 36 && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
-const savedTime = date => new Intl.DateTimeFormat("en-GB", { hour: "numeric", minute: "2-digit", hourCycle: "h12" }).format(date);
+export const savedTime = date => new Intl.DateTimeFormat("en-GB", { hour: "numeric", minute: "2-digit", hourCycle: "h12" }).format(date);
 
 /** Someone who can no longer save sees what is in effect. Their unsaved change waits in case they can again. */
 export const readerView = data => data.current && ["ready", "failed", "conflict"].includes(data.phase)

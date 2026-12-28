@@ -3,7 +3,7 @@
 /* global structuredClone, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discussionView, openableThreads, replyRequest, discussionPictureRequest, initialDiscussionFocus } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
+import { commentDestination, discussionView, openableThreads, replyRequest, discussionPictureRequest, initialDiscussionFocus, beginReattach, reattachRequest, reattachCards } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import { commentPanelView } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
 import { renderDiscussion, paintDiscussionPicture } from "../../packages/project-service-host/browser/next/z58-discussion.js";
 import { stateHook } from "./z58-discussion.measure-state.mjs";
@@ -164,6 +164,46 @@ test("Z58 uses exact saved card and gap targets and never substitutes a current 
   assert.equal(discussionView(next, nextHead, "moved-gap").location.reason, "Rows moved apart");
   assert.equal(discussionView(next, nextHead, "stashed").location.rowState, "stash");
   assert.equal(discussionView(next, nextHead, "stale-card").context, "", "a stale card is not the current visual");
+});
+
+test("original navigation uses stable exact identities and the current authorized projection without writing", () => {
+  const stale = thread("parked", {kind: "block", blockId: "saved-stash"}, {status: "stale", resolved: true});
+  const saved = structuredClone(head);
+  saved.document.activeDraft.blocks.push({...blocks[0], id: "same-text"});
+  saved.document.stash = [{id: "bundle", rows: [{id: "saved-stash", text: blocks[0].text},
+    {id: "other-stash", text: blocks[0].text}]}];
+  const view = {...raw, threads: [...threads, stale]};
+  const before = structuredClone({saved, view});
+  const destination = (id, role = "editor", v = view, h = saved) => commentDestination(v, h, id, role);
+  for (const role of ["editor", "producer", "viewer", "researcher"]) {
+    assert.deepEqual(destination("edited", role), {kind: "row", rowId: "r1", projectId, documentRevision: 4, threadId: "edited"});
+  }
+  for (const role of ["editor", "producer"]) {
+    assert.deepEqual(destination("parked", role), {kind: "stash", rowId: "saved-stash", projectId, documentRevision: 4, threadId: "parked"});
+  }
+  for (const role of ["viewer", "researcher", "unknown"]) assert.equal(destination("parked", role), null);
+  assert.equal(destination("edited", "unknown"), null);
+  for (const id of ["missing", "deleted", "text"]) assert.equal(destination(id), null);
+  for (const bad of [{...view, waiting: true}, {...view, documentRevision: 3}, {...view, projectId: "elsewhere"},
+    {...view, threads: [...view.threads, stale]}]) assert.equal(destination("parked", "editor", bad), null);
+  assert.deepEqual({saved, view}, before);
+  for (const bad of [
+    h => h.document.stash[0].rows.push(h.document.stash[0].rows[0]),
+    h => h.document.activeDraft.blocks.push({id: "saved-stash", type: "narration", text: "same", tokens: []}),
+    h => h.document.stash[0].rows = h.document.stash[0].rows.filter(row => row.id !== "saved-stash"),
+    h => h.document.stashOutline = [],
+  ]) {
+    const copy = structuredClone(saved); bad(copy);
+    assert.equal(destination("parked", "editor", view, copy), null);
+  }
+  const duplicate = structuredClone(saved);
+  duplicate.document.activeDraft.blocks.push(duplicate.document.activeDraft.blocks[0]);
+  assert.equal(destination("edited", "viewer", view, duplicate), null);
+  const parked = discussionView(view, saved, "parked");
+  for (const viewport of ["1280x800", "1024x768"]) {
+    assert.deepEqual(find(renderDiscussion(doc, viewport, parked), "data-cmt-act").map(n => n.getAttribute("data-cmt-act")), ["show-stash"]);
+    assert.equal(find(renderDiscussion(doc, viewport, parked, "", {stashNavigation: false}), "data-cmt-act").length, 0);
+  }
 });
 
 test("Z58 shows a discussion in r36's words from the saved thread only", () => {
@@ -425,13 +465,13 @@ test("Z58 renders card, gap and orphan context without inventing saved content",
     const gap = renderDiscussion(doc, viewport, discussionView(raw, head, "gap"));
     assert.ok(words(gap).includes("End of “Saved words here”"));
     assert.ok(words(gap).includes("Start of “When the harbor bell sounded…”"));
-    const orphan = renderDiscussion(doc, viewport, discussionView(raw, head, "edited"), "Draft");
+    const orphan = renderDiscussion(doc, viewport, discussionView(raw, head, "edited"), "Draft", {canReattach:true});
     assert.deepEqual(find(orphan, "data-cmt-status").map(n => words(n)[0]), ["Orphaned"]);
     assert.ok(words(orphan).includes("Saved context"));
     assert.ok(words(orphan).includes("“Gone”"));
     assert.ok(words(orphan).includes("Not attached to the script"));
     assert.ok(words(orphan).includes("The selected words were edited, so the discussion isn’t attached to anything."));
-    assert.ok(find(orphan, "data-cmt-act").every(n => n.hasAttribute("data-z58-unwired")));
+    assert.deepEqual(find(orphan, "data-cmt-act").map(n => n.hasAttribute("data-z58-unwired")), [false, false]);
     assert.deepEqual(find(orphan, "data-cmt-act").map(n => n.getAttribute("data-cmt-act")), ["show-row", "reattach"]);
     assert.equal(find(orphan, "data-cmt-composer")[0].value, "Draft");
     const deleted = renderDiscussion(doc, viewport, discussionView(raw, head, "deleted"));
@@ -491,5 +531,38 @@ test("Z58 paints only a validated image data URL in attached card context", () =
     for (const id of ["text", "gap", "edited", "deleted"]) {
       assert.equal(paintDiscussionPicture(doc, renderDiscussion(doc, viewport, discussionView(raw, head, id)), image), false);
     }
+  }
+});
+
+test("reattach freezes the old CAS and selected evidence, refuses waiting, changed and cancelled intents", () => {
+  const intent = beginReattach(raw, head, "edited");
+  assert.ok(intent);
+  const anchor = {kind:"text",blockId:"r1",startTokenId:"w1",endTokenId:"w1"};
+  const capture = {projectId,documentRevision:4,liveSequence:7,anchor,
+    liveText:{quote:"Saved",startRelative:"abc",endRelative:"def",characterDigest:"a".repeat(64)}};
+  const request = reattachRequest(intent, raw, head, capture, () => "repair");
+  assert.deepEqual(request.operation.anchorCapture, capture);
+  assert.equal(request.expectedCommentRevision, 9);
+  capture.liveText.quote = "modified";
+  assert.equal(request.operation.anchorCapture.liveText.quote, "Saved");
+  assert.equal(reattachRequest(null, raw, head, capture), null);
+  assert.equal(reattachRequest(intent, {...raw,waiting:true}, head, capture), null);
+  assert.equal(reattachRequest(intent, {...raw,commentRevision:10}, head, capture), null);
+  assert.equal(beginReattach(raw, head, "deleted"), null);
+  assert.equal(beginReattach(raw, head, "text"), null);
+  const card = reattachCards(head)[0];
+  assert.deepEqual(card.anchor, {kind:"card",blockId:"r1",cardId:"card1"});
+  const cardIntent = {...intent, mode:"card"};
+  const cardCapture = {projectId,documentRevision:4,liveSequence:7,anchor:card.anchor};
+  assert.deepEqual(reattachRequest(cardIntent, raw, head, cardCapture, () => "repair").operation.anchor, card.anchor);
+  assert.equal(reattachRequest(cardIntent, raw, head, {...cardCapture,anchor:{...card.anchor,cardId:"p1"}}), null);
+  for (const viewport of ["1280x800","1024x768"]) {
+    const root = renderDiscussion(doc, viewport, discussionView(raw,head,"edited"), "kept",
+      {canReattach:true,reattach:{...cardIntent,capture:cardCapture,preview:card.label},cards:[card]});
+    assert.equal(find(root,"data-cmt-reat").length,1);
+    assert.equal(find(root,"data-cmt-reat-opt").length,1);
+    assert.ok(words(root).includes("Selected: " + card.label));
+    assert.equal(find(root,"data-cmt-act").find(n=>n.getAttribute("data-cmt-act")==="attach").getAttribute("aria-disabled"),"false");
+    assert.equal(find(renderDiscussion(doc,viewport,discussionView(raw,head,"edited"),"",{canReattach:false}),"data-cmt-reat").length,0);
   }
 });
