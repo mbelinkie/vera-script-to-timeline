@@ -3512,12 +3512,13 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
         "setup": [
-          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
+          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } },
           { "action": "hover", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"left\"]" } },
+          { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
           { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }
         ]
       },
-      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: the still gets the same focus, but after a mouse click and with the pointer moved off the cards. Keyboard focus shows the still's \"Not available yet\" note, which hangs over this card; the design has no such note."
+      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: a mouse click, then the pointer moves off the cards, then the graphic and the still are focused in turn; focusing the still last opens its Reselect button, as in the design. Keyboard focus would show the still's \"Not available yet\" note, which hangs over this card; the design has no such note. The graphic card itself is not clicked: that opens its Lower Third panel (#1176), whose shadow falls on the card."
     },
     {
       "id": "s03.dfz-z33-graphic.role-viewer",

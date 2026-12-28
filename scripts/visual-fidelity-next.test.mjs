@@ -795,7 +795,7 @@ test("Z33 capture setup shows the row's \u22ef without another card's note, and 
           <div data-z20-mount="left" style="width:300px">Rain gathers along the window</div>
           <div data-z20-mount="right">
             <div data-z32-kind="still" data-slot="still" data-next-card-order="0" role="button" tabindex="0" style="${card}">Still</div>
-            <div data-z33-card="${cardId}" data-z33-kind="overlay" data-z33-unwired data-slot="${cardId}" data-next-card-order="1" role="button" tabindex="0" style="${card}">Graphic${
+            <div data-z33-card="${cardId}" data-z33-kind="overlay" data-z33-unwired data-slot="${cardId}" data-next-card-order="1" role="button" tabindex="0" onclick="document.body.dataset.opened = 'lower third'" style="${card}">Graphic${
               state === "default" ? '<button data-vmore="x" data-z33-unwired tabindex="0">more</button>' : ""}</div>
           </div></div><div style="height:3000px"></div></div>`);
       const notes = () => page.evaluate(() => [...document.querySelectorAll("[data-z32-kind], [data-z33-unwired]")]
@@ -805,6 +805,8 @@ test("Z33 capture setup shows the row's \u22ef without another card's note, and 
         for (const step of region.app.setup ?? []) assert.equal(await runStep(page, step, "app", viewport), "done");
       }
       assert.deepEqual(await notes(), [], `${region.id} ${viewport}: no unavailable note in the capture`);
+      // Clicking the graphic opens its Lower Third panel, whose shadow falls on the card (#1176).
+      assert.equal(await page.evaluate(() => document.body.dataset.opened), undefined, `${region.id} ${viewport}: no panel opened`);
       const shot = PNG.sync.read(await screenshotRegion(page, region.app.selector));
       assert.deepEqual([shot.width, shot.height], await page.locator(region.app.selector).evaluate(el => [el.offsetWidth, el.offsetHeight]));
       assert.ok(await page.locator(region.app.selector).evaluate(el => {
