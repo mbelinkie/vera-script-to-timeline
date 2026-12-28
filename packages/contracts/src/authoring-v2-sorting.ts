@@ -154,7 +154,7 @@ function commandAllowed(command: unknown): command is RowEditCommandV2 {
   const value = command as Record<string, unknown>;
   const selector = Object.hasOwn(value, "payloadId") ? "payloadId" : "clipRowId";
   const allowed = kind === "trim_research_clip" ? [...keys.trim_research_clip!, selector] : Object.hasOwn(keys, kind) ? keys[kind] : undefined;
-  const optional = kind === "create_stash_note" ? ["mode"] : kind === "create_stash_clip" ? ["atStart"] :
+  const optional = kind === "create_stash_note" ? ["mode", "atStart"] : kind === "create_stash_clip" ? ["atStart"] :
     kind === "cleanup_blank_stash_note" ? ["clearText"] : kind === "detach_stash_footage" ? ["destination"] :
     kind === "place_stash_rows" ? ["includeDescendants"] : kind === "stash_rows" ? ["destination"] :
     kind === "delete_rows" ? ["stashBranch"] :
@@ -208,7 +208,8 @@ function commandAllowed(command: unknown): command is RowEditCommandV2 {
   if (kind === "delete_rows") return true;
   if (kind === "create_stash_note" || kind === "create_stash_clip") {
     return typeof value.bundleId === "string" && [value.sectionId, value.parentRowId, value.afterRowId].every((id) => id === null || typeof id === "string") &&
-      (!Object.hasOwn(value, "mode") || value.mode === "default_direction" || value.mode === "authored");
+      (!Object.hasOwn(value, "mode") || value.mode === "default_direction" || value.mode === "authored") &&
+      (!Object.hasOwn(value, "atStart") || value.atStart === true && value.afterRowId === null);
   }
   if ((kind === "stash_rows" || kind === "restore_stash") && typeof value.bundleId !== "string") return false;
   if (kind === "move_section" && typeof value.sectionId !== "string") return false;
