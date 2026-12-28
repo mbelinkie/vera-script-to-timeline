@@ -13,7 +13,7 @@ import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
 import { closeSidebar, shouldMountLibrary } from "./sidebar-navigation.js";
 export { shouldMountLibrary } from "./sidebar-navigation.js";
 import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList, updateLibraryOptions } from "./z40-library-controls.js";
-import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, preferenceKey, displayPreferences, libraryFilterOptions, importOrigins, originAllows, transcriptSnippet, SORTS, USES } from "./z40-library-filter.js";
+import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, preferenceKey, displayPreferences, libraryFilterOptions, importOrigins, originAllows, matchesQuery, transcriptSnippet, SORTS, USES } from "./z40-library-filter.js";
 
 // The Show kind picks the lifted control tree: r30 styles the chosen kind.
 export const controlTemplates = Object.freeze({ all: controlsAll, footage: controlsFootage, quotes: controlsQuotes });
@@ -136,14 +136,18 @@ export function mountLibrary(ctx) {
     }
     for (const card of clips) toggle(card.node, !plan.footageShown.has(card.id));
     for (const card of quoteCards ?? []) toggle(card.node, !plan.quotesShown.has(card.id));
-    const heard = audio.filter(item => originAllows(item.importMark, filters));
+    // r3's filters cover sounds too. A sound has no logger, label or known use here.
+    const heard = !imports ? audio : audio.filter(item => originAllows(item.importMark, filters) && filters.kind === "all" &&
+      filters.use === "all" && !filters.logger && !filters.label && matchesQuery([item.node.getAttribute("data-z71-audio-item")], filters.query));
     for (const item of audio) toggle(item.node, !heard.includes(item));
     const audioSection = audio[0]?.node.parentElement;
     if (audioSection) toggle(audioSection, !heard.length);
     // Z43 supplies positive evidence of a wholly empty authorized catalog.
     // Retain the real list slots and hide only their chrome; a search with
     // zero matches or an unread catalog is not a Library-wide empty state.
-    const empty = confirmedEmptyLibrary(ctx.savedProject?.libraryStatus, quoteList, footageList);
+    const empty = !audio.length && confirmedEmptyLibrary(ctx.savedProject?.libraryStatus, quoteList, footageList);
+    const nothingYet = interior.querySelector('[data-z43-status="empty"]');
+    if (nothingYet) toggle(nothingYet, !empty);
     toggle(filterBlock, empty);
     const narrow = ctx.viewport() === "1024x768";
     const thumbRow = filterBlock.querySelector("[data-fp-thumb]").parentElement.parentElement;
@@ -173,7 +177,7 @@ export function mountLibrary(ctx) {
     if (target.textContent !== line) target.textContent = line;
     // Wait for Z41's mounted inventory as well as the authorized read.
     const knownClips = catalog?.status === "available" && clips.length === catalog.cards.length ? clips : null;
-    const showNone = !empty && !(filters.from && heard.length) && noMatch(filters, plan, knownClips, quoteCards);
+    const showNone = !empty && !(imports && heard.length) && noMatch(filters, plan, knownClips, quoteCards);
     toggle(none, !showNone);
     if (showNone) {
       const message = none.firstElementChild ?? none.children[0];

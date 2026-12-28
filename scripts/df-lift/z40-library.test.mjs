@@ -974,6 +974,11 @@ test("r3 controls appear when the dialog arrives after the Library", () => {
   assert.ok(library.panel.querySelector("[data-imp-entry]"));
   assert.ok(library.panel.querySelector("[data-fp-from]"));
   assert.equal(library.panel.querySelector("[data-fp-logger]").children[0].textContent, "Logged by: anyone");
+  // Without the dialog its buttons go; the filters stay, so nobody's typing is replaced.
+  library.slots.delete("libraryImportDialog");
+  library.apply();
+  assert.equal(library.panel.querySelector("[data-imp-entry]"), null);
+  assert.equal(library.panel.querySelector("[data-imp-entry-carry]").hasAttribute("data-z40-hidden"), true);
   library.dispose();
 });
 
@@ -989,11 +994,28 @@ test("r3 controls stay the same nodes, with nothing lost, while a redraw reloads
   library.dispose();
 });
 
+test("a Library with only sounds is not shown as empty", () => {
+  const library = importLibrary({ role: "viewer", status: "empty" }), { panel, slots } = library;
+  const list = slots.get("libraryFootage"), card = document.createElementNS("", "div"), item = document.createElementNS("", "div");
+  const hidden = () => [card, walk(panel).find(node => node.listeners?.has("keydown"))].map(node => node.hasAttribute("data-z40-hidden"));
+  card.setAttribute("data-z43-status", "empty");
+  list.parentElement.insertBefore(card, list);
+  library.apply();
+  assert.deepEqual(hidden(), [false, true]);
+  item.setAttribute("data-z71-audio-item", "Ferry horn");
+  audioMarks.set(item, { originProjectId: "ferry", originProjectName: "Ferry" });
+  list.parentElement.insertBefore(item, list);
+  library.apply();
+  assert.deepEqual(hidden(), [true, false]);
+  assert.ok(panel.querySelector("[data-fp-from]"));
+  library.dispose();
+});
+
 test("an imported sound brings the From filter, which then hides sounds from elsewhere", () => {
   const library = importLibrary(), { panel, slots, owner } = library;
   const section = document.createElementNS("", "section"), sounds = [null, { originProjectId: "ferry", originProjectName: "Ferry" }].map(mark => {
     const item = document.createElementNS("", "div");
-    item.setAttribute("data-z71-audio-item", "");
+    item.setAttribute("data-z71-audio-item", mark ? "Ferry horn" : "Harbor bell");
     audioMarks.set(item, mark);
     section.append(item);
     return item;
@@ -1007,11 +1029,21 @@ test("an imported sound brings the From filter, which then hides sounds from els
   choose("ferry");
   assert.deepEqual(hidden(), [true, false, false]);
   assert.equal(panel.querySelector("[data-fp-none]").hasAttribute("data-z40-hidden"), true);
-  choose("this");
+  const none = () => !panel.querySelector("[data-fp-none]").hasAttribute("data-z40-hidden");
+  owner().listeners.get("click")({ target: panel.querySelectorAll("[data-q30kind]").find(node => node.attrs["data-q30kind"] === "quotes") });
+  assert.deepEqual(hidden(), [true, true, true], "Show Quotes lists no sound");
+  owner().listeners.get("click")({ target: panel.querySelector("[data-fp-showall]") });
+  const type = value => { const search = panel.querySelector("[data-fp-q]"); search.value = value; owner().listeners.get("input")({ target: search }); };
+  type("horn");
+  assert.deepEqual([...hidden(), none()], [true, false, false, false]);
+  type("");
+  const again = panel.querySelector("[data-fp-from]");
+  again.value = "this";
+  owner().listeners.get("change")({ target: again });
   assert.deepEqual(hidden(), [false, true, false]);
   section.remove();
   library.apply();
-  assert.equal(from.value, "this");
+  assert.equal(again.value, "this");
   library.dispose();
 });
 

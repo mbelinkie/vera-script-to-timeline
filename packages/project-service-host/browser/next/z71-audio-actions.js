@@ -134,7 +134,7 @@ export function mountAudioActions(ctx) {
               list.before(section);
             }
             const item = document.createElement("div");
-            item.setAttribute("data-z71-audio-item", "");
+            item.setAttribute("data-z71-audio-item", choice.title || "Audio");
             const mark = importMark(entry.importProvenance, entry.importedByName, projectId, choice.itemId);
             audioMarks.set(item, mark);
             const title = document.createElement("span");

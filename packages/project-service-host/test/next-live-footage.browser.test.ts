@@ -6,7 +6,7 @@ import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, validateScrip
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadError, type ResearchImportProvenance, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
 import type { FootageReplacementRequest } from "@vera/project-documents";
-import type { Page, Response as PlaywrightResponse } from "playwright";
+import type { Locator, Page, Response as PlaywrightResponse } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
@@ -379,6 +379,14 @@ it("becomes ready with each Library catalog read once, and also when Research re
   }, quoteText, true);
 }, 120_000);
 
+// docs/evidence/issue-1259 holds these beside the approved TL1258 r3 pictures.
+const evidence = async (part: Locator, name: string) => {
+  const folder = process.env.VERA_IMPORT_EVIDENCE;
+  if (!folder) return;
+  await part.evaluate(node => { node.scrollTop = 0; });
+  await part.screenshot({ path: join(folder, name + ".png"), animations: "disabled" });
+};
+
 it("marks imported Library items, filters by where they came from, and lets a Researcher or Viewer only read them (#1259)", async () => {
   const origin = "Ferry Strike Timeline", mark = `From ${origin} · Quote Logger · 8 Dec 2025`;
   await footage(true, async ({ h, open }) => {
@@ -404,6 +412,7 @@ it("marks imported Library items, filters by where they came from, and lets a Re
         await clip.locator("[data-ftitle]").click();
         const preview = page.locator(".z55-player");
         expect(await preview.locator("[data-amark]").innerText()).toBe(mark);
+        if (who === "owner") await evidence(preview, `preview-${viewport.width}`);
         await page.keyboard.press("Escape");
         await preview.waitFor({ state: "detached" });
         // No shared import dialog yet (Research #292), so no way in that leads nowhere.
@@ -413,7 +422,9 @@ it("marks imported Library items, filters by where they came from, and lets a Re
         else expect(await places.count()).toBe(0);
         const narrow = viewport.width === 1024;
         expect(await filters.count()).toBe(narrow ? 1 : 0);
+        if (who === "owner") await evidence(library, `library-${viewport.width}`);
         if (narrow) await filters.click();
+        if (who === "owner" && narrow) await evidence(library, "filters-open-1024");
         await from.selectOption("this");
         await expect.poll(() => clip.isVisible()).toBe(false);
         expect(await cited.isVisible()).toBe(false);

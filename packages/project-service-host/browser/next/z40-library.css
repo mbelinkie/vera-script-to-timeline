@@ -154,8 +154,8 @@
 }
 #next-side-panel [data-fpanel] [data-fp-filters] select { width: 100%; }
 #next-side-panel [data-fpanel] [data-fp-filters] [role="radiogroup"] { justify-self: start; }
-#next-side-panel [data-fpanel] [data-fp-thumbs] > * { margin-left: 0; }
-#next-side-panel [data-fpanel] [data-fp-thumbs] { justify-content: flex-start; }
+/* The empty node that holds Thumbnails to the right beside Usage. */
+#next-side-panel [data-fpanel] [data-fp-thumbs] > :empty { display: none; }
 #next-side-panel [data-fpanel] :is([data-imp-entry], [data-fp-filters-btn]) {
   height: 26px; padding: 0 10px; border: 1px solid #8b929e; border-radius: 6px;
   background: #fff; color: #16181c; font: 600 11.5px/1 Inter, sans-serif;
