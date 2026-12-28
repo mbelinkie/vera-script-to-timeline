@@ -74,5 +74,7 @@ export function planReselect(head, basis, selectionSnapshot) {
   if (first < 0 || last < first) return { ok: false, reason: "Choose spoken words within this row." };
   return proposeVisualRange({
     blockId: t.row.id, tokens: spoken.map(token => ({ tokenId: token.id })), brackets: t.brackets,
+    restores: t.row.primaryVisualSequence.slots.some(slot => slot.payload?.kind === "on_camera" &&
+      slot.relation?.kind === "cutaway" && slot.relation.parentSlotId === basis.slotId),
   }, basis.slotId, first, last + 1);
 }

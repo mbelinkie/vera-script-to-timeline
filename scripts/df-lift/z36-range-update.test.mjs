@@ -50,7 +50,7 @@ function host(first) {
     if (body.expectedLatestVersion !== state.version) return reply(409, { error: "version_conflict" });
     if (body.choice === "keep") return reply(200, { unchanged: true });
     if (!receipts.has(body.clientMutationId)) {
-      const next = structuredClone(revisions.at(-1)), row = next.activeDraft.blocks.find(item => item.id === "clip");
+      const next = structuredClone(revisions.at(-1)), row = [...next.activeDraft.blocks, ...(next.stash ?? []).flatMap(bundle => bundle.rows)].find(item => item.id === "clip");
       row.researchClip = pin(4, 134_000, 142_000);
       delete row.frameBinding; delete row.visualOnlyTiming.selectedSourceRange;
       receipts.set(body.clientMutationId, { ...store(next), undoProof: "proof-" + body.expectedRevision });
@@ -188,4 +188,39 @@ test("a range shorter than its narration is named before the choice", () => {
   assert.equal(shortfallText({ needSeconds: 3 }, { startMs: 0, endMs: 3000 }), "");
   assert.equal(shortfallText({ needSeconds: null }, { startMs: 0, endMs: 10 }), "");
   assert.equal(rangeFailure(500, null), "unconfirmed");
+});
+
+test("a saved Stash occurrence has its own pin and trim and uses the same guarded Undo", async () => {
+  const clip = visual("clip"), other = visual("other");
+  const first = { ...doc(words("The harbor")), stash: [{ id: "bundle", rows: [clip, other] }] };
+  const service = host(first);
+  let id = 0;
+  const writer = createScriptWriter({ projectId, head: { document: first, revision: 0, digest: digest(0) },
+    headers: {}, request: service.request, newId: () => "stash-" + ++id });
+  assert.equal(savedRangeUse(first, "CLIP").pin.clipVersion, 3);
+  assert.deepEqual(savedRangeUse(first, "clip").range, clip.visualOnlyTiming.selectedSourceRange);
+  assert.equal(cardForUse([], { occurrenceId: "clip", location: { kind: "stash_visual" } }, first), null);
+  assert.equal((await writer.rangeChoice("keep", view)).ok, true);
+  assert.equal(service.revisions.length, 1);
+  assert.equal((await writer.rangeChoice("update", view)).ok, true);
+  assert.equal(savedRangeUse(writer.read().document, "clip").pin.clipVersion, 4);
+  assert.equal(savedRangeUse(writer.read().document, "other").pin.clipVersion, 3);
+  assert.equal(savedRangeUse(service.revisions.at(-1), "clip").range, null);
+  assert.deepEqual(labels(writer), ["Use changed range"]);
+  assert.equal((await writer.undo()).ok, true);
+  assert.deepEqual(service.revisions.at(-1), first);
+});
+
+test("saved Stash lookup finds additional, attached, primary, waiting and overlay uses", () => {
+  const clip = visual("attached");
+  const payload = id => ({ payloadId: id, researchClip: pin(3, 24_000, 32_000), frameBinding: cut(3),
+    selectedSourceRange: { startFrame: 4, durationFrames: 8 } });
+  const child = { ...visual("child"), payload: { payloadId: "child-payload" } };
+  const row = { ...words("The harbor"), attachedFootage: { clip },
+    primaryVisualSequence: { slots: [{ payload: payload("primary") }] },
+    unattachedVisuals: [{ payload: payload("waiting") }], overlayEvents: [{ payload: payload("overlay") }] };
+  const saved = { ...doc(), stash: [{ rows: [{ ...visual("parent"), additionalVisuals: [child] }, row] }] };
+  for (const id of ["parent", "child-payload", "attached", "primary", "waiting", "overlay"])
+    assert.equal(savedRangeUse(saved, id)?.pin.clipVersion, 3, id);
+  assert.equal(savedRangeUse(saved, "not-saved"), null);
 });

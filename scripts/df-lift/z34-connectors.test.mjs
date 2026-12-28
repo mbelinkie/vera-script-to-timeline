@@ -4,8 +4,9 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createNarrationRow, locateWord } from "../../packages/project-service-host/browser/next/narration-region.js";
 import { mountAnnotations } from "../../packages/project-service-host/browser/next/z22-annotations.js";
+import { cssZoom } from "../../packages/project-service-host/browser/next/css-zoom.js";
 import {
-  alignOffsets, connectorTargets, cssZoom, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
+  alignOffsets, connectorTargets, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
 } from "../../packages/project-service-host/browser/next/z34-connectors.js";
 import connectorRegion from "../../packages/project-service-host/browser/next/84-z34-connectors.region.js";
 import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";

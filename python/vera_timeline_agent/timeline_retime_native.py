@@ -32,8 +32,6 @@ from .timeline_update_native import (
 )
 from .workflow_v2 import _MARKER_COLORS, _marker_stamp
 
-RETIME_VERSION = [21, 2, 0, 6]
-
 
 class RetimePrecheckError(ValueError):
     """The timeline is not in a state the change can be applied to. Nothing changed."""
@@ -727,7 +725,6 @@ def check(
 
 
 __all__ = [
-    "RETIME_VERSION",
     "NativeUpdateError",
     "RetimePrecheckError",
     "apply",

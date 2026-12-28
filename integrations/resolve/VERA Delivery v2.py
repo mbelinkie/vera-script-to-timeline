@@ -19,6 +19,7 @@ RELEASE_NAME = "vera-delivery-v2"
 LAUNCHER_NAME = "VERA Delivery v2.py"
 TI_RUNTIME_FILES = (
     "__init__.py",
+    "resolve_studio_versions.py",
     "studio_spike.py",
     "text_plus_template.py",
     "workflow_package.py",

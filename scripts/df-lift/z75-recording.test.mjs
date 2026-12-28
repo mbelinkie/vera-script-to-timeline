@@ -103,12 +103,12 @@ test("two pickups on the same words are two entries", () => {
   assert.notEqual(entryKey(pickup("p1")), entryKey(pickup("p2")));
 });
 
-test("the Recording tab opens for everyone who can read the script, and Stash still does not for a Viewer", () => {
+test("the Recording tab opens for everyone who can read the script, and Stash opens read-only for a Viewer", () => {
   assert.equal(sidebarPanel(new URLSearchParams("panel=recording")), "recording");
   assert.equal(new URL(tabAddress("https://local.example/next/?project=p", "recording")).searchParams.get("panel"), "recording");
   for (const role of ["producer", "editor", "researcher", "viewer"]) assert.equal(row2Tab(row2Selected(role, "recording")), "recording", role);
   assert.equal(row2Selected("someone", "recording"), "role-viewer");
-  assert.equal(row2Tab(row2Selected("viewer", "stash")), "library");
+  assert.equal(row2Tab(row2Selected("viewer", "stash")), "stash");
   const counts = { library: null, stash: 0, comments: 0, contributions: null };
   const label = (state, tab, count) => recordingBindings(state, { ...counts, recording: count })[tab + ":aria-label"];
   assert.equal(label("default", "0.6.2", 11), "Recording, 11 passages to record. Opens the recording list in the sidebar.");

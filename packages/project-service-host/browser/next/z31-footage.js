@@ -1,3 +1,4 @@
+import { resolveScriptUse } from "./saved-research-uses.js";
 import { markThumbnail } from "./view-thumbnails.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 import { isAuthoringReadOnly } from "./authoring-role.js";
@@ -30,7 +31,9 @@ function footageText(card) {
   const duration = standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";
-  const note = standalone
+  const note = card.localVideoId
+    ? "Local video in a visual-only row." + (card.audioPolicy === "mute" ? " No sound." : "")
+    : standalone
     ? "Visual-only footage row timed by its media. Program sound plays at full level; there are no narration anchors."
     : card.waiting ? "Waiting for words."
       : card.cutaway ? "Full-frame footage cutaway. Narration is VO until On Camera resumes."
@@ -176,6 +179,10 @@ export function paintFootageFrame(element, card, url) {
 export function jumpToFootage(root, clipId, index, timers = globalThis) {
   const card = [...root.querySelectorAll("[data-z31-footage]")]
     .filter(node => node.getAttribute("data-z31-clip") === clipId)[index];
+  return flashScriptLocation(card, timers);
+}
+
+export function flashScriptLocation(card, timers) {
   const scroller = card?.closest("[data-scroller]");
   if (!card || !scroller) return null;
   scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 90;
@@ -185,8 +192,22 @@ export function jumpToFootage(root, clipId, index, timers = globalThis) {
   return card;
 }
 
-export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor") {
-  const cards = footageOccurrences(savedDocument, commentCounts);
+// Exact saved occurrence, not the order of rendered cards. Some valid uses
+// (audio, legacy attachments) do not have a Z31 card; land on their exact row.
+export function jumpToFootageUse(root, savedDocument, snapshot, timers = globalThis) {
+  const use = resolveScriptUse(savedDocument, snapshot);
+  if (!use) return null;
+  const row = [...root.querySelectorAll("[data-rowband]")].find(node => node.getAttribute("data-rowband") === use.rowId);
+  if (!row) return null;
+  const card = [...row.querySelectorAll("[data-z31-footage]")].find(node =>
+    node.getAttribute("data-z31-placement") === use.placementId &&
+    node.getAttribute("data-z31-clip") === use.clipId &&
+    node.getAttribute("data-z31-clip-version") === String(use.version));
+  return flashScriptLocation(card ?? row, timers);
+}
+
+export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor", localFiles) {
+  const cards = footageOccurrences(savedDocument, commentCounts, localFiles);
   if (root.id !== "z20-script" || root.querySelector("[data-z31-footage]")) {
     throw new Error("Invalid or already populated footage root");
   }

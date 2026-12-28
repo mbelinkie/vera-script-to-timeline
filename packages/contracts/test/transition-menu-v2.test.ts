@@ -1,8 +1,11 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
   CROSS_DISSOLVE_MENU_ID as cross,
   EDGE_WIPE_MENU_ID as wipe,
+  TRANSITION_MENU_BUILDS_V2,
   isTransitionMenuReorderV2,
   projectTransitionMenuV2,
   sameTransitionMenuOrderV2,
@@ -28,6 +31,21 @@ const edge = { ...adjacent, angle: 180 };
 const unknown = "resolve/native/simple/future-effect";
 
 describe("saved transition menu and qualified capability projection", () => {
+  it("uses the same qualified Studio builds as Python delivery", () => {
+    const versions = fileURLToPath(new URL("../../../python/vera_timeline_agent/resolve_studio_versions.py", import.meta.url));
+    const result = execFileSync("python3", ["-c", `
+import json, runpy, sys
+versions = runpy.run_path(sys.argv[1])
+print(json.dumps({
+    "crossDissolve": [".".join(identity) for identity in versions["CROSS_DISSOLVE_IDENTITIES"]],
+    "openingFade": [".".join(identity) for identity in versions["OPENING_FADE_IDENTITIES"]],
+    "edgeWipe": [".".join(identity) for identity in versions["EDGE_WIPE_IDENTITIES"]],
+    "restrictedCrossDissolve": [".".join(identity) for identity in versions["RESTRICTED_TRANSITION_IDENTITIES"]],
+}))
+`, versions], { encoding: "utf8" });
+    expect(JSON.parse(result)).toEqual(TRANSITION_MENU_BUILDS_V2);
+  });
+
   it("distinguishes absent from empty and preserves saved order without mutating settings", () => {
     expect(transitionMenuIdsV2(undefined)).toEqual([cross]);
     expect(transitionMenuIdsV2({})).toEqual([cross]);
@@ -105,6 +123,7 @@ describe("saved transition menu and qualified capability projection", () => {
     for (const bad of [
       { ...target, edition: "free" },
       { ...target, build: "21.2.0.7" },
+      { ...target, build: "21.2.1.7" },
       { ...target, selectedIdentityVerified: false },
       { ...target, scripting: "Network" },
       { ...target, route: "other" },
