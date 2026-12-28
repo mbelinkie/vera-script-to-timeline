@@ -481,6 +481,7 @@ test("corrupt outgoing replies never expose pending items or write", async () =>
     result => { result.document.stashOutline[0].sectionId = "wrong"; },
     result => { result.document.stashOutline.push(structuredClone(result.document.stashOutline[0])); },
     result => { result.document.stash[0].originalGap.beforeRowId = "wrong"; },
+    result => { result.document.stash[0].supportingItems.push({ id: "unexpected-support" }); },
     result => { result.movedRowIds = ["a"]; },
     result => { result.movedRowIds = ["a", "b", "foreign"]; },
     result => { result.movedRowIds = ["a", "a", "b"]; },
@@ -505,7 +506,7 @@ test("corrupt outgoing replies never expose pending items or write", async () =>
 // A small strict replay double: exact pre-removal gaps, ordinary root Stash
 // membership, and linked supporting items. The contract suite exercises the
 // real row engine for those same commands; this suite drives client history.
-function pendingScenario({ linked = false, incoming = false, liveMode = false, intercept } = {}) {
+function pendingScenario({ linked = false, incoming = false, liveMode = false, intercept, corruptPreview } = {}) {
   const rows = ["a", "b", "c", "d", "e"].map(id => ({ id, type: "narration", text: id }));
   const initial = { ...structuredClone(baseline), activeDraft: { blocks: rows,
     supportingItems: linked ? [{ id: "link", rowIds: ["b", "c"] }] : [] },
@@ -590,6 +591,7 @@ function pendingScenario({ linked = false, incoming = false, liveMode = false, i
       return response({ ok: true, document: changed ? { ...document, rowEditRevision: at.document.rowEditRevision + 1 } : at.document, changed });
     }
     if (body.operations.length) document.rowEditRevision += body.operations.length;
+    corruptPreview?.(document);
     return response({ ok: true, document, movedRowIds: [...marks], undoDepth: body.operations.length });
   };
   const writer = createScriptWriter({ projectId, head: structuredClone(at), headers: auth, request, live });
@@ -600,6 +602,17 @@ function pendingScenario({ linked = false, incoming = false, liveMode = false, i
 }
 const listIds = trial => trial.read().document.activeDraft.blocks.map(row => row.id);
 const moveBetween = (ids, afterRowId, beforeRowId) => ({ kind: "move_rows", rowIds: ids, destination: { sectionId: null, afterRowId, beforeRowId } });
+
+test("an outgoing preview cannot silently replace an unrelated saved Stash bundle", async () => {
+  const { trial, calls, initial, writer } = pendingScenario({ incoming: true, corruptPreview(document) {
+    document.stash.find(bundle => bundle.id === "saved").id = "wrong-saved-bundle";
+  } });
+  assert.equal((await trial.stageStash(["b", "c"])).ok, false);
+  assert.deepEqual(trial.read().pendingOut, []);
+  assert.deepEqual(trial.read().document, initial);
+  assert.deepEqual(writer.read().document, initial);
+  assert.ok(calls.every(call => call.method === "POST"));
+});
 
 test("put-back preserves later gap-dependent moves, independent siblings and logical Undo", async () => {
   const { trial, calls, initial, writer } = pendingScenario();
