@@ -14,7 +14,12 @@ export async function setupAccount({ page, viewport }) {
     const host = document.getElementById("next-z10-header");
     const wrap = host.querySelector('[data-popwrap="acct"]');
     headerAccount(host)?.detach();
-    const panel = renderAccountPanel(document, viewport, { account: "Account", canSignOut: true });
+    const panel = renderAccountPanel(document, viewport, {
+      account: "Alex Rivera",
+      accountEmail: "alex@harborlights.org",
+      downtimeEditorPath: "/?plannedDowntime=edit",
+      canSignOut: true,
+    });
     panel.querySelector("[data-acct-signout]").setAttribute("aria-disabled", "true");
     wrap.append(panel);
   }, viewport);
@@ -32,7 +37,7 @@ export const stateHook = {
   matches: accountFixtureFor,
   plan(region) {
     if (!accountFixtureFor(region)) return null;
-    return { query: {}, label: "synthetic Account popup on saved seed",
+    return { query: {}, label: "synthetic Administrator account menu on saved seed",
       setup: setupAccount, restore: restoreAccount,
       verify: args => verifyTemplate({ ...args, selector: region.app.selector, template: "z10-account" }) };
   },

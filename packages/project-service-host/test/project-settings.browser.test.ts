@@ -109,9 +109,21 @@ it.each(sizes)("opens Research’s downtime editor only for an Administrator at 
       if (!canOpen) expect(await item.count()).toBe(0);
       else {
         expect(await item.isVisible()).toBe(true);
+        const signOut = page.getByRole("menuitem", { name: /Sign out/ });
+        const outline = (el: Element) => {
+          const { outlineColor, outlineStyle, outlineWidth } = el.ownerDocument.defaultView!.getComputedStyle(el);
+          return { outlineColor, outlineStyle, outlineWidth };
+        };
+        await page.keyboard.press("ArrowDown");
+        expect(await signOut.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        const ring = await signOut.evaluate(outline);
+        expect(ring).toEqual({ outlineColor: "rgb(196, 155, 80)", outlineStyle: "solid", outlineWidth: "2px" });
+        expect((await item.evaluate(outline)).outlineStyle).toBe("none");
         const opened = context.waitForEvent("page");
         await page.keyboard.press("Home");
         expect(await item.evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+        expect(await item.evaluate(outline)).toEqual(ring);
+        expect((await signOut.evaluate(outline)).outlineStyle).toBe("none");
         await page.keyboard.press("Enter");
         const editor = await opened;
         await editor.waitForURL(h.origin + editorPath);

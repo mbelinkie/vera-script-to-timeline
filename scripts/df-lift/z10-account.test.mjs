@@ -1,9 +1,11 @@
 // Account menu uses the verified receipt, never a role, sample identity or local proof.
 /* global document, window, getComputedStyle, MouseEvent, URL */
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
 import { headerModel } from "../../packages/project-service-host/browser/next/z10-header-model.js";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+import { setupAccount } from "./z10-account.measure-state.mjs";
 
 const proof = { "X-VERA-Authoring": "1", "X-VERA-CSRF": "synthetic-csrf" };
 const receipt = (mode, role, requestHeaders) => ({
@@ -36,6 +38,28 @@ test("the account label and email come from the verified account context", () =>
   saved.headerContext.mode = "local";
   assert.equal(headerModel(saved).account, "Local browser");
   assert.equal(headerModel(saved).accountEmail, "");
+});
+
+test("the design comparison renders the full administrator account menu", async () => {
+  const { chromium } = await import("playwright");
+  const { startStaticServer, LAUNCH_ARGS } = await import("../visual-fidelity-capture.mjs");
+  const server = await startStaticServer(join(REPOSITORY_ROOT, "packages/project-service-host/browser"));
+  let browser;
+  try {
+    browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+    const page = await browser.newPage();
+    await page.goto(server.baseUrl + "/next/frame.css");
+    for (const viewport of ["1280x800", "1024x768"]) {
+      await page.setContent('<div id="next-z10-header"><div data-popwrap="acct"></div></div>');
+      await setupAccount({ page, viewport });
+      const menu = page.getByRole("menu", { name: "Alex Rivera" });
+      assert.equal(await menu.getByText("alex@harborlights.org").count(), 1, viewport);
+      assert.equal(await menu.getByRole("menuitem", { name: /Planned downtime notice/ }).count(), 1, viewport);
+    }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
 });
 
 test("live account menu: keyboard, resize, outside dismissal and fake signout", { timeout: 120_000 }, async () => {
