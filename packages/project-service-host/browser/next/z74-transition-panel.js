@@ -163,7 +163,7 @@ export function transitionPanel(root, edits, openMenu) {
                 { "aria-pressed": on, "aria-disabled": on || choice ? undefined : true });
             }))),
         el("div", "z74-split", {}, el("div", "z74-bar", { "aria-hidden": "true" }, bar, el("span", "z74-bar-cut")),
-          el("span", "z74-split-text", { id: "s18-split", "aria-live": "polite" }, splitText(values))));
+          el("span", "z74-split-text", { id: "s18-split", "aria-live": "polite" }, el("span", "", {}, splitText(values)))));
     };
     const warning = (values, legal, problem) => {
       const shorter = legal.find(choice => choice.alignment === values.alignment && choice.durationFrames < values.durationFrames);
