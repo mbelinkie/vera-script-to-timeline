@@ -400,3 +400,46 @@ test("inverse history retries identical delivery, obtains fresh CAS for Redo, an
   assert.equal(writes.length,4);
   assert.deepEqual(seen,[9,10,10,11,11,11]);
 });
+
+test("whole-row capture and creation use verified comment access, never an edit lease or invented word range", async () => {
+  const {createRequest,newDiscussionView} = await import("../../packages/project-service-host/browser/next/z58-discussion-model.js");
+  const anchor = {kind:"block",blockId:"row"};
+  const capture = {projectId,documentRevision:4,liveSequence:7,anchor};
+  const input = createRequest(view(),capture," note ",makeId);
+  assert.deepEqual(input.operation.anchor,anchor);
+  assert.deepEqual(input.operation.anchorCapture,capture);
+  assert.ok(Object.isFrozen(input.operation.anchorCapture.anchor));
+  assert.equal(createRequest(view(),{...capture,liveText:{quote:"fake"}},"note",makeId),null);
+  assert.equal(createRequest(view(),{...capture,anchor:{...anchor,cardId:"other"}},"note",makeId),null);
+  assert.match(newDiscussionView(capture,head).kindLabel,/^Whole row · /u);
+  assert.match(newDiscussionView(capture,head).context,/hello/u);
+  for (const role of ["producer","editor","viewer","researcher"]) {
+    const initial = {...access,role};
+    let fresh = initial;
+    const calls = [];
+    const cap = createCommentAccountCapability({mode:"account",projectId,access:initial,
+      headers:{"X-VERA-CSRF":"synthetic"},
+      request:async (path,options)=>{
+        calls.push(path);
+        return path.endsWith("/access") ? response(fresh) : response({body:JSON.parse(options.body)});
+      },
+      capture:async (_access,basis,a)=>({...capture,documentRevision:basis.revision,anchor:a})});
+    assert.deepEqual(await cap.capture(head,anchor),capture);
+    assert.equal(await cap.capture(head,anchor,{reattach:true}),null);
+    assert.equal(await cap.capture(head,{kind:"block",blockId:"missing"}),null);
+    assert.equal(await cap.capture(head,{...anchor,cardId:"other"}),null);
+    await cap.create(input);
+    assert.equal(calls.filter(path=>path.endsWith("/operations")).length,1);
+    assert.ok(!calls.some(path=>path.endsWith("/write-session")));
+    fresh = {...initial,membershipVersion:3};
+    await assert.rejects(cap.capture(head,anchor),{status:403});
+    assert.equal(cap.active,false);
+    await assert.rejects(cap.capture(head,anchor),{status:403});
+    await assert.rejects(cap.create(input),{status:403});
+    assert.equal(calls.filter(path=>path.endsWith("/operations")).length,1);
+  }
+  const archived = createCommentAccountCapability({mode:"account",projectId,access:{...access,archived:true},
+    headers:{"X-VERA-CSRF":"synthetic"},request:()=>assert.fail("archived project must not request")});
+  assert.equal(await archived.capture(head,anchor),null);
+  await assert.rejects(archived.create(input),{status:403});
+});
