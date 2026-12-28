@@ -385,7 +385,7 @@ it("asks about pending Sorting before Back, a tab or the browser's Back leaves i
 }, 90_000);
 
 it("adds no listeners or requests however often views are opened and closed", async () => {
-  await studio(["alpha one", "beta two"], async ({ open }) => {
+  await studio(["alpha one", "beta two"], async ({ h, open }) => {
     const page = await open("owner");
     await page.addInitScript(() => {
       const live = new Map<string, number>();
@@ -443,12 +443,15 @@ it("adds no listeners or requests however often views are opened and closed", as
     expect(await round()).toEqual(second);
     expect(Object.keys(second.listeners).length).toBeGreaterThan(5);
     expect(second.requests.some(request => request.includes("library-counts"))).toBe(true);
-    // Nor does a closed Library go on reading its catalog.
+    // Watch two of the page's scheduled notice reads. The closed Library stays quiet throughout.
     await go(page, "stash");
     const late: string[] = [];
-    page.on("request", request => { if (!request.url().endsWith("/comments") && !buildDisplayRead(request)) late.push(request.url()); });
-    await page.waitForTimeout(3_000);
-    expect(late).toEqual([]);
+    const notice = `GET ${h.origin}/authoring/account?build-requests=unread`;
+    page.on("request", request => {
+      if (!request.url().endsWith("/comments") && !buildDisplayRead(request)) late.push(request.method() + " " + request.url());
+    });
+    await expect.poll(() => late.filter(request => request === notice).length).toBe(2);
+    expect(late).toEqual([notice, notice]);
   });
 }, 90_000);
 

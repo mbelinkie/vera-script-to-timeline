@@ -466,6 +466,17 @@
         }
       }
     },
+    "WatchRect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
     "OutputRecord": {
       "type": "object",
       "additionalProperties": false,
@@ -488,6 +499,25 @@
         },
         "encoding": {
           "const": "png"
+        },
+        "watchMeasurements": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["playerRect", "topComment", "topCommentTextRight"],
+          "properties": {
+            "playerRect": {
+              "description": "Player in logical CSS pixels.",
+              "oneOf": [{ "$ref": "#/$defs/WatchRect" }, { "type": "null" }]
+            },
+            "topComment": {
+              "description": "First comment in output-image pixels.",
+              "$ref": "#/$defs/WatchRect"
+            },
+            "topCommentTextRight": {
+              "description": "Right edge of the widest visible line in output-image pixels.",
+              "type": ["number", "null"]
+            }
+          }
         },
         "width": {
           "const": 1920

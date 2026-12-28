@@ -19,7 +19,7 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
@@ -914,9 +914,13 @@ export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "
   resolveTarget?: (document: ScriptDocumentV2) => TransitionBuildTargetV2 | undefined;
 };
 
+type PresentationPins = import("./youtube-presentation-projection.js").PresentationPins;
+type PresentationMeasurements = Pick<PresentationPins, "measuredPlayer" | "measuredComment">;
 /** A server-owned selection from the existing capture/template system.
  * No implementation may take these pins from the gesture request. */
 export type YouTubePresentationHostPort = import("./youtube-presentation-projection.js").PresentationReadPort & {
+  readMeasurements?: (document: ScriptDocumentV2, payloadId: string, capture: YouTubePresentationV2["capture"]) =>
+    Promise<PresentationMeasurements | undefined>;
   save: (projectId: string, input: YouTubePresentationSave) =>
     ReturnType<ProjectDocumentService["saveYouTubePresentation"]>;
 };
@@ -1462,13 +1466,18 @@ export function createAuthoringHandler(
             return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
           }
           const existing = owner.payload.youtubePresentation;
-          const pins: import("./youtube-presentation-projection.js").PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          const pins: PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
-          // Turning a page back on measures it again, for one saved before VERA measured its player or comment.
-          const measured = existing && command.edit.kind === "set_enabled"
-            ? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId) : pins;
-          const measurements = measured?.capture.revisionId === pins.capture.revisionId &&
-            measured.capture.rasterDigest === pins.capture.rasterDigest ? measured : undefined;
+          let measurements: PresentationMeasurements | undefined;
+          if (command.edit.kind === "set_enabled") {
+            // Re-enabling reads the pinned revision, including pages saved before measurements were copied into the script.
+            measurements = await youtubePresentation.readMeasurements?.(head.document, command.payloadId, pins.capture);
+            if (!measurements) {
+              const selected = existing ? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId) : pins;
+              if (selected?.capture.captureId === pins.capture.captureId && selected.capture.revisionId === pins.capture.revisionId &&
+                  selected.capture.rasterDigest === pins.capture.rasterDigest) measurements = selected;
+            }
+          }
           const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
           evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,

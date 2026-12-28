@@ -63,6 +63,8 @@ import {
 import type { CaptureDatabase, SqlClient } from "./database.js";
 import { pdfPageManifestDigest, readPdfPageManifest, verifyPdfPagePin,
   type PdfPagePinV1, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
+import type { YouTubePresentationCapturePinV2 } from "@vera/contracts/v2";
+import { youTubeCommentFromRaster, youTubePlayerFromLogical } from "@vera/contracts/youtube-page-composite";
 import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
 import { insertPdfRepresentation, verifyOptionalPdf, type PdfResourceEnvelope } from "./pdf-representation-store.js";
 import { RestrictedRequestCipher } from "./envelope.js";
@@ -1929,6 +1931,39 @@ export class CaptureService {
     });
   }
 
+  /** New presentations use the saved selection for this draft version and video.
+   * Saved presentations use the original selection for their exact pin. The
+   * ordinary artifact readers still authorize that original reference. */
+  async findYouTubeWatchSelection(reference: DraftOccurrenceReference, principal: PrincipalRef,
+    target: { videoId: string } | { pin: YouTubePresentationCapturePinV2 }) {
+    const { projectId } = reference;
+    await this.validateAuthoringReference(projectId, reference, principal);
+    const pin = "pin" in target ? target.pin : undefined;
+    const { rows: [row] } = await this.dependencies.database.transaction(client => client.query<{
+      capture_id: string; revision_id: string; raster_digest: Buffer; profile_digest: Buffer; target_version_digest: Buffer;
+    }>(
+      `SELECT s.capture_id, s.revision_id, a.digest AS raster_digest, r.profile_digest, s.target_version_digest
+         FROM capture_revision_selections s
+         JOIN capture_revisions r ON r.project_id=s.project_id AND r.revision_id=s.revision_id
+         JOIN capture_artifacts a ON a.project_id=r.project_id AND a.artifact_id=r.raster_artifact_id
+        WHERE s.project_id=$1 AND s.target_kind='draft_occurrence'
+          AND s.target_resource_id=$2 AND s.target_occurrence_id=$3
+          AND (($4::uuid IS NULL AND s.target_version_digest=$5)
+            OR (s.revision_id=$4 AND s.capture_id=$6 AND a.digest=$7))
+        ORDER BY s.target_sequence DESC, s.selected_at DESC, s.selection_id LIMIT 1`,
+      [projectId, reference.resourceId, reference.occurrenceId, pin?.revisionId ?? null,
+        digestBytes(reference.resourceVersionDigest), pin?.captureId ?? null, pin ? digestBytes(pin.rasterDigest) : null],
+    ));
+    if (!row || digestString(row.profile_digest) !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest) return undefined;
+    const selectedReference = { ...reference, resourceVersionDigest: digestString(row.target_version_digest) };
+    if ("videoId" in target) {
+      const { bytes } = await this.readRestrictedProvenance(projectId, row.revision_id, selectedReference, principal);
+      if (qualifiedWatchVideoId(this.parseProvenance(bytes).request.requestedUrl) !== target.videoId) return undefined;
+    }
+    return { pin: { captureId: row.capture_id, revisionId: row.revision_id, rasterDigest: digestString(row.raster_digest) },
+      reference: selectedReference };
+  }
+
   async readRasterArtifact(
     projectId: string,
     revisionId: string,
@@ -1961,6 +1996,22 @@ export class CaptureService {
       requestId,
       "capture_provenance",
     );
+  }
+
+  /** The capture's framing measurements are scoped to the same saved occurrence as its raster. */
+  async readYouTubeWatchMeasurements(pin: YouTubePresentationCapturePinV2, reference: DraftOccurrenceReference,
+    principal: PrincipalRef) {
+    const { bytes } = await this.readRestrictedProvenance(reference.projectId, pin.revisionId, reference, principal);
+    const { identity, output, request, runtime } = this.parseProvenance(bytes);
+    const bounds = output?.watchMeasurements;
+    if (!output || !bounds || request.captureProfileDigest !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest ||
+        identity.captureId !== pin.captureId || output.raster.digest !== pin.rasterDigest) return undefined;
+    const player = youTubePlayerFromLogical(bounds.playerRect, runtime.viewport);
+    const comment = youTubeCommentFromRaster(bounds.topComment, bounds.topCommentTextRight, output);
+    return {
+      ...(player && { measuredPlayer: { ...player, revisionId: pin.revisionId } }),
+      ...(comment && { measuredComment: { ...comment, revisionId: pin.revisionId } }),
+    };
   }
 
   /** Separate negotiated representation lookup, not a change to the v1 revision view. */
@@ -4405,6 +4456,7 @@ export class CaptureService {
           height: raster.height,
         },
         highlightRects: candidate.output?.highlightRects ?? [],
+        ...(candidate.output?.watchMeasurements && { watchMeasurements: candidate.output.watchMeasurements }),
         decoder: "pngjs-7",
         byteIdentity: rasterReused
           ? ("exact_byte_reuse" as const)

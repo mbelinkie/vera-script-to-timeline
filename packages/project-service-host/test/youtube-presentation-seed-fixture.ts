@@ -27,9 +27,9 @@ export const presentationSeedClock: Omit<ResearchCutTranscriptClock, "mediaSha25
 const clock = presentationSeedClock;
 const tokenId = researchId(168304);
 
-export function presentationSeedDocument(binding: ResearchFrameBindingV2): ScriptDocumentV2 {
+export function presentationSeedDocument(binding: ResearchFrameBindingV2, source = candidate): ScriptDocumentV2 {
   const row = createResearchClipOccurrenceV2({
-    rowId, payloadId, orderKey: "clip", candidate, frameBinding: binding,
+    rowId, payloadId, orderKey: "clip", candidate: source, frameBinding: binding,
     selectedRange: { startFrame: 1, endFrame: 3 },
   });
   row.payload.audioPolicy = "full";
@@ -46,7 +46,7 @@ export function presentationSeedDocument(binding: ResearchFrameBindingV2): Scrip
   return document;
 }
 
-export function presentationSeedCatalog(clips: { id: string }[] = [candidate]): NonNullable<QaHostInfrastructure["researchCatalog"]> {
+export function presentationSeedCatalog(clips: { id: string }[] = [candidate], source = candidate): NonNullable<QaHostInfrastructure["researchCatalog"]> {
   const project = "/api/projects/" + candidate.projectId;
   // Use the real Research client and its clock/word matching, not a
   // precomputed presentation projection or browser-injected timing.
@@ -61,9 +61,9 @@ export function presentationSeedCatalog(clips: { id: string }[] = [candidate]): 
     if (pathname === project + "/videos/" + candidate.catalogVideoId + "/transcript") {
       return Promise.resolve(Response.json({
         schemaVersion: 1, catalogState: "active_verified", transcriptVersionId: clock.transcriptVersionId,
-        projectId: candidate.projectId, catalogVideoId: candidate.catalogVideoId, youtubeVideoId: candidate.video.youtubeVideoId,
+        projectId: candidate.projectId, catalogVideoId: candidate.catalogVideoId, youtubeVideoId: source.video.youtubeVideoId,
         english: {
-          track: { id: clock.trackId, version: clock.trackVersion, videoId: candidate.video.youtubeVideoId,
+          track: { id: clock.trackId, version: clock.trackVersion, videoId: source.video.youtubeVideoId,
             contentSha256: clock.trackContentSha256, alignment: { fingerprint: clock.alignmentFingerprint,
               audio: { hash: clock.alignmentAudioSha256, sampleRate: 16000, durationSamples: 64000 } } },
           segments: [
@@ -98,18 +98,18 @@ export function presentationSeedPorts(document: ScriptDocumentV2) {
   return { youtubePresentationSelection, youtubePresentationCapture };
 }
 
-export async function createPresentationSeed(root: string): Promise<{
+export async function createPresentationSeed(root: string, source = candidate): Promise<{
   document: ScriptDocumentV2;
   infrastructure: Pick<QaHostInfrastructure, "researchMedia" | "researchCatalog" | "youtubePresentationSelection" | "youtubePresentationCapture">;
 }> {
-  const snapshot = researchOccurrence(168301, false).researchClip!;
+  const snapshot = { ...researchOccurrence(168301, false).researchClip!, video: source.video };
   const proof = await makeResearchBindingProofMedia(root, snapshot, rowId, payloadId, clock, { numerator: -1, denominator: 2 });
   const mediaRoot = join(root, "project");
   const version = join(mediaRoot, "Research Clips", candidate.id, String(candidate.version));
   await mkdir(version, { recursive: true });
   await rename(proof.folder, join(version, proof.digest.replace("sha256:", "")));
-  const document = presentationSeedDocument(proof.binding);
+  const document = presentationSeedDocument(proof.binding, source);
   const researchMedia = { projectId, mediaRoot, python: proof.python,
     cwd: fileURLToPath(new URL("../../../", import.meta.url)), exportRoot: join(root, "unused-export") };
-  return { document, infrastructure: { researchMedia, researchCatalog: presentationSeedCatalog(), ...presentationSeedPorts(document) } };
+  return { document, infrastructure: { researchMedia, researchCatalog: presentationSeedCatalog([source], source), ...presentationSeedPorts(document) } };
 }
