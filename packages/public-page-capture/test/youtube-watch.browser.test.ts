@@ -203,7 +203,7 @@ it("measures the widest comment line that is in the picture, not one cut off bel
 
 it("measures the comment line when the body scrolls and has no height, as on the live page", async () => {
   const { bounds } = await captureFixture(html => html
-    .replace("</style>", "body { height: 0; overflow-y: scroll; } </style>"));
+    .replace("</style>", "body { height: 0; min-height: 0; overflow-y: scroll; } </style>"));
   expect(bounds!.topCommentTextRight).toBeGreaterThan(48);
 }, 60_000);
 
