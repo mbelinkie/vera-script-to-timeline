@@ -9,9 +9,9 @@ const format = { frameRate: "23.976", resolution: "1920x1080" } as const;
 const hash = (rev: number) => "sha256:" + String(rev).repeat(64);
 const clip: WallOfTextCountdownV2 = { assetId, contentHash: hash(8), folderName: "countdown", projectRelativeLocator: "countdowns/" + assetId,
   frameCount: 2, width: 1920, height: 1080 };
-const view = (rev = 0, value: WallOfTextCountdownV2 | null = null) => Response.json({
+const view = (rev = 0, value: WallOfTextCountdownV2 | null = null, settingChange?: object) => Response.json({
   projectId, settingsRevision: rev, digest: rev ? hash(rev) : null, settings: rev ? (value ? { wallOfTextCountdown: value } : {}) : null,
-  effective: { wallOfTextCountdown: value, videoFormat: format },
+  effective: { wallOfTextCountdown: value, videoFormat: format }, settingChange,
 });
 const receipt = (rev: number, value: WallOfTextCountdownV2 | null) => Response.json({
   projectId, settingsRevision: rev, digest: hash(rev), setting: "wallOfTextCountdown", clientMutationId: mutationId, value,
@@ -146,5 +146,17 @@ describe("countdown settings", () => {
     expect(request.mock.calls[1]?.[1]?.body).toBe(request.mock.calls[2]?.[1]?.body);
     expect(controller.state()).toMatchObject({ phase: "conflict", current: { value: { ...clip, thumbnailFrame: 2 } } });
     await controller.remove(); expect(request).toHaveBeenCalledTimes(4);
+  });
+  it("recovers the concurrent countdown's attribution when the refusal is lost", async () => {
+    const { request, controller } = setup();
+    request.mockResolvedValueOnce(view(1, clip)); await controller.reload();
+    const currentValue = { ...clip, thumbnailFrame: 2 };
+    request.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(view(3, currentValue, {
+      setting: "wallOfTextCountdown", currentValue, currentSettingsRevision: 3,
+      currentChangedBy: "Sam Lee", currentChangedAt: "2026-12-27T15:04:00.000Z",
+    }));
+    await controller.remove();
+    expect(controller.state()).toMatchObject({ phase: "conflict", current: { value: currentValue } });
+    expect(controller.state().message).toMatch(/The current countdown was saved by Sam Lee at \d{1,2}:\d{2} [ap]m\./u);
   });
 });

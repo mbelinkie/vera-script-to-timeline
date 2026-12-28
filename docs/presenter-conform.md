@@ -66,6 +66,9 @@ It stops before touching Resolve, and says which, when:
 - the open project has no source for the recording;
 - the recording and the script's timeline have different frame rates
   (nothing is retimed);
+- a row with a take has On Camera in the middle of a picture. The picture
+  would cover the take there: end it where On Camera starts and add it again
+  after;
 - a clip is too short for where the recorded words put it. The clip is named.
   Nothing is looped, frozen or slowed; choose a longer clip or another
   picture and freeze the takes again;

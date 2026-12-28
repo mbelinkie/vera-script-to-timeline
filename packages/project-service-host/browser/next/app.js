@@ -18,7 +18,7 @@ import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
-import { openLiveScript } from "./live-script.js";
+import { holdWallActionPlace, holdWallReaders, openLiveScript } from "./live-script.js";
 import { mountBuildHandoff } from "./build-handoff.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
@@ -127,6 +127,8 @@ function beginView(project) {
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
   projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
+    onDictionaryChanged: projectId => document.dispatchEvent(
+      new CustomEvent("vera-project-dictionary-changed", { detail: { projectId } })),
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
@@ -253,7 +255,7 @@ function regionReceipt(project) {
   return receipt;
 }
 
-async function remount(scriptDocument, restore) {
+async function remount(scriptDocument, restore, wallAction) {
   if (!savedProject) return;
   const scroller = document.getElementById("next-page-scroller");
   const view = views.take();
@@ -262,10 +264,13 @@ async function remount(scriptDocument, restore) {
   const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
   const load = view ? beginView(project) : activeLoad;
   redrawing = project;
+  let restoreWall, restoreReaders;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
     const restorePanel = view?.changed.has("panel") ? () => {} : holdPanelPlace(document);
+    restoreReaders = holdWallReaders(document);
+    if (wallAction) restoreWall = holdWallActionPlace(document, wallAction);
     const redraw = runtime.remount(regionReceipt(project), view?.changed);
     if (load) load.redraw = redraw;
     const { settled } = await redraw;
@@ -282,11 +287,13 @@ async function remount(scriptDocument, restore) {
     if (load) load.redraw = undefined;
     redrawing = undefined;
   }
+  restoreReaders();
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
+  if (restoreWall) restoreWall();
+  else if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
 }
 
@@ -368,8 +375,10 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
   if (!showingComments()) {
     if (anchor?.kind === "block") rememberOpener("comments", "#z20-script [data-cmt-addrow=" + JSON.stringify(anchor.blockId) + "]");
-    else rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
-      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+    else rememberOpener(card ? "comments" : null, ...[["data-cmt-marker", card?.cardId], ["data-vmore", card?.cardId],
+      // The first card of a row without words has the row's own ID on its ⋯.
+      ["data-vmore", card?.blockId]].map(([name, id]) =>
+      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(id) + "]"));
   }
   openingComment = true;
   let project = savedProject;
