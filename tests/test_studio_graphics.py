@@ -5,19 +5,29 @@ import json
 import os
 import shutil
 import subprocess
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from PIL import Image
+from test_local_media_import import DATA as SYNTHETIC_PNG
+from test_local_media_import import FakeDecoder
+from vera_timeline_agent.local_media_import import FFmpegDecoder, import_local_media
+from vera_timeline_agent.local_media_import_model import LocalImportApproval
+from vera_timeline_agent.resolve_import_package.package import _canonical_json
 from vera_timeline_agent.studio_graphics import (
+    StudioBadgeImports,
     StudioGraphicError,
+    _hash,
     _strict_controls,
     build_studio_graphic_package,
     graphic_controls,
     validate_graphics,
     verify_studio_graphic_package,
 )
+from vera_timeline_agent.studio_graphics_runtime import verify_graphic_badges
 
 DATA = Path(__file__).parent / "data/issue_7"
 
@@ -224,9 +234,6 @@ def test_deferred_badge_is_rejected_before_publishing_any_output(
     inputs: Path,
     tmp_path: Path,
 ) -> None:
-    from vera_timeline_agent.resolve_import_package.package import _canonical_json
-    from vera_timeline_agent.studio_graphics import _hash
-
     folder = tmp_path / "inputs"
     shutil.copytree(inputs / "standard-64", folder)
     path = folder / "timeline-manifest.json"
@@ -252,6 +259,122 @@ def test_deferred_badge_is_rejected_before_publishing_any_output(
             tmp_path / "output",
         )
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        (None, None),
+        ("missing grant", "Missing authorized"),
+        ("missing media", "requires manual inspection"),
+        ("wrong bytes", "requires manual inspection"),
+        ("wrong digest", "digest differs"),
+        ("wrong project", "not authorized"),
+        ("denied", "not permitted"),
+    ],
+)
+def test_custom_badge_package_requires_verified_project_image(
+    inputs: Path, tmp_path: Path, failure: str | None, message: str | None
+) -> None:
+    case = inputs / "standard-64"
+    manifest_path = tmp_path / "timeline-manifest.json"
+    report_path = tmp_path / "build-report.json"
+    original = json.loads((case / manifest_path.name).read_bytes())
+    report = json.loads((case / report_path.name).read_bytes())
+    source = tmp_path / "private-source"
+    project = tmp_path / "private-project"
+    state = tmp_path / "private-state"
+    for folder in (source, project, state):
+        folder.mkdir(mode=0o700)
+    badge_file = source / ("private-filename.png" if failure else "private-filename")
+    if failure:
+        badge_file.write_bytes(SYNTHETIC_PNG)
+    else:
+        Image.new("RGB", (4, 4), "blue").save(badge_file, format="PNG")
+    badge_bytes = badge_file.read_bytes()
+    approval = LocalImportApproval(
+        project_id=str(uuid.uuid4())
+        if failure == "wrong project"
+        else original["sourceDocument"]["projectId"],
+        import_id=str(uuid.uuid4()),
+        asset_id=str(uuid.uuid4()),
+        media_reference_id=str(uuid.uuid4()),
+        source_root_id="synthetic",
+        source_root=source,
+        project_root=project,
+        source_segments=(badge_file.name,),
+        expected_content_hash=_hash(badge_bytes),
+        expected_size_bytes=len(badge_bytes),
+        max_size_bytes=len(badge_bytes),
+        minimum_free_bytes=0,
+        kind="image",
+    )
+    decoder = FakeDecoder() if failure else FFmpegDecoder()
+    import_local_media(
+        approval, state_root=state, authorize=lambda _: True, decoder=decoder
+    )
+    badge_file.unlink()
+    project_copy = project / approval.project_relative_locator
+    if failure == "missing media":
+        project_copy.unlink()
+    elif failure == "wrong bytes":
+        project_copy.write_bytes(SYNTHETIC_PNG[:-1] + b"x")
+
+    event = original["events"][0]
+    snapshot = event["semanticSnapshot"]
+    asset_id = "asset_" + approval.asset_id
+    snapshot["values"]["badgeOverrideAssetId"] = asset_id
+    snapshot["badgeAsset"] = {
+        "assetId": asset_id,
+        "contentHash": _hash(b"other bytes")
+        if failure == "wrong digest"
+        else approval.expected_content_hash,
+    }
+    event["semanticSnapshotHash"] = _hash(_canonical_json(snapshot))
+    raw = _canonical_json(original)
+    manifest_path.write_bytes(raw)
+    report["manifest"]["contentHash"] = _hash(raw)
+    report_path.write_bytes(_canonical_json(report))
+    imports = StudioBadgeImports(
+        {} if failure == "missing grant" else {approval.asset_id: approval},
+        state,
+        lambda grant: grant == approval and failure != "denied",
+        decoder,
+    )
+    output = tmp_path / "output"
+
+    def build() -> None:
+        build_studio_graphic_package(
+            manifest_path,
+            report_path,
+            case / "materialization-plan.json",
+            inputs / "registered-template",
+            output,
+            badge_imports=imports,
+        )
+
+    if message is not None:
+        with pytest.raises(StudioGraphicError, match=message) as caught:
+            build()
+        assert str(tmp_path) not in str(caught.value)
+        assert not output.exists()
+        return
+
+    build()
+    package = verify_studio_graphic_package(output)
+    badge = verify_graphic_badges(output, validate_graphics(package.manifest))[asset_id]
+    assert (output / manifest_path.name).read_bytes() == raw
+    assert badge.path.read_bytes() == badge_bytes
+    assert badge.path.suffix == ".png"
+    assert badge.path.stat().st_ino != project_copy.stat().st_ino
+    assert badge.path.stat().st_mode & 0o222 == 0
+    assert badge_file.name not in badge.fusion_reference
+    assert str(tmp_path) not in badge.fusion_reference
+    badge.path.chmod(0o600)
+    badge.path.write_bytes(badge_bytes[:-1] + b"x")
+    with pytest.raises(StudioGraphicError, match="build copy digest differs"):
+        verify_studio_graphic_package(output)
 
 
 def test_free_compiler_plan_fails_before_materialization(tmp_path: Path) -> None:

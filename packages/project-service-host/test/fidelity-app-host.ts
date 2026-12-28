@@ -236,7 +236,7 @@ async function main(): Promise<void> {
   // The YouTube seed runs a separate host, not the shared Harbor Lights project.
   const presentationMode = process.env.VERA_FIDELITY_YOUTUBE_PRESENTATION;
   const presentationSeed = presentationMode === "1" || presentationMode === "highlights"
-    ? await createPresentationSeed(directory, presentationMode === "highlights") : undefined;
+    ? await createPresentationSeed(directory, undefined, presentationMode === "highlights") : undefined;
   // Only the canonical synthetic seed project gets its verified fixture identities.
   const historyProject = process.env.VERA_FIDELITY_HISTORY_PROJECT;
   if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || researcher || fixtureClock || historyProject || pageCapture)) {

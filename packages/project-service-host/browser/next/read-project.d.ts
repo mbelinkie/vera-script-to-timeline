@@ -4,6 +4,9 @@ type HeaderContext = {
   mode: "local" | "account";
   role: AuthoringRole | null;
   memberCount: number | null;
+  accountName?: string;
+  accountEmail?: string;
+  downtimeEditorPath?: string;
 };
 type SavedProject = { project: ProjectView; head: DocumentView };
 

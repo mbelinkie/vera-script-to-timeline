@@ -12,6 +12,7 @@ import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
+import { mountCatalogKeywords } from "./catalog-keywords.js";
 import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
 import { mountClosureButton } from "./project-closure.js";
 import { createMemberControls, memberCodeNote } from "../member-controls.js";
@@ -165,12 +166,10 @@ const silhouettes = {
 
 function script({ h, add, settings, readOnly, drafts, parent }) {
   add(heading(h, "Research & script", "What people see while they research and write. Each setting says when a change shows up."));
-  add(card(h, "keywords", cardHead(h, "Keywords"),
+  const keywords = add(card(h, "keywords", cardHead(h, "Keywords"),
     note(h, "VERA marks these words in transcripts in Research, so the team can focus on what matters. They aren’t Labels: Labels are what people put on Library items. Matching ignores capitals and finds whole words and phrases; a phrase set to one language only matches transcripts in that language."),
-    when(h, "Marks Research transcripts after it’s saved. Match counts update in the background."),
-    !readOnly && h("div", "ps-keyword-add", null,
-      unwired(h("input", "ps-text ps-grow", { type: "text", "aria-label": "New keyword", placeholder: "Add a keyword, like rip current" })),
-      unwired(button(h, "Add", " ps-btn-gold ps-btn-tall")), unwired(button(h, "Add with details…", " ps-btn-tall")))));
+    when(h, "Marks Research transcripts after it’s saved. Match counts update in the background.")));
+  const releaseKeywords = mountCatalogKeywords(keywords, { h, settings, readOnly });
   const frame = name => {
     const picture = h("div", "ps-silhouette", { role: "img", "aria-label": "No presenter image. Neutral " + name + " silhouette." });
     picture.style.backgroundImage = 'url("' + silhouettes[name] + '")';
@@ -242,7 +241,9 @@ function script({ h, add, settings, readOnly, drafts, parent }) {
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
   const releaseSpellcheck = mountSpellcheckSettings(parent, settings.dictionary);
-  return keep => { releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); releaseSpellcheck(); };
+  return keep => {
+    releaseKeywords?.(); releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); releaseSpellcheck();
+  };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };

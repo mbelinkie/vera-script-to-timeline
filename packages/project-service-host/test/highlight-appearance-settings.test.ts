@@ -9,10 +9,10 @@ const custom = { dimPercent: 70, featherPageUnits: 12 };
 const zero = { dimPercent: 0, featherPageUnits: 0 };
 const defaults = DEFAULT_HIGHLIGHT_APPEARANCE;
 const hash = (rev: number) => "sha256:" + String(rev).repeat(64);
-const view = (rev = 0, stored: typeof custom | null = null) => Response.json({
+const view = (rev = 0, stored: typeof custom | null = null, settingChange?: object) => Response.json({
   projectId, settingsRevision: rev, digest: rev ? hash(rev) : null,
   settings: rev ? (stored ? { highlightAppearance: stored } : {}) : null,
-  effective: { highlightAppearance: stored ?? defaults },
+  effective: { highlightAppearance: stored ?? defaults }, settingChange,
 });
 const receipt = (rev: number, value: typeof custom | null) => Response.json({
   projectId, clientMutationId: mutationId, settingsRevision: rev, digest: hash(rev),
@@ -72,6 +72,18 @@ describe("project Highlight appearance gear", () => {
     request.mockResolvedValueOnce(receipt(2, custom)).mockResolvedValueOnce(view(2, custom));
     await controller.save();
     expect(request.mock.calls[3]?.[1]?.body).toBe(JSON.stringify(appearancePatch(1, custom, mutationId)));
+  });
+  it("recovers time-only attribution for the current appearance when the refusal is lost", async () => {
+    const { controller, request } = setup();
+    request.mockResolvedValueOnce(view()); await controller.open();
+    controller.edit("dimPercent", custom.dimPercent);
+    request.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(view(2, zero, {
+      setting: "highlightAppearance", currentValue: zero, currentSettingsRevision: 2,
+      currentChangedBy: null, currentChangedAt: "2026-12-27T15:04:00.000Z",
+    }));
+    await controller.save();
+    expect(controller.state()).toMatchObject({ phase: "conflict", current: { value: zero } });
+    expect(controller.state().message).toMatch(/The current values were saved at \d{1,2}:\d{2} [ap]m\./u);
   });
   it("never writes for read-only roles, invalid drafts, or failed reads", async () => {
     for (const role of ["editor", "viewer", "unknown"]) {
