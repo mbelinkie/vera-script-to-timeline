@@ -13,7 +13,7 @@ const body = "#next-sort-body";
 const ready = (page, frame) => page.locator(frame + '[data-state="ready"]').waitFor();
 const note = locator => locator.evaluate(node => {
   const after = getComputedStyle(node, "::after");
-  return after.display === "none" ? null : after.content;
+  return after.display === "none" || after.content === "none" || after.content === "normal" ? null : after.content;
 });
 
 // The saved sections and their rows, read from the page's own receipt.
@@ -149,6 +149,8 @@ async function assertChromeInert(page, requests, frames, saved, pending = false)
     const chrome = [await toolbar.innerHTML(), await status.innerHTML()];
     await control.hover();
     if (!pending) {
+      assert.equal(await note(control), null);
+      assert.equal(await control.getAttribute("aria-description"), null);
       assert.equal(await control.getAttribute("aria-disabled"), "true");
       assert.equal(await control.getAttribute("data-z56-unwired"), null);
       await control.click({ force: true });

@@ -73,7 +73,15 @@ export function renderPendingStash(document, state, writable, putBack) {
       const more = make(document, "button", { type: "button", "data-more": row.id, "data-z56-pending-more": "",
         "aria-haspopup": "menu", "aria-expanded": "false", "aria-label": "Actions for " + row.text }, "⋯");
       let menu;
-      const close = (focus = false) => { menu?.remove(); menu = undefined; more.setAttribute("aria-expanded", "false"); if (focus) more.focus(); };
+      const close = (focus = false) => {
+        // Removing the focused menu fires focusout synchronously. Retire its
+        // reference first so that handler cannot recursively remove it.
+        const closing = menu;
+        menu = undefined;
+        closing?.remove();
+        more.setAttribute("aria-expanded", "false");
+        if (focus) more.focus();
+      };
       more.addEventListener("click", () => {
         if (menu) { close(true); return; }
         // Only this card has an action; saved-item editing is not wired here.

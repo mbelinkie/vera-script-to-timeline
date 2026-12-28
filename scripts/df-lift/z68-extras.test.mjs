@@ -794,7 +794,22 @@ test("From the script pending rows are separate from saved counts and have only 
     const more = root.one("[data-z56-pending-more]");
     more.fire("click");
     assert.deepEqual(root.querySelectorAll("[data-sact]").map(node => node.textContent), ["Put back in the list"]);
+    // Chromium fires focusout synchronously when the focused menu is removed.
+    // Re-entering remove() on the same node would abort the Put back callback.
+    const card = root.one("[data-z56-pending-out]");
+    card.contains = target => target === card || card.querySelectorAll("button").includes(target);
+    const menu = root.one("[data-z56-pending-menu]");
+    const remove = menu.remove.bind(menu);
+    let removing = false;
+    menu.remove = () => {
+      assert.equal(removing, false, "must not remove the focused menu recursively");
+      removing = true;
+      card.fire("focusout", { relatedTarget: null });
+      remove();
+    };
     root.one("[data-sact]").fire("click");
+    assert.equal(more.getAttribute("aria-expanded"), "false");
+    assert.equal(root.querySelectorAll("[data-z56-pending-menu]").length, 0);
   }
   assert.deepEqual(calls, ["p", "p"]);
   assert.equal(projectZ68(saved.head.document).counts.script, 0);
