@@ -26,6 +26,13 @@ export function renderRow2(document, viewport, state, counts) {
   }
   addRecordingTab(root, document, viewport, selected, counts);
   addPrompterButton(root, document, viewport, selected, counts);
+  const takes = document.createElementNS("http://www.w3.org/1999/xhtml", "button");
+  takes.setAttribute("type", "button");
+  takes.setAttribute("data-takesbtn", "1");
+  takes.setAttribute("aria-pressed", "false");
+  takes.append(document.createTextNode("Presenter takes"));
+  const controls = [...root.children];
+  controls[controls.findIndex(control => control.hasAttribute("data-cxbtn")) + 1].before(takes);
   const open = row2Tab(selected);
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
@@ -33,7 +40,7 @@ export function renderRow2(document, viewport, state, counts) {
     if (tab && (viewerPanels.includes(selected) || selected === "closed" || selected === "recording" || tab === "data-rec-btn")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
     if (tab && tabMarkers[tab] !== open && (tab === "data-rec-btn" || selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library"))) button.setAttribute("data-z11-tab", tabMarkers[tab]);
-    else if (!button.hasAttribute("data-r32hist-btn") && !button.hasAttribute("data-prompter-btn")) button.setAttribute("data-z11-unwired", "");
+    else if (!["data-r32hist-btn", "data-prompter-btn", "data-takesbtn"].some(marker => button.hasAttribute(marker))) button.setAttribute("data-z11-unwired", "");
   }
   if (viewerPanels.includes(selected)) root.setAttribute("data-z11-" + selected, "");
   if (selected === "closed") root.setAttribute("data-z11-sidebar-closed", "");
