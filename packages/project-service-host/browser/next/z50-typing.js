@@ -138,12 +138,16 @@ export function createEdits({ document, status, remount }) {
   let notice = () => "";
   let receiptSequence = 0;
   const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
-  async function actionReceipt(owner, sequence, result, message) {
+  async function actionReceipt(owner, sequence, result, message, loggedClip = false) {
     await owner.settled();
     if (owner !== writer || sequence !== receiptSequence) return;
     const state = owner.read();
+    if (loggedClip && result.ok && state.undoEpoch !== result.undoToken) return;
     if (!result.ok || !result.saved && state.save !== "saved") {
-      publish({ kind: "refusal", message: state.message || result.message || "The action could not be completed." });
+      // A clip acquisition refusal belongs to the action; the save strip still
+      // retains its own unsaved/conflict warning independently.
+      publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
+        state.message || result.message || "The action could not be completed." });
     } else {
       publish({ kind: "action", message, undoToken: result.undoToken });
     }
@@ -747,8 +751,10 @@ export function createEdits({ document, status, remount }) {
       // S17 r11: a placed sound opens in Trim and timing.
       if (result.ok) audioCueId = result.cueId;
       if (result.ok || result.committed) await redraw(result.ok ? null : result.focus);
-      await actionReceipt(owner, sequence, result, "Audio placed.");
-      return result;
+      const loggedClip = source?.kind === "clip";
+      await actionReceipt(owner, sequence, result, "Audio placed.", loggedClip);
+      return loggedClip && result.ok && owner.read().undoEpoch !== result.undoToken
+        ? { ...result, superseded: true } : result;
     },
     /** The quote controller supplies a mount-owned authorization/lifetime guard. */
     async placeQuote(card, target, options = {}) {
