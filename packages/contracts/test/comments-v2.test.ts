@@ -879,3 +879,50 @@ it("replays one reattachment inverse across compaction without changing replies 
   const reopened = apply(resolved, { id: "reopen", actorId: "peer", kind: "reopen", threadId: repair.threadId });
   expect(applyCommentOperationV2(reopened, reopened.revision, { ...inverse, id: "late-undo" }).ok).toBe(false);
 });
+
+it("keeps graphic overlay discussions on exact occurrences through removal, Undo, and reattachment history", () => {
+  const { document, first } = fixture();
+  const event = (n: number): NarrationBlockV2["overlayEvents"][number] => ({
+    id: id(n), version: 1,
+    payload: { kind: "visual", pictureKind: "graphic", payloadId: id(n + 10),
+      source: { kind: "graphic_revision", graphicId: id(900), revisionId: id(901) },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain", displayName: "Lower third" },
+    timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {
+      blockId: first.id, tokenId: first.tokens[0]!.id, affinity: "before",
+      quotedWord: first.tokens[0]!.value, anchorVersion: first.version } } },
+  });
+  first.overlayEvents = [event(800), event(801)];
+  expect(validateScriptDocumentV2(document).valid).toBe(true);
+  const anchor = (cardId: string): CommentAnchorV2 => ({ kind: "card", blockId: first.id, cardId });
+  let state = apply(createCommentStateV2(document), create(anchor(id(800)), 1));
+  state = apply(state, create(anchor(id(801)), 2));
+  for (const alias of [id(810), id(900), id(901)]) {
+    expect(applyCommentOperationV2(state, state.revision, create(anchor(alias), 3)).ok).toBe(false);
+  }
+  const session = createRowEditSessionV2(document);
+  const deletion = session.apply({ kind: "edit_row", rowId: first.id, row: { ...first, overlayEvents: [first.overlayEvents[1]!] } });
+  expect(deletion.ok, JSON.stringify(deletion.diagnostics)).toBe(true);
+  state = apply(state, { kind: "replace_document", id: "remove-title", actorId, document: deletion.document });
+  expect(state.threads.map(thread => thread.attachment.status)).toEqual(["stale", "attached"]);
+  expect(state.threads[0]!.attachment.orphanedByDocumentOperationId).toBe("remove-title");
+  const persisted = deserializeCommentStateV2(serializeCommentStateV2(state));
+  expect(persisted).toEqual(state);
+  const undo = session.undo();
+  expect(undo.ok).toBe(true);
+  const restored = apply(persisted, { kind: "undo_document", id: "undo-title", actorId,
+    document: undo.document, undoOfOperationId: "remove-title" });
+  expect(restored.threads.map(thread => thread.attachment.status)).toEqual(["attached", "attached"]);
+  expect(restored.threads[0]!.attachment.anchor).toEqual(anchor(id(800)));
+  expect(restored.threads[0]!.messages).toEqual(state.threads[0]!.messages);
+  const repair = { kind: "reattach", id: "repair-title", actorId, threadId: "thread-1", anchor: anchor(id(801)) } as const;
+  const proof = reattachmentProofV2(persisted, repair)!;
+  expect(proof.cardEvidence).toMatch(/^sha256:/);
+  const attached = apply(persisted, { ...repair, reattachHistory: proof });
+  const inverse = { kind: "reattach_history", id: "inverse-title", actorId, threadId: repair.threadId,
+    originalOperationId: repair.id, direction: "undo" } as const;
+  const drift = structuredClone(attached.document);
+  (drift.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.version++;
+  const changed = apply(attached, { kind: "replace_document", id: "changed-title", actorId, document: drift });
+  expect(applyCommentOperationV2(changed, changed.revision, inverse).ok).toBe(false);
+  expect(apply(deserializeCommentStateV2(serializeCommentStateV2(attached)), inverse).threads[0]!.attachment).toEqual(proof.before);
+});

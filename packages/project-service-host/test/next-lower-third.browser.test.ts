@@ -274,3 +274,41 @@ it("the lower third menu deletes only its saved occurrence, and Undo restores it
     await card.waitFor();
   });
 }, 60_000);
+
+it("opens a lower third discussion from its menu and persists the exact card marker", async () => {
+  await studio(["Nemo sang The Code"], async (s) => {
+    const page = await s.open("editor");
+    await placed(page, s.rows[0]!);
+    const { document } = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
+    const row = document.activeDraft.blocks.find(block => block.id === s.rows[0]);
+    if (row?.type !== "narration") throw new Error("Expected narration");
+    const event = row.overlayEvents[0]!;
+    const card = page.locator(`[data-z33-card="${event.id}"]`);
+    const trigger = card.locator("[data-vmore]");
+    await card.hover();
+    await trigger.click();
+    await page.locator('[data-menu-pop] [data-z51-action="comment"]').click();
+    await page.locator("[data-cmt-composer]").fill("Check this lower third");
+    await page.locator("[data-cmt-post]").click();
+    const read = async () => await (await s.h.request(`/authoring/projects/${s.h.projectId}/comments`, "owner")).json() as {
+      threads: { id: string; attachment: { status: string; anchor: unknown }; messages: { body: string }[] }[];
+    };
+    const anchor = { kind: "card", blockId: row.id, cardId: event.id };
+    await expect.poll(async () => (await read()).threads.map(({ attachment }) => attachment)).toMatchObject([
+      { status: "attached", anchor },
+    ]);
+    const thread = (await read()).threads[0]!;
+    expect(thread.messages[0]?.body).toBe("Check this lower third");
+    const marker = card.locator(`[data-cmt-marker="${event.id}"]`);
+    await marker.waitFor();
+    await page.reload();
+    await marker.waitFor();
+    await marker.click();
+    await page.locator(`[data-cmt-panel="${thread.id}"]`).waitFor();
+    expect(await page.locator(`[data-cmt-panel="${thread.id}"]`).innerText()).toContain("Check this lower third");
+    const viewer = await s.open("viewer");
+    const viewerCard = viewer.locator(`[data-z33-card="${event.id}"]`);
+    await viewerCard.locator("[data-cmt-marker]").waitFor();
+    expect(await viewerCard.locator("[data-vmore]").count()).toBe(0);
+  });
+}, 90_000);

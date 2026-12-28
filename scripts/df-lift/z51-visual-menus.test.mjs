@@ -715,8 +715,8 @@ test("a saved placed Graphic and exact overlay each name their applicable menu",
     click(overlay);
     const overlayMenu = f.frame.querySelector("[data-menu-pop]");
     assert.ok(overlayMenu, "the exact saved overlay opens its own menu");
-    assert.deepEqual(overlayMenu.querySelectorAll("[role=menuitem]").map(item => item.textContent), ["Delete"]);
-    assert.equal(overlay.getAttribute("aria-label"), "Visual actions: Delete");
+    assert.deepEqual(overlayMenu.querySelectorAll("[role=menuitem]").map(item => item.textContent), ["Comment", "Delete"]);
+    assert.equal(overlay.getAttribute("aria-label"), "Visual actions: Comment, Delete");
     assert.equal(overlay.hasAttribute("data-z33-unwired"), false);
     assert.equal(overlay.closest("[data-z33-card]").hasAttribute("data-z33-unwired"), true);
     click(overlay);
