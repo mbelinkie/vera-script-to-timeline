@@ -3,7 +3,7 @@ import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { recordingRead } from "./recording-read.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
-import { openAddress, prompterAddress, pressedWithoutPointer, rememberArrival, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
+import { openAddress, prompterAddress, pressedWithoutPointer, rememberArrival, rememberOpener, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
@@ -56,6 +56,7 @@ export default {
       (tab, event) => {
         const go = () => {
           const destination = tabAddress(view.location.href, tab);
+          rememberOpener(null);
           if (pressedWithoutPointer(event)) rememberArrival(view, tab, destination);
           openAddress(saved, view, destination);
         };
@@ -80,7 +81,12 @@ export default {
           build.setAttribute("aria-haspopup", "dialog");
         }
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
-        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && ["role-viewer", "viewer-recording"].includes(selected(ctx))) {
+        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role)) {
+          const stash = root.querySelector("[data-stash-btn]");
+          stash?.removeAttribute("data-z11-unwired");
+          if (selected(ctx) !== "viewer-stash") stash?.setAttribute("data-z11-tab", "stash");
+        }
+        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && ["role-viewer", "viewer-recording", "viewer-stash", "viewer-closed"].includes(selected(ctx))) {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");
@@ -88,6 +94,7 @@ export default {
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
         // #2046: Undo and Sort rows keep their place in the row and say why they do nothing.
         if (saved.scriptLocked && !sorting) for (const marker of ["data-undo", "data-undomenu", "data-otosort"]) {
+          if (marker === "data-undo" && edits?.state()?.commentUndo === true) continue;
           const button = root.querySelector("[" + marker + "]");
           button?.removeAttribute("data-z56-sort");
           button?.setAttribute("aria-disabled", "true");
@@ -116,7 +123,7 @@ export default {
     ctx.defer(() => { host.removeEventListener("click", sort); sort.dispose(); });
     if (edits) {
       ctx.defer(edits.subscribe(() => row.decorate()));
-      const undo = event => { if (event.target.closest?.("[data-undo]") && edits.writable) void edits.undo("button"); };
+      const undo = event => { if (event.target.closest?.("[data-undo]") && (edits.writable || edits.state()?.commentUndo === true)) void edits.undo("button"); };
       host.addEventListener("click", undo);
       ctx.defer(() => host.removeEventListener("click", undo));
     }

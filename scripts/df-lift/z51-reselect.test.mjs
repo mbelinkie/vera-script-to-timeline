@@ -52,6 +52,18 @@ test("exact eligible saved occurrence and selected word identity, including a sw
   assert.equal(canReselect(document, row.id, parent.id), true);
 });
 
+test("#2330 a visual's own words are a real choice only while On Camera sits in the middle of it", () => {
+  const { document, row, parent, child, head } = fixture();
+  const own = () => {
+    const basis = captureReselectHead(head, row.id, parent.id);
+    const [first, last] = [basis.startTokenId, basis.lastTokenId].map(id => row.tokens.find(token => token.id === id));
+    return planReselect(head, basis, selected(document, row, first.startOffset, last.endOffset));
+  };
+  assert.equal(own().ok, false);
+  child.payload = { kind: "on_camera", presenterChoiceId: null };
+  assert.equal(own().setCommand?.kind, "set_visual_range");
+});
+
 function writer({ fail = false, waitPreview = null } = {}) {
   const data = fixture(), calls = [];
   let revision = 4;

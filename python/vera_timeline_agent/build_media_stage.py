@@ -48,6 +48,7 @@ from .prep_media_inputs import (
 )
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .still_credit import freeze_still_credit_inputs
+from .wall_countdown import has_wall_of_text
 
 
 @dataclass(frozen=True)
@@ -146,10 +147,16 @@ class MediaStagePort:
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> dict[str, Any]:
         result = copy.deepcopy(self._frozen_deps(snapshot))
-        document = json.loads(snapshot.file("document").read_bytes())
+        document = json.loads(snapshot.build_document.read_bytes())
         freeze_quote_box_inputs(document, result)
         freeze_lower_third_inputs(document, result)
         freeze_still_credit_inputs(document, result)
+        if "countdown:manifest.json" in snapshot.inputs:
+            settings = json.loads(snapshot.file("settings").read_bytes())
+            result["wallOfTextCountdown"] = {
+                key: settings["wallOfTextCountdown"][key]
+                for key in ("assetId", "contentHash", "frameCount")
+            }
         result["narrationTimingMaps"] = self._narration_maps(context, snapshot)
         if result.get("compiler", {}).get("version") == "compiler/v2-speech-cuts":
             path = (
@@ -175,7 +182,7 @@ class MediaStagePort:
     def _requirements(
         self, context: StageContext, snapshot: FrozenBuildSnapshot, *, needs_input: Path
     ) -> dict[str, Any]:
-        response = invoke_bridge("needs", snapshot.file("document"), needs_input)
+        response = invoke_bridge("needs", snapshot.build_document, needs_input)
         return response.needs
 
     @staticmethod
@@ -303,7 +310,8 @@ class MediaStagePort:
         descriptors = final["occurrenceResolutions"]
         still_rows = self._still_rows(needs, descriptors, snapshot)
         backgrounds = planned_still_backgrounds(needs, final, still_rows)
-        if still_rows:
+        has_wall = has_wall_of_text(json.loads(snapshot.file("document").read_bytes()))
+        if still_rows or has_wall:
             final["timeline"]["durationFrames"] = needs["durationFrames"]
         rows = self._video_rows(needs, descriptors, still_rows)
         try:
@@ -379,6 +387,7 @@ class MediaStagePort:
             final["timeline"]["durationFrames"] = frozen_duration
             if (
                 not still_rows
+                or has_wall
                 or has_normalized_still
                 or published_dependencies != canonical_json(final)
             ):
@@ -391,7 +400,7 @@ class MediaStagePort:
                 adapter_id="prepare-media-v2",
                 adapter_version="authoring-media-preparation/v1",
                 inputs={
-                    "document": snapshot.file("document"),
+                    snapshot.build_document_key: snapshot.build_document,
                     "dependencies": snapshot.file("dependencies"),
                     "narrationTiming": snapshot.write_root
                     / context.job_id
@@ -431,7 +440,9 @@ class MediaStagePort:
         if has_background:
             publish_immutable_output(paths["needsInput"], raw_input)
             publish_immutable_output(paths["needs"], canonical_json(needs))
-        if still_rows:
+        if still_rows or has_wall_of_text(
+            json.loads(snapshot.file("document").read_bytes())
+        ):
             output["timeline"]["durationFrames"] = needs["durationFrames"]
         requirements = self._video_rows(
             needs, output["occurrenceResolutions"], still_rows

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, place, savedTexts, shows, status, studio, texts, type Fixture, type Studio } from "./next-live-studio.js";
+import { caret, place, prose, savedTexts, shows, status, studio, texts, type Fixture, type Studio } from "./next-live-studio.js";
 
 // #1184: the three account notices drawn in shell r3, on the ordinary editor with the real host.
 const names = { owner: "Mira Chen", editor: "Jonah Lind", viewer: "Dana Reyes" };
@@ -34,14 +34,18 @@ async function typeAway(page: Page, row: string, at: number, words: string) {
   await expect.poll(() => status(page)).toBe(unsaved);
 }
 /** What this browser holds for later, by account. Read as a test only: the page never reads another account's. */
-const held = (page: Page) => page.evaluate(() => new Promise<{ actorId: string; items: { text: string }[] }[]>((resolve, reject) => {
+const held = (page: Page) => page.evaluate(() => new Promise<{
+  actorId: string; items: { text: string }[]; unapplied?: string;
+}[]>((resolve, reject) => {
   const open = indexedDB.open("vera-authoring-waiting-edits");
   open.onerror = () => { reject(new Error("closed")); };
   open.onsuccess = () => {
     const db = open.result;
     if (!db.objectStoreNames.contains("edits")) { db.close(); resolve([]); return; }
     const all = db.transaction("edits").objectStore("edits").getAll();
-    all.onsuccess = () => { db.close(); resolve(all.result as { actorId: string; items: { text: string }[] }[]); };
+    all.onsuccess = () => { db.close(); resolve(all.result as {
+      actorId: string; items: { text: string }[]; unapplied?: string;
+    }[]); };
   };
 }));
 const heldWords = async (page: Page) => (await held(page)).flatMap(({ items }) => items.map(({ text }) => text));
@@ -55,6 +59,31 @@ async function load(h: Fixture, page: Page) {
 }
 /** Leaving with unsent words still brings up the browser's own warning; this person leaves anyway. */
 const leaves = (page: Page) => { page.on("dialog", dialog => { void dialog.accept(); }); };
+const setLock = async (h: Fixture, locked: boolean) => {
+  const response = await h.request(`/authoring/projects/${h.projectId}/script-lock`, "owner", {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ locked }),
+  });
+  expect(response.status).toBe(200);
+};
+const unapplied = (page: Page) => page.getByRole("alertdialog", { name: "A kept edit couldn’t be applied" });
+async function deleteLastRow(page: Page, row: string) {
+  await prose(page, row).hover();
+  await page.locator(`[data-rowmenu="${row}"]`).click();
+  await page.locator('[data-cmt-rm-item="delete"]').click();
+}
+async function clearLastRow(page: Page, row: string) {
+  await caret(page, row, 0, 10);
+  await page.keyboard.press("Delete");
+}
+async function keepRowEdit(page: Page, row: string, edit = deleteLastRow, beforeClose?: () => Promise<void>) {
+  leaves(page);
+  await cutOff(page);
+  await edit(page, row);
+  await expect.poll(() => status(page)).toBe(unsaved);
+  await expect.poll(() => held(page)).toEqual([expect.objectContaining({ items: [] })]);
+  await beforeClose?.();
+  await closeAway(page);
+}
 
 it("says who changed the role and keeps unsaved words to copy until they are discarded", async () => {
   await people(["one two", "three four"], async ({ h, rows, open }) => {
@@ -210,6 +239,155 @@ it("never takes the keys of someone still typing when the connection comes back"
     await b.keyboard.press("Escape");
     await notice(b).waitFor({ state: "detached" });
     await expect.poll(() => savedTexts(h)).toEqual(["one two offline now"]);
+  });
+}, 90_000);
+
+it("confirms a kept visual type change after the host saves it", async () => {
+  await people(["Camera passage"], async ({ h, open }) => {
+    const page = await open("editor");
+    const payload = async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = document.activeDraft.blocks[0];
+      const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+      return slot?.kind === "content" ? slot.payload : undefined;
+    };
+    leaves(page);
+    await cutOff(page);
+    const camera = page.locator("[data-z30-card]");
+    await camera.hover();
+    await camera.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="type"]').click();
+    await page.locator('[data-menu-pop] [data-z51-action="change:placeholder"]').click();
+    await expect.poll(() => status(page)).toBe(unsaved);
+    await expect.poll(() => held(page)).toEqual([expect.objectContaining({ items: [] })]);
+    expect(await payload()).toMatchObject({ kind: "on_camera" });
+    await closeAway(page);
+
+    await load(h, page);
+    await expect.poll(payload).toMatchObject({ kind: "visual", pictureKind: "intentional_placeholder" });
+    await expect.poll(() => kind(page)).toBe("saved");
+    await page.getByRole("dialog", { name: "Your edits were saved" }).waitFor();
+    await expect.poll(() => held(page)).toEqual([]);
+  });
+}, 60_000);
+
+it("says when a kept edit without words cannot be applied", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    await keepRowEdit(page, rows[1]!, clearLastRow);
+    await setLock(h, true);
+    await load(h, page);
+    const refused = unapplied(page);
+    await refused.waitFor();
+    expect(await refused.locator("#tl-nb").innerText()).toBe("VERA couldn’t save a change kept in this browser. There are no words to copy from it.");
+    await refused.getByRole("button", { name: "OK" }).click();
+    await refused.waitFor({ state: "detached" });
+    await expect.poll(() => held(page)).toEqual([]);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 60_000);
+
+it("says the outcome of an older kept edit without words could not be confirmed", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    await keepRowEdit(page, rows[1]!, clearLastRow, () => page.evaluate(() => new Promise<void>((resolve, reject) => {
+      const db = indexedDB.open("vera-authoring-waiting-edits");
+      db.onerror = () => reject(new Error(db.error?.message ?? "Could not open the kept edits"));
+      db.onsuccess = () => {
+        const transaction = db.result.transaction("edits", "readwrite"), store = transaction.objectStore("edits");
+        const cursor = store.openCursor();
+        cursor.onsuccess = () => {
+          const entry = cursor.result;
+          if (!entry) return;
+          const record = entry.value as { wordlessRows?: unknown };
+          delete record.wordlessRows;
+          entry.update(record);
+        };
+        transaction.oncomplete = () => { db.result.close(); resolve(); };
+        transaction.onabort = () => {
+          db.result.close();
+          reject(new Error(transaction.error?.message ?? "Could not update the kept edit"));
+        };
+      };
+    })));
+    await setLock(h, true);
+    await load(h, page);
+    const unknown = page.getByRole("alertdialog", { name: "A kept edit couldn’t be confirmed" });
+    await unknown.waitFor();
+    expect(await unapplied(page).count()).toBe(0);
+    await unknown.getByRole("button", { name: "OK" }).click();
+    await expect.poll(() => held(page)).toEqual([]);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 60_000);
+
+it("does not call an offline deletion saved when the owner deleted and restored the same row first", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const editor = await open("editor");
+    await keepRowEdit(editor, rows[1]!);
+    const owner = await open("owner");
+    leaves(owner);
+    await deleteLastRow(owner, rows[1]!);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two"]);
+    await owner.locator("[data-undo]").click();
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "three four"]);
+    await load(h, editor);
+    await unapplied(editor).getByRole("button", { name: "OK" }).click();
+    await expect.poll(() => held(editor)).toEqual([]);
+    expect(await editor.getByRole("dialog", { name: "Your edits were saved" }).count()).toBe(0);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 60_000);
+
+it("checks a kept deletion against the saved script when the host's confirmation was lost before a lock", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    let loseConfirmation = false;
+    const editor = await open("editor", "", page => page.routeWebSocket(/collaboration/u, ws => {
+      const server = ws.connectToServer();
+      server.onMessage(message => { if (!loseConfirmation) ws.send(message); });
+    }));
+    leaves(editor);
+    loseConfirmation = true;
+    await deleteLastRow(editor, rows[1]!);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two"]);
+    await cutOff(editor);
+    await expect.poll(() => held(editor)).toEqual([expect.objectContaining({ items: [] })]);
+    await closeAway(editor);
+    await setLock(h, true);
+    loseConfirmation = false;
+    await load(h, editor);
+    await editor.getByRole("dialog", { name: "Your edits were saved" }).waitFor();
+    await expect.poll(() => held(editor)).toEqual([]);
+    expect(await unapplied(editor).count()).toBe(0);
+    expect(await savedTexts(h)).toEqual(["one two"]);
+  });
+}, 60_000);
+
+it("keeps a failed deletion until dismissed even if another account notice was first and the page reloads", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    await keepRowEdit(page, rows[1]!);
+    await signInAs(h, page, "owner");
+    await load(h, page);
+    const other = page.getByRole("alertdialog", { name: "Edits from another account weren’t sent" });
+    await other.getByRole("button", { name: "OK" }).click();
+    await cutOff(page);
+    await typeAway(page, rows[0]!, 7, " owner");
+    await expect.poll(() => heldWords(page)).toEqual(["one two owner"]);
+    await closeAway(page);
+    await setLock(h, true);
+    await signInAs(h, page, "editor");
+    await load(h, page);
+    await other.waitFor();
+    await expect.poll(async () => (await held(page)).find(edit => edit.actorId === h.actors.editor!.principalId))
+      .toMatchObject({ items: [], unapplied: "failed" });
+    await setLock(h, false);
+    await load(h, page);
+    await other.getByRole("button", { name: "OK" }).click();
+    await unapplied(page).getByRole("button", { name: "OK" }).click();
+    await expect.poll(() => heldWords(page)).toEqual(["one two owner"]);
+    await expect.poll(async () => (await held(page)).map(edit => edit.actorId)).toEqual([h.actors.owner!.principalId]);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
   });
 }, 90_000);
 

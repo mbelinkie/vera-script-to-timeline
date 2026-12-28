@@ -7,10 +7,29 @@ const admissionReceipt = (member) => member.admissionGeneration === undefined ? 
 // The person's own name and who changed their role, for the page's notices (#1184). Never an authority.
 const noticeNames = (member) => Object.fromEntries(["displayName", "roleChangedBy"]
   .filter((key) => typeof member[key] === "string" && member[key]).map((key) => [key, member[key]]));
-const validMember = (member) => typeof member?.actorId === "string" &&
+export const validMember = (member) => typeof member?.actorId === "string" &&
   projectIdPattern.test(member.actorId) && isAuthoringRole(member.role) &&
   Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0 &&
   (member.admissionGeneration === undefined || validAdmission(member.admissionGeneration));
+
+async function sharedAccountProfile(request, actorId) {
+  try {
+    const response = await request("/api/session", {
+      method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+      signal: AbortSignal.timeout(3_000),
+    });
+    const session = response.ok ? await response.json() : null;
+    if (session?.authenticated !== true || session.user?.id !== actorId) return {};
+    const { displayName, email } = session.user;
+    const downtime = session.plannedDowntime;
+    return {
+      ...(typeof displayName === "string" && displayName.trim() && { accountName: displayName.trim() }),
+      ...(typeof email === "string" && email.trim() && { accountEmail: email.trim() }),
+      ...(downtime?.canManage === true && downtime.unavailable !== true && downtime.editorPath === "/?plannedDowntime=edit" &&
+        { downtimeEditorPath: downtime.editorPath }),
+    };
+  } catch { return {}; }
+}
 
 // A refresh retry belongs to its caller's lifetime, not to a global poller.
 export function waitForPresenceRetry(signal, delay) {
@@ -139,7 +158,20 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     if (!opened.ok) throw opened.status === 409 ? refusal("archived", "Project access unavailable.") : refuse(opened.status);
     [metadata, saved] = await read();
   }
-  if (!metadata.ok || !saved.ok) throw refuse((metadata.ok ? saved : metadata).status);
+  if (!metadata.ok || !saved.ok) {
+    const error = refuse((metadata.ok ? saved : metadata).status);
+    if (error.reason === "no-access" && identity.mode === "local") {
+      try {
+        const account = await get("/authoring/account?memberCode=1");
+        if (account.ok) {
+          const enrolled = await account.json();
+          if (enrolled?.mode === "local" && typeof enrolled.actorId === "string" &&
+              projectIdPattern.test(enrolled.actorId)) error.memberCode = enrolled.actorId;
+        }
+      } catch { /* Show the original denial if the optional code cannot be read. */ }
+    }
+    throw error;
+  }
   const [{ project }, head] = await Promise.all([metadata.json(), saved.json()]);
   const document = head?.document;
   if (project?.projectId !== projectId || typeof project.title !== "string" ||
@@ -165,7 +197,15 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
         if (identity.mode === "account" && identity.scriptPresence !== false) membershipVersion = access.membershipVersion;
         headerContext.role = access.role;
         if (access.archived === true) headerContext.archived = true;
-        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion, ...admissionReceipt(access), ...noticeNames(access), ...(access.archived === true && {archived: true})};
+        if (identity.mode === "account") {
+          const names = noticeNames(access);
+          accountAccess = { actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion,
+            ...admissionReceipt(access), ...names, ...(access.archived === true && { archived: true }) };
+          if (names.displayName) headerContext.accountName = names.displayName;
+          if (identity.membershipManagedByCatalog === true) {
+            Object.assign(headerContext, await sharedAccountProfile(request, actorId));
+          }
+        }
         if (access.role === "producer") {
           const rosterResponse = await get(path + "/members");
           if (rosterResponse.ok) {

@@ -2053,7 +2053,7 @@ function intentionalSlateBlock(durationOverrideMs?: number): VisualOnlyBlockV2 {
   };
 }
 
-describe("#967 Wall of Text build refusal", () => {
+describe("Wall of Text compilation", () => {
   const wall = (text: string): VisualOnlyBlockV2 => ({
     type: "visual_only", id: id(91001), orderKey: "z0", version: 1,
     payload: {
@@ -2067,23 +2067,32 @@ describe("#967 Wall of Text build refusal", () => {
     sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate,
   });
 
-  it.each([false, true])("refuses an active wall before emitting any build or media output (mixed: %s)", (mixed) => {
-    const row = wall(mixed ? "First paragraph.\n\nSecond paragraph." : "");
+  it.each([false, true])("compiles the full saved title and reading hold (mixed: %s)", (mixed) => {
+    const text = "First paragraph.\n\n" + "Second paragraph. ".repeat(150);
+    const row = wall(text);
     const doc = mixed ? document() : visualOnlyDocument(row);
     const deps = mixed ? dependencies() : visualOnlyDependencies();
     if (mixed) doc.activeDraft.blocks.push(row);
-    expect(validateScriptDocumentV2(doc).valid).toBe(true);
-    const refusal = {
-      ok: false,
-      diagnostics: [{
-        code: "WALL_OF_TEXT_BUILD_UNSUPPORTED",
-        message: "Wall of Text rows cannot be built yet. Move the row to Stash before building.",
-        jsonPath: `/activeDraft/blocks/${mixed ? 1 : 0}/payload`,
-        entityId: row.payload.payloadId,
-      }],
-    };
-    expect(compileTimelineV2(doc, deps)).toEqual(refusal);
-    expect(media(doc, deps)).toEqual(refusal);
+    const compiled = compileTimelineV2(doc, deps);
+    expect(compiled.ok, JSON.stringify(compiled)).toBe(true);
+    if (!compiled.ok) throw new Error("Expected a compiled wall");
+    const startFrame = mixed ? 96 : 0;
+    expect(compiled.manifest.events.filter(event => event.kind === "wall_of_text")).toEqual([
+      expect.objectContaining({
+        trackId: deps.roles.primaryRootTrackId,
+        recordRange: { startFrame, endFrame: startFrame + 96 },
+        wallOfText: { text },
+        sourceRange: null,
+        audio: null,
+      }),
+    ]);
+    expect(compiled.report.diagnostics).toContainEqual(expect.objectContaining({
+      code: "WALL_COUNTDOWN_NOT_SET", severity: "warning",
+    }));
+    const needs = media(doc, deps);
+    expect(needs.ok, JSON.stringify(needs)).toBe(true);
+    if (!needs.ok) throw new Error("Expected media requirements");
+    expect(needs.requirements.some(requirement => requirement.payloadId === row.payload.payloadId)).toBe(false);
   });
 
   it("keeps a stashed wall out of the otherwise unchanged build and media requirements", () => {
@@ -4756,7 +4765,8 @@ describe("pure v2 compiler", () => {
   });
 });
 
-import { researchCandidate, researchOccurrence, researchId } from "./issue-367-fixture.js";
+import { plainLibraryClip, plainOccurrence, plainPlayerClip, researchCandidate, researchMirroredNote, researchNestedNote,
+  researchOccurrence, researchId } from "./issue-367-fixture.js";
 import { insertLoggedResearchClipV2 } from "../src/research-clip-commands.js";
 
 describe("Research snapshot readiness (issue 367 phase 3)", () => {
@@ -4798,6 +4808,43 @@ describe("Research snapshot readiness (issue 367 phase 3)", () => {
     expect(ready.ok).toBe(false);
     if (!ready.ok) expect(ready.diagnostics.map((d) => d.code)).toContain("RESEARCH_MEDIA_UNRESOLVED");
     expect(doc).toEqual(original);
+  });
+
+  it("refuses a clip without transcript evidence in plain words wherever a build would show it", () => {
+    const nested = (part: "slot" | "overlay") => {
+      const note = researchNestedNote(731000);
+      const slot = note.primaryVisualSequence!.slots[0]!;
+      if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected a base visual");
+      if (part === "slot") {
+        slot.payload.researchClip = plainLibraryClip();
+        note.overlayEvents = [];
+      } else {
+        slot.payload = { kind: "on_camera", presenterChoiceId: null };
+        note.overlayEvents[0]!.payload.researchClip = plainLibraryClip();
+      }
+      return note;
+    };
+    const attached = researchMirroredNote(731200, false);
+    attached.attachedFootage!.clip.researchClip = plainLibraryClip();
+    const mirror = attached.primaryVisualSequence!.slots[0]!;
+    if (mirror.kind !== "content" || mirror.payload.kind !== "visual") throw new Error("Expected the mirror");
+    mirror.payload.researchClip = plainLibraryClip();
+    const { payload, visualOnlyTiming, researchClip } = plainOccurrence(731300);
+    const stacked: VisualOnlyBlockV2 = { ...intentionalSlateBlock(), additionalVisuals: [{ payload, visualOnlyTiming, researchClip: researchClip! }] };
+    const deps = visualOnlyDependencies();
+    deps.build.forcePreviewVisuals = true;
+    for (const row of [plainOccurrence(731400), nested("slot"), nested("overlay"), attached, stacked]) {
+      const doc = visualOnlyDocument(plainOccurrence(731500));
+      doc.activeDraft.blocks = [row];
+      expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+      for (const result of [compileTimelineV2(doc, deps), needs(doc, deps)]) {
+        expect(result).toMatchObject({ ok: false, diagnostics: [{ code: "RESEARCH_MEDIA_UNRESOLVED", entityId: row.id,
+          message: 'The clip "Boats leave" can\'t be built yet. Its original is a file on someone\'s Mac, and builds can\'t ' +
+            "use those files yet. Move it to the Stash to build the rest of the script." }] });
+      }
+    }
+    expect(compileTimelineV2(visualOnlyDocument(plainOccurrence(731600, plainPlayerClip())), deps)).toMatchObject({
+      ok: false, diagnostics: [{ message: expect.stringContaining('"Untitled clip" can\'t be built yet. It was placed without a transcript') as string }] });
   });
 
   it("continues to refuse active unresolved Research footage even when a separate clip is parked in Stash", () => {
@@ -5710,6 +5757,28 @@ describe("#1035 saved audio compatibility", () => {
   });
 
   const treatment = { defaultFadeMs: { music: 1000, ambience: 500, effects: 0, dialogue: 0 }, speechOverNarration: "warn" as const };
+  it("#646 only adds level points with the frozen ducking input", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const before = compileTimelineV2(doc, deps);
+    const after = compileTimelineV2(doc, { ...deps, rowAudioDucking: "speech-v1" });
+    if (!before.ok || !after.ok) throw new Error(JSON.stringify({ before, after }));
+    expect(after.report.status).toBe("ready");
+    expect(before.manifest.events.every((event) => event.music?.levelPoints === undefined)).toBe(true);
+    expect(after.manifest.events.find((event) => event.trackRole === "music")?.music?.levelPoints).toEqual([
+      { frameOffset: 0, gainMilliDb: -18_000 }, { frameOffset: 192, gainMilliDb: -18_000 },
+    ]);
+    expect(after.manifest.events.find((event) => event.trackRole === "ambience")?.music?.levelPoints).toEqual([
+      { frameOffset: 0, gainMilliDb: -24_000 }, { frameOffset: 138, gainMilliDb: -24_000 },
+    ]);
+    expect(after.manifest.events.filter((event) => event.trackRole !== "music" && event.trackRole !== "ambience"))
+      .toEqual(before.manifest.events.filter((event) => event.trackRole !== "music" && event.trackRole !== "ambience"));
+
+    spans[0]!.settings.level = "low";
+    const low = audioEvents(compileTimelineV2(doc, { ...deps, rowAudioDucking: "speech-v1" })).find((event) => event.trackRole === "music")?.music;
+    expect(low).toMatchObject({ gainDb: -27 });
+    expect(low).not.toHaveProperty("levelPoints");
+  });
+
   const fades = (result: ReturnType<typeof compileTimelineV2>, role: string) => {
     const music = audioEvents(result).find((event) => event.trackRole === role)?.music;
     return music && [music.fadeInFrames, music.fadeOutFrames];

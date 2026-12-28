@@ -137,6 +137,6 @@ export function createStashActions(queue: StashEditorQueue, getDocument: () => S
     stashGroup: (rowIds: readonly string[], sectionId?: string | null,
       parentRowId?: string | null, afterRowId?: string | null) => Promise<boolean>;
     saveMembers: (members: Array<NonNullable<ScriptDocumentV2["stash"]>[number]["rows"][number]>,
-      metadata: { groupId: string | null; expectedRevision: number; expectedRowIds: string[] }) => Promise<boolean>;
+      metadata: { groupId: string | null; expectedRevision: number; expectedRowIds: string[]; stashSnapshot?: string }) => Promise<boolean>;
     placeGroup: (groupId: string, destination: DraftGap, expectedModel?: ScriptDocumentV2) => Promise<boolean>;
   };

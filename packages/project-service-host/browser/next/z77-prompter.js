@@ -42,7 +42,7 @@ export function mountPrompter(ctx) {
   const about = el("p");
   intro.append(heading, about);
   // #2012: the whole script, or only what still needs recording. What is left out or added lasts while this page is open.
-  let mode = null, choices = {}, shownPickups = null, warned = "", counted = null;
+  let mode = null, choices = {}, shownPickups = null, warned = "", counted = null, answered = false;
   const pickupsMode = () => mode === "pickups";
   const modes = el("div", "z77-switch"), fullButton = button("Full script", () => void setMode("full")),
     pickupsButton = button("Pickups only", () => void setMode("pickups")), modeCount = el("span", "z77-switch-count");
@@ -133,7 +133,7 @@ export function mountPrompter(ctx) {
 
   // Only one explanation is open at a time, as in S04.
   let explained = null;
-  function option(key, name, label, explanation, isOn, toggle) {
+  function option(name, label, explanation, isOn, toggle) {
     const holder = el("div", "z77-option"), id = "s04-desc-" + name;
     const mark = el("span"), choice = button("", toggle, "z77-pill");
     choice.setAttribute("role", "checkbox");
@@ -159,7 +159,7 @@ export function mountPrompter(ctx) {
     draw();
     holder.append(choice, info, description);
     group.append(holder);
-    return { choice, draw, holder };
+    return { draw, holder };
   }
   function explain(show) {
     explained?.();
@@ -171,7 +171,7 @@ export function mountPrompter(ctx) {
     explain(null);
   });
   function setting(key, name, label, explanation) {
-    const { draw, holder } = option(key, name, label, explanation, () => options[key], () => {
+    const { draw, holder } = option(name, label, explanation, () => options[key], () => {
       options[key] = !options[key];
       draw();
       void prepare(false);
@@ -182,11 +182,8 @@ export function mountPrompter(ctx) {
     "Controls bracketed non-spoken items such as [PAUSE] and [SAY: …]. Spoken wording is identical either way.");
   setting("includeSectionNavigation", "sec", "Section labels",
     "Controls optional bracketed section labels such as [SECTION: Why the Signal Changes]. Spoken wording is identical either way.");
-  // Nothing simplifies camera changes yet, so this is S04's own "off" and says so.
-  const simplify = option("", "simp", "Simplify brief camera changes",
-    "Changes only the displayed and exported [OC] and [VO] markers. Narration is never rewritten or deleted and camera assignments in the script do not change. A brief change is an island of five spoken words or fewer that begins and ends inside one sentence and is surrounded by the same camera state; both markers are then omitted and the sentence reads under the surrounding state. Sentence and paragraph boundaries, one-way changes, longer islands, and unassigned states are never simplified.",
-    () => false, undefined);
-  simplify.choice.setAttribute("aria-disabled", "true");
+  const simplify = setting("simplifyCameraChanges", "simp", "Simplify brief camera changes",
+    "Changes only the displayed and exported [OC] and [VO] markers. Narration is never rewritten or deleted and camera assignments in the script do not change. A brief change is an island of five spoken words or fewer that begins and ends inside one sentence and is surrounded by the same camera state; both markers are then omitted and the sentence reads under the surrounding state. Sentence and paragraph boundaries, one-way changes, longer islands, and unassigned states are never simplified.");
   // In its place on Pickups only, so there are still three options.
   const context = setting("includeContext", "ctx", "Lines before and after",
     "Shows and copies the sentence before and after each passage, so the presenter knows what comes around it. In the copied text they are marked [B: …] and [A: …]. They aren’t read.");
@@ -221,9 +218,9 @@ export function mountPrompter(ctx) {
     root.toggleAttribute("data-pickups", pickupsMode());
     fullButton.setAttribute("aria-pressed", String(!pickupsMode()));
     pickupsButton.setAttribute("aria-pressed", String(pickupsMode()));
-    simplify.holder.remove();
+    simplify.remove();
     context.remove();
-    group.append(pickupsMode() ? context : simplify.holder);
+    group.append(pickupsMode() ? context : simplify);
     group.hidden = false;
     create.textContent = pickupsMode() ? "Create pickup script" : "Create prompter script";
     basisText.textContent = pickupsMode() ? "Pickups" : "Based on the current script";
@@ -354,6 +351,7 @@ export function mountPrompter(ctx) {
     basis = at;
     if (!at || disposed) { clearText(); setStatus("Save your script before exporting."); awaitSaved(); return; }
     const own = ++generation, controller = new AbortController();
+    answered = false;
     pending = controller;
     if (make) live.textContent = pickups ? "Creating pickup script…" : "Creating prompter script…";
     const isCurrent = () => !disposed && own === generation && samePrompterHead(at, head());
@@ -409,6 +407,7 @@ export function mountPrompter(ctx) {
         pending = null;
         // The script moved on while this was read, so read it again once it is saved.
         if (!disposed && root.dataset.z77Prompter === "loading") awaitSaved();
+        else if (answered) catchUp();
       }
     }
   }
@@ -472,20 +471,25 @@ export function mountPrompter(ctx) {
   const recording = () => recordingRead(saved);
   const opensOn = () => { const read = recording(); return read?.status ? read.status.nothingRecorded ? "full" : "pickups" : !read || read.failed ? "full" : null; };
   const needs = () => { const status = recording()?.status; return { at: status?.script.revision, list: JSON.stringify(status?.entries) }; };
-  let opened = () => {}, needed = needs();
+  let opened = () => {};
   const initial = new Promise(resolve => { opened = resolve; });
   const start = () => { if (!mode && opensOn()) setMode(opensOn()); };
   let stopReading = () => {};
-  // A new shoot changes what is left to record without changing the script. The same answer again changes nothing here.
+  // A new shoot changes what is left to record without changing the script. What is shown is compared with the answer
+  // itself: a shoot can follow a colleague's edit so closely that one answer brings both, after the edit was drawn alone.
+  function catchUp() {
+    // A read that failed is no answer: it still holds the one before.
+    if (disposed || !pickupsMode() || !shownPickups || recording()?.failed) return;
+    const now = needs();
+    if (shownPickups.revision === now.at && JSON.stringify(shownPickups.needed) !== now.list) void prepare(false);
+  }
   const follow = () => {
     stopReading();
     stopReading = recording()?.subscribe(() => {
       start();
-      // Where the script changed too, that has already drawn the page again.
-      const now = needs(), changed = now.at === needed.at && now.list !== needed.list;
-      needed = now;
       showCount();
-      if (changed && pickupsMode() && shownPickups) void prepare(false);
+      // What is being read now may be from before this answer or after it, so it is compared once it is here.
+      if (pending) answered = true; else catchUp();
     }) ?? (() => {});
   };
   // Until it is known what this opens on, it says so; either script can be chosen at once.

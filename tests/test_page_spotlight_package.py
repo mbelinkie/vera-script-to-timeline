@@ -8,6 +8,7 @@ import re
 import shutil
 import wave
 from collections.abc import Callable
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -16,13 +17,30 @@ import pytest
 from PIL import Image
 from test_youtube_page_package import _files, _reseal
 from vera_timeline_agent import prep_media, prep_media_inputs
-from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.build_agent_service import (
+    AgentTransportRefusal,
+    _freeze_page_inputs,
+)
+from vera_timeline_agent.build_compile_stage import CompileStagePort
+from vera_timeline_agent.build_composition import (
+    BuildComposition,
+    SnapshotRepository,
+    StagePort,
+)
+from vera_timeline_agent.build_jobs import NeedsAction, StageContext
+from vera_timeline_agent.build_media_stage import (
+    MediaStageAuthorization,
+    MediaStagePort,
+)
+from vera_timeline_agent.build_package_stage import PackageStagePort, package_root
+from vera_timeline_agent.build_stage_receipt import hash_file, read_receipt
 from vera_timeline_agent.build_timeline_once import (
     BuildOptions,
     StageTimings,
     compile_prepared,
 )
-from vera_timeline_agent.media_preparation import MediaTools
+from vera_timeline_agent.media_preparation import MediaTools, PreparationAuthorization
+from vera_timeline_agent.narration.cache import NarrationCache
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.page_spotlight_package import (
     MEDIA_TOKEN,
@@ -266,6 +284,143 @@ class _Case:
         target = self.root / "package"
         build(target)
         return target, build
+
+
+@pytest.mark.slow
+def test_frozen_page_inputs_reach_verified_stage_receipts(tmp_path: Path) -> None:
+    case = _Case(tmp_path)
+    authored = canonical_json_bytes(case.document)
+    dependencies = canonical_json_bytes(case.dependencies)
+    digest = identity_hash("submission")
+    manifest: Json = {"documentJson": authored.decode(), "snapshotDigest": digest}
+    with pytest.raises(AgentTransportRefusal, match="prepared page inputs unavailable"):
+        _freeze_page_inputs(manifest, dependencies, case.inputs, None)
+    page_inputs = {
+        "projectRoot": str(case.project),
+        "handoff": {
+            "schemaVersion": "page-capture-handoff/v1",
+            "projectId": case.document["projectId"],
+            "documentId": case.document["id"],
+            "contentHash": case.document["liveContentHash"],
+            "captures": [case.entry],
+        },
+    }
+
+    def read_page(payload_id: str) -> Json:
+        assert payload_id == case.payload["payloadId"]
+        return {"snapshotDigest": digest, "pageInputs": page_inputs}
+
+    bound, files = _freeze_page_inputs(manifest, dependencies, case.inputs, read_page)
+    assert _freeze_page_inputs(manifest, dependencies, case.inputs, read_page) == (
+        bound,
+        files,
+    )
+    prepared = json.loads(bound)
+    (descriptor,) = prepared["occurrenceResolutions"]
+    assert (
+        files[f"source:{descriptor['mediaReferenceId']}"].read_bytes()
+        == Path(case.entry["rasterPath"]).read_bytes()
+    )
+    assert prepared["pageSpotlights"] == [
+        {"payloadId": case.payload["payloadId"], **case.entry["spotlight"]}
+    ]
+    assert canonical_json_bytes(case.document) == authored
+    input_path = case.inputs / "bound-dependencies.json"
+    input_path.write_bytes(bound)
+    script_path = case.inputs / "document.json"
+    script_path.write_bytes(authored)
+    output = tmp_path / "output"
+    timing = output / "job" / "generating_speech" / "timing-maps.json"
+    timing.parent.mkdir(parents=True)
+    timing.write_bytes(canonical_json_bytes(case.dependencies["narrationTimingMaps"]))
+    project_id = case.document["projectId"]
+    repository = SnapshotRepository(
+        tmp_path / "snapshots",
+        read_roots=(case.inputs,),
+        write_root=output,
+        live_head=lambda _: (0, hash_file(script_path), "rev"),
+        live_settings=lambda _: "a" * 64,
+    )
+    snapshot = repository.freeze(
+        project_id=project_id,
+        mode="free",
+        build_id=case.dependencies["build"]["buildId"],
+        build_class="preview",
+        settings_hash="a" * 64,
+        inputs={"document": script_path, "dependencies": input_path, **files},
+        adapter_versions={
+            "prepare-media-v2": "authoring-media-preparation/v1",
+            "compiler-v2": "compiler/v2",
+            "v2-package": "v2-package/v1",
+        },
+    )
+    context = StageContext(
+        project_id,
+        "job",
+        snapshot.snapshot_id,
+        "resolving_media",
+        "stage",
+        output,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    tools = MediaTools()
+    authorization = PreparationAuthorization(
+        "frozen",
+        (case.inputs,),
+        output,
+        identity_hash(tools.fingerprint()),
+        minimum_free_bytes=0,
+    )
+    port = MediaStagePort(
+        MediaStageAuthorization(project_id, snapshot.snapshot_id, authorization, {}),
+        tools=tools,
+    )
+    cache = NarrationCache(tmp_path / "narration-cache")
+    (narration,) = case.dependencies["narrationTimingMaps"]
+    block_id, asset_id = narration["blockId"], narration["audio"]["cacheAssetId"]
+    cache.publish(
+        "assets",
+        f"{block_id}/{asset_id}",
+        {"narration.wav": next(iter(case.sound.values())).read_bytes()},
+        "asset.json",
+        {"asset": {"status": "ready"}},
+    )
+    timing.with_name("assets.json").write_bytes(
+        canonical_json_bytes({"assets": [{"blockId": block_id, "assetId": asset_id}]})
+    )
+    compiler = CompileStagePort()
+    ports: dict[str, StagePort] = {
+        "resolving_media": port,
+        "compiling": compiler,
+        "writing_interchange": PackageStagePort(narration_cache=cache),
+    }
+    composition = BuildComposition(repository, ports)
+    for stage, adapter in ports.items():
+        key = hashlib.sha256(f"{project_id}\0job\0{stage}".encode()).hexdigest()
+        current = replace(context, stage=stage, stage_key=key)
+        adapter.execute(current, snapshot)
+        evidence = adapter.inspect(current, snapshot).evidence
+        assert evidence is not None
+        receipt = read_receipt(composition._evidence_bytes(current, snapshot, evidence))
+        assert (
+            receipt["inputs"]["build-document"]
+            == snapshot.input_hashes["build-document"]
+        )
+        assert "document" not in receipt["inputs"]
+    compiled = json.loads(compiler.paths(context, snapshot)["manifest"].read_bytes())
+    (page,) = (
+        event
+        for event in compiled["events"]
+        if event["provenance"]["payloadId"] == case.payload["payloadId"]
+    )
+    assert page["pageSpotlight"]["appearance"] == APPEARANCE
+    with pytest.raises(WorkflowV2Error, match=re.escape(SPOTLIGHT_REFUSAL)):
+        attest_package_v2(
+            package_root(context, snapshot), tmp_path / "attestation.json"
+        )
 
 
 @pytest.fixture(autouse=True)

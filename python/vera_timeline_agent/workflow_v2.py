@@ -47,7 +47,22 @@ from .quote_template_registry import (
     ev24_profile,
     local_quote_template_registry,
 )
+from .resolve_studio_versions import (
+    BAR_REMOVAL_IDENTITIES,
+    BUILD_IDENTITIES,
+    CROSS_DISSOLVE_IDENTITIES,
+    EDGE_WIPE_IDENTITIES,
+    EXPANDED_STILL_OTIO_IDENTITIES,
+    IMAGE_MOTION_IDENTITIES,
+    OPENING_FADE_IDENTITIES,
+    RESTRICTED_TRANSITION_IDENTITIES,
+    ROW_AUDIO_IDENTITIES,
+    SOURCE_AUDIO_IDENTITIES,
+    STILL_WITH_MUSIC_IDENTITIES,
+    unsupported_resolve_message,
+)
 from .row_timeline_map import make_row_timeline_map, observe_item_details
+from .studio_graphics_runtime import BadgeBuildCopy
 from .studio_spike import _project_settings, _still_source_frame_duration
 from .transition_delivery_v2 import (
     TransitionRefusal,
@@ -59,9 +74,6 @@ from .transition_delivery_v2 import (
     verify_edge_wipe_otio,
 )
 from .workflow_delivery import (
-    SUPPORTED_IDENTITIES,
-)
-from .workflow_delivery import (
     PublicResolveAdapter as AcceptedDeliveryAdapter,
 )
 from .workflow_package import SOURCE_PINS
@@ -70,10 +82,6 @@ ATTESTATION_SCHEMA_V2 = "vera-injected-delivery-attestation/v2"
 VIEW_SCHEMA_V2 = "resolve-native-view/v2"
 RECEIPT_SCHEMA_V2 = "v2-package-verification/v1"
 DELIVERY_VERSION = "2"
-SUPPORTED_V2_IDENTITIES = SUPPORTED_IDENTITIES | {("21.2.0", "6")}
-# Qualified native/simple Cross Dissolve builds (#292, #590, #769).
-NATIVE_CROSS_DISSOLVE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
-NATIVE_OPENING_FADE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
 BUILD_FILE_NAMES = (
     "timeline-manifest.json",
     "build-report.json",
@@ -137,12 +145,10 @@ _SUPPORTED_PACKAGE_RATES = {*_SUPPORTED_INTEGER_RATES, _QUALIFIED_FRACTIONAL_RAT
 # build 6; other music/picture combinations at those rates stay refused.
 _NATIVE_STILL_MUSIC_RATES = frozenset({(24000, 1001), (25, 1), (30, 1)})
 _NATIVE_MUSIC_RATES = frozenset({(24, 1), *_NATIVE_STILL_MUSIC_RATES})
-_NATIVE_STILL_MUSIC_BUILD = ("21.2.0", "6")
 # A sound plays on its role's lane, or on another free one when it overlaps (#1194).
 # #646 admits A6-A8 and every non-music sound only at exact 24 fps, in a new
 # project, on Studio 21.2.0 build 6; music on A5 keeps its own profiles.
 _SOUND_KINDS = frozenset({"music", "row_audio"})
-_ROW_AUDIO_BUILD = ("21.2.0", "6")
 _ROW_AUDIO_RATE_REFUSAL = (
     "sounds that need audio tracks A6 to A8 can be built only at 24 fps"
 )
@@ -179,6 +185,8 @@ class VerifiedPackageV2:
     prepared_motion_sources: frozenset[str] = frozenset()
     quote_project_id: str = ""
     quote_bindings: list[dict[str, Any]] = field(default_factory=list)
+    lower_third_badge_hashes: dict[str, str] = field(default_factory=dict)
+    lower_third_badges: dict[str, BadgeBuildCopy] = field(default_factory=dict)
 
 
 def _digest(payload: bytes) -> str:
@@ -557,6 +565,11 @@ def load_verified_package_v2(
         raise WorkflowV2Error(PAGE_REFUSAL)
     if any("pageSpotlight" in event for event in manifest["events"]):
         raise WorkflowV2Error(SPOTLIGHT_REFUSAL)
+    if any(
+        isinstance(event.get("music"), Mapping) and "levelPoints" in event["music"]
+        for event in manifest["events"]
+    ):
+        raise WorkflowV2Error("Resolve delivery does not yet support audio ducking.")
     bars_enabled = (
         isinstance(dependencies.get("authoringDefaults"), Mapping)
         and dependencies["authoringDefaults"].get("hideEncodedBars") is True
@@ -570,7 +583,11 @@ def load_verified_package_v2(
         if bars_enabled
         else None
     )
-    _closed(receipt, RECEIPT_KEYS, "package receipt")
+    _closed(
+        receipt,
+        RECEIPT_KEYS | (receipt.keys() & {"lowerThirdBadgeHashes"}),
+        "package receipt",
+    )
     if (
         manifest.get("schemaVersion") != "timeline-manifest/v2"
         or report.get("schemaVersion") != "build-report/v2"
@@ -621,6 +638,13 @@ def load_verified_package_v2(
         raise WorkflowV2Error(f"ordinary PDF pictures refused: {error}") from error
     _validate_view(view, manifest, root, inventory_by_path, bar_evidence)
     _validate_receipt(receipt, manifest, view, inventory_by_path, receipt_rel)
+    badge_hashes = receipt.get("lowerThirdBadgeHashes", {})
+    try:
+        badges = lower_third_native.verify_packaged_badges(
+            root / build_relative, manifest["events"], badge_hashes
+        )
+    except lower_third_native.StudioGraphicError as error:
+        raise WorkflowV2Error(str(error)) from error
 
     outer_counts = attestation["verification"]
     expected_outer = {
@@ -665,6 +689,8 @@ def load_verified_package_v2(
         prepared_motion_sources,
         document.get("projectId", ""),
         dependencies.get("quoteBoxTemplateBindings", []),
+        badge_hashes,
+        badges,
     )
 
 
@@ -809,6 +835,7 @@ def _validate_view(
                 "quote_box",
                 "lower_third",
                 "still_credit",
+                "wall_of_text",
             }:
                 event_id = event.get("eventId")
                 if isinstance(event_id, str):
@@ -1187,15 +1214,18 @@ def _validate_view(
                         raise WorkflowV2Error(
                             "placeholder bytes differ from the authored reference"
                         )
-            elif event_kind == "still_credit":
+            elif event_kind in {"still_credit", "wall_of_text"}:
+                field = "wallOfText" if event_kind == "wall_of_text" else "stillCredit"
                 if (
                     source_id != event_id
                     or delivery_source.get("kind") != "still"
-                    or not isinstance(original.get("stillCredit"), Mapping)
+                    or not isinstance(original.get(field), Mapping)
                     or not isinstance(provenance, Mapping)
                     or provenance.get("sourceId") is not None
                 ):
-                    raise WorkflowV2Error("still credit identity or values are invalid")
+                    raise WorkflowV2Error(
+                        "generated still carrier identity or values are invalid"
+                    )
             elif event_kind in {"quote_box", "lower_third"}:
                 field = "quoteBox" if event_kind == "quote_box" else "lowerThird"
                 title = original.get(field)
@@ -1274,10 +1304,10 @@ def _validate_view(
                     raise WorkflowV2Error(
                         "source audio range differs from safe timeline counters"
                     )
-            elif event_kind == "still_credit":
+            elif event_kind in {"still_credit", "wall_of_text"}:
                 if source_start != 0 or source_duration != record_duration:
                     raise WorkflowV2Error(
-                        "still credit hold differs from its record duration"
+                        "generated still carrier hold differs from its record duration"
                     )
             elif isinstance(picture, Mapping) and picture.get("kind") == "still_frame":
                 if source_duration != record_duration:
@@ -1295,6 +1325,7 @@ def _validate_view(
             "quote_box",
             "lower_third",
             "still_credit",
+            "wall_of_text",
             "music",
             "row_audio",
         }:
@@ -1404,7 +1435,8 @@ def _picture_supported(event_kind: object, picture: object, source_kind: str) ->
         return event_kind != "placeholder" and (
             source_kind in {"video", "audio"}
             or (
-                event_kind in {"quote_box", "lower_third", "still_credit"}
+                event_kind
+                in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
                 and source_kind == "still"
             )
         )
@@ -2584,6 +2616,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             tuple[str | None, str], quote_box_native.InstalledQuoteTemplate
         ] = {}
         self.lower_third_setting_path: Path | None = None
+        self.lower_third_badge_hashes: Mapping[str, str] = {}
+        self.lower_third_badges: Mapping[str, BadgeBuildCopy] = {}
         self.expected_fades: dict[str, dict[str, int]] = {}
         self.expected_source_ranges: dict[str, tuple[int, int]] = {}
         self.timeline_marker_stamps: dict[int, str] = {}
@@ -2880,12 +2914,20 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 "EV24 Lower Third is missing its verified setting or values"
             )
         try:
-            if configure:
-                lower_third_native.configure_lower_third(item, setting, snapshot)
-            else:
-                lower_third_native.verify_lower_third(
-                    item, setting, lower_third_native.lower_third_controls(snapshot)
-                )
+            asset_id = snapshot["values"]["badgeOverrideAssetId"]
+            digest = self.lower_third_badge_hashes.get(asset_id)
+            native = (
+                lower_third_native.configure_lower_third
+                if configure
+                else lower_third_native.verify_lower_third
+            )
+            native(
+                item,
+                setting,
+                snapshot,
+                badge=self.lower_third_badges.get(asset_id),
+                badge_pin=(asset_id, digest) if digest is not None else None,
+            )
         except lower_third_native.StudioGraphicError as error:
             raise WorkflowV2Error(str(error)) from error
 
@@ -3927,7 +3969,7 @@ def _native_music_build_qualified(
     rate: tuple[int, int], identity: tuple[object, object]
 ) -> bool:
     """Only the measured Studio build may create music beyond the 24 fps route."""
-    return rate == (24, 1) or identity == _NATIVE_STILL_MUSIC_BUILD
+    return rate == (24, 1) or identity in STILL_WITH_MUSIC_IDENTITIES
 
 
 def _music_exclusive_end_matches(
@@ -4524,18 +4566,21 @@ def _require_native_transition_build(
     applied = [plan for plan in plans if plan.get("disposition") == "apply"]
     if (
         any("outgoingEventId" not in plan for plan in applied)
-        and identity not in NATIVE_OPENING_FADE_IDENTITIES
+        and identity not in OPENING_FADE_IDENTITIES
     ):
         raise WorkflowV2Error(
             "Opening fades at frame zero require "
             "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6."
         )
-    if identity not in NATIVE_CROSS_DISSOLVE_IDENTITIES:
+    if (
+        any("outgoingEventId" in plan for plan in applied)
+        and identity not in CROSS_DISSOLVE_IDENTITIES
+    ):
         raise WorkflowV2Error(
             "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
             "or 21.2.0 build 6"
         )
-    if identity != ("21.2.0", "6"):
+    if identity not in RESTRICTED_TRANSITION_IDENTITIES:
         return
     if _frame_rate(timeline) != (24, 1):
         raise WorkflowV2Error(
@@ -4593,7 +4638,6 @@ _FIXED_GUARD_REFUSALS = frozenset(
         "this image motion profile requires the measured Studio 21.2 build",
         "72-frame image motion requires the measured Studio 21.2 build",
         "native OTIO treatment lacks qualification on this Studio build",
-        "unsupported connected Resolve edition or build",
     }
 )
 
@@ -4657,6 +4701,13 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        if action == "build" and any(
+            event["kind"] == "wall_of_text" for event in view["events"]
+        ):
+            result["refusal"] = (
+                "Wall of Text needs native Text+ and countdown placement on the Mac."
+            )
+            raise WorkflowV2Error(result["refusal"])
         if action == "build" and shows_pdf_pictures(view):
             result["refusal"] = NATIVE_REFUSAL
             raise WorkflowV2Error(NATIVE_REFUSAL)
@@ -4683,7 +4734,14 @@ def run_workflow_delivery_v2(
         lower_third_setting: Path | None = None
         if action == "build" and has_lower_thirds:
             try:
-                lower_third_setting = lower_third_native.verify_installed_lower_third()
+                lower_third_setting = (
+                    package.root
+                    / "Builds"
+                    / attestation["buildId"]
+                    / lower_third_native.SETTING_REL
+                    if package.lower_third_badges
+                    else lower_third_native.verify_installed_lower_third()
+                )
             except lower_third_native.StudioGraphicError as error:
                 raise WorkflowV2Error(str(error)) from error
         timeline = cast(Mapping[str, Any], manifest["timeline"])
@@ -4845,17 +4903,24 @@ def run_workflow_delivery_v2(
             if hasattr(connected, "__dataclass_fields__")
             else connected
         )
-        connected_identity = (
-            getattr(connected, "version", None),
-            getattr(connected, "build", None),
-        )
+        edition = getattr(connected, "edition", None)
+        version = getattr(connected, "version", None)
+        build = getattr(connected, "build", None)
+        connected_identity = (version, build)
+        if (
+            edition != "studio"
+            or not getattr(connected, "scripting_available", False)
+            or getattr(connected, "suffix", "")
+            or connected_identity not in BUILD_IDENTITIES
+        ):
+            result["refusal"] = unsupported_resolve_message(
+                edition, version, build, BUILD_IDENTITIES
+            )
+            raise WorkflowV2Error(result["refusal"])
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
-            connected_identity != ("21.2.0", "6")
-            or getattr(connected, "edition", None) != "studio"
-            or not getattr(connected, "scripting_available", False)
-            or getattr(connected, "suffix", "")
+            connected_identity not in EDGE_WIPE_IDENTITIES
             or existing_project is not None
             or external_scripting != "Local"
             or qualified_route is not QUALIFIED_CLI_ROUTE
@@ -4873,18 +4938,11 @@ def run_workflow_delivery_v2(
                     "Build. Change Edge Wipe to Cut to build."
                 )
             raise WorkflowV2Error(result["refusal"])
-        if (
-            getattr(connected, "edition", None) != "studio"
-            or not getattr(connected, "scripting_available", False)
-            or getattr(connected, "suffix", "")
-            or connected_identity not in SUPPORTED_V2_IDENTITIES
-        ):
-            raise WorkflowV2Error("unsupported connected Resolve edition or build")
         bar_removal_runtime_reason: str | None = None
         if has_bar_removal_candidate:
             if native_otio:
                 bar_removal_runtime_reason = "native_otio_route_unproven"
-            elif connected_identity != ("21.2.0", "6"):
+            elif connected_identity not in BAR_REMOVAL_IDENTITIES:
                 bar_removal_runtime_reason = "resolve_build_unproven"
             elif existing_project is not None:
                 result["barRemovalProjectScaling"] = "existing_project_readback"
@@ -4892,7 +4950,7 @@ def run_workflow_delivery_v2(
         result["barRemovalNativeQualified"] = (
             has_bar_removal_candidate and bar_removal_runtime_reason is None
         )
-        if has_row_audio and connected_identity != _ROW_AUDIO_BUILD:
+        if has_row_audio and connected_identity not in ROW_AUDIO_IDENTITIES:
             raise WorkflowV2Error(_ROW_AUDIO_BUILD_REFUSAL)
         if (
             action == "build"
@@ -4906,13 +4964,19 @@ def run_workflow_delivery_v2(
             )
         if has_source_audio:
             result["sourceAudioNativeQualified"] = (
-                source_audio_profile_qualified and connected_identity == ("21.2.0", "6")
+                source_audio_profile_qualified
+                and connected_identity in SOURCE_AUDIO_IDENTITIES
             )
             if action == "build" and not result["sourceAudioNativeQualified"]:
                 raise WorkflowV2Error(
                     "native source-audio requires measured Studio 21.2.0 build 6"
                 )
-        if native_otio and not applied_wipes and connected_identity == ("21.1.1", "10"):
+        if (
+            native_otio
+            and not applied_wipes
+            and connected_identity in IMAGE_MOTION_IDENTITIES
+            and connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
+        ):
             if package.prepared_motion_sources or (
                 _frame_rate(timeline) != (24, 1)
                 and any(
@@ -4942,7 +5006,8 @@ def run_workflow_delivery_v2(
                 and "imageMotion" in picture
             ]
             if (
-                connected_identity != ("21.2.0", "6")
+                connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
+                or (stills and connected_identity not in IMAGE_MOTION_IDENTITIES)
                 or (
                     has_music
                     and (
@@ -5050,6 +5115,11 @@ def run_workflow_delivery_v2(
         }
         cast(Any, adapter).quote_templates = quote_templates
         cast(Any, adapter).lower_third_setting_path = lower_third_setting
+        if lower_third_setting is not None:
+            cast(
+                Any, adapter
+            ).lower_third_badge_hashes = package.lower_third_badge_hashes
+            cast(Any, adapter).lower_third_badges = package.lower_third_badges
         cast(Any, adapter)._v2_transition_plans = transition_plans
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:

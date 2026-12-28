@@ -1,11 +1,15 @@
-import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { canEditAuthoring } from "./authoring-role.js";
+import { addressParams, rememberOpener, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, stashItemAddress, tabAddress } from "./sidebar-navigation.js";
+import { cardPayloadIdentity, cardAnchorPayload, cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";
 import { createViewSwitch } from "./view-switch.js";
+import { adoptComments } from "./comment-refresh.js";
+import { revealCommentTarget } from "./comment-navigation.js";
 import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
-import { warnForUnsentComments } from "./comment-work.js";
+import { discussionWork, warnForUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
 import { startCatchUp } from "./catch-up.js";
 import { readProjectSession } from "./read-project.js";
@@ -14,8 +18,9 @@ import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
-import { openLiveScript } from "./live-script.js";
+import { holdWallActionPlace, holdWallReaders, openLiveScript } from "./live-script.js";
 import { mountBuildHandoff } from "./build-handoff.js";
+import { mountBuildMessages } from "./build-messages.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { veraLogo } from "./vera-logo.js";
@@ -119,6 +124,8 @@ function beginView(project) {
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
   projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
+    onDictionaryChanged: projectId => document.dispatchEvent(
+      new CustomEvent("vera-project-dictionary-changed", { detail: { projectId } })),
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
@@ -178,13 +185,30 @@ async function explainEnd() {
 }
 
 let mountedReceipt;
+// The copy a redraw is about to make current: a region read that ends meanwhile must reach it too.
+let redrawing;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, catchUp, openComment, openView: views.open, openBuild: buildHandoff?.open,
+    projectSettings, sortTrial, commentAccount, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
     observeBuild: buildHandoff?.observe,
+    // The page supplies current writer and navigation capabilities; regions own their choices.
+    scriptActions: {
+      state: () => edits.state(),
+      captureCurrent() {
+        const address = location.href, projectId = project.project.projectId, actor = actorId;
+        return () => location.href === address && savedProject?.project.projectId === projectId && actorId === actor;
+      },
+      request: (path, options) => (edits.request ?? fetch)(path, options),
+      headers: () => requestHeaders,
+      sortingTrial: () => sortTrial,
+    },
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
-    // Nothing is redrawn, so that a comment not posted yet can still be copied.
-    accessEnded: () => { commentAccount?.dispose(); void explainEnd(); },
+    accessEnded() {
+      // Leave the comment in place so any unposted text can still be copied.
+      commentAccount?.dispose();
+      if (projectSettings?.canManageMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
+      void explainEnd();
+    },
     refreshPresenceAccess(fresh) {
       // Archived while it was open here. A project opened while archived stays, to be looked at.
       const left = fresh.archived && !receipt.headerContext.archived && projectSettings?.closure &&
@@ -226,7 +250,7 @@ function regionReceipt(project) {
   return receipt;
 }
 
-async function remount(scriptDocument, restore) {
+async function remount(scriptDocument, restore, wallAction) {
   if (!savedProject) return;
   const scroller = document.getElementById("next-page-scroller");
   const view = views.take();
@@ -234,10 +258,14 @@ async function remount(scriptDocument, restore) {
   const { revision, digest } = edits.state() ?? savedProject.head;
   const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
   const load = view ? beginView(project) : activeLoad;
+  redrawing = project;
+  let restoreWall, restoreReaders;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
     const restorePanel = view?.changed.has("panel") ? () => {} : holdPanelPlace(document);
+    restoreReaders = holdWallReaders(document);
+    if (wallAction) restoreWall = holdWallActionPlace(document, wallAction);
     const redraw = runtime.remount(regionReceipt(project), view?.changed);
     if (load) load.redraw = redraw;
     const { settled } = await redraw;
@@ -252,41 +280,116 @@ async function remount(scriptDocument, restore) {
     return;
   } finally {
     if (load) load.redraw = undefined;
+    redrawing = undefined;
   }
+  restoreReaders();
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
+  if (restoreWall) restoreWall();
+  else if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
+}
+
+// Read-only, page-owned jump. Recheck the current receipt immediately before
+// moving focus and after a panel switch. Never call the script/comment writer.
+async function showCommentDestination(intent, view, resolveDestination) {
+  const receipt = mountedReceipt, cap = commentAccount;
+  const matches = (current, snapshot) => {
+    const found = resolveDestination(snapshot, current?.head, intent.threadId, current?.headerContext?.role);
+    return found && found.kind === intent.kind && found.rowId === intent.rowId &&
+      found.projectId === intent.projectId && found.documentRevision === intent.documentRevision;
+  };
+  if (!cap?.active || cap.projectId !== intent.projectId || !receipt || !matches(receipt, view) || !showingComments() || views.opening()) return false;
+  if (intent.kind === "row") {
+    return revealCommentTarget(document.getElementById("z20-script"), "data-z20-block", intent.rowId);
+  }
+  const destination = stashItemAddress(location.href);
+  const membership = receipt.membershipVersion, generation = receipt.admissionGeneration;
+  try {
+    if (!await views.open(destination)) return false;
+    const current = mountedReceipt;
+    if (!cap.active || cap !== commentAccount || !current || views.opening() ||
+        current.membershipVersion !== membership || current.admissionGeneration !== generation ||
+        location.href !== destination) return false;
+    // A newer verified view, if available after the remount, must agree too.
+    if (matches(current, view) && (!current.commentDiscussions?.view ||
+        matches(current, current.commentDiscussions.view)) && current.revealCommentStash?.(intent.rowId)) return true;
+    status.textContent = "The original location is no longer available.";
+    status.setAttribute("role", "status");
+    return false;
+  } catch { return false; }
 }
 
 const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.role, sidebarPanel(params))) === "comments";
 // Marked words open their thread, from whichever sidebar tab is showing (#1278).
 // `keepCaret` is a click in words being edited: it never moves focus or rebuilds the page. Showing
 // Comments redraws the script under it, so from another tab such a click only places the caret.
-const openCommentThread = (threadId, { keepCaret = false } = {}) =>
-  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
+const openCommentThread = (threadId, { keepCaret = false, cardAnchor } = {}) =>
+  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret, cardAnchor);
+// The canonical writer orders the confirmed attachment with ordinary script
+// history. Each replay uses this same account capability and a new editing lease.
+function submitReattachment(intent, submit, createReplay) {
+  const cap = commentAccount;
+  if (!cap?.canStatus || !scriptWriter?.live || intent.projectId !== cap.projectId)
+    return Promise.resolve({changed:false, denied:true});
+  const replay = createReplay(cap, intent.threadId, fresh => {
+    if (cap !== commentAccount || !cap.active) return;
+    const current = mountedReceipt;
+    if (current?.head.projectId === cap.projectId && adoptComments(current, fresh))
+      frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+  });
+  return scriptWriter.reattachDiscussion(() => cap === commentAccount && cap.canStatus ? submit() :
+    {changed:false, denied:true}, replay);
+}
+
 // Only the tab address enters browser history. Capture, proof and draft never do.
-function openComment(anchor, threadId, keepCaret = false) {
+async function captureReattachment(anchor, intent) {
+  const cap = commentAccount;
+  if (!cap?.canStatus || !canEditAuthoring(savedProject?.headerContext?.role) || !showingComments() || discussionWork(cap).reattach !== intent) return null;
+  if (liveScript) await liveScript.current();
+  const project = savedProject;
+  if (!project || project.head.projectId !== intent.projectId || project.head.revision !== intent.documentRevision ||
+      cap !== commentAccount || discussionWork(cap).reattach !== intent) return null;
+  const evidence = await cap.capture(project.head, anchor, {reattach:true});
+  return cap === commentAccount && cap.canStatus && discussionWork(cap).reattach === intent &&
+    savedProject?.head.revision === intent.documentRevision && showingComments() ? evidence : null;
+}
+
+function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   if (openingComment || !commentAccount?.active || !savedProject || !threadId && !commentAccount.canComment) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
-    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
+    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret, cardAnchor}}));
     return true;
+  }
+  const payloadId = anchor?.kind === "card" ? cardPayloadIdentity(cardAnchorPayload(savedProject.head.document, anchor)) : undefined;
+  if (anchor?.kind === "card" && !payloadId) return false;
+  // Close goes back to the card that opened the panel; its ⋯ stands in until it has a comment marker.
+  const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
+  if (!showingComments()) {
+    if (anchor?.kind === "block") rememberOpener("comments", "#z20-script [data-cmt-addrow=" + JSON.stringify(anchor.blockId) + "]");
+    else rememberOpener(card ? "comments" : null, ...[["data-cmt-marker", card?.cardId], ["data-vmore", card?.cardId],
+      // The first card of a row without words has the row's own ID on its ⋯.
+      ["data-vmore", card?.blockId]].map(([name, id]) =>
+      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(id) + "]"));
   }
   openingComment = true;
   let project = savedProject;
   void (async () => {
     try {
       if (liveScript) { await liveScript.current(); project = savedProject; }
-      const capture = await commentAccount.capture(project.head, anchor);
+      if (payloadId && cardPayloadIdentity(cardAnchorPayload(project.head.document, anchor)) !== payloadId) throw Error("Stale card");
+      const capture = threadId ? null : await commentAccount.capture(project.head, anchor);
       if (!threadId && !capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId} : capture);
+      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId, cardAnchor} : capture);
     } catch {
       status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
+        anchor?.kind === "card" ? "Couldn’t capture this visual. Reload the project and try again." :
+        anchor?.kind === "block" ? "Couldn’t capture this row. Reload the project and try again." :
         "Couldn’t capture these words. Reload the project and select them again.";
       status.setAttribute("role", "alert");
     } finally { openingComment = false; }
@@ -305,6 +408,7 @@ async function showComments(project, event, detail) {
   // Someone else's save can have arrived while the panel opened.
   if (detail.anchor && detail.documentRevision !== savedProject.head.revision) detail = await liveScript?.freshComment(detail, commentAccount);
   if (!detail) throw Error("Stale selection");
+  if (detail.cardAnchor && !cardCommentThreads(cardCommentEvidence(savedProject.commentDiscussions.view, savedProject.head), savedProject.head, detail.cardAnchor).includes(detail.threadId)) throw Error("Stale card discussion");
   frame.dispatchEvent(new CustomEvent(event, {detail}));
 }
 
@@ -333,8 +437,18 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
     sessionGet = badgeGet = get;
+    async function refreshLibraryCatalog(scriptDocument) {
+      const owner = scriptWriter, actor = actorId, admission = admissionGeneration;
+      const current = () => scriptWriter === owner && actorId === actor && admissionGeneration === admission &&
+        !leaving && savedProject?.project.projectId === projectId;
+      if (!current()) return;
+      await runtime.refreshRead("z41-library-footage", {
+        project: () => savedProject, receipt: () => mountedReceipt, redrawing: () => redrawing, get: sessionGet, params,
+        document: scriptDocument, current,
+      });
+    }
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
-      libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
+      libraryCatalog: () => (savedProject ?? project).libraryFootage, refreshLibraryCatalog, ...live,
       onChange: state => {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);
@@ -371,7 +485,8 @@ async function start() {
     // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId, archived: context.archived === true }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId,
+        signedIn: !!accountAccess, archived: context.archived === true }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
@@ -401,6 +516,8 @@ async function start() {
         role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
       addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
     }
+    // The region runtime loads browser-local view preferences only from the
+    // verified actor in this receipt, never from the address or a pending read.
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncSpelling(project);
@@ -419,7 +536,7 @@ async function start() {
       if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
     });
   } catch (error) {
-    failProject(error?.reason ?? "unavailable");
+    failProject(error?.reason ?? "unavailable", error?.memberCode);
   }
 }
 
@@ -450,7 +567,7 @@ function signInButton() {
   return button;
 }
 
-function failProject(reason) {
+function failProject(reason, memberCode) {
   buildHandoff?.stop();
   buildHandoff = undefined;
   spelling.setAccess(null);
@@ -488,5 +605,14 @@ function failProject(reason) {
     home.textContent = "Back to Authoring home";
     status.append(...(reason === "signed-out" ? [" ", signInButton()] : []), " ", home);
   }
+  if (reason === "no-access" && memberCode) {
+    const code = document.createElement("span");
+    code.textContent = `Member code: ${memberCode}`;
+    status.append("\n", code);
+  }
 }
-void start();
+void start().then(() => {
+  if (savedProject?.headerContext?.mode !== "local") {
+    mountBuildMessages(frame, () => buildHandoff && savedProject?.project.projectId);
+  }
+});

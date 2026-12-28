@@ -6,13 +6,13 @@ const record = value => value !== null && typeof value === "object" && !Array.is
 const isLine = line => record(line) && [line.id, line.rowId, line.endTokenId, line.text, line.readCamera].every(value => typeof value === "string") &&
   Array.isArray(line.cameraCues);
 
-export function pickupRequest(head, options, choices) {
-  return { ...prompterRequest(head, options), pickups: { includeContext: options.includeContext, choices } };
+export function pickupRequest(head, { includeSectionNavigation, includeNonSpokenAnnotations, includeContext }, choices) {
+  return { ...prompterRequest(head, { includeSectionNavigation, includeNonSpokenAnnotations }), pickups: { includeContext, choices } };
 }
 
 export function checkedPickups(script, head) {
   if (!samePrompterHead(script, head) || typeof script.text !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(script.textSha256 ?? "") ||
-      typeof script.canCreate !== "boolean" || !Number.isSafeInteger(script.unlisted) || !Array.isArray(script.warnings) || !Array.isArray(script.passages) ||
+      typeof script.canCreate !== "boolean" || !Number.isSafeInteger(script.unlisted) || !Array.isArray(script.warnings) || !Array.isArray(script.passages) || !Array.isArray(script.needed) ||
       script.passages.some(passage => !record(passage) || typeof passage.id !== "string" || typeof passage.included !== "boolean" ||
         typeof passage.readText !== "string" || !Array.isArray(passage.entries) || !passage.entries.length ||
         !Array.isArray(passage.addedLineIds) || !Array.isArray(passage.lines) || !passage.lines.length || !passage.lines.every(isLine) ||

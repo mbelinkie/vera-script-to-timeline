@@ -9,13 +9,17 @@ import { readAll, recordedScript } from "./presenter-recording-fixture.js";
 // #2012: Pickups only, on really saved scripts, recordings and pickup marks.
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 type Host = Awaited<ReturnType<typeof recordedScript>>;
-let chosen: Host, undecided: Host, done: Host, unshot: Host, browser: Browser;
+let chosen: Host, undecided: Host, done: Host, unshot: Host, live: Host, browser: Browser;
 beforeAll(async () => {
   [chosen, undecided, done, unshot, browser] = await Promise.all([pickupScript(), pickupScript({ undecided: true }), recordedScript("done"),
     // Grey text edges and no hinting, as the design's pictures were drawn.
     recordedScript("unshot"), chromium.launch({ args: ["--disable-gpu", "--disable-lcd-text", "--force-color-profile=srgb", "--font-render-hinting=none"] })]);
 });
-afterAll(async () => { await browser?.close(); await Promise.all([chosen, undecided, done, unshot].map(h => h?.stop())); });
+afterAll(async () => {
+  // Close live browser connections before stopping the hosts, even after a failed assertion.
+  await browser?.close();
+  await Promise.all([chosen, undecided, done, unshot, live].map(h => h?.stop()));
+});
 
 async function open(h: Host, { width = 1400, who = "owner", query = "&float=prompter" } = {}) {
   const context = await browser.newContext({ viewport: { width, height: width === 1024 ? 768 : 1000 }, reducedMotion: "reduce",
@@ -305,38 +309,118 @@ it("opens on the full script before the first shoot, and lists every row in Pick
 });
 
 it("follows someone else's change and a new shoot, and takes the older script away", async () => {
+  live = await pickupScript();
+  const page = await open(live, { who: "viewer", query: "" });
+  await page.locator("[data-prompter-btn]").click();
+  await passages(page).nth(11).waitFor();
+  await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 11 of 12 passages");
+  await create(page).click();
+  await copy(page).waitFor();
+  // Looking away and back asks what is recorded again. The same answer takes nothing away.
+  const asked = page.waitForResponse(/presenter-recordings\/status$/u);
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await asked;
+  await page.waitForTimeout(300);
+  expect(await copy(page).count()).toBe(1);
+
+  const editor = await open(live, { who: "editor", query: "" });
+  const row = editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]');
+  await row.click();
+  await editor.keyboard.press("Control+End");
+  await editor.keyboard.type(" Again.");
+  await expect.poll(() => count(page), { timeout: 15_000 }).toBe("Pickups · 12 of 13 passages");
+  expect(await copy(page).count()).toBe(0);
+  expect(await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).isChecked()).toBe(false);
+  await create(page).click();
+  await copy(page).waitFor();
+
+  // A shoot of everything: nothing is left but the line marked for pickup.
+  await live.publish(document => readAll(document));
+  await page.bringToFront();
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 1 of 1 passage");
+  expect(await copy(page).count()).toBe(0);
+  await Promise.all([page.context().close(), editor.context().close()]);
+});
+
+// #2322: a shoot this close behind a colleague's edit left the page on the list from between the two, with its old script still offered.
+it.each(["after the edit is drawn", "while the edit is being drawn"])("follows a shoot whose answer brings the edit too, %s", async when => {
   const h = await pickupScript();
   try {
     const page = await open(h, { who: "viewer", query: "" });
     await page.locator("[data-prompter-btn]").click();
     await passages(page).nth(11).waitFor();
-    await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
-    await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 11 of 12 passages");
-    await create(page).click();
-    await copy(page).waitFor();
-    // Looking away and back asks what is recorded again. The same answer takes nothing away.
-    const asked = page.waitForResponse(/presenter-recordings\/status$/u);
-    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
-    await asked;
-    await page.waitForTimeout(300);
-    expect(await copy(page).count()).toBe(1);
-
+    const drawing = when.startsWith("while");
+    // The page's own read after the edit is slow, so it is answered only after the shoot.
+    let shoot = () => {};
+    const shot = new Promise<void>(resolve => { shoot = resolve; });
+    await page.route(/presenter-recordings\/status$/u, async route => { await shot; await route.continue(); });
+    // The list drawn for the edit is worked out before the shoot, and arrives after that answer.
+    if (drawing) await page.evaluate(() => {
+      const real = window.fetch.bind(window), hold = window as unknown as { held: number; answer: () => void };
+      const answered = new Promise<void>(resolve => { hold.answer = resolve; });
+      hold.held = 0;
+      window.fetch = async (...asked) => {
+        const response = await real(...asked);
+        if (typeof asked[0] === "string" && asked[0].endsWith("/prompter-export") && response.ok) { hold.held++; await answered; }
+        return response;
+      };
+    });
     const editor = await open(h, { who: "editor", query: "" });
-    const row = editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]');
-    await row.click();
+    await editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]').click();
     await editor.keyboard.press("Control+End");
     await editor.keyboard.type(" Again.");
-    await expect.poll(() => count(page), { timeout: 15_000 }).toBe("Pickups · 12 of 13 passages");
-    expect(await copy(page).count()).toBe(0);
-    expect(await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).isChecked()).toBe(false);
-    await create(page).click();
-    await copy(page).waitFor();
-
-    // A shoot of everything: nothing is left but the line marked for pickup.
+    if (drawing) await expect.poll(() => page.evaluate(() => (window as unknown as { held: number }).held), { timeout: 15_000 }).toBeGreaterThan(0);
+    else {
+      await expect.poll(() => count(page), { timeout: 15_000 }).toBe("Pickups · 13 of 13 passages");
+      await create(page).click();
+      await copy(page).waitFor();
+    }
     await h.publish(document => readAll(document));
-    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    const status = page.waitForResponse(/presenter-recordings\/status$/u);
+    shoot();
+    await (await status).finished();
+    if (drawing) {
+      await page.waitForTimeout(300);
+      await page.evaluate(() => { (window as unknown as { answer: () => void }).answer(); });
+    }
     await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 1 of 1 passage");
     expect(await copy(page).count()).toBe(0);
     await Promise.all([page.context().close(), editor.context().close()]);
+  } finally { await h.stop(); }
+});
+
+it("a read of what is recorded that fails takes nothing away, and breaks nothing before the first answer", async () => {
+  const h = await pickupScript();
+  try {
+    const page = await open(h, { who: "viewer", query: "" });
+    await page.locator("[data-prompter-btn]").click();
+    await passages(page).nth(11).waitFor();
+    // The page has not read about this shoot itself, only made its script from it.
+    await h.publish(document => readAll(document));
+    await create(page).click();
+    await copy(page).waitFor();
+    expect(await count(page)).toBe("Pickups · 1 of 1 passage");
+    await page.route(/presenter-recordings\/status$/u, route => route.fulfill({ status: 503, body: "{}" }));
+    const failed = page.waitForResponse(/presenter-recordings\/status$/u);
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await failed;
+    await page.waitForTimeout(300);
+    expect(await copy(page).count()).toBe(1);
+
+    const errors: string[] = [];
+    page.on("pageerror", error => { errors.push(error.message); });
+    await page.route(/prompter-export$/u, route => route.fulfill({ status: 503, body: "{}" }));
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.getByRole("button", { name: "Pickups only" }).click();
+    await page.getByText("Could not read the saved script.").first().waitFor();
+    const again = page.waitForResponse(/presenter-recordings\/status$/u);
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await again;
+    await page.waitForTimeout(300);
+    expect(errors).toEqual([]);
+    await page.context().close();
   } finally { await h.stop(); }
 });

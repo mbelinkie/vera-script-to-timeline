@@ -25,8 +25,9 @@ export interface ResearchRangePorts {
   /** Present only for the enrolled local writer; without it these routes are read-only. */
   saveUndo: ((projectId: string, input: FootageReplacementSave) =>
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>) | undefined;
-  signUndo: (projectId: string, originalRevision: number, digest: string) => string;
-  verifyUndo: (proof: string, projectId: string, originalRevision: number, digest: string) => boolean;
+  /** `followUp`: the choice was saved with the item's next move (#2229). Neither proof stands in for the other. */
+  signUndo: (projectId: string, originalRevision: number, digest: string, followUp: boolean) => string;
+  verifyUndo: (proof: string, projectId: string, originalRevision: number, digest: string, followUp: boolean) => boolean;
   resolveMedia?: typeof resolveResearchMedia;
   runWorker?: typeof runResearchMediaWorker;
 }
@@ -61,7 +62,7 @@ interface SavedUse {
 /** One saved use's own verified cut and trim, found by the identity the choices API gave it. */
 export function savedResearchUse(document: ScriptDocumentV2, occurrenceId: string): SavedUse | null {
   const id = (value: string) => value.toLowerCase() === occurrenceId;
-  for (const row of document.activeDraft.blocks) {
+  for (const row of [...document.activeDraft.blocks, ...(document.stash ?? []).flatMap(bundle => bundle.rows)]) {
     if (row.type === "visual_only") {
       if (id(row.id)) return { binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange };
       const child = row.additionalVisuals?.find(({ payload }) => id(payload.payloadId));
@@ -152,24 +153,29 @@ export async function handleResearchRange(request: Request, path: string, ports:
 
   if (!ports.saveUndo) return reply(404, { error: "not_found" });
   if (target === "undo") {
-    const { expectedRevision, originalRevision, expectedDigest, clientMutationId, undoProof } = body;
-    if (!exact(body, ["expectedRevision", "expectedDigest", "clientMutationId", "originalRevision", "undoProof"]) ||
+    const { expectedRevision, originalRevision, expectedDigest, clientMutationId, undoProof, savedDigest } = body;
+    const followUp = savedDigest !== undefined;
+    if (!exact(body, ["expectedRevision", "expectedDigest", "clientMutationId", "originalRevision", "undoProof",
+      ...(followUp ? ["savedDigest"] : [])]) ||
+        (savedDigest !== undefined && (typeof savedDigest !== "string" || !DIGEST.test(savedDigest))) ||
         !whole(expectedRevision, 1) || !whole(originalRevision) || originalRevision >= expectedRevision ||
         typeof expectedDigest !== "string" || !DIGEST.test(expectedDigest) ||
         typeof clientMutationId !== "string" || !UUID.test(clientMutationId) || typeof undoProof !== "string") {
       return reply(400, { error: "invalid_request" });
     }
-    if (!ports.verifyUndo(undoProof, projectId, originalRevision, expectedDigest)) {
+    if (!ports.verifyUndo(undoProof, projectId, originalRevision, savedDigest ?? expectedDigest, followUp)) {
       return reply(409, { error: "version_conflict" });
     }
     try {
-      // The exact revision before the choice, only while the head is exactly the choice.
+      // The exact revision before the choice, only while the head is exactly the choice. One saved
+      // with a follow-up may have other people's saves after it: only its own change is reversed.
       const saved = await ports.saveUndo(projectId, { clientMutationId, expectedRevision, expectedDigest,
-        edit: { kind: "undo", originalRevision } });
+        edit: { kind: "undo", originalRevision, ...(savedDigest === undefined ? {} : { savedDigest }) } });
       return reply(200, { projectId, revision: saved.revision, digest: saved.digest });
     } catch (error) {
       if (error instanceof ProjectAuthError || error instanceof ProjectDocumentError) {
-        return reply(error.status, { error: error.code });
+        const operationCode = error instanceof ProjectDocumentError ? error.metadata?.operationCode : undefined;
+        return reply(error.status, { error: error.code, ...(operationCode === undefined ? {} : { operationCode }) });
       }
       return reply(503, { error: "service_unavailable" });
     }
@@ -181,7 +187,8 @@ export async function handleResearchRange(request: Request, path: string, ports:
     body: JSON.stringify({ ...body, occurrenceId: target }) });
   if (!response.ok || body.choice !== "update") return response;
   const receipt = await response.json() as { revision: number; digest: string };
-  return reply(200, { ...receipt, undoProof: ports.signUndo(projectId, Number(body.expectedRevision), receipt.digest) });
+  return reply(200, { ...receipt, undoProof: ports.signUndo(projectId, Number(body.expectedRevision), receipt.digest,
+    Object.hasOwn(body, "followUp")) });
 
   function mediaRefusal(error: unknown): Response {
     request.signal.throwIfAborted();

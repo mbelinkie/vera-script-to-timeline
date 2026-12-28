@@ -117,7 +117,7 @@ export type NarratedVisualPayloadV2 = {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   researchStill?: ResearchStillSnapshotV2;
   /**
    * Per-occurrence on-screen credit; absent is off.
@@ -242,7 +242,7 @@ export type VisualOnlyBlockV2 = {
   stashChecklist?: StashChecklistV2;
   stashOrigin?: StashOriginV2;
   version: number;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 };
 export type StandaloneVisualPayloadV2 = {
@@ -326,12 +326,12 @@ export type VisualOnlyAdditionalV2 = {
 } & {
   payload: StandaloneVisualPayloadV2;
   visualOnlyTiming: VisualOnlyTimingV2;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 } & {
   payload: StandaloneVisualPayloadV2;
   visualOnlyTiming: VisualOnlyTimingV2;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 };
 export type SupportingItemV2 = {
@@ -570,6 +570,7 @@ export type TimelineEventV2 = {
     | "quote_box"
     | "lower_third"
     | "still_credit"
+    | "wall_of_text"
     | "source_audio"
     | "music"
     | "row_audio"
@@ -596,6 +597,7 @@ export type TimelineEventV2 = {
   sourceTimeMapping: PreparationTimeMappingV1 | null;
   preparationBindingHash: string | null;
   audio: SourceAudioEventV2 | null;
+  wallOfText?: WallOfTextTitleV2;
   /**
    * Frozen project intent for optional package-time baked-bar analysis.
    */
@@ -1427,6 +1429,44 @@ export interface ResearchClipSnapshotV2 {
   updatedAt?: string;
 }
 /**
+ * A Research clip placed without transcript evidence. It names no track, segment or word timing, and its own words are never timed.
+ */
+export interface ResearchPlainClipSnapshotV2 {
+  /**
+   * library_item is stored only in the Library; player_range was marked by hand on the player. Each has its own exact-version read in Research.
+   */
+  form: "library_item" | "player_range";
+  /**
+   * This record carries none, even if Research has a transcript of the source.
+   */
+  transcriptEvidence: "none";
+  researchProjectId: string;
+  clipId: string;
+  clipVersion: number;
+  sourceId: string;
+  source: {
+    /**
+     * Absent when nobody has named the source.
+     */
+    title?: string;
+    url?: string;
+    youtubeVideoId?: string;
+    /**
+     * The original's media identity when it is a file on someone's Mac. Never a path.
+     */
+    localFile?: {
+      sha256: string;
+      byteSize: number;
+    };
+  };
+  startMs: number;
+  endMs: number;
+  title?: string;
+  text?: string;
+  originalText?: string;
+  speaker?: string;
+}
+/**
  * Immutable Research kept-still identity and original asset pin for this image occurrence. Display and thumbnail assets are acquired later and are never persisted here.
  */
 export interface ResearchStillSnapshotV2 {
@@ -2227,6 +2267,10 @@ export interface CompilerDependenciesV2 {
   rowAudioLowAttenuationDb?: number;
   rowAudioTreatment?: RowAudioTreatmentV2;
   /**
+   * Opt in to the offline music and ambience level curve under narration and speech. Prep Media does not set this input.
+   */
+  rowAudioDucking?: "speech-v1";
+  /**
    * Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.
    */
   musicBindings?: (ReadyMusicBindingV2 | MissingMusicBindingV2)[];
@@ -2245,6 +2289,14 @@ export interface CompilerDependenciesV2 {
    */
   pageSpotlights?: PageSpotlightInputV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
+  /**
+   * Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.
+   */
+  wallOfTextCountdown?: {
+    assetId: string;
+    contentHash: string;
+    frameCount: number;
+  };
   /**
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
    */
@@ -3022,6 +3074,16 @@ export interface EventProvenanceV2 {
   boundaryEvidenceMethod?:
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
 }
+export interface WallOfTextTitleV2 {
+  text: string;
+  countdown?: WallOfTextCountdownPlacementV2;
+}
+export interface WallOfTextCountdownPlacementV2 {
+  predecessorEventId: string;
+  recordRange: FrameRangeV2;
+  sourceRange: FrameRangeV2;
+  trackIndex: number;
+}
 /**
  * Original camera stays available to overlays; background samples are rebased into delivered PNG space.
  */
@@ -3090,7 +3152,7 @@ export interface YouTubePageCompositeV1 {
   framing: YouTubePresentationCropV2;
 }
 /**
- * Verified music bed treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.
+ * Verified row audio treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.
  */
 export interface MusicEventV2 {
   spanId: string;
@@ -3098,9 +3160,22 @@ export interface MusicEventV2 {
   endRowId: string;
   audioHash: string;
   gainDb: number;
+  /**
+   * Music and ambience only. Strictly ordered by frame offset from the cue's record start, including its end boundary when needed. Interpolate linearly in dB and use gainDb outside the points.
+   *
+   * @minItems 2
+   */
+  levelPoints?: [RowAudioLevelPointV2, RowAudioLevelPointV2, ...RowAudioLevelPointV2[]];
   fadeInFrames: number;
   fadeOutFrames: number;
   requestedEndFrame: number;
+}
+export interface RowAudioLevelPointV2 {
+  frameOffset: number;
+  /**
+   * Gain in thousandths of a decibel, rounded to the nearest integer with ties toward the higher gain.
+   */
+  gainMilliDb: number;
 }
 export interface StillPictureTreatmentV2 {
   kind: "still";
@@ -3317,6 +3392,7 @@ export interface EventResultV2 {
     | "quote_box"
     | "lower_third"
     | "still_credit"
+    | "wall_of_text"
     | "source_audio"
     | "music"
     | "row_audio"
@@ -3357,6 +3433,7 @@ export interface BuildDiagnosticV2 {
     | "MIGRATION_REVIEW_REQUIRED"
     | "PRESENTER_ALIGNMENT_UNRESOLVED"
     | "TEMPORARY_PRESENTER_STILL"
+    | "WALL_COUNTDOWN_NOT_SET"
     | "BOUNDARY_EVIDENCE_REQUIRED"
     | "GRAPHIC_PROVENANCE_INCOMPLETE"
     | "GRAPHIC_PROVENANCE_MISMATCH"
@@ -3555,6 +3632,7 @@ export interface AuthoringProjectSettingsV2 {
     featherPageUnits: number;
   };
   transitions?: ProjectTransitionsV2;
+  renderPresets?: ProjectRenderPresetsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
 export interface PresenterStillReference2 {
@@ -3626,6 +3704,21 @@ export interface ProjectTransitionsV2 {
     brollToPresenter: string | null;
     brollToBroll: string | null;
   };
+}
+/**
+ * Project list of tested Resolve MP4 presets. Absent means an empty list.
+ */
+export interface ProjectRenderPresetsV2 {
+  entries: ProjectRenderPresetV2[];
+  /**
+   * ID of one of the saved entries, or null when no default is set.
+   */
+  defaultId: string | null;
+}
+export interface ProjectRenderPresetV2 {
+  id: string;
+  name: string;
+  fingerprint: string;
 }
 /**
  * Immutable project-owned PNG sequence; absent means no countdown.

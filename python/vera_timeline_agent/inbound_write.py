@@ -11,6 +11,13 @@ from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from .observe_timeline_cli import _source_length
+from .review_gap_row import (
+    GAP_ROW_CONFLICT,
+    _clip,
+    _wordless,
+    gap_row_starts,
+    gap_row_state,
+)
 from .review_target_rules import (
     _events_by_row,
     _kinds,
@@ -28,24 +35,6 @@ _WORD_CUTS = (
     / "packages/contracts/src/review-word-cuts-cli.ts"
 )
 _BOUNDS = ("narrationSourceStartFrame", "narrationFrames", "narrationAudioHash")
-
-
-def _clip(item: Json, start: int) -> Json:
-    fields = (
-        "mediaId",
-        "name",
-        "sourceStartFrame",
-        "sourceEndFrame",
-        "trackKind",
-        "trackIndex",
-        "durationFrames",
-        "framing",
-    )
-    result = {k: item[k] for k in fields if item.get(k) is not None}
-    if not result.get("mediaId"):
-        raise ValueError("Cannot bind a Resolve cut without a media ID")
-    result["offset"] = item["startFrame"] - start
-    return result
 
 
 def _clip_key(event: Json) -> str:
@@ -528,43 +517,6 @@ def _persist_wordless_boundary(
     block["visualOnlyTiming"]["durationOverrideMs"] = ms
 
 
-def _wordless(case: Json, entries: list[Json]) -> Json:
-    # Linked picture and sound in one gap are one new row with every clip.
-    items = [e["item"] for e in entries]
-    first = min(items, key=lambda i: (i["startFrame"], i["resolveItemId"]))
-    start = first["startFrame"]
-    end = max(i["startFrame"] + i["durationFrames"] for i in items)
-    # The abbreviated harbour fixtures use a 24 fps spine.
-    rate = (
-        case["baselineManifest"]
-        .get("timeline", {})
-        .get("frameRate", {"numerator": 24, "denominator": 1})
-    )
-    duration = Fraction((end - start) * rate["denominator"], rate["numerator"])
-    identity = f"{case['currentDocument']['id']}:{first['resolveItemId']}"
-    return {
-        "type": "visual_only",
-        "id": str(uuid5(NAMESPACE_URL, identity)),
-        "version": 1,
-        "payload": {
-            "kind": "visual",
-            "payloadId": str(uuid5(NAMESPACE_URL, identity + ":payload")),
-            "pictureKind": "intentional_placeholder",
-            "source": {
-                "kind": "intentional_placeholder",
-                "text": first.get("name") or "Resolve clip",
-            },
-            "audioPolicy": "mute",
-            "framingPolicy": "contain",
-        },
-        "visualOnlyTiming": {
-            "kind": "visual_only",
-            "durationOverrideMs": int(duration * 1000),
-        },
-        "resolveCut": {"clips": [_clip(item, start) for item in items]},
-    }
-
-
 def _removed_beds(case: Json, rows: list[str], seen: Json) -> set[str]:
     """Authored music spans whose native bed left Resolve with these rows."""
     ids = {
@@ -642,13 +594,47 @@ def _append_presenter_choices(owner: Json, source: Json) -> None:
             owner.setdefault(field, []).extend(deepcopy(added))
 
 
-def _baseline_row(baseline: Json, current: Json) -> Json:
+def _baseline_row(baseline: Json, current: Json, document: Json) -> Json:
     """The frozen row Resolve was built from, with the take choices of today."""
+    _assert_restore_words_available(baseline, document)
     row: Json = deepcopy(baseline)
     for field in _PRESENTER_FIELDS:
         row.pop(field, None)
     _append_presenter_choices(row, current)
     return row
+
+
+def _stashed_rows(document: Json) -> list[Json]:
+    return [row for bundle in document.get("stash", []) for row in bundle["rows"]]
+
+
+def _token_ids(row: Json) -> set[str]:
+    return {token["id"] for token in row.get("tokens", [])}
+
+
+def _assert_restore_words_available(baseline: Json, document: Json) -> None:
+    """A frozen row may replace itself, but not reclaim another row's words."""
+    words = _token_ids(baseline)
+    for row in document["activeDraft"]["blocks"]:
+        if row["id"] != baseline["id"] and words & _token_ids(row):
+            raise ValueError(
+                "Cannot restore this row: its words are already in another script row"
+            )
+    for row in _stashed_rows(document):
+        if row["id"] == baseline["id"] or words & _token_ids(row):
+            raise ValueError("Cannot restore this row: it or its words are in Stash")
+
+
+def _assert_unique_row_words(document: Json) -> None:
+    """Check owned identities, not historical presenter anchors or references."""
+    seen: set[str] = set()
+    for row in document["activeDraft"]["blocks"] + _stashed_rows(document):
+        for identity in [row["id"], *(token["id"] for token in row.get("tokens", []))]:
+            if identity in seen:
+                raise ValueError(
+                    f"Cannot reconcile duplicate row/token identity: {identity}"
+                )
+            seen.add(identity)
 
 
 def _restored_row(case: Json, document: Json, key: str) -> Json:
@@ -662,6 +648,7 @@ def _restored_row(case: Json, document: Json, key: str) -> Json:
     baseline = next(
         b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == key
     )
+    _assert_restore_words_available(baseline, document)
     row: Json = deepcopy(baseline)
     if not any(
         b.get("type") == "narration"
@@ -854,6 +841,54 @@ def _as_held(
     }
 
 
+def _merged_bed_ownership(
+    document: Json,
+    case: Json,
+    covered: list[str],
+    held: Mapping[str, Json],
+    resolve_beds: Mapping[str, str],
+    script_beds: set[str],
+    edits: Json,
+) -> Json:
+    """Keep one representation of each authored bed in the joined cut."""
+    spans = {span["id"] for span in document.get("rowAudioSpans", [])}
+    if not spans:
+        return edits
+    # Accept takes Resolve's version of a script-changed bed; Combine
+    # preserves the script's bed when Resolve has not also changed it.
+    script_changed = _script_beds(case, {})
+    owners = set(covered)
+    authored: dict[str, str] = {}
+    replaced: set[str] = set()
+    for event in case["baselineManifest"]["events"]:
+        if (
+            event["kind"] not in {"music", "row_audio"}
+            or "music" not in event
+            or event["provenance"]["blockId"] not in owners
+        ):
+            continue
+        event_id = event["eventId"]
+        span_id = event["music"]["spanId"]
+        if span_id not in spans:
+            continue  # No authored occurrence: the native cut is its only copy.
+        authored[event_id] = span_id
+        if event_id not in script_beds and (
+            event_id in resolve_beds or event_id in script_changed
+        ):
+            replaced.add(span_id)
+    if replaced:
+        document["rowAudioSpans"] = [
+            span for span in document["rowAudioSpans"] if span["id"] not in replaced
+        ]
+    # Ownership-only omissions must not trigger the Combine overlap guard.
+    merged_edits = dict(edits)
+    for row in covered:
+        for item in held[row]["items"]:
+            if (span_id := authored.get(item["eventId"])) and span_id not in replaced:
+                merged_edits[item["resolveItemId"]] = None
+    return merged_edits
+
+
 def _merged_cut(
     rows: list[str],
     owner: str,
@@ -973,8 +1008,11 @@ def reconcile_script(
     kinds = _kinds(case["baselineManifest"])
     changes = resolve_changes(case, history)
     starts = changes["starts"]
+    # Later clips in a gap go after the rows accepted from it earlier.
+    starts.update(gap_row_starts(case, changes["added"], blocks))
     held = _as_held(saved, changes["handed"], changes["given"])
     structural = False
+    replayed = 0
     transitions = [c for c in writes if "boundaryRows" in c]
     for card in (c for c in writes if "boundaryRows" not in c):
         keys = card["rows"]
@@ -998,6 +1036,12 @@ def reconcile_script(
             entries = [e for e in changes["added"] if e["owner"] == keys[0]]
             block = _wordless(case, entries)
             start = min(e["item"]["startFrame"] for e in entries)
+            state = gap_row_state(blocks, block)
+            if state == "conflict":
+                raise ValueError(GAP_ROW_CONFLICT)
+            if state == "same":
+                replayed += 1
+                continue
             _insert(blocks, [block], start, starts)
             starts[block["id"]] = start
             structural = True
@@ -1035,7 +1079,7 @@ def reconcile_script(
             source_blocks = [
                 restored[row]
                 if row in restored
-                else _baseline_row(baseline[row], current[row])
+                else _baseline_row(baseline[row], current[row], document)
                 if use_baseline
                 else deepcopy(current[row])
                 for row in covered
@@ -1064,8 +1108,11 @@ def reconcile_script(
             owner = source_blocks[0]
             for source in source_blocks[1:]:
                 _append_merged_row(owner, source, replacements)
+            merged_edits = _merged_bed_ownership(
+                document, case, covered, held, changes["music"], script_beds, edits
+            )
             owner["resolveCut"], source_clips = _merged_cut(
-                covered, owner_key, held, changes, seen, history, kinds, edits
+                covered, owner_key, held, changes, seen, history, kinds, merged_edits
             )
             start = starts[owner_key]
             for entry in changes["added"]:
@@ -1138,7 +1185,7 @@ def reconcile_script(
                 "both_"
             ):
                 blocks[index] = (
-                    _baseline_row(baseline[key], blocks[index])
+                    _baseline_row(baseline[key], blocks[index], document)
                     if blocks[index].get("type") == "narration"
                     else _restored_row(case, document, key)
                 )
@@ -1193,6 +1240,8 @@ def reconcile_script(
                 _persist_wordless_boundary(
                     case, block, prior, blocks, baseline, saved, seen, kinds, changes
                 )
+    if replayed == len(writes):
+        return original
     for card in transitions:
         write_transition(document, card["rows"][0], card["after"])
     if structural or transitions:
@@ -1201,6 +1250,7 @@ def reconcile_script(
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"
     document = _cut_words(document, writes)
+    _assert_unique_row_words(document)
     if "liveContentHash" in document:
         del document["liveContentHash"]
         document["liveContentHash"] = _compiler_hash(document)

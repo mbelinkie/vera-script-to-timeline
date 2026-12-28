@@ -1,7 +1,9 @@
 import { createPageScroller } from "./page-scroller.js";
 import { createBodyRow, showSidebar } from "./body-row.js";
 import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
+import { applyThumbnailGeometry } from "./view-thumbnails.js";
 import { sidebarClosed } from "./sidebar-navigation.js";
+import { localFileStore } from "./z46-local-files-store.js";
 
 export default {
   id: "z12-shell",
@@ -20,6 +22,7 @@ export default {
     "dfz-doc-body-shell.generated.css",
     "dfz-footer.generated.css",
     "footer.css",
+    "view-preferences.css",
   ],
   async read(ctx, get) {
     const saved = ctx.savedProject;
@@ -27,7 +30,10 @@ export default {
   },
   mount(ctx) {
     let mounted, saved = ctx.savedProject;
+    const settings = saved.projectSettings;
+    if (settings) settings.localFiles = () => localFileStore(saved);
     ctx.defer(() => {
+      if (settings) delete settings.localFiles;
       mounted?.row.remove();
       mounted?.footer.remove();
       ctx.slots.delete("rowMount");
@@ -37,9 +43,24 @@ export default {
     const newFooter = viewport => createFooter(ctx.document, viewport,
       { ...saved, head: { document: ctx.edits?.state()?.document ?? saved.head.document } },
       () => (ctx.savedProject ?? saved).projectSettings);
+    const applyScale = () => {
+      if (!mounted || !ctx.viewPreferences) return;
+      const { size, thumbs, stash } = ctx.viewPreferences.get();
+      mounted.rowMount.style.zoom = size === 100 ? "" : String(size / 100);
+      if (size > 100) mounted.rowMount.setAttribute("data-view-enlarged", "");
+      else mounted.rowMount.removeAttribute("data-view-enlarged");
+      mounted.rowMount.style.setProperty("--view-thumbnail-scale", String(thumbs / 100));
+      applyThumbnailGeometry(mounted.rowMount, thumbs);
+      mounted.panel.style.setProperty("--view-stash-scale", String(stash / 100));
+      // The locked small-text fixture only zoomed the script. Live settings also zoom the sidebar.
+      const scale = ctx.viewPreferences.fixture ? 1 : size / 100;
+      mounted.panel.style.setProperty("--view-authoring-scale", String(scale));
+      if (scale === 1) mounted.panel.removeAttribute("data-view-scaled");
+      else mounted.panel.setAttribute("data-view-scaled", "");
+    };
     const render = () => {
       const viewport = ctx.viewport();
-      const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
+      const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params, ctx.viewPreferences);
       const { row, splitter, panel } = createBodyRow(ctx.document, viewport,
         sidebarClosed(saved.headerContext?.role, ctx.params));
       row.append(root, splitter, panel);
@@ -77,13 +98,15 @@ export default {
       mounted = { row, root, rowMount, splitter, panel, footer };
       ctx.slots.set("rowMount", rowMount);
       ctx.slots.set("sidePanel", panel);
+      applyScale();
     };
     render();
+    if (ctx.viewPreferences) ctx.defer(ctx.viewPreferences.subscribe(applyScale));
     ctx.onResize(render);
     ctx.onScriptRedraw?.(() => {
       saved = ctx.savedProject;
       const viewport = ctx.viewport();
-      const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
+      const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params, ctx.viewPreferences);
       const footer = newFooter(viewport);
       // The column stays, but a view opened in place can close or open it (#1982).
       const closed = sidebarClosed(saved.headerContext?.role, ctx.params);
@@ -92,11 +115,12 @@ export default {
       mounted.footer.replaceWith(footer);
       mounted = { ...mounted, root, rowMount, footer };
       ctx.slots.set("rowMount", rowMount);
+      applyScale();
     });
     const redrawRuntime = () => {
       const latest = ctx.edits?.state()?.document ?? saved.head.document;
       if (!latest || !mounted) return;
-      const { main, sub, aria } = runtimeText(latest, saved.runtimePace);
+      const { main, sub, aria } = runtimeText(latest, saved.runtimePace, localFileStore(saved));
       const button = mounted.footer.querySelector("[data-r34rt]");
       const update = (selector, value) => {
         // Update only the inner span of each lifted text binding; keep the button,
