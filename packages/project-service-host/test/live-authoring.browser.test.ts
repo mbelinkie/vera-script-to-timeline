@@ -1706,26 +1706,32 @@ it.each(["search and retry", "late insert refusal", "Research denial", "account 
     }
   }, 35_000);
 
+/** The fixture's script with a second narration row, so an edit can miss the selected words. */
+function twoRowSeed(h: Fixture): ScriptDocumentV2 {
+  const seed = structuredClone(h.document);
+  const first = seed.activeDraft.blocks[0];
+  if (first?.type !== "narration") throw new Error("Expected a narration row");
+  const base = first.primaryVisualSequence?.slots[0];
+  if (base?.kind !== "content") throw new Error("Expected the fixture's base card");
+  base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
+  const second = structuredClone(first);
+  second.id = randomUUID();
+  second.orderKey = "a1";
+  second.tokens = second.tokens.map((token) => ({ ...token, id: randomUUID() }));
+  const sequence = second.primaryVisualSequence;
+  if (!sequence) throw new Error("Expected the fixture's visual sequence");
+  sequence.id = randomUUID();
+  sequence.slots = sequence.slots.map((slot) => ({ ...slot, id: randomUUID() }));
+  seed.activeDraft.blocks.push(second);
+  return seed;
+}
+
 it.each([false, true])("#961 leaves live edits and Undo free during acquisition (stale=%s)", async (stale) => {
   const h = await accountFixture();
   let browser: Browser | undefined;
   let release = () => {};
   try {
-    const seed = structuredClone(h.document);
-    const first = seed.activeDraft.blocks[0];
-    if (first?.type !== "narration") throw new Error("Expected a narration row");
-    const base = first.primaryVisualSequence?.slots[0];
-    if (base?.kind !== "content") throw new Error("Expected the fixture's base card");
-    base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
-    const second = structuredClone(first);
-    second.id = randomUUID();
-    second.orderKey = "a1";
-    second.tokens = second.tokens.map(token => ({ ...token, id: randomUUID() }));
-    const sequence = second.primaryVisualSequence;
-    if (!sequence) throw new Error("Expected a visual sequence");
-    sequence.id = randomUUID();
-    sequence.slots = sequence.slots.map(slot => ({ ...slot, id: randomUUID() }));
-    seed.activeDraft.blocks.push(second);
+    const seed = twoRowSeed(h);
     await h.documents.putDocument(h.projectId, h.actors.owner!, {
       expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
     });
@@ -1915,6 +1921,98 @@ it("#1024 lets slow Stash audio preparation finish while edits and Undo stay fre
     await expect.poll(async () => (await saved()).document.stashResearchItems).toHaveLength(1);
     await editor.locator("#undo").click();
     await expect.poll(async () => (await saved()).document.stashResearchItems ?? []).toHaveLength(0);
+  } finally {
+    release();
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
+it.each([false, true])("#2444 leaves live edits and Undo free while a saved Library file prepares (stale=%s)", async (stale) => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  let release = () => {};
+  try {
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: twoRowSeed(h),
+    });
+    browser = await chromium.launch();
+    const editor = await editorPage(browser, h, "editor");
+    const rows = editor.locator("[data-narration-editor]");
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const researchProjectId = randomUUID(), itemId = randomUUID();
+    type Intent = { document: ScriptDocumentV2; expectedDocumentRevision: number; cueId: string; preparedReceipt?: string;
+      placement: { rowId: string; startTokenId: string } };
+    const prepares: Intent[] = [], commits: Intent[] = [];
+    let arrived = () => {};
+    const started = new Promise<void>(resolve => { arrived = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await editor.route("**/authoring/research-audio-prepare", async route => {
+      prepares.push(route.request().postDataJSON() as Intent);
+      arrived();
+      await held;
+      await route.fulfill({ json: { ok: true, preparedReceipt: "synthetic-file-receipt" } });
+    });
+    await editor.route("**/authoring/research-audio-insert", async route => {
+      const body = route.request().postDataJSON() as Intent;
+      commits.push(body);
+      const row = body.document.activeDraft.blocks.find(block => block.id === body.placement.rowId);
+      if (row?.type !== "narration") throw new Error("Expected a narration row");
+      const hash = "sha256:" + "a".repeat(64);
+      await route.fulfill({ json: placePreparedRowAudioV2(body.document, body.expectedDocumentRevision, {
+        kind: "place_row_audio", role: "effects", cueId: body.cueId, expectedRevision: body.expectedDocumentRevision,
+        point: { kind: "word", anchor: { blockId: row.id, tokenId: body.placement.startTokenId,
+          quotedWord: row.tokens.find(token => token.id === body.placement.startTokenId)!.value,
+          anchorVersion: row.version, affinity: "before" } },
+        sourceInFrame: 0, sourceOutFrame: 24,
+      }, { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, contentHash: hash,
+        researchSelection: { researchProjectId, sourceId: randomUUID(), sourceVersion: 1, itemId, itemVersion: 1,
+          title: "Synthetic", startMs: 0, endMs: 1000, playbackHash: hash } }) });
+    });
+    const original = await rows.last().innerText();
+    const basis = (await saved()).document.activeDraft.blocks[0];
+    if (basis?.type !== "narration" || !basis.primaryVisualSequence) throw new Error("Expected selected words");
+    const item = { researchProjectId, itemId, itemVersion: 1, sourceVersion: 1, role: "sound_effect" };
+    const placement = { kind: "selected_words", rowId: basis.id, expectedRowVersion: basis.version,
+      expectedSequenceVersion: basis.primaryVisualSequence.version,
+      startTokenId: basis.tokens[0]!.id, endTokenId: basis.tokens[0]!.id };
+    const pending = editor.evaluate<boolean>(`import('/app.js').then(app =>
+      app.queueResearchAudioInsert(${JSON.stringify(item)}, ${JSON.stringify(placement)}))`);
+    void pending.catch(() => {});
+    await Promise.race([started, pending.then(result => {
+      throw new Error("Placement returned before the held prepare request: " + JSON.stringify(result));
+    })]);
+    await rows.last().fill(original + " changed");
+    await rows.last().blur();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks[1]).toMatchObject({ text: original + " changed" });
+    await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+    await editor.locator("#undo").click();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks[1]).toMatchObject({ text: original });
+    // Leave another accepted edit on the latest basis before the file is ready.
+    const target = stale ? rows.first() : rows.last();
+    const text = await target.innerText() + " retained";
+    await target.fill(text);
+    await target.blur();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks[stale ? 0 : 1]).toMatchObject({ text });
+    await expect.poll(() => editor.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    expect(commits).toHaveLength(0);
+    release();
+    expect(await pending).toBe(!stale);
+    if (stale) {
+      expect(await editor.locator("#save-status").innerText()).toBe("The selected narration changed. Select the words again.");
+      expect(commits).toHaveLength(0);
+      expect((await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
+    } else {
+      expect(prepares).toHaveLength(1);
+      expect(commits).toHaveLength(1);
+      expect(commits[0]).toMatchObject({ preparedReceipt: "synthetic-file-receipt", cueId: prepares[0]!.cueId,
+        placement: prepares[0]!.placement });
+      await expect.poll(async () => (await saved()).document.rowAudioSpans).toMatchObject([{ id: prepares[0]!.cueId, role: "effects" }]);
+      await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+      await editor.locator("#undo").click();
+      await expect.poll(async () => (await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
+      expect((await saved()).document.activeDraft.blocks[1]).toMatchObject({ text });
+    }
   } finally {
     release();
     await browser?.close();
