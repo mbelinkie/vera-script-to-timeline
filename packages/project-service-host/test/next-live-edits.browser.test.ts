@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { decodeMessage } from "@vera/project-collaboration";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { caret, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
@@ -254,6 +256,61 @@ async function cutOff(page: Page) {
 const reconnect = (page: Page) => page.unroute("**/collaboration-ticket");
 const unsaved = "Couldn’t save the script. Your unsaved changes are still here.";
 const offered = (words: string) => "Input not applied; copy your pending text here: " + words;
+
+it.each(["unsaved", "acknowledged", "ack lost"])("offers a deleted section title only if the offline rename was unsaved (%s)", async save => {
+  await studio(["Before", "After"], async ({ h, open }) => {
+    const owner = h.actors.owner!;
+    const { document, revision } = await h.documents.getDocument(h.projectId, owner);
+    const sectionId = randomUUID();
+    document.activeDraft.blocks.splice(1, 0, { id: sectionId, orderKey: "middle", type: "section", title: "Middle", version: 1 });
+    await h.documents.putDocument(h.projectId, owner, { document, expectedRevision: revision, clientMutationId: randomUUID() });
+    let lostAck = false;
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", save === "ack lost" ? page =>
+      page.routeWebSocket(/\/collaboration/u, socket => {
+        const server = socket.connectToServer();
+        server.onMessage(bytes => {
+          const message = typeof bytes === "string" ? null : decodeMessage(bytes);
+          if (message?.type === "status" && message.body.ackedSeq > 0) {
+            // Drop the receipts, keeping the shared updates and the initial live-head broadcast.
+            lostAck = true;
+          } else socket.send(bytes);
+        });
+      }) : undefined)]);
+    const heading = (page: Page) => page.locator(`[data-z20-block="${sectionId}"]`);
+    const action = async (page: Page, name: "Rename" | "Delete break") => {
+      await heading(page).hover();
+      await heading(page).getByRole("button", { name: /^Section actions for /u }).click();
+      await page.getByRole("menuitem", { name: new RegExp("^" + name, "u") }).click();
+    };
+    await cutOff(b);
+    await action(b, "Rename");
+    await b.locator("[data-secedit]").fill("Typed offline");
+    await b.locator("[data-secedit]").press("Enter");
+    await heading(b).getByRole("heading", { name: "Typed offline" }).waitFor();
+    await expect.poll(() => status(b)).toBe(unsaved);
+    if (save !== "unsaved") {
+      await reconnect(b);
+      await heading(a).getByRole("heading", { name: "Typed offline" }).waitFor({ timeout: 45_000 });
+      await expect.poll(async () => {
+        const saved = await h.documents.getDocument(h.projectId, owner);
+        return saved.document.activeDraft.blocks.find(row => row.id === sectionId);
+      }).toMatchObject({ title: "Typed offline" });
+      if (save === "acknowledged") await b.locator('#next-frame[data-save="saved"]').waitFor();
+      else {
+        await expect.poll(() => lostAck).toBe(true);
+        await b.locator('#next-frame[data-save="saving"]').waitFor();
+      }
+    }
+    await action(a, "Delete break");
+    await heading(a).waitFor({ state: "detached" });
+    await expect.poll(() => savedTexts(h)).toEqual(["Before", "After"]);
+    if (save === "unsaved") await reconnect(b);
+    await heading(b).waitFor({ state: "detached", timeout: 45_000 });
+    await expect.poll(() => status(b)).toBe(save === "unsaved" ? offered("Typed offline") : "");
+    expect(await status(a)).toBe("");
+  });
+}, 90_000);
+
 async function rowMenu(page: Page, rowId: string, item: "delete" | "stash") {
   await prose(page, rowId).hover();
   await page.locator(`[data-rowmenu="${rowId}"]`).click();
@@ -804,6 +861,48 @@ it("warns before leaving while unsent words are held, then offers each row on it
     const seen = await saves.jsonValue();
     expect(seen.slice(seen.indexOf("failed"), seen.lastIndexOf("failed") + 1)).not.toContain("saved");
     expect(await savedTexts(h)).toEqual(["one", "two"]);
+  });
+}, 90_000);
+
+it("offers both rows of an offline split after access changes", async () => {
+  await studio(["one", "two"], async ({ h, rows, open }) => {
+    const b = await open("editor");
+    await caret(b, rows[1]!, 3);
+    await b.keyboard.type(" saved");
+    await expect.poll(() => savedTexts(h)).toEqual(["one", "two saved"]);
+    await b.locator('#next-frame[data-save="saved"]').waitFor();
+    const release = await heldThroughTwoChanges(h, b, async () => {
+      await caret(b, rows[0]!, 3);
+      await b.keyboard.type(" alpha beta");
+      await caret(b, rows[0]!, 10);
+      await b.keyboard.press("Tab");
+      await shows(b, ["one alpha", "beta", "two saved"]);
+    });
+    release();
+    await shows(b, ["one", "two saved"]);
+    await expect.poll(() => status(b)).toMatch(/copy your pending text here: one alpha\nbeta$/u);
+    expect(await savedTexts(h)).toEqual(["one", "two saved"]);
+  });
+}, 90_000);
+
+it("offers no words from an offline split undone before access changes", async () => {
+  await studio(["one alpha beta", "two"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const release = await heldThroughTwoChanges(h, b, async () => {
+      await caret(b, rows[0]!, 10);
+      await b.keyboard.press("Tab");
+      await shows(b, ["one alpha", "beta", "two"]);
+      await b.keyboard.press("ControlOrMeta+z");
+      await shows(b, ["one alpha beta", "two"]);
+    }, async () => {
+      await caret(a, rows[0]!, 0);
+      await a.keyboard.type("Peer: ");
+      await expect.poll(() => savedTexts(h)).toEqual(["Peer: one alpha beta", "two"]);
+    });
+    release();
+    await shows(b, ["Peer: one alpha beta", "two"]);
+    expect(await status(b)).toBe("Your access to this script changed. Copy anything you want to keep, then reload the page.");
+    expect(await savedTexts(h)).toEqual(["Peer: one alpha beta", "two"]);
   });
 }, 90_000);
 

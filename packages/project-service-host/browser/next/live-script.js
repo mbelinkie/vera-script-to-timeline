@@ -434,8 +434,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     peerRows.clear();
     connected = false;
     // Held before the new connection takes over: it knows nothing of these words and reads as saved.
-    if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks)
-      if (unsentRows.has(row.id) && row.text) unproven.set(row.id, row.text);
+    if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks) {
+      const held = unsentRows.get(row.id), words = wordsOf(row);
+      if (held && words && words !== held.before) unproven.set(row.id, words);
+    }
     await connect();
     previous.close();
     await until(() => binding.readState().held || ready() && binding.readState().status, firstHeadMs);
@@ -710,8 +712,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // offered to copy unless the shared row is exactly the same: a longer row that already
   // has them still offers a copy nobody needed, which loses nothing.
   function keepUnproven() {
-    if (!unproven.size) return;
-    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, row.text]));
+    if (!unproven.size && !unprovenIds.length) return;
+    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, wordsOf(row)]));
     const held = [...unproven];
     unproven.clear();
     unprovenByLock = false;
@@ -901,16 +903,21 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // Hold the rows whose words this person's change altered, with the text each has now: their
   // own Undo can bring a row back with a new one.
   function holdUnsent(before, after, onlyRow) {
-    const rows = onlyRow === undefined ? before.activeDraft.blocks : [rowOf(before, onlyRow)].filter(Boolean);
-    const now = onlyRow === undefined ? new Map(after.activeDraft.blocks.map(row => [row.id, row]))
-      : new Map([[onlyRow, rowOf(after, onlyRow)]]);
+    const rows = onlyRow === undefined ? after.activeDraft.blocks : [rowOf(after, onlyRow)].filter(Boolean);
+    const was = onlyRow === undefined ? new Map(before.activeDraft.blocks.map(row => [row.id, wordsOf(row)]))
+      : new Map([[onlyRow, wordsOf(rowOf(before, onlyRow) ?? {})]]);
     const change = binding.readState().changeCount;
-    for (const { id, text } of rows) {
-      const held = unsentRows.get(id), next = now.get(id);
-      if (!next || !held && next.text === text) continue;
+    for (const row of rows) {
+      const { id } = row, text = was.get(id) ?? "", words = wordsOf(row);
+      const held = unsentRows.get(id);
+      if (!held && words === text) continue;
       held?.watch?.close();
-      unsentRows.set(id, { before: held ? held.before : text, watch: binding.watchRowText(id, next.text),
-        change: held && next.text === text ? held.change : change });
+      const section = row.type === "section";
+      unsentRows.set(id, { before: held ? held.before : text,
+        watch: binding.watchRowText(id, words, section ? "title" : "text"),
+        // Renaming a section also writes a new row version, even if only letters were deleted.
+        storedTitle: words === text ? held?.storedTitle : section ? binding.watchStoredChange() : undefined,
+        change: held && words === text ? held.change : change });
     }
   }
   /** Forget the rows the host has stored: all of them, or up to one of this person's changes. */
@@ -927,13 +934,23 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       return sum;
     }, 0);
     const lost = new Map();
-    for (const [id, { before, watch }] of unsentRows) {
-      if (!watch?.gone) continue;
+    for (const [id, { before, watch, storedTitle }] of unsentRows) {
+      if (!watch) continue;
+      const gone = watch.gone;
+      if (gone && next === known) continue;
+      // The stored live head can still confirm this title if its save receipt was lost.
+      if (!gone && !(storedTitle?.() && rowOf(next, id)?.title === watch.basis)) continue;
       watch.close();
       unsentRows.delete(id);
-      const words = allRows(known).find(row => row.id === id)?.text;
+      if (!gone) continue;
+      const row = allRows(known).find(row => row.id === id);
+      const words = row && wordsOf(row);
+      if (!words || words === before) continue;
       // The same line can stand in another row too: it arrived only if none of them went missing.
-      if (words && words !== before && times(next, words) < times(known, words)) lost.set(id, words);
+      // Section names have no join destination: only this break can retain its title.
+      const missing = row.type === "section" ? rowOf(next, id)?.title !== words :
+        times(next, words) < times(known, words);
+      if (missing) lost.set(id, words);
     }
     // In script order, as other held words are.
     if (lost.size) for (const { id } of allRows(known)) if (lost.has(id)) {
@@ -1347,7 +1364,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     takeEarlier();
     if (lostAccess?.checked === false) showLostAccess();
     const next = binding.readDocument();
-    if (next !== known) keepLostWords(next);
+    keepLostWords(next);
     const { hasUnsyncedChanges, storedChangeCount } = binding.readState();
     forgetUnsent(hasUnsyncedChanges ? storedChangeCount : Infinity);
     takeSavedHead();
