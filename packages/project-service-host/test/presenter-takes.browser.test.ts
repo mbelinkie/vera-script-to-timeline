@@ -101,3 +101,21 @@ it.each([[1024, 768], [1280, 800]])("reads the real script and resizes by keyboa
     expect(page.url()).toBe(url);
   } finally { await page.context().close(); }
 });
+
+it("resizes the panel from its left edge", async () => {
+  await (recorded ??= recordScript());
+  const page = await open(1024, 768);
+  try {
+    await opener(page).click();
+    const divider = panel(page).getByRole("separator", { name: "Resize the takes panel" });
+    await divider.waitFor();
+    const box = (await divider.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 48, y, { steps: 3 });
+    await page.mouse.up();
+    expect((await panel(page).boundingBox())!.width).toBe(388);
+    expect(await pageHasNoSideScroll(page)).toBe(true);
+  } finally { await page.context().close(); }
+});
