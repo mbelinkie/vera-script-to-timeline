@@ -15,6 +15,9 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { researchStillFixture } from "./issue-367-fixture.js";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
+import { pinNewPlacement } from "../src/page-revision.js";
+import { pageSource } from "../src/research-clip-client.js";
+import { buildBaseHistory, ids as pageIds } from "./page-revision-scenario.js";
 import type {
   CompilerDependenciesV2,
   ContentSlot,
@@ -1043,6 +1046,35 @@ describe("#2330 On Camera in the middle of a visual", () => {
     expect(cards(split.document, 1)).toEqual(["F 0-3", "OC tight 3-5"]);
     expect(cards(split.document, 5)).toEqual(["OC tight 0-5"]);
   });
+});
+
+it("#2397 moves a page's exact position and Research pin through Stash, but refuses word-bound cues", () => {
+  const start = twoRows(), slot = placed(start, 1, "F")!;
+  const history = buildBaseHistory(), revision = history.revisions.at(-1)!;
+  const payloadId = footage(1).payloadId;
+  const payload: NarratedVisualPayloadV2 = {
+    kind: "visual", payloadId, pictureKind: "capture", audioPolicy: "mute", sourceUsage: null, framingPolicy: "contain",
+    source: pageSource(id(60_051), revision),
+    pagePin: pinNewPlacement(history, { placementId: payloadId, cuedGroupIds: [] }),
+    pageFraming: { startPercent: 30, endPercent: 90, target: { kind: "group", groupId: pageIds.revenue } },
+  };
+  slot.payload = payload;
+  const stash: StashCommand = { kind: "stash_visual", rowId: rowId(1), slotId: slot.id, bundleId: id(60_052),
+    stashRowId: id(60_053), sectionId: null, parentRowId: null, afterRowId: null };
+  const stashed = act(start, stash).document;
+  const destinationSlotId = id(60_054);
+  const returned = act(stashed, { kind: "insert_stash_visual", stashRowId: stash.stashRowId,
+    destinationRowId: rowId(2), destinationSlotId }).document;
+  const attached = act(returned, { kind: "attach_visual_to_words", blockId: rowId(2), slotId: destinationSlotId,
+    startTokenId: word(returned, 2, 5), endTokenId: word(returned, 2, 9) }).document;
+  expect(find(attached, 2).primaryVisualSequence!.slots.find(item => item.id === destinationSlotId)).toMatchObject({ payload });
+
+  const token = find(start, 1).tokens[0]!;
+  slot.payload = { ...payload, pagePin: pinNewPlacement(history, { placementId: payloadId, cuedGroupIds: [pageIds.revenue] }),
+    pageCues: [{ id: id(60_055), anchor: { blockId: rowId(1), tokenId: token.id, affinity: "before",
+      quotedWord: token.value, anchorVersion: 1 }, changes: [{ groupId: pageIds.revenue, direction: "on" }] }] };
+  expect(validateScriptDocumentV2(start).diagnostics.filter(item => item.severity !== "warning")).toEqual([]);
+  refusedWith(start, stash, "WORDLESS_PAGE_CAPTURE_UNSUPPORTED");
 });
 
 describe("#2343 a Research still on words can be stashed and placed again", () => {

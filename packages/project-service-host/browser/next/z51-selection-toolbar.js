@@ -1,6 +1,6 @@
 // DF-51: the selection toolbar has no persistence authority. The owner may
 // hand the immutable text/offset intent to the queued writer (phase 3).
-import { captureRowTransform, resolveSelection, rowTransformRange } from "./z51-selection-model.js";
+import { captureRowTransform, resolveSelection, rowTransformRange, captureStashSelection } from "./z51-selection-model.js";
 import { selectedSpokenWords } from "../visual-selection.js";
 import * as shell from "./z51-selection-shell.generated.js";
 import * as strip from "./z51-selection-strip.generated.js";
@@ -15,7 +15,7 @@ const action = (key, label, sectionBreak = false) => ({ key, label, sectionBreak
 
 // r36 group boundaries depend on the range, not on its sampled text. A whole
 // row can join but cannot split; a section break leaves the join visible.
-export function selectionActions(blocks, rowId, words, { viewer = false, writable = false, commentable = false, reattaching = false, rowTransform, structuralRange } = {}) {
+export function selectionActions(blocks, rowId, words, { viewer = false, writable = false, commentable = false, reattaching = false, rowTransform, structuralRange, stashIntent } = {}) {
   const index = blocks.findIndex(block => block.id === rowId);
   const row = blocks[index];
   const spoken = row?.tokens?.filter(token => token.spoken !== false) ?? [];
@@ -30,7 +30,9 @@ export function selectionActions(blocks, rowId, words, { viewer = false, writabl
     const intent = sectionBreak ? null : rowTransform(key);
     return { ...item, available: !!intent, disabled: !intent, intent };
   };
-  const groups = [[action("visual", "Add visual"), {...action("comment", "Add comment"), available: commentable}], [], [action("stash", "Stash words")]];
+  const stash = action("stash", "Stash words");
+  if (stashIntent !== undefined) Object.assign(stash, { available: !!stashIntent, disabled: !stashIntent, stashIntent });
+  const groups = [[action("visual", "Add visual"), {...action("comment", "Add comment"), available: commentable}], [], [stash]];
   if (atStart || atEnd) {
     if (!(atStart && atEnd)) groups[1].push(structural("split", "Split into new row"));
     for (const [edge, delta, key, label] of [
@@ -151,7 +153,7 @@ export function snapSelection(prose, selection, words) {
 }
 
 export function mountSelectionToolbar({ root, scroller, viewport, model, viewer, writable,
-  capture, onAdd, onTransform, transformable = () => true, commentable = () => false, onComment, onReattachPreview, reattaching = () => false, onSelection, onLeave, menuOpen = () => false, placementOwns = () => false, reselectOwns = () => false }) {
+  capture, onAdd, onTransform, onStash, transformable = () => true, commentable = () => false, onComment, onReattachPreview, reattaching = () => false, onSelection, onLeave, menuOpen = () => false, placementOwns = () => false, reselectOwns = () => false }) {
   const document = root.ownerDocument;
   let bar, current, generation = 0, composing = false, disposed = false;
   const close = () => {
@@ -190,6 +192,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
       ? rowTransformRange(row, snapshot.selection) : null;
     const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable, reattaching: !!reattachIntent,
       commentable: commentable() && !!words?.startTokenId && !!words?.endTokenId,
+      stashIntent: onStash ? (transformable() && !reattachIntent ? captureStashSelection(model(), snapshot) : null) : undefined,
       structuralRange, rowTransform: onTransform && (kind => transformable() ? captureRowTransform(model(), snapshot, kind) : null) });
     if (!bad && !actions.length) return;
     if (words && snap) snapSelection(selected.prose, document.getSelection(),
@@ -210,7 +213,18 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
       if (reattachIntent !== reattaching()) { close(); return; }
       const chosen = actions.find(item => item.key === button.getAttribute("data-cmt-selbtn"));
       if (chosen?.disabled) return;
-      if (chosen?.intent && writable && !viewer && !reattachIntent && transformable() && current?.snapshot === snapshot) {
+      if (chosen?.stashIntent && writable && !viewer && !reattachIntent && transformable() && current?.snapshot === snapshot) {
+        const live = readSelection(root, document.getSelection());
+        const row = model().activeDraft.blocks.find(r => r.id === snapshot.rowId);
+        const words = row && live?.target?.rowId === row.id && live.target.text === row.text &&
+          selectedSpokenWords(row, live.target.selection, true);
+        const original = chosen.stashIntent.selection;
+        if (!words || words.startTokenId !== original.startTokenId || words.endTokenId !== original.endTokenId ||
+            words.startOffset !== original.startOffset || words.endOffset !== original.endOffset) return;
+        if (!onStash(chosen.stashIntent)) return;
+        close();
+        document.getSelection()?.removeAllRanges();
+      } else if (chosen?.intent && writable && !viewer && !reattachIntent && transformable() && current?.snapshot === snapshot) {
         // The rendered intent owns the original words and neighbour. Never
         // replace it with a different range merely because the DOM changed.
         const live = readSelection(root, document.getSelection());

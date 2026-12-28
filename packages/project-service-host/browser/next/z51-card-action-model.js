@@ -82,10 +82,9 @@ export function captureStashCard(doc, rowId, slotId, payloadId) {
     if (owner !== row || row.additionalVisuals?.length || row.clearedNarration || !family ||
         slotId !== (family === "z32" ? payloadId : rowId)) return null;
   } else {
-    // The wordless Stash representation cannot retain these saved-copy/cue
-    // fields. Nor can an in-point-only clip retain a chosen duration.
-    if (payload.researchQuotePicture || payload.pagePin ||
-        payload.pageCues?.length || payload.pageFraming) return null;
+    // Page pins and framing survive in Stash. Cues still need their original words.
+    if (payload.researchQuotePicture || payload.pageCues?.length ||
+        payload.pictureKind !== "capture" && (payload.pagePin || payload.pageFraming)) return null;
     if (payload.pictureKind === "clip") {
       const range = payload.selectedSourceRange;
       if (!range || !Number.isSafeInteger(range.startFrame) || range.startFrame < 0 ||

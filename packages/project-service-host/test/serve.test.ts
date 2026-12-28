@@ -249,6 +249,25 @@ it("#2226 placement rename checks edit authorization before preparing the comman
   expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
 });
 
+it("#2252 local authoring checks edit authorization before preparing a selected-words Stash", async () => {
+  const { document, source } = pictureMoveFixture();
+  const token = source.tokens[0]!.id;
+  const command = { kind: "stash_selected_words", rowId: source.id,
+    words: { startTokenId: token, endTokenId: token }, bundleId: randomUUID(), stashRowId: randomUUID() };
+  const authorize = vi.fn(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  const origin = "http://127.0.0.1:38429";
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, authorize);
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await host.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
+  const denied = await post("command", { document, command }, { "X-VERA-Session": sessionProof });
+  expect(denied.status, "local selected-word Stash edit authorization").toBe(403);
+  expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
+});
+
 it("#1965 saves take choices through the command route, for editors only", async () => {
   const { document, narrated } = pictureMoveFixture();
   const token = narrated.tokens[0]!.id;
@@ -4552,6 +4571,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       settings_id: settingsId, settings_revision: "1", settings_json: settingsJson,
       content_digest: "sha256:" + createHash("sha256").update(settingsJson).digest("hex"),
     }] as never[]
+    }) : sql.includes("FROM stt_project_build_agents a LEFT JOIN stt_resolve_computers") ? Promise.resolve({ rows: []
     }) : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [{
       document_id: f.head.document.id, revision: String(f.head.revision),
       document_json: JSON.stringify(f.head.document), content_digest: f.head.digest,

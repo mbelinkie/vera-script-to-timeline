@@ -1,0 +1,255 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+
+import { chromium, type Page } from "playwright";
+import { expect, it } from "vitest";
+
+import { researchRangeFixture } from "./research-range-fixture.js";
+
+const clipPlayer = (page: Page) => page.getByRole("dialog", { name: "Clip player" });
+const trimButton = (page: Page, name: string) => clipPlayer(page).getByRole("button", { name, exact: true });
+const savedRange = (start: string, end: string) => `Saved range: ${start}–${end} s`;
+
+async function openClip(page: Page, clipId: string, range: string) {
+  await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  await page.locator(`[data-cmt-stash] [data-more="${clipId}"]`).click();
+  await page.locator('[data-sact="open"]').click();
+  await expect.poll(() => clipPlayer(page).locator("[data-footage-preview-range]").innerText()).toBe(range);
+}
+
+async function fakeEmbed(page: Page) {
+  const playback: Array<[number, number]> = [];
+  await page.route(/^https:\/\/www\.youtube-nocookie\.com\/embed\//u, route => route.fulfill({
+    contentType: "text/html", body: `<script>
+    const emit = (event, info) => parent.postMessage(JSON.stringify({event, info}), "*");
+    addEventListener("message", event => {
+      const message = JSON.parse(event.data);
+      if (message.event === "listening") emit("onReady");
+      if (message.func === "loadVideoById") {
+        const { startSeconds, endSeconds } = message.args[0];
+        fetch("/played?start=" + startSeconds + "&end=" + endSeconds);
+        emit("infoDelivery", { playerState: 1, currentTime: startSeconds + 1 });
+      }
+    });
+    </script>`,
+  }));
+  await page.route(/^https:\/\/www\.youtube-nocookie\.com\/played\?/u, route => {
+    const params = new URL(route.request().url()).searchParams;
+    playback.push([Number(params.get("start")), Number(params.get("end"))]);
+    return route.fulfill({ status: 204 });
+  });
+  return playback;
+}
+
+it.each([
+  { width: 1280, height: 800, signedIn: true },
+  { width: 1024, height: 768, signedIn: false },
+])("saves and cancels just the selected Stash clip trim at $width × $height", async ({ width, height, signedIn }) => {
+  const f = await researchRangeFixture({ signedIn, playableStash: true });
+  const browser = await chromium.launch();
+  try {
+    const initial = await f.head();
+    const document = structuredClone(initial.document);
+    const clip = document.activeDraft.blocks.pop()!;
+    if (clip.type !== "visual_only") throw new Error("Missing the saved clip");
+    document.stash = [{ id: randomUUID(), rows: [clip], supportingItems: [],
+      originalGap: { sectionId: null, afterRowId: document.activeDraft.blocks.at(-1)!.id, beforeRowId: null } }];
+    document.stashOutline = [{ rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null }];
+    await f.host.documents.putDocument(f.host.projectId, f.host.actors.owner!, {
+      expectedRevision: initial.revision, clientMutationId: randomUUID(), document });
+    const before = await f.head();
+    const context = await browser.newContext({ viewport: { width, height } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6_000);
+    const playback = await fakeEmbed(page);
+    if (signedIn) await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11), url: f.host.origin,
+      httpOnly: true, sameSite: "Strict" }]);
+    else await f.open(page);
+    await page.goto(`${f.host.origin}/next/?project=${f.host.projectId}&panel=stash`);
+    const panel = clipPlayer(page);
+    const open = (range: string) => openClip(page, clip.id, range);
+    const original = "Saved range: 26.000–30.000 s", edited = "Saved range: 27.000–30.000 s";
+    const play = async () => {
+      await panel.getByRole("button", { name: "Play saved range" }).click();
+      await expect.poll(() => panel.locator("[data-footage-player-status]").innerText()).toBe("Playing saved range…");
+    };
+    const edit = async () => {
+      await play();
+      await panel.getByRole("button", { name: "Set in", exact: true }).click();
+    };
+    await open(original);
+    await edit();
+    await panel.getByRole("button", { name: "Cancel", exact: true }).click();
+    await panel.waitFor({ state: "detached" });
+    expect(await f.head()).toEqual(before);
+
+    const deliveries: Array<string | null> = [];
+    if (!signedIn) {
+      await page.route("**/document/extras-operations", async route => {
+        deliveries.push(route.request().postData());
+        if (deliveries.length > 1) return route.continue();
+        const receipt = await f.browser(new URL(route.request().url()).pathname, route.request().postDataJSON() as unknown);
+        if (!receipt.ok) return route.fulfill({ status: receipt.status, body: await receipt.text() });
+        await route.abort("connectionreset");
+      });
+    }
+    await open(original);
+    await edit();
+    await panel.getByRole("button", { name: "Save trim", exact: true }).click();
+    await panel.waitFor({ state: "detached" });
+    if (!signedIn) {
+      expect(deliveries).toHaveLength(2);
+      expect(deliveries[1]).toBe(deliveries[0]);
+    }
+    const after = await f.head();
+    expect(after.revision).toBe(before.revision + 1);
+    expect(after.document.activeDraft).toEqual(before.document.activeDraft);
+    const row = after.document.stash?.[0]?.rows[0];
+    expect(row).toEqual({ ...clip, version: clip.version + 1,
+      visualOnlyTiming: { ...clip.visualOnlyTiming, selectedSourceRange: { startFrame: 72, durationFrames: 72 } } });
+
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await f.head()).document.stash).toEqual(before.document.stash);
+    if (!signedIn) {
+      await expect.poll(() => page.locator("[data-undo]").isDisabled()).toBe(true);
+      expect((await f.head()).revision).toBe(before.revision + 2);
+    }
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+Shift+z");
+    await expect.poll(async () => (await f.head()).document.stash).toEqual(after.document.stash);
+
+    await page.reload();
+    await open(edited);
+    await play();
+    await expect.poll(() => playback).toEqual([[26, 30], [26, 30], [27, 30]]);
+    if (!signedIn) {
+      await trimButton(page, "Set in").click();
+      const latest = await f.head();
+      const newer = structuredClone(latest.document);
+      const newerClip = newer.stash?.[0]?.rows[0];
+      if (newerClip?.type !== "visual_only") throw new Error("Missing the saved clip");
+      newerClip.visualOnlyTiming.selectedSourceRange = { startFrame: 72, durationFrames: 48 };
+      newerClip.version++;
+      await f.host.documents.putDocument(f.host.projectId, f.host.actors.owner!, {
+        expectedRevision: latest.revision, clientMutationId: randomUUID(), document: newer });
+      const concurrent = await f.head();
+      await trimButton(page, "Save trim").click();
+      await clipPlayer(page).getByText("The saved clip or script changed. Reload the saved script before trimming again.",
+        { exact: true }).waitFor();
+      expect(await f.head()).toEqual(concurrent);
+      await page.reload();
+      await open(savedRange("27.000", "29.000"));
+    }
+  } finally {
+    await browser.close();
+    await f.stop();
+  }
+}, 90_000);
+
+it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+  "plays decoded video and saves from its playhead after an ordinary Stash insert at $width × $height",
+  async ({ width, height }) => {
+    const f = await researchRangeFixture({ playableStash: true });
+    const browser = await chromium.launch();
+    try {
+      const initial = await f.head();
+      const existing = initial.document.activeDraft.blocks.at(-1);
+      if (existing?.type !== "visual_only" || !existing.researchClip) throw new Error("Expected a Research fixture");
+      const { researchProjectId, clipId, clipVersion } = existing.researchClip;
+      const response = await f.browser("/authoring/research-insert", {
+        timelineProjectId: f.host.projectId, document: initial.document, researchProjectId, clipId, clipVersion,
+        expectedDocumentRevision: initial.document.rowEditRevision ?? 0,
+        placement: { kind: "stash", sectionId: null, noteRowId: null, replace: false },
+      });
+      expect(response.status).toBe(200);
+      const inserted = await response.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(inserted.ok).toBe(true);
+      const clip = inserted.document.stash?.[0]?.rows[0];
+      if (clip?.type !== "visual_only") throw new Error("Expected the inserted clip");
+      expect(clip.frameBinding).toBeUndefined();
+      expect(clip.visualOnlyTiming.selectedSourceRange).toBeUndefined();
+      await f.host.documents.putDocument(f.host.projectId, f.host.actors.editor!, {
+        expectedRevision: initial.revision, clientMutationId: randomUUID(), document: inserted.document });
+      const before = await f.head();
+
+      const page = await browser.newPage({ viewport: { width, height } });
+      page.setDefaultTimeout(10_000);
+      const bytes = await readFile(join(f.mediaRoot, "v4.mp4"));
+      await page.route("https://www.youtube-nocookie.com/synthetic-cut.mp4",
+        route => route.fulfill({ contentType: "video/mp4", body: bytes }));
+      // The iframe speaks the provider's message protocol, with times taken from
+      // Chromium's decoded frames in a synthetic 8 s video on the 24–32 s clock.
+      await page.route(/^https:\/\/www\.youtube-nocookie\.com\/embed\/synthetic01\?/u, route => route.fulfill({
+        contentType: "text/html", body: `<video muted playsinline src="/synthetic-cut.mp4"></video><script>
+        const video = document.querySelector("video");
+        const emit = (event, info) => parent.postMessage(JSON.stringify({ event, info }), "*");
+        addEventListener("message", async event => {
+          const message = JSON.parse(event.data);
+          if (message.event === "listening") emit("onReady");
+          if (message.func !== "loadVideoById") return;
+          const { startSeconds, endSeconds } = message.args[0];
+          if (!video.readyState) await new Promise(resolve => video.addEventListener("loadedmetadata", resolve, { once: true }));
+          video.currentTime = startSeconds - 24;
+          await video.play();
+          const present = (_, frame) => {
+            const currentTime = 24 + frame.mediaTime;
+            emit("infoDelivery", { playerState: 1, currentTime });
+            if (currentTime >= Math.min(startSeconds + 1, endSeconds)) {
+              video.pause();
+              video.dataset.presentedTime = currentTime;
+              emit("infoDelivery", { playerState: 2, currentTime });
+            } else video.requestVideoFrameCallback(present);
+          };
+          video.requestVideoFrameCallback(present);
+        });
+        </script>`,
+      }));
+      await f.open(page);
+      await page.goto(`${f.host.origin}/next/?project=${f.host.projectId}&panel=stash`);
+      const play = async () => {
+        await trimButton(page, "Play saved range").click();
+        const video = clipPlayer(page).frameLocator('iframe[title="YouTube saved-range preview"]').locator("video");
+        await expect.poll(() => video.evaluate((element: HTMLVideoElement) => ({
+          presented: element.hasAttribute("data-presented-time"), error: element.error?.message ?? null,
+        })), { timeout: 10_000 }).toEqual({ presented: true, error: null });
+        await expect.poll(() => clipPlayer(page).locator("[data-footage-player-status]").innerText()).toBe("Paused.");
+        return video.evaluate((element: HTMLVideoElement) => ({
+          time: Number(element.dataset.presentedTime), width: element.videoWidth,
+          frames: element.getVideoPlaybackQuality().totalVideoFrames,
+        }));
+      };
+      await openClip(page, clip.id, savedRange("24.000", "32.000"));
+      const decoded = await play();
+      expect(decoded.width).toBe(320);
+      expect(decoded.frames).toBeGreaterThan(1);
+      expect(decoded.time).toBeGreaterThanOrEqual(25);
+      expect(decoded.time).toBeLessThan(25.2);
+      expect(await f.head()).toEqual(before);
+      await trimButton(page, "Set in").click();
+      await trimButton(page, "Save trim").click();
+      await clipPlayer(page).waitFor({ state: "detached" });
+      const after = await f.head();
+      const trimmed = after.document.stash?.[0]?.rows[0];
+      const startFrame = Math.round((decoded.time - 24) * 24);
+      expect(after.revision).toBe(before.revision + 1);
+      expect(after.document.activeDraft).toEqual(before.document.activeDraft);
+      expect(trimmed).toMatchObject({ id: clip.id, version: clip.version + 1, researchClip: clip.researchClip,
+        frameBinding: { clipId, clipVersion, loggedStartFrame: 0, loggedEndFrame: 192 },
+        visualOnlyTiming: { selectedSourceRange: { startFrame, durationFrames: 192 - startFrame } } });
+
+      await page.locator("[data-undo]").click();
+      await expect.poll(async () => (await f.head()).document.stash).toEqual(before.document.stash);
+      await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+Shift+z");
+      await expect.poll(async () => (await f.head()).document.stash).toEqual(after.document.stash);
+
+      await page.reload();
+      const savedStart = Math.round(24_000 + startFrame * 1000 / 24) / 1000;
+      await openClip(page, clip.id, savedRange(savedStart.toFixed(3), "32.000"));
+      expect((await play()).time).toBeGreaterThanOrEqual(savedStart + 0.9);
+    } finally {
+      await browser.close();
+      await f.stop();
+    }
+  }, 90_000);
