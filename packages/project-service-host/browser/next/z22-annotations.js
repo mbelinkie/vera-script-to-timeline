@@ -4,7 +4,7 @@ import { isFootage, visualOrdinals } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges, joinedBracketSlots, textAttachmentRange } from "./z22-data.js";
 import { continuedPattern, segmentStyle, typeName, typeOf } from "./comment-types.js";
 import { z20Blocks } from "./z20-model.js";
-import { cssZoom } from "./z34-connectors.js";
+import { cssZoom } from "./css-zoom.js";
 import * as open from "./z22-cap-open-default.generated.js";
 import * as close from "./z22-cap-close-default.generated.js";
 import * as clipOpen from "./z22-clip-cap-open-default.generated.js";
