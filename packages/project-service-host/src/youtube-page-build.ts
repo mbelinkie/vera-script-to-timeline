@@ -32,7 +32,7 @@ export function frozenWatchPagePreparer(ports: {
       try {
         const research = await ports.researchFor(principal);
         return research && await readYouTubePresentationEvidence(research, config, document, row.id, payloadId, signal,
-          Boolean(state.frames.length || state.groups.length));
+          { includeTiming: Boolean(state.frames.length || state.groups.length) });
       } catch (error) {
         signal.throwIfAborted();
         // A missing local cut makes the media worker exit with a numeric code.
