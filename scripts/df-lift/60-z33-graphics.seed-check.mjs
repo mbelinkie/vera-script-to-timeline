@@ -105,7 +105,7 @@ const note = locator => locator.evaluate(el => {
 });
 
 // The manifest's own app setup must reach the design's state on the real page: the whole
-// card on screen, and no unavailable note (which would be drawn over the capture).
+// card on screen, with no unavailable note or open panel (either would be drawn over the capture).
 async function assertCaptureState(page, region, viewport) {
   const { runStep } = await import("../visual-fidelity-capture.mjs");
   for (const step of region.app.setup) assert.equal(await runStep(page, step, "app", viewport), "done");
@@ -114,13 +114,14 @@ async function assertCaptureState(page, region, viewport) {
     const pane = document.querySelector("#next-page-scroller").getBoundingClientRect();
     return {
       whole: box.top >= pane.top && box.bottom <= pane.bottom,
+      panels: document.querySelectorAll('[data-f="float"]').length,
       notes: [...document.querySelectorAll("#z20-script *")].filter(node => {
         const after = getComputedStyle(node, "::after");
         return after.content === '"Not available yet"' && after.display !== "none";
       }).length,
     };
   });
-  assert.deepEqual(state, { whole: true, notes: 0 }, region.id + " capture state");
+  assert.deepEqual(state, { whole: true, panels: 0, notes: 0 }, region.id + " capture state");
 }
 
 async function writeMeasurement(evidence, region, viewport, measurement) {
