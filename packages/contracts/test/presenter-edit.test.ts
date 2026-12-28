@@ -1017,19 +1017,59 @@ it("keeps distinct sound takes and lists a take chosen before pairing only once"
   ]);
 });
 
-function soundAndClip(document: ScriptDocumentV2, clipTake: Partial<MadeTake> = {}) {
-  const takes = madeTakes(document, [{ reads: "R" }, { reads: "R", recording: 1, ...clipTake }],
+function soundAndClip(document: ScriptDocumentV2, clipTake: Partial<MadeTake> = {}, soundTake: Partial<MadeTake> = {}) {
+  const takes = madeTakes(document, [{ reads: "R", ...soundTake }, { reads: "R", recording: 1, ...clipTake }],
     [{ soundOnly: true, shotOn: "2026-11-14" }, { shotOn: "2026-11-15" }]);
   const [sound, clip] = takes.recordings;
   clip!.separateSound = sound!.file;
   return { takes, clip: clip! };
 }
 
-it("matches a paired performance by words measured in both analyses", () => {
+it("matches a paired performance when one analysis estimates a word", () => {
   const document = docOf(rowOf(1, ONE));
   const { takes, clip } = soundAndClip(document, { readings: { 1: { estimated: [0] } } });
   clip.sync = { state: "paired", offsetMs: 0 };
   expect(check(document, takes).rows[0]!.takes.map(({ number }) => number)).toEqual([2]);
+});
+
+it.each([[700, [2]], [701, [1, 2]]] as const)("matches at a recorder-clock shift of %d ms according to the half-overlap rule", (offsetMs, listed) => {
+  const document = docOf(rowOf(1, TWO));
+  const { takes, clip } = soundAndClip(document, { reads: "RE" }, { reads: "RE" });
+  clip.sync = { state: "paired", offsetMs };
+  // The first sentence is 1,400 ms long in both analyses.
+  expect(check(document, takes).rows[0]!.takes.map(({ number }) => number)).toEqual(listed);
+});
+
+it("lists the same take once after a word is inserted in the second script sentence", () => {
+  const document = docOf(rowOf(1, TWO));
+  const { takes, clip } = soundAndClip(document, { reads: "RR" }, { reads: "RR" });
+  const revised = retype(document, "h i", "h new i");
+  const next = madeTakes(revised, [{ reads: "RR", recording: 1 }], [{ soundOnly: true }, {}]).analyses[0]!;
+  next.analysisId = fresh();
+  next.sequence = 2;
+  next.takes[0]!.takeId = takes.analyses[0]!.takes[1]!.takeId;
+  next.takes[0]!.number = 2;
+  for (const reading of next.takes[0]!.readings) reading.readingId = fresh();
+  clip.latestAnalysisId = next.analysisId;
+  clip.sync = { state: "paired", offsetMs: 0 };
+  expect(check(revised, { ...takes, analyses: [...takes.analyses, next] }).rows[0]!.takes.map(({ number }) => number)).toEqual([2]);
+});
+
+it("lists the same take once when a word is heard differently", () => {
+  const document = docOf(rowOf(1, ONE));
+  const { takes, clip } = soundAndClip(document, { readings: { 1: { said: { 3: "different" } } } });
+  clip.sync = { state: "paired", offsetMs: 0 };
+  expect(check(document, takes).rows[0]!.takes.map(({ number }) => number)).toEqual([2]);
+});
+
+it.each([
+  ["a different reading at another time", { reads: "RR", pauseMs: 5000 }],
+  ["a clip missing the second sentence", { reads: "RE" }],
+] as const)("keeps both takes for %s", (_name, clipTake) => {
+  const document = docOf(rowOf(1, TWO));
+  const { takes, clip } = soundAndClip(document, clipTake, { reads: "RR" });
+  clip.sync = { state: "paired", offsetMs: 0 };
+  expect(check(document, takes).rows[0]!.takes.map(({ number }) => number)).toEqual([1, 2]);
 });
 
 it("keeps a take shortlisted before pairing visible in the row", () => {

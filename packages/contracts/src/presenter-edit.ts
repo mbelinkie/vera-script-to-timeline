@@ -302,26 +302,34 @@ interface Take {
   readings: Reading[];
 }
 
+function readingTime(reading: Reading): { start: number; end: number } {
+  let start = Infinity, end = -Infinity;
+  for (const word of reading.evidence.words) {
+    if (word.startMs === null || word.endMs === null) continue;
+    start = Math.min(start, word.startMs);
+    end = Math.max(end, word.endMs);
+  }
+  return { start, end };
+}
+
 function isSameSoundTake(sound: Take, clip: Take, offsetMs: number): boolean {
-  let timedMatch = false;
-  const matched = sound.readings.every((reading) => clip.readings.some((other) => {
-    if (reading.words.length !== other.words.length ||
-        !reading.words.every(({ wordId }, index) => wordId === other.words[index]!.wordId) ||
-        !sameSpokenWords(reading.evidence.said.words.join(" "), other.evidence.said.words.join(" "))) return false;
-    // The word IDs match by position. Compare shared measured words on the recorder's clock.
-    const tolerance = 2 * Math.max(reading.frameMs, other.frameMs);
-    let compared = false;
-    const aligned = reading.evidence.words.every((word, index) => {
-      const pairedWord = other.evidence.words[index]!;
-      if (word.timing !== "measured" || pairedWord.timing !== "measured") return true;
-      compared = true;
-      return Math.abs(word.startMs - (pairedWord.startMs + offsetMs)) <= tolerance &&
-        Math.abs(word.endMs - (pairedWord.endMs + offsetMs)) <= tolerance;
-    });
-    timedMatch ||= compared && aligned;
-    return aligned;
-  }));
-  return matched && timedMatch;
+  const available = new Set(clip.readings);
+  return sound.readings.length > 0 && sound.readings.every((reading) => {
+    const time = readingTime(reading);
+    const ids = new Set(reading.words.map(({ wordId }) => wordId));
+    for (const other of available) {
+      // A surviving script token links the two versions of the sentence.
+      if (!other.words.some(({ wordId }) => ids.has(wordId))) continue;
+      const paired = readingTime(other);
+      const shorter = Math.min(time.end - time.start, paired.end - paired.start);
+      const overlap = Math.min(time.end, paired.end + offsetMs) - Math.max(time.start, paired.start + offsetMs);
+      if (shorter > 0 && overlap >= shorter / 2) {
+        available.delete(other);
+        return true;
+      }
+    }
+    return false;
+  });
 }
 
 interface Catalogue {
@@ -376,7 +384,7 @@ function inShootOrder(recordings: readonly CatalogueRecording[]): CatalogueRecor
   return imported.map((item) => item.shotOn === null ? item : dated.shift()!);
 }
 
-function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): Catalogue {
+function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes, pairedOnly = false): Catalogue {
   const facts = new Map(recordings.map((recording) => [recording.recordingId, recording]));
   const byId = new Map(analyses.map((analysis) => [analysis.analysisId, analysis]));
   const readings = new Map<string, Reading>();
@@ -406,7 +414,10 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
   let anyTakes = false;
   for (const recording of inShootOrder(recordings)) {
     const analysis = byId.get(recording.latestAnalysisId);
-    if (!analysis) throw new RangeError(`The latest analysis of recording ${recording.recordingId} was not passed in.`);
+    if (!analysis) {
+      if (pairedOnly) continue; // The shortlist command loads analyses only for recordings that can be paired.
+      throw new RangeError(`The latest analysis of recording ${recording.recordingId} was not passed in.`);
+    }
     const found = analysis.takes.filter((take) => take.recordingId === recording.recordingId).sort((left, right) => left.order - right.order);
     anyTakes ||= found.length > 0;
     // Its takes wait until someone has settled how the sound lines up.
@@ -434,6 +445,11 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
   }
   const candidates = takes.filter((take) => !pairedTakeIds.has(take.takeId));
   return { readings, takes, candidates, pairedTakeIds, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+}
+
+/** The displayed take ID for each sound-only take represented by a paired clip. */
+export function presenterPairedTakeIds(takes: PresenterTakes): ReadonlyMap<string, string> {
+  return readCatalogue(takes, true).pairedTakeIds;
 }
 
 // ---- where a reading can be cut --------------------------------------------
