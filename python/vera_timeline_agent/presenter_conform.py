@@ -229,8 +229,8 @@ def prepare_inputs(
     if Fraction(rate["numerator"], rate["denominator"]) != recording.rate:
         raise ConformError(
             f"The script's timeline is {rate['numerator']}/{rate['denominator']} fps "
-            f"and the recording is {recording.rate} fps. They must match; nothing "
-            "is retimed."
+            f'and the recording "{recording.video.name}" is {recording.rate} fps. '
+            "The timeline and recording rates must match."
         )
     impact_path = snapshot_folder / "impact.json"
     impact = _read(impact_path, "the timing preview") if impact_path.is_file() else {}
@@ -521,6 +521,7 @@ def build(
     project_name: str,
     *,
     resolve_app: Path | None = None,
+    allow_unverified_2997: bool = False,
     emit: Callable[[str], None] = print,
 ) -> Conformed:
     # Imported here so the offline checks and tests need no Resolve installation.
@@ -579,6 +580,7 @@ def build(
         existing_project=project_name,
         package_cache=default_cache_root(),
         resolve_app=resolve_app,
+        allow_unverified_2997=allow_unverified_2997,
     )
     row_map = _read(output / "build" / "row-timeline-map.json", "the row map")
     with exclusive_resolve_build():
@@ -618,6 +620,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         required=True,
         help="the project holding the recording's source, open in Resolve",
     )
+    parser.add_argument(
+        "--allow-unverified-2997",
+        action="store_true",
+        help="allow a native 29.97 fps check in the named existing 29.97 project",
+    )
     parser.add_argument("--output", type=Path, required=True, help="a new folder")
     parser.add_argument(
         "--resolve-app", type=Path, metavar="BUNDLE.app", help="Resolve Studio bundle"
@@ -634,6 +641,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.output,
             args.existing_project,
             resolve_app=args.resolve_app,
+            allow_unverified_2997=args.allow_unverified_2997,
         )
     except (
         ConformError,

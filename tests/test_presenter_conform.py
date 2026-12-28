@@ -21,18 +21,23 @@ from vera_timeline_agent.recorded_word_evidence import canonical_json, sha256
 
 START = 86400
 NAMES = ps.Names.of("made-up")
+NTSC_2997 = Fraction(30000, 1001)
 
 
 def _no_manifest(_script: Path, _dependencies: Path) -> dict[str, Any]:
     return {"ready": False, "diagnostics": [{"code": "PREPARATION_HASH_MISMATCH"}]}
 
 
-def _frozen(tmp_path: Path, rate: int = 30) -> tuple[dict[str, Path], Path]:
+def _frozen(
+    tmp_path: Path,
+    rate: Fraction = Fraction(30),
+    source_rate: Fraction = Fraction(30),
+) -> tuple[dict[str, Path], Path]:
     """A #47 snapshot of the shared sample, with the timeline at the camera rate."""
-    paths, data = _case(tmp_path)
+    paths, data = _case(tmp_path, source_rate)
     data["dependencies"]["timeline"]["frameRate"] = {
-        "numerator": rate,
-        "denominator": 1,
+        "numerator": rate.numerator,
+        "denominator": rate.denominator,
     }
     prepared = paths["prepared"]
     (prepared / "compiler-dependencies.json").write_bytes(
@@ -43,17 +48,21 @@ def _frozen(tmp_path: Path, rate: int = 30) -> tuple[dict[str, Path], Path]:
         canonical_json({f"source:{asset}": f"/voice/{asset}.wav" for asset in set(old)})
     )
     out = paths["output_root"] / "frozen"
-    _invoke(paths, out, _no_manifest)
+    framing = tmp_path / "framing.json"
+    framing.write_text('{"row-3": "tight"}')
+    _invoke(paths, out, _no_manifest, framing)
     return paths, out
 
 
-def _recording(paths: dict[str, Path], frames: int = 360) -> ps.Recording:
+def _recording(
+    paths: dict[str, Path], frames: int = 360, rate: Fraction = Fraction(30)
+) -> ps.Recording:
     return ps.Recording(
         paths["video"],
         paths["video"].with_name("clean.wav"),
         3840,
         2160,
-        Fraction(30),
+        rate,
         frames,
     )
 
@@ -110,10 +119,27 @@ def test_refuses_a_different_recording_by_name(tmp_path: Path) -> None:
     assert not (tmp_path / "build-inputs").exists()
 
 
-def test_refuses_a_timeline_at_another_frame_rate(tmp_path: Path) -> None:
-    paths, frozen = _frozen(tmp_path, rate=24)
-    with pytest.raises(pc.ConformError, match="24/1 fps and the recording is 30 fps"):
-        _prepare(paths, frozen, tmp_path / "build-inputs")
+@pytest.mark.parametrize("source_rate", [Fraction(30), NTSC_2997])
+def test_refuses_a_timeline_at_another_frame_rate(
+    tmp_path: Path, source_rate: Fraction
+) -> None:
+    paths, frozen = _frozen(tmp_path, Fraction(24), source_rate)
+    with pytest.raises(
+        pc.ConformError,
+        match=rf'24/1 fps and the recording "made-up\.mov" is {source_rate} fps',
+    ):
+        _prepare(paths, frozen, tmp_path / "build-inputs", rate=source_rate)
+    assert not (tmp_path / "build-inputs").exists()
+
+
+def test_names_recording_when_its_rate_differs_from_frozen_source(
+    tmp_path: Path,
+) -> None:
+    paths, frozen = _frozen(tmp_path, NTSC_2997, NTSC_2997)
+    with pytest.raises(
+        pc.ConformError, match=r'"made-up\.mov" does not have the frame rate'
+    ):
+        _prepare(paths, frozen, tmp_path / "build-inputs", rate=Fraction(30))
 
 
 def test_refuses_changed_snapshot_blocked_rows_and_other_prepared_inputs(
@@ -452,9 +478,30 @@ def test_plan_puts_each_take_on_its_row_and_replaces_only_its_stand_ins() -> Non
         pc.plan_takes(SNAPSHOT, longer)
 
 
-def test_takes_replace_the_stand_ins_and_survive_reopen() -> None:
-    resolve, project, edit, row_map, recording = _built()
-    plan = pc.plan_takes(SNAPSHOT, MANIFEST)
+@pytest.mark.parametrize("rate", [Fraction(30), NTSC_2997])
+def test_takes_replace_the_stand_ins_and_survive_reopen(
+    tmp_path: Path, rate: Fraction
+) -> None:
+    paths, frozen = _frozen(tmp_path, rate, rate)
+    inputs = _prepare(paths, frozen, tmp_path / "build-inputs", rate=rate)
+    recording = inputs.recording
+    deps = json.loads((inputs.folder / "compiler-dependencies.json").read_bytes())
+    assert deps["timeline"]["frameRate"] == {
+        "numerator": rate.numerator,
+        "denominator": rate.denominator,
+    }
+    assert deps["timeline"]["durationFrames"] == 270
+    audio = deps["narrationTimingMaps"][0]["audio"]
+    assert Fraction(audio["durationSamples"], audio["sampleRate"]) == 60 / rate
+    resolve, project, edit, row_map, _ = _built()
+    plan_manifest = copy.deepcopy(MANIFEST)
+    plan_manifest["timeline"] = deps["timeline"]
+    for event in plan_manifest["events"]:
+        row_number = int(event["provenance"]["blockId"][-1])
+        event["provenance"]["blockId"] = inputs.snapshot["rows"][row_number - 1][
+            "blockId"
+        ]
+    plan = pc.plan_takes(inputs.snapshot, plan_manifest)
     pc.check_project(resolve, "P", recording)
     before = pc.other_timelines(project, "New cut")
 

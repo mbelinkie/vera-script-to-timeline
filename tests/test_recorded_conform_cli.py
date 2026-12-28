@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -17,14 +18,16 @@ from vera_timeline_agent.recorded_conform_cli import build_preview
 from vera_timeline_agent.recorded_word_evidence import canonical_json
 
 
-def _case(tmp_path: Path) -> tuple[dict[str, Path], dict[str, Any]]:
+def _case(
+    tmp_path: Path, source_rate: Fraction = Fraction(30)
+) -> tuple[dict[str, Path], dict[str, Any]]:
     root, prepared, outputs = (
         tmp_path / name for name in ("inputs", "prepared", "outputs")
     )
     root.mkdir()
     prepared.mkdir()
     outputs.mkdir()
-    data = sample()
+    data = sample(source_rate)
     video = root / "made-up.mov"
     video.write_bytes(b"fictional-source-camera-bytes-only")
     sha = "sha256:" + hashlib.sha256(video.read_bytes()).hexdigest()
@@ -57,7 +60,9 @@ def _case(tmp_path: Path) -> tuple[dict[str, Path], dict[str, Any]]:
     return paths, data
 
 
-def _invoke(paths: dict[str, Path], output: Path, compiler: Any) -> dict[str, Any]:
+def _invoke(
+    paths: dict[str, Path], output: Path, compiler: Any, framing: Path | None = None
+) -> dict[str, Any]:
     return build_preview(
         paths["takes"],
         paths["video"],
@@ -65,6 +70,7 @@ def _invoke(paths: dict[str, Path], output: Path, compiler: Any) -> dict[str, An
         paths["script"],
         paths["prepared"],
         output,
+        framing,
         compiler=compiler,
     )
 
