@@ -1,11 +1,12 @@
 import { readFootageCatalog } from "./z41-library-data.js";
 import { readQuoteCatalog } from "./z42-catalog.js";
 import { validId } from "./z42-quote-model.js";
-import { audioChoice } from "./z71-audio-placement.js";
 
 // Library-owned projection and refresh. The page supplies its live receipt,
 // authorized reader and redraw lifecycle, but does not read or project cards.
-export function createLibraryImportCapability({ operations, project, receipt, session, state, access, redraw }) {
+export function createLibraryImportCapability({ operations, project, receipt, session, state, access, redraw, redrawing = () => undefined }) {
+  // A redraw under way makes its own copy current, so it must get the new catalog too.
+  const publish = catalog => { for (const owner of [project(), receipt(), redrawing()]) if (owner) owner.libraryFootage = catalog; };
   return {
     operations,
     scope: () => ({ timelineProjectId: project()?.project.projectId, targetProjectId: project()?.libraryFootage?.projectId,
@@ -18,7 +19,7 @@ export function createLibraryImportCapability({ operations, project, receipt, se
       if (!current() || !catalog) return null;
       if (kind === "clip") {
         // The existing writer resolves the clip against the shared catalog.
-        project().libraryFootage = receipt().libraryFootage = catalog;
+        publish(catalog);
       }
       return catalog;
     },
@@ -29,7 +30,7 @@ export function createLibraryImportCapability({ operations, project, receipt, se
       const doc = state()?.document ?? saved.head.document;
       const catalog = await readFootageCatalog(get, saved.project.projectId, doc, current);
       if (!current() || catalog.status !== "available" || catalog.projectId !== saved.libraryFootage?.projectId) return;
-      saved.libraryFootage = receipt().libraryFootage = catalog;
+      publish(catalog);
       await redraw(doc);
     },
   };
@@ -54,14 +55,15 @@ export async function readImportedTarget(get, document, kind, identity, current)
     const body = await response.json();
     if (!current() || !Array.isArray(body?.[field])) return null;
     for (const item of body[field]) {
-      const record = field === "audio" ? audioChoice(item, target) : item;
-      if (!validId(record?.itemId) || !Number.isSafeInteger(record.itemVersion) ||
+      // Sound that can't be placed yet is still a real row; the chosen one is checked when it is placed.
+      const record = field === "audio" ? item?.selection : item;
+      if (!validId(record?.itemId) || (field === "audio" && record.researchProjectId !== target) || !Number.isSafeInteger(record.itemVersion) ||
           record.itemVersion < 1 || seen.has(record.itemId.toLowerCase())) return null;
       seen.add(record.itemId.toLowerCase());
       items.push(item);
     }
     if (body.nextOffset === null) return { status: "available", projectId: target, [field]: items };
-    if (!Number.isSafeInteger(body.nextOffset) || body.nextOffset <= offset || !body[field].length) return null;
+    if (!Number.isSafeInteger(body.nextOffset) || body.nextOffset <= offset) return null; // An empty page can have more after it.
     offset = body.nextOffset;
   }
   return null;

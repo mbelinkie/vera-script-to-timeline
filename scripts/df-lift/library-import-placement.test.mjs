@@ -158,7 +158,6 @@ test("fresh target pages reject each invalid response or continuation independen
     {stills:[item,item],nextOffset:null},
     {stills:[{...item,itemVersion:0}],nextOffset:null},
     {stills:[item],nextOffset:0},
-    {stills:[],nextOffset:1},
   ]) {
     let reads = 0;
     const result = await readImportedTarget(async()=>Response.json(reads++ ? {stills:[{itemId:id(7),itemVersion:2}],nextOffset:null} : first),doc,"still",identity,()=>true);
@@ -175,20 +174,35 @@ test("fresh target pages reject each invalid response or continuation independen
   assert.equal(await readImportedTarget(async()=>({ok:true,redirected:false,json:async()=>{current=false;return good;}}),doc,"still",identity,()=>current),null);
 });
 
+test("a page with nothing usable, or sound that needs relinking, does not hide the imported item", async () => {
+  const still = { itemId: id(6), itemVersion: 2 };
+  const stills = await readImportedTarget(async path => Response.json(path.endsWith("=0") ? { stills: [], nextOffset: 12 } :
+    { stills: [still], nextOffset: null }), doc, "still", identity, () => true);
+  assert.deepEqual(stills.stills, [still]);
+  const sound = (n, status, projectId = id(2)) => ({ status, selection: { researchProjectId: projectId, itemId: id(n), itemVersion: 2,
+    sourceVersion: 1, title: "Sound", ...(status === "candidate" ? { role: "music" } : {}) } });
+  const read = (...audio) => readImportedTarget(async () => Response.json({ audio, nextOffset: null }), doc, "audio", identity, () => true);
+  const catalog = await read(sound(7, "relink_required"), sound(6, "candidate"));
+  assert.equal(importedPlacementSource(doc, "audio", identity, catalog).itemId, id(6));
+  assert.equal(importedPlacementSource(doc, "audio", identity, await read(sound(6, "relink_required"))), null);
+  assert.equal(await read(sound(6, "candidate"), sound(7, "candidate", id(3))), null);
+});
+
 test("Library-owned refresh publishes the ordinary target catalog and redraws the current page", async () => {
   const saved = { project: { projectId: id(1) }, head: { document: doc },
     libraryFootage: { status: "available", projectId: id(2), cards: [] } };
   const mounted = { ...saved, headerContext: { role: "editor", archived: false } };
   const get = async path => Response.json(path.endsWith("/projects") ? { projects: [{ id: id(2) }] } :
     { clips: [{ id: id(6), projectId: id(2), version: 2 }] });
-  const redraws = [];
+  const redraws = [], redrawing = { ...saved };
   const capability = createLibraryImportCapability({ operations: new Map(), project: () => saved,
     receipt: () => mounted, session: () => get, state: () => ({ document: doc }),
-    access: () => ({ actorId: id(14) }), redraw: async value => redraws.push(value) });
+    access: () => ({ actorId: id(14) }), redraw: async value => redraws.push(value), redrawing: () => redrawing });
   assert.equal(capability.scope().targetProjectId, id(2));
   await capability.refreshView(() => true);
   assert.equal(saved.libraryFootage.cards[0].clipId, id(6));
   assert.equal(saved.libraryFootage, mounted.libraryFootage);
+  assert.equal(saved.libraryFootage, redrawing.libraryFootage);
   assert.deepEqual(redraws, [doc]);
 });
 

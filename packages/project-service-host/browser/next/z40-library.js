@@ -86,8 +86,13 @@ export function mountLibrary(ctx) {
     options = { ...libraryFilterOptions(cards), from: importOrigins(cards) };
     // TL1258 r3's extra controls have a use only with the import dialog or an
     // imported item. Any other Library keeps the approved r36 controls.
-    if (imports !== (importPort() !== null || options.from.length > 0)) {
-      imports = !imports;
+    // They leave only once both catalogs settle: a script redraw empties the
+    // lists for a moment, and must not replace a box someone is typing in.
+    const settled = !ctx.scriptRemountToken && catalog?.status === "available" &&
+      clips.length === catalog.cards.length && quoteCards !== null;
+    const wanted = importPort() !== null || options.from.length > 0;
+    if (wanted ? !imports : imports && settled) {
+      imports = wanted;
       redrawControls();
     }
     // Once both catalogs settle, an obsolete option cannot silently keep

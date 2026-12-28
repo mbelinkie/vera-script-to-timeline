@@ -921,17 +921,18 @@ function importLibrary({ role = "editor", viewport = "1280x800", port, status, c
   const cleanup = [], resizes = [], view = { viewport };
   if (port) slots.set("libraryImportDialog", port);
   let apply;
-  mountLibrary({ document: { ...document, defaultView: { MutationObserver: class {
+  const ctx = { document: { ...document, defaultView: { MutationObserver: class {
     constructor(callback) { apply = callback; }
     observe() {}
     disconnect() {}
   } } }, slots, savedProject: { headerContext: { role }, libraryStatus: status,
     libraryFootage: { status: "available", cards } }, viewport: () => view.viewport,
-    requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) });
+    requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) };
+  mountLibrary(ctx);
   slots.get("libraryQuotes").setAttribute("data-z42-state", "available");
   apply();
   const owner = () => walk(panel).find(node => node.listeners?.has("change") && node.listeners?.has("keydown"));
-  return { panel, slots, apply: () => apply(), owner, dispose: () => cleanup.reverse().forEach(fn => fn()),
+  return { ctx, panel, slots, apply: () => apply(), owner, dispose: () => cleanup.reverse().forEach(fn => fn()),
     resize(next) { view.viewport = next; resizes.forEach(fn => fn()); } };
 }
 const r3Controls = ["data-imp-entry", "data-fp-from", "data-fp-filters-btn", "data-fp-filters", "data-fp-showall"];
@@ -975,6 +976,23 @@ test("r3 controls appear when the dialog arrives after the Library, and leave wi
   library.slots.delete("libraryImportDialog");
   library.apply();
   for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, marker);
+  library.dispose();
+});
+
+test("r3 controls stay the same nodes while a redraw or an unreadable catalog leaves the lists unsettled", () => {
+  const library = importLibrary({ port: { open: () => () => {} } });
+  const search = library.panel.querySelector("[data-fp-q]"), quotes = library.slots.get("libraryQuotes");
+  library.slots.delete("libraryImportDialog");
+  quotes.setAttribute("data-z42-state", "loading");
+  library.apply();
+  assert.equal(library.panel.querySelector("[data-fp-q]"), search);
+  quotes.setAttribute("data-z42-state", "available");
+  library.ctx.scriptRemountToken = {};
+  library.apply();
+  assert.equal(library.panel.querySelector("[data-fp-q]"), search);
+  library.ctx.scriptRemountToken = null;
+  library.apply();
+  assert.equal(library.panel.querySelector("[data-fp-from]"), null);
   library.dispose();
 });
 

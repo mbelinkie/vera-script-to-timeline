@@ -255,6 +255,7 @@ function regionReceipt(project) {
     session: () => sessionGet,
     state: () => edits.state(),
     access: () => ({ actorId, membershipVersion, admissionGeneration }),
+    redrawing: () => redrawing,
     async redraw(doc) {
       if (edits.state()) await edits.show();
       else await remount(doc, async () => {});
