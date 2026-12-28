@@ -2237,7 +2237,7 @@ describe("same-origin, independently authorized Research catalog", () => {
       const response = await h.read(path);
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      const body = await response.json();
+      const body: unknown = await response.json();
       expect(body).toMatchObject(expected);
       expect(JSON.stringify(body)).not.toContain(RESEARCH_SECRET);
     }
