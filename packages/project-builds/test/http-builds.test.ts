@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { ProjectAuthError, type ProjectAuthorizationService } from "@vera/project-authorization";
 import { sha256 } from "@vera/project-documents";
 import { describe, expect, it, vi } from "vitest";
+import type { AgentCredentialInput, ProjectAgentAuthenticationService } from "../src/agent-auth.js";
+import { agentResponseDelivery } from "../src/agent-delivery.js";
 
 import { createProjectBuildHttpHandler } from "../src/http-builds.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "../src/submission.js";
@@ -16,7 +18,7 @@ const machineToken = "sttag_" + "A".repeat(43);
 const userToken = "private-user-fixture";
 const principal = { principalKind: "user" as const, principalId: randomUUID() };
 
-function harness() {
+function harness(sharedCatalog = false) {
   const authenticateRequest = vi.fn(async (request: Request) => {
     if (request.headers.get("authorization") !== `Bearer ${userToken}`) {
       throw new ProjectAuthError("authentication_required", 401);
@@ -33,6 +35,8 @@ function harness() {
   const pollQueued = vi.fn(async () => [jobId]);
   const claim = vi.fn(async () => ({ jobId, leaseEpoch: 1 }));
   const frozenForAgent = vi.fn(async () => ({ projectId, jobId, documentJson: "{}", settingsJson: "{}" }));
+  const deliverFrozenToAgent = vi.fn(async (_credential: AgentCredentialInput, _job: string, _epoch: number,
+    enqueue: () => void) => enqueue());
   const countdownBytes = vi.fn((_project: string, _descriptor: unknown, ordinal: number) =>
     Buffer.from(ordinal === 0 ? '{"frames":[]}' : "synthetic frame"));
   const appendProgress = vi.fn(async () => "5");
@@ -42,9 +46,10 @@ function harness() {
     countdownBytes,
     resolveInventory: {} as ProjectResolveInventoryService,
     identity: { authenticate: async () => ({ issuer: "test", subject: "synthetic" }) },
-    authorization: { authenticateRequest } as unknown as ProjectAuthorizationService,
+    authorization: { authenticateRequest, sharedCatalog } as unknown as ProjectAuthorizationService,
+    agents: {} as ProjectAgentAuthenticationService,
     submissions: { submit, resume } as unknown as ProjectBuildSubmissionService,
-    status: { get, cancel, pollQueued, claim, frozenForAgent, appendProgress,
+    status: { get, cancel, pollQueued, claim, frozenForAgent, deliverFrozenToAgent, appendProgress,
       latestDisplay, latestMusicWarnings, publishMusicWarnings,
       inspectEvidence, reportBarResults } as unknown as ProjectBuildStatusService,
   });
@@ -57,13 +62,13 @@ function harness() {
       ...(body ? { body } : {}),
     }));
   }
-  return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent,
+  return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent, deliverFrozenToAgent,
     appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings, countdownBytes };
 }
 
 describe("#382 private build transport boundary", () => {
-  it("serves countdown bytes pinned to an authorized build lease with an active wall", async () => {
-    const h = harness(), assetId = randomUUID();
+  it.each([false, true])("serves countdown bytes pinned to an authorized build lease with an active wall (shared: %s)", async (shared) => {
+    const h = harness(shared), assetId = randomUUID();
     const route = `/v1/agent/projects/${projectId}/jobs/${jobId}/leases/2/countdown/`;
     const descriptor = { assetId, projectRelativeLocator: "countdowns/" + assetId, folderName: "frames",
       contentHash: sha256('{"frames":[]}'), frameCount: 1, width: 16, height: 9 };
@@ -89,6 +94,15 @@ describe("#382 private build transport boundary", () => {
         { projectId, agentToken: machineToken, credentialVersion: 3 }, jobId, 2,
       );
       expect(h.countdownBytes).toHaveBeenLastCalledWith(projectId, descriptor, ordinal);
+      const deliver = agentResponseDelivery(response);
+      if (shared) {
+        const enqueue = vi.fn();
+        await deliver!(enqueue);
+        expect(h.deliverFrozenToAgent).toHaveBeenLastCalledWith(
+          { projectId, agentToken: machineToken, credentialVersion: 3 }, jobId, 2, enqueue,
+        );
+        expect(enqueue).toHaveBeenCalledOnce();
+      } else expect(deliver).toBeUndefined();
     }
     expect((await send(2)).status).toBe(404);
     h.frozenForAgent.mockResolvedValue(frozen([]));

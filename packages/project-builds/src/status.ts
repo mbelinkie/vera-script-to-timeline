@@ -526,6 +526,17 @@ export class ProjectBuildStatusService {
     return outcome;
   }
 
+  /** Keep the submitter's catalog membership and the active lease locked through HTTP enqueue. */
+  async deliverFrozenToAgent(input: AgentCredentialInput, jobId: string, epoch: number, enqueue: () => void): Promise<void> {
+    await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
+      const projectId = input.projectId as string;
+      await checkLease(db, projectId, jobId, agentId, epoch, now);
+      const frozen = await loadFrozen(db, projectId, jobId);
+      await assertSubmitter(db, this.auth, frozen.row);
+      enqueue();
+    }, { jobId, delivery: true });
+  }
+
   /** Untrusted agent report remains labeled as untrusted, never verified-native. */
   async appendProgress(input: AgentCredentialInput, jobId: string, report: StageProgress): Promise<string> {
     if (!validId(input.projectId) || !validId(jobId) || !validEpoch(report.leaseEpoch) ||

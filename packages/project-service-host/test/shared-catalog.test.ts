@@ -7,14 +7,18 @@ import { applyProjectDocumentsMigration, applyProjectCommentsMigration, applyPro
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectPresenterRecordingsMigration, ProjectDocumentService,
   ProjectCommentService, ResearchChoiceReadService, createProjectApiHandler } from "@vera/project-documents";
 import { applyProjectBuildsMigration, ProjectAgentPairingService, ProjectAgentAuthenticationService,
-  AGENT_PROTOCOL_VERSION, createProjectBuildPairingApiHandler, agentResponseDelivery } from "@vera/project-builds";
+  AGENT_PROTOCOL_VERSION, createProjectBuildPairingApiHandler, agentResponseDelivery, createProjectBuildHttpHandler,
+  ProjectBuildStatusService, ProjectBuildSubmissionService, ProjectResolveInventoryService } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
+import { allRows } from "../../project-builds/test/all-rows.js";
 import { checkedDocument, sha256 } from "../../project-documents/src/model.js";
 import { extrasDocumentFor, initialProject } from "../../project-documents/test/helpers.js";
 import { catalogIdentity } from "../src/qa-identity.js";
 import { parseSharedCatalogConfig } from "../src/qa-config.js";
 import { createAccountAuthoringHandler } from "../src/account-session.js";
+import { listenQaHttp } from "../src/http.js";
 import { createResearchReaderPort } from "../src/research-readers.js";
+import { unusedLoopbackPort } from "./loopback-port.js";
 
 /* eslint-disable @typescript-eslint/require-await -- isolated fixture implements async ports. */
 vi.setConfig({ testTimeout: 120_000 });
@@ -86,7 +90,8 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
   try {
     await db.exec(`
       CREATE TABLE public.users(id uuid PRIMARY KEY, display_name text NOT NULL DEFAULT '', admission_disabled boolean NOT NULL DEFAULT false, admission_generation bigint NOT NULL DEFAULT 0);
-      CREATE TABLE public.projects(id uuid PRIMARY KEY,state text NOT NULL DEFAULT 'active');
+      CREATE TABLE public.projects(id uuid PRIMARY KEY, state text NOT NULL DEFAULT 'active',
+        name text NOT NULL DEFAULT 'Synthetic', version integer NOT NULL DEFAULT 1);
       CREATE TABLE public.project_members(project_id uuid REFERENCES public.projects(id), user_id uuid REFERENCES public.users(id),
         role text NOT NULL, version integer NOT NULL, PRIMARY KEY(project_id,user_id));
       -- This is a synthetic catalog contract; restricted-role and lock-order
@@ -301,6 +306,47 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     const oldOffer = await pairing.createOffer(projectId,owner,offerInput);
     const paired = await consume((await pairing.createOffer(projectId,owner,offerInput)).offerToken);
     await expect(agents.heartbeat(paired)).resolves.toMatchObject({authenticated:true});
+
+    // Hold a prepared Preview at the HTTP send boundary. The Producer's Mac
+    // still has access, but a new membership must not revive the Editor's build.
+    await docs.putSettings(projectId, owner, { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(), projectId,
+        version: 1, settingsHash: sha256("synthetic settings") } });
+    const head = await docs.getDocument(projectId, owner);
+    const submissions = new ProjectBuildSubmissionService(pool, auth, async () => undefined);
+    const status = new ProjectBuildStatusService(pool, auth, agents);
+    const built = await submissions.submit(projectId, editor, { buildClass: "preview", mode: "free",
+      expectedRevision: head.revision, expectedDigest: head.digest, idempotencyKey: randomUUID(),
+      selectedSources: [], render: false, delivery: false });
+    const { leaseEpoch } = await status.claim(paired, built.jobId);
+    const buildApi = createProjectBuildHttpHandler({ authorization: auth, identity, submissions, status, agents,
+      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
+    const port = await unusedLoopbackPort();
+    let replaceMembership = false;
+    let afterRevocation: Awaited<ReturnType<typeof allRows>> | undefined;
+    const server = await listenQaHttp("127.0.0.1", port, async request => {
+      const prepared = await buildApi(request);
+      if (replaceMembership) {
+        await db.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [projectId, ids.editor]);
+        await db.query("INSERT INTO public.project_members VALUES($1,$2,'editor',$3)", [projectId, ids.editor, generation++]);
+        afterRevocation = await allRows(db);
+      }
+      return prepared;
+    });
+    try {
+      const read = () => fetch(`http://127.0.0.1:${port}/v1/agent/projects/${projectId}/jobs/${built.jobId}/leases/${leaseEpoch}/frozen`, {
+        headers: { authorization: "Bearer " + paired.agentToken, "x-agent-credential-version": String(paired.credentialVersion) },
+      });
+      const allowed = await read();
+      expect(allowed.status).toBe(200);
+      expect(await allowed.json()).toMatchObject({ documentDigest: head.digest, source: { kind: "saved_head" } });
+      replaceMembership = true;
+      const withheld = await read();
+      expect(withheld.status).toBe(409);
+      expect(await withheld.json()).toEqual({ error: "submitter_access_changed" });
+      expect(await allRows(db)).toEqual(afterRevocation);
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+
     const pairingApi = createProjectBuildPairingApiHandler({authorization:auth,identity,pairing,agents});
     const responseBeforeRemoval = await pairingApi(new Request(browserOrigin+"/v1/agent/projects/"+projectId+"/heartbeat",
       {method:"POST",headers:{authorization:"Bearer "+paired.agentToken,"x-agent-credential-version":"1"}}));

@@ -7,7 +7,7 @@ import { checkedStoredSettings } from "@vera/project-documents";
 import type { AuthoringProjectSettingsV2 } from "@vera/contracts/v2";
 
 import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
-import { guardedAgentResponse } from "./agent-delivery.js";
+import { guardedAgentResponse, guardResponseDelivery } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
 import type { ProjectBuildRequestService } from "./requests.js";
 import { MAX_RESOLVE_INVENTORY_BYTES, ResolveInventoryError, type ProjectResolveInventoryService } from "./resolve-inventory.js";
@@ -177,24 +177,26 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         const epoch = Number(agentLease[3]);
         if (!Number.isSafeInteger(epoch)) return invalid();
         const credential = machine(request, agentLease[1]!);
+        const jobId = agentLease[2]!;
+        const frozenReply = (response: Response) => deps.authorization.sharedCatalog ?
+          guardResponseDelivery(response, enqueue => deps.status.deliverFrozenToAgent(credential, jobId, epoch, enqueue)) : response;
         if (agentLease[5] !== undefined && request.method === "GET" && request.body === null) {
           const ordinal = Number(agentLease[5]);
           if (!Number.isSafeInteger(ordinal)) return invalid();
-          const frozen = await deps.status.frozenForAgent(credential, agentLease[2]!, epoch);
+          const frozen = await deps.status.frozenForAgent(credential, jobId, epoch);
           const settings = checkedStoredSettings(JSON.parse(frozen.settingsJson), frozen.projectId).settings;
           const descriptor = settings.schemaVersion === "authoring-project-settings/v2" ? settings.wallOfTextCountdown : undefined;
           const document = JSON.parse(frozen.documentJson) as { activeDraft: { blocks: { type: string; payload?: { pictureKind: string } }[] } };
           const activeWall = document.activeDraft.blocks.some(row => row.type === "visual_only" && row.payload?.pictureKind === "wall_of_text");
           const bytes = activeWall && descriptor && ordinal <= descriptor.frameCount
             ? deps.countdownBytes?.(frozen.projectId, descriptor, ordinal) : null;
-          if (!bytes) return machineReply(credential, 404, { error: "countdown_unavailable" });
-          const response = new Response(new Uint8Array(bytes), { headers: {
+          if (!bytes) return frozenReply(reply(404, { error: "countdown_unavailable" }));
+          return frozenReply(new Response(new Uint8Array(bytes), { headers: {
             ...HEADERS, "Content-Type": ordinal === 0 ? "application/json" : "image/png",
-          } });
-          return deps.authorization.sharedCatalog ? guardedAgentResponse(response, deps.agents!, credential) : response;
+          } }));
         }
         if (agentLease[4] === "frozen" && request.method === "GET" && request.body === null) {
-          return machineReply(credential, 200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
+          return frozenReply(reply(200, await deps.status.frozenForAgent(credential, jobId, epoch)));
         }
         if (agentLease[4] === "progress" && request.method === "POST") {
           const fields = object(await body(request), ["status", "stageKey", "receiptDigest", "reasonCode"]);
