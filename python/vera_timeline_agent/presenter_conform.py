@@ -20,7 +20,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from .presenter_setup import Framings, SetupError
+from .presenter_setup import Composition, Framings, SetupError
 from .presenter_source import (
     Names,
     Piece,
@@ -31,6 +31,7 @@ from .presenter_source import (
     _require_edit_context,
     _save_reopen,
     _timelines,
+    _uid,
     check_source,
     matches_piece,
     place_piece,
@@ -332,9 +333,27 @@ def plan_takes(snapshot: Json, manifest: Json) -> Plan:
     return Plan(tuple(takes), tuple(replaced))
 
 
+def _presenter_transform(item: Any) -> Composition | None:
+    clip = item.GetMediaPoolItem()
+    if (
+        clip is not None
+        and clip.GetName().endswith(" SOURCE")
+        and clip.GetClipProperty("Type") == "Compound"
+    ):
+        return Composition.read(item)
+    return None
+
+
 def _signature(timeline: Any) -> list[tuple[Any, ...]]:
     return [
-        (kind, index, item.GetStart(False), item.GetDuration(False), item.GetName())
+        (
+            kind,
+            index,
+            item.GetStart(False),
+            item.GetDuration(False),
+            item.GetName(),
+            _presenter_transform(item) if kind == "video" else None,
+        )
         for kind in ("video", "audio")
         for index in range(1, timeline.GetTrackCount(kind) + 1)
         for item in timeline.GetItemListInTrack(kind, index) or []
@@ -349,14 +368,20 @@ def other_timelines(project: Any, name: str | None = None) -> dict[str, Any]:
     }
 
 
-def _current(resolve: Any, name: str) -> Any:
+def _current(resolve: Any, name: str, project_id: str | None = None) -> Any:
     project = resolve.GetProjectManager().GetCurrentProject()
     if project is None or project.GetName() != name:
         raise ConformError(f'Open the project "{name}" in Resolve first.')
+    if project_id is not None and _uid(project, "project") != project_id:
+        raise ConformError(
+            "The current Resolve project differs from the pinned project."
+        )
     return project
 
 
-def check_project(resolve: Any, name: str, recording: Recording) -> dict[str, Any]:
+def check_project(
+    resolve: Any, name: str, recording: Recording
+) -> tuple[str, dict[str, Any]]:
     """Before anything is built: the graded source must be in the open project."""
     project = _current(resolve, name)
     try:
@@ -366,7 +391,7 @@ def check_project(resolve: Any, name: str, recording: Recording) -> dict[str, An
             f'The project "{name}" has no source for "{recording.video.name}" '
             f"({error}) Build it with presenter_source first."
         ) from error
-    return other_timelines(project)
+    return _uid(project, "project"), other_timelines(project)
 
 
 def _expected(
@@ -430,9 +455,10 @@ def conform_timeline(
     before: Mapping[str, Any],
     *,
     profile: Json | None = None,
+    project_id: str | None = None,
 ) -> None:
     """Swap the takes into the timeline the normal build just made and check it."""
-    project = _current(resolve, project_name)
+    project = _current(resolve, project_name, project_id)
     names = Names.of(recording.stem)
     timeline = _timelines(project).get(timeline_name)
     if timeline is None:
@@ -552,9 +578,9 @@ def build(
         profile = None
         with exclusive_resolve_build():
             resolve = _external_resolve(resolve_app)
-            before = check_project(resolve, project_name, inputs.recording)
+            project_id, before = check_project(resolve, project_name, inputs.recording)
             if setup_file is not None:
-                project = _current(resolve, project_name)
+                project = _current(resolve, project_name, project_id)
                 compound = check_source(
                     project, inputs.recording, Names.of(inputs.recording.stem)
                 )
@@ -593,6 +619,7 @@ def build(
         existing_project=project_name,
         package_cache=default_cache_root(),
         resolve_app=resolve_app,
+        expected_project_id=project_id,
     )
     row_map = _read(output / "build" / "row-timeline-map.json", "the row map")
     with exclusive_resolve_build():
@@ -605,6 +632,7 @@ def build(
             row_map,
             before,
             profile=profile,
+            project_id=project_id,
         )
     return Conformed(
         project_name,
