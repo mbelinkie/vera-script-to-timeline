@@ -132,7 +132,7 @@ def test_snapshot_limits() -> None:
     }
     snapshot = {"templateRevision": TABLE_TEMPLATE_REVISION, "values": values}
     validate_table_snapshot(snapshot)
-    for patch, error in [
+    invalid_cases: list[tuple[dict[str, Any], str]] = [
         ({"tableData": [["A", "B"], ["x"]]}, "rectangular"),
         ({"highlightRows": [2]}, "highlighted"),
         ({"highlightRows": [1, 1]}, "highlighted"),
@@ -142,7 +142,8 @@ def test_snapshot_limits() -> None:
         ({"shrinkToFit": 1}, "display"),
         ({"tableData": [["A", "B"]] * 28}, "layout"),
         ({"tableData": [["A", "B"]] * 15, "layout": "single"}, "layout"),
-    ]:
+    ]
+    for patch, error in invalid_cases:
         with pytest.raises(TableNativeError, match=error):
             validate_table_snapshot({**snapshot, "values": {**values, **patch}})
     validate_table_snapshot(
@@ -268,7 +269,7 @@ class _MediaOut(_GraphTool):
 
 
 class _Graph:
-    def __init__(self):
+    def __init__(self) -> None:
         # Literal defaults from #1040 before-reopen and accepted builder; do
         # not derive the test's graph IDs from the implementation constants.
         self.root = _GraphTool(
@@ -314,7 +315,7 @@ class _Graph:
 
 
 class _TitleItem:
-    def __init__(self):
+    def __init__(self) -> None:
         self.graph = _Graph()
         self.name = "Transparent carrier"
         self.imports: list[str] = []
@@ -508,25 +509,41 @@ def test_table_append_configures_one_exact_v4_carrier(
     }
     item: Any = _TitleItem()
     properties: dict[str, Any] = {}
-    item.SetProperties = lambda values: properties.update(values) or True
+    def set_properties(values: dict[str, Any]) -> bool:
+        properties.update(values)
+        return True
+
+    item.SetProperties = set_properties
     item.GetProperties = lambda: dict(properties)
     stamps: list[Any] = []
-    item.AddMarker = lambda *args: stamps.append(args) or True
     marks: list[Any] = []
+
+    def add_marker(*args: Any) -> bool:
+        stamps.append(args)
+        return True
+
+    def set_mark_in_out(*args: Any) -> bool:
+        marks.append(args)
+        return True
+
+    item.AddMarker = add_marker
     media = SimpleNamespace(
         GetClipProperty=lambda _: "24",
-        SetMarkInOut=lambda *args: marks.append(args) or True,
+        SetMarkInOut=set_mark_in_out,
         ClearMarkInOut=lambda *_: True,
     )
     appended: list[Any] = []
+
+    def append_to_timeline(infos: list[dict[str, Any]]) -> list[_TitleItem]:
+        appended.extend(infos)
+        return [item]
+
     adapter: Any = object.__new__(workflow_v2.PublicResolveAdapter)
     adapter.table_setting_path = table_native.table_setting_path()
     adapter.resolve = SimpleNamespace(SCALE_FIT=1, COMPOSITE_NORMAL=0)
     adapter.assert_current_target = lambda: None
     adapter.media_by_source = {"carrier": media}
-    adapter.pool = SimpleNamespace(
-        AppendToTimeline=lambda infos: appended.extend(infos) or [item]
-    )
+    adapter.pool = SimpleNamespace(AppendToTimeline=append_to_timeline)
     adapter._v2_sources = {"carrier": {"kind": "still"}}
     adapter._v2_tracks = ({"id": "graphics", "kind": "video", "index": 4},)
     adapter._v2_timeline = {
@@ -584,6 +601,11 @@ def test_table_otio_requires_unique_exact_source_and_range(
         GetMarkers=lambda: {},
     )
     imports: list[Any] = []
+
+    def import_timeline(*args: Any) -> SimpleNamespace:
+        imports.append(args)
+        return timeline
+
     adapter: Any = object.__new__(workflow_v2.PublicResolveAdapter)
     adapter.table_setting_path = table_native.table_setting_path()
     adapter.expected_timeline_id = None
@@ -597,9 +619,7 @@ def test_table_otio_requires_unique_exact_source_and_range(
         GetTimelineCount=lambda: len(imports),
         SetCurrentTimeline=lambda candidate: candidate is timeline,
     )
-    adapter.pool = SimpleNamespace(
-        ImportTimelineFromFile=lambda *args: imports.append(args) or timeline
-    )
+    adapter.pool = SimpleNamespace(ImportTimelineFromFile=import_timeline)
     # Stub the separately validated media binding and structural import checks;
     # this exercises the real title dispatch and its additional source check.
     adapter._bind_imported_media = lambda _: None
