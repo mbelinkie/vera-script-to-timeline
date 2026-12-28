@@ -639,7 +639,7 @@ describe("authenticated and bounded project-document API", () => {
     expect(await body(await patch("owner", 3, choice.projectRevisionId))).toMatchObject({
       error: "setting_conflict", currentSettingsRevision: 5, currentValue: null,
     });
-    expect((await service.getSettings(projectId, owner)).effective.hideEncodedBars).toBe(true);
+    expect((await service.getSettings(projectId, owner)).settings?.hideEncodedBars).toBe(true);
     expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
   });
 
