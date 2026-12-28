@@ -1,4 +1,4 @@
-"""Pure EV24 Table inputs; native graph binding is handled separately."""
+"""EV24 Table inputs and the fail-closed native qualification boundary."""
 
 from __future__ import annotations
 
@@ -120,3 +120,20 @@ def validate_table_snapshot(snapshot: Mapping[str, Any]) -> None:
         or not isinstance(values.get("shrinkToFit"), bool)
     ):
         raise TableNativeError("The Table has invalid display values.")
+
+
+# The accepted #1040 setting and its inspector/readback evidence are not
+# available in this checkout. The older #219 graph is for a different hash.
+# Do not infer a native control ID, enum value, width/highlight serialization
+# or output port from authored field names or from that older graph.
+TABLE_NATIVE_REFUSAL = (
+    "EV24 Table native placement is not qualified for the pinned template. "
+    "The seven control bindings and output graph need Mac verification."
+)
+
+
+def require_native_table(snapshot: Mapping[str, Any]) -> None:
+    """Refuse before any native mutation until the exact mapping is qualified."""
+    validate_table_snapshot(snapshot)
+    verify_installed_table()
+    raise TableNativeError(TABLE_NATIVE_REFUSAL)

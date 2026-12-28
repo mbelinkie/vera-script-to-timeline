@@ -46,6 +46,8 @@ from vera_timeline_agent.v2_package import (
     _validate_report_semantics,
     verify_v2_package,
 )
+from vera_timeline_agent.workflow_package import sha256
+from vera_timeline_agent.workflow_v2 import load_verified_package_v2
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
 
 QUOTE_BOX_SHA256 = (
@@ -621,6 +623,7 @@ def test_lower_third_packages_a_source_free_editable_v4_title(quote_case: Any) -
 @pytest.mark.slow
 def test_table_packages_exact_source_free_title_and_refuses_tampering(
     quote_case: Any,
+    tmp_path: Path,
 ) -> None:
     case = quote_case
     document, deps, manifest, report = [
@@ -696,6 +699,13 @@ def test_table_packages_exact_source_free_title_and_refuses_tampering(
     assert carrier["contentHash"] == "sha256:" + hashlib.sha256(raw).hexdigest()
     transport = otio.adapters.read_from_file(str(build_root / OTIO_FILENAME))
     assert len([track for track in transport.tracks if track.kind == "Video"]) == 4
+    # Offline attestation must accept the signed carrier without any installed
+    # setting or native mapping; the actual native workflow separately refuses.
+    attestation = attest_package_v2(
+        built.project_root, tmp_path / "table-attestation.json"
+    )
+    loaded = load_verified_package_v2(attestation, sha256(attestation))
+    assert loaded.view == view
 
     # Exercise the independent semantic checks even with reclosed inputs.
     for pin in (None, "sha256:" + "0" * 64):

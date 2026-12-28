@@ -7,10 +7,13 @@ import csv
 import hashlib
 import io
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from vera_timeline_agent import quote_box_inputs, table_native
+from vera_timeline_agent import quote_box_inputs, table_native, workflow_v2
+from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.build_timeline_once import _require_workflow_status
 from vera_timeline_agent.table_native import (
     TABLE_TEMPLATE_REVISION,
     TableNativeError,
@@ -145,3 +148,110 @@ def test_snapshot_limits() -> None:
     validate_table_snapshot(
         {**snapshot, "values": {**values, "tableData": [["A", "B"]] * 27}}
     )
+
+
+@pytest.fixture
+def table_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    # An exact *synthetic* setting pin exercises the refusal boundary without
+    # assuming that the fixture contains the accepted Fusion graph.
+    setting = tmp_path / table_native.TABLE_SETTING
+    setting.write_bytes(b"synthetic exact-pin fixture; not a native graph")
+    pin = "sha256:" + hashlib.sha256(setting.read_bytes()).hexdigest()
+    monkeypatch.setattr(table_native, "TABLE_TEMPLATE_REVISION", pin)
+    monkeypatch.setattr(table_native, "table_setting_path", lambda: setting)
+    return {
+        "kind": "table",
+        "v2Event": {
+            "table": {
+                "templateRevision": pin,
+                "values": {
+                    "title": 'Café "Scores"',
+                    "tableData": [["A", "B", "C"], ["日本", "", ""]],
+                    "layout": "single",
+                    "highlightRows": [1],
+                    "tableTextSize": 56.5,
+                    "shrinkToFit": True,
+                    "columnWidths": [2, 1.5, 3],
+                },
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize("route", ["append", "otio"])
+@pytest.mark.parametrize("pin_state", ["missing", "wrong", "exact"])
+def test_table_workflow_refuses_before_adapter_creation(
+    table_event: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    action: str,
+    route: str,
+    pin_state: str,
+) -> None:
+    setting = table_native.table_setting_path()
+    if pin_state == "missing":
+        setting.unlink()
+        message = "Install the pinned EV24 Table.setting and build again."
+    elif pin_state == "wrong":
+        setting.write_bytes(b"changed setting")
+        message = "Restore the pinned EV24 Table.setting and build again."
+    else:
+        message = table_native.TABLE_NATIVE_REFUSAL
+
+    events = [table_event]
+    if route == "otio":
+        events.insert(0, {"kind": "music"})
+    view = {"events": events}
+    assert workflow_v2._requires_native_otio(view) is (route == "otio")
+    package = SimpleNamespace(manifest={}, view=view, attestation={})
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+
+    def forbidden_adapter(_: Any) -> Any:
+        pytest.fail("Unqualified Table reached Resolve adapter creation")
+
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        tmp_path / "unused.json",
+        "0" * 64,
+        action=action,
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=forbidden_adapter,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["verified"] is False
+    assert result["partialTargetRetained"] is False
+    assert result["refusal"] == message
+    with pytest.raises(NeedsAction) as error:
+        _require_workflow_status(result, "verified")
+    assert str(error.value) == message
+
+
+def test_table_adapter_cannot_place_or_verify_unqualified_carrier(
+    table_event: dict[str, Any], tmp_path: Path
+) -> None:
+    # No SDK or target methods exist on this adapter. If either route bypasses
+    # its Table guard, the test fails before any native method can succeed.
+    adapter = object.__new__(workflow_v2.PublicResolveAdapter)
+    view = {"events": [table_event]}
+    with pytest.raises(
+        workflow_v2.WorkflowV2Error, match="native placement is not qualified"
+    ):
+        adapter.place_event(table_event)
+    with pytest.raises(
+        workflow_v2.WorkflowV2Error, match="native placement is not qualified"
+    ):
+        adapter.import_verified_otio(tmp_path / "unused.otio", view, "unused")
+    adapter._reopened_row_items = [{"stale": True}]
+    assert adapter.verify(view) == ("table-native-unqualified",)
+    assert adapter._reopened_row_items == []
+    assert not workflow_v2._native_treatment_supported(table_event, {"kind": "still"})
+
+
+def test_table_native_refuses_wrong_saved_pin_before_mapping(
+    table_event: dict[str, Any],
+) -> None:
+    table_event["v2Event"]["table"]["templateRevision"] = "sha256:" + "0" * 64
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="template revision differs"):
+        workflow_v2._require_native_tables([table_event])

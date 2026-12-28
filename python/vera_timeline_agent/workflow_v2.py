@@ -25,7 +25,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any, TypeGuard, cast
 
-from . import lower_third_native, native_image_motion, quote_box_native
+from . import lower_third_native, native_image_motion, quote_box_native, table_native
 from .music_input import SOUND_LANES, highest_sound_lane
 from .ordinary_pdf_package import (
     NATIVE_REFUSAL,
@@ -619,6 +619,12 @@ def load_verified_package_v2(
         check_pdf_events(manifest, dependencies)
     except (PdfPackageError, KeyError, TypeError) as error:
         raise WorkflowV2Error(f"ordinary PDF pictures refused: {error}") from error
+    if (
+        any(event.get("kind") == "table" for event in manifest["events"])
+        and dependencies.get("tableTemplateRevision")
+        != table_native.TABLE_TEMPLATE_REVISION
+    ):
+        raise WorkflowV2Error("Table has no exact frozen EV24 revision")
     _validate_view(view, manifest, root, inventory_by_path, bar_evidence)
     _validate_receipt(receipt, manifest, view, inventory_by_path, receipt_rel)
 
@@ -808,6 +814,7 @@ def _validate_view(
             if isinstance(event, Mapping) and event.get("kind") in {
                 "quote_box",
                 "lower_third",
+                "table",
                 "still_credit",
                 "wall_of_text",
             }:
@@ -1200,8 +1207,12 @@ def _validate_view(
                     raise WorkflowV2Error(
                         "generated still carrier identity or values are invalid"
                     )
-            elif event_kind in {"quote_box", "lower_third"}:
-                field = "quoteBox" if event_kind == "quote_box" else "lowerThird"
+            elif event_kind in {"quote_box", "lower_third", "table"}:
+                field = {
+                    "quote_box": "quoteBox",
+                    "lower_third": "lowerThird",
+                    "table": "table",
+                }[event_kind]
                 title = original.get(field)
                 if (
                     source_id != event_id
@@ -1213,6 +1224,20 @@ def _validate_view(
                     raise WorkflowV2Error(
                         f"{event_kind} identity or values are invalid"
                     )
+                if event_kind == "table":
+                    if (
+                        track.get("index") != 4
+                        or track_id != original.get("trackId")
+                        or original.get("trackRole") != "overlay"
+                        or original.get("sourceRange") is not None
+                        or picture is not None
+                        or record_duration < table_native.TABLE_MINIMUM_FRAMES
+                    ):
+                        raise WorkflowV2Error("Table must be a source-free V4 title")
+                    try:
+                        table_native.validate_table_snapshot(title)
+                    except table_native.TableNativeError as error:
+                        raise WorkflowV2Error(str(error)) from error
             elif is_pdf_event(original):
                 if source_id != event_id or _frame_range(
                     event["sourceRange"], "PDF source range"
@@ -1278,7 +1303,7 @@ def _validate_view(
                     raise WorkflowV2Error(
                         "source audio range differs from safe timeline counters"
                     )
-            elif event_kind in {"still_credit", "wall_of_text"}:
+            elif event_kind in {"still_credit", "wall_of_text", "table"}:
                 if source_start != 0 or source_duration != record_duration:
                     raise WorkflowV2Error(
                         "generated still carrier hold differs from its record duration"
@@ -1298,6 +1323,7 @@ def _validate_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "music",
@@ -1410,7 +1436,7 @@ def _picture_supported(event_kind: object, picture: object, source_kind: str) ->
             source_kind in {"video", "audio"}
             or (
                 event_kind
-                in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
+                in {"quote_box", "lower_third", "table", "still_credit", "wall_of_text"}
                 and source_kind == "still"
             )
         )
@@ -1451,7 +1477,7 @@ def _native_treatment_supported(
     event: Mapping[str, Any], source: Mapping[str, Any]
 ) -> bool:
     """Whether the current Resolve writer can realize this treatment."""
-    if source.get("kind") == PICTURES_KIND:
+    if source.get("kind") == PICTURES_KIND or event.get("kind") == "table":
         return False
     picture = event.get("pictureTreatment")
     if not isinstance(picture, Mapping):
@@ -1581,6 +1607,7 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
         ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
+        ("table", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -2749,6 +2776,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         track, event and gap checks are performed before the first marker edit.
         A partial import is retained rather than repaired in-place.
         """
+        _require_native_tables(view["events"])
         self.assert_current_target()
         if (
             self.expected_timeline_id is not None
@@ -3136,6 +3164,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_fades[event_id] = fades
 
     def place_event(self, event: Mapping[str, Any]) -> None:
+        _require_native_tables((event,))
         self.assert_current_target()
         source_id = cast(str, event["sourceId"])
         media = self.media_by_source.get(source_id)
@@ -3366,6 +3395,10 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         super().import_media(sources)
 
     def verify(self, view: Mapping[str, Any]) -> tuple[str, ...]:
+        # Never verify a transparent Table carrier as an editable title.
+        if any(event.get("kind") == "table" for event in view["events"]):
+            self._reopened_row_items = []
+            return ("table-native-unqualified",)
         discrepancies: list[str] = []
         transition_source_handles: dict[str, tuple[int, int]] = {}
         for plan in self._v2_transition_plans:
@@ -4604,6 +4637,20 @@ _FIXED_GUARD_REFUSALS = frozenset(
 )
 
 
+def _require_native_tables(events: Sequence[Mapping[str, Any]]) -> None:
+    for event in events:
+        if event.get("kind") != "table":
+            continue
+        original = event.get("v2Event")
+        snapshot = original.get("table") if isinstance(original, Mapping) else None
+        if not isinstance(snapshot, Mapping):
+            raise WorkflowV2Error("EV24 Table is missing its verified values")
+        try:
+            table_native.require_native_table(snapshot)
+        except table_native.TableNativeError as error:
+            raise WorkflowV2Error(str(error)) from error
+
+
 def run_workflow_delivery_v2(
     resolve: Any,
     attestation_path: Path,
@@ -4663,6 +4710,12 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        try:
+            _require_native_tables(view["events"])
+        except WorkflowV2Error as error:
+            # Table errors are fixed messages from local validation, never SDK data.
+            result["refusal"] = str(error)
+            raise
         if action == "build" and any(
             event["kind"] == "wall_of_text" for event in view["events"]
         ):
