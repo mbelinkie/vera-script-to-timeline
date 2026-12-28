@@ -10,7 +10,7 @@ const modes = new Set(["free", "studio"]);
 const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
 
 export function matchingBuild(build, head) {
-  return Boolean(build && head && nonempty(build.projectId) && build.projectId === head.projectId &&
+  return Boolean(build && head && !build.superseded && nonempty(build.projectId) && build.projectId === head.projectId &&
     nonempty(build.jobId) && Number.isSafeInteger(build.leaseEpoch) && build.leaseEpoch >= 0 &&
     Number.isSafeInteger(head.revision) && head.revision >= 0 && build.revision === head.revision &&
     nonempty(head.digest) && build.documentDigest === head.digest && modes.has(build.mode));
