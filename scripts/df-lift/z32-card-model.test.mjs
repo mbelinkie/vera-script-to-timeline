@@ -82,9 +82,11 @@ test("standalone base and additions use payload identity and actual saved hold, 
       { payload: still("p3"), visualOnlyTiming: { kind: "visual_only", placementDuration: { numerator: 5, denominator: 2 } } },
       { payload: still("p4"), visualOnlyTiming: { kind: "visual_only", matchAudioDuration: { cueId: "c" }, durationOverrideMs: 3000 } },
       { payload: still("p5"), visualOnlyTiming: { kind: "visual_only" } },
+      { payload: still("p6"), visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: 0, durationFrames: 5 } } },
     ] }));
   assert.deepEqual(result[0].cards.map(c => [c.occurrenceId, c.ordinal, c.holdSeconds, c.placement]),
-    [["p1", 0, "1.25", "standalone"], ["p3", 2, "2.5", "standalone"], ["p4", 3, null, "standalone"], ["p5", 4, null, "standalone"]]);
+    [["p1", 0, "1.25", "standalone"], ["p3", 2, "2.5", "standalone"], ["p4", 3, null, "standalone"], ["p5", 4, null, "standalone"], ["p6", 5, null, "standalone"]]);
+  assert.deepEqual(result[0].cards.map(c => c.canEditHold), [true, true, false, true, false]);
 });
 
 test("a saved Wall of Text card retains its exact copy and hold", () => {

@@ -229,6 +229,7 @@ describe("durable Extras operations", () => {
       { kind: "restore_stash_rows", rowIds: [rowId], destination },
       { kind: "place_stash_rows", rowIds: [rowId], destination },
       { kind: "duplicate_stash_rows", rowIds: [rowId], destination },
+      { kind: "duplicate_within_stash", rowIds: [rowId] },
     ]) {
       const before = await read();
       const id = await apply(operation, true);
@@ -265,6 +266,67 @@ describe("durable Extras operations", () => {
       clientMutationId: randomUUID() });
     expect((await read()).document).toEqual(beforeEdit.document);
     await refuseUndo();
+  }, 180_000);
+
+  it("copies within Stash once, preserves unrelated peer edits during history, and refuses forged or revoked replay", async () => {
+    const { auth, service, owner, editor, viewer } = await setup();
+    const projectId = randomUUID();
+    const { document, rowId } = extrasDocumentFor(projectId);
+    await service.createProject(owner, { projectId, title: "Stash duplication history", clientRequestId: randomUUID(), document });
+    await auth.changeMembership(projectId, owner, editor.principalId, "editor");
+    await auth.changeMembership(projectId, owner, viewer.principalId, "viewer");
+    const writeSessionId = await auth.openWriteSession(projectId, editor);
+    const guard = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const read = () => service.getDocument(projectId, owner);
+    await service.applyExtrasOperation(projectId, editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), writeSessionId,
+      operation: { kind: "stash_rows", rowIds: [rowId], bundleId: randomUUID() },
+    });
+    const before = await read();
+    const originalOperation = { kind: "duplicate_within_stash", rowIds: [rowId] };
+    const copy = { expectedRevision: before.revision, clientMutationId: randomUUID(), writeSessionId,
+      operation: originalOperation, recordHistory: true as const };
+    await expect(service.applyExtrasOperation(projectId, viewer, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), operation: originalOperation,
+    })).rejects.toMatchObject({ status: 403 });
+    const setLock = (locked: boolean) => auth.withAuthorizedMutation(projectId, owner, "lock_script",
+      (db, actor) => auth.changeScriptLock(db, projectId, actor, locked));
+    await setLock(true);
+    await expect(service.applyExtrasOperation(projectId, editor, copy, guard)).rejects.toMatchObject({ status: 403, code: "script_locked" });
+    expect(await read()).toEqual(before);
+    await setLock(false);
+    const receipt = await service.applyExtrasOperation(projectId, editor, copy, guard);
+    const copied = await read();
+    expect(copied.document.stash).toHaveLength(2);
+    expect(copied.document.stash![0]).toEqual(before.document.stash![0]);
+    expect(copied.document.activeDraft).toEqual(before.document.activeDraft);
+    expect(await service.applyExtrasOperation(projectId, editor, copy, guard)).toEqual({ ...receipt, duplicateDelivery: true });
+    expect(await read()).toEqual(copied);
+    const peer = structuredClone(copied.document);
+    const heading = peer.activeDraft.blocks[0]!;
+    if (heading.type !== "section") throw new Error("Expected section");
+    heading.title = "Peer's newer section";
+    await service.putDocument(projectId, owner, { expectedRevision: copied.revision, clientMutationId: randomUUID(), document: peer });
+    const latest = await read();
+    const undo = { expectedRevision: latest.revision, clientMutationId: randomUUID(), writeSessionId,
+      operation: { kind: "extras_history", direction: "undo", originalMutationId: copy.clientMutationId, originalOperation } };
+    await expect(service.applyExtrasOperation(projectId, editor, { ...undo,
+      operation: { ...undo.operation, originalOperation: { kind: "duplicate_within_stash", rowIds: [randomUUID()] } } }, guard))
+      .rejects.toMatchObject({ status: 409, metadata: { operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" } });
+    expect(await read()).toEqual(latest);
+    const undone = await service.applyExtrasOperation(projectId, editor, undo, guard);
+    const inverse = await read();
+    expect(inverse.document.stash).toEqual(before.document.stash);
+    expect(inverse.document.activeDraft).toEqual(peer.activeDraft);
+    expect(await service.applyExtrasOperation(projectId, editor, undo, guard)).toEqual({ ...undone, duplicateDelivery: true });
+    await service.applyExtrasOperation(projectId, editor, { ...undo, expectedRevision: inverse.revision,
+      clientMutationId: randomUUID(), operation: { ...undo.operation, direction: "redo" } }, guard);
+    const redone = await read();
+    expect(redone.document.stash).toEqual(copied.document.stash);
+    expect(redone.document.activeDraft).toEqual(peer.activeDraft);
+    await auth.changeMembership(projectId, owner, editor.principalId, "viewer");
+    await expect(service.applyExtrasOperation(projectId, editor, undo, guard)).rejects.toMatchObject({ status: 403 });
+    expect(await read()).toEqual(redone);
   }, 180_000);
 
   it("refuses invalid, stale, cross-operation and revoked replays without changing head or comments", async () => {
