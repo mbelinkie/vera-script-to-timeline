@@ -331,6 +331,10 @@ def resolve(
                 "binding": row["frameBinding"],
                 "sourceFrameMap": descriptor["sourceFrameMap"],
                 "descriptor": descriptor,
+                "displaySize": {
+                    "width": media.video["width"],
+                    "height": media.video["height"],
+                },
                 **timing,
             }
         )
