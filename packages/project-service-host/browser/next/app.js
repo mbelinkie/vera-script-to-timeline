@@ -123,6 +123,8 @@ function beginView(project) {
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
   projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
+    onDictionaryChanged: projectId => document.dispatchEvent(
+      new CustomEvent("vera-project-dictionary-changed", { detail: { projectId } })),
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
@@ -188,6 +190,17 @@ function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
     observeBuild: buildHandoff?.observe,
+    // The page supplies current writer and navigation capabilities; regions own their choices.
+    scriptActions: {
+      state: () => edits.state(),
+      captureCurrent() {
+        const address = location.href, projectId = project.project.projectId, actor = actorId;
+        return () => location.href === address && savedProject?.project.projectId === projectId && actorId === actor;
+      },
+      request: (path, options) => (edits.request ?? fetch)(path, options),
+      headers: () => requestHeaders,
+      sortingTrial: () => sortTrial,
+    },
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     accessEnded() {
       // Leave the comment in place so any unposted text can still be copied.
