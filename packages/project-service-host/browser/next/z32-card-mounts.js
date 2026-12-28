@@ -38,7 +38,7 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
 
   // Construct every root off-DOM first, then publish only our owned children.
   const mounts = rows.flatMap(row => row.cards.map(card => ({
-    right: joined.get(row.id), card, element: createZ32Card(root.ownerDocument, card, viewport, role),
+    right: joined.get(row.id), card, element: createZ32Card(root.ownerDocument, card, viewport, role, writable ? edits : null),
   })));
   const hover = mountReselectHover(root, savedDocument, mounts.map(({ element, card }) => ({
     element, rowId: card.rowId, slotId: card.occurrenceId, kind: "still image",

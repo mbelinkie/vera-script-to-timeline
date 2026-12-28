@@ -1,10 +1,11 @@
 /* The approved r7 Project settings panel (docs/prototypes/issue-1106). Values are the design's own. */
 .ps-scrim { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px 12px; background: rgb(0 0 0 / 55%); font: 400 16px Inter, sans-serif; letter-spacing: normal; text-align: start; white-space: normal; }
 .ps-scrim, .ps-scrim * { box-sizing: border-box; }
-.ps-dialog { width: min(920px, 100%); height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); border: 1px solid #2a2f38; border-radius: 10px; background: #171a20; color: #f2efe8; box-shadow: 0 18px 44px rgb(0 0 0 / 55%); overflow: hidden; }
+.ps-dialog, .handoff-dialog { min-height: 0; display: grid; border: 1px solid #2a2f38; border-radius: 10px; background: #171a20; color: #f2efe8; box-shadow: 0 18px 44px rgb(0 0 0 / 55%); }
+.ps-dialog { width: min(920px, 100%); height: 100%; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
 .ps-dialog:focus { outline: none; }
-.ps-dialog :focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
-.ps-dialog [hidden] { display: none !important; }
+:is(.ps-dialog, .handoff-dialog) :focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
+:is(.ps-dialog, .handoff-dialog) [hidden] { display: none !important; }
 .ps-dialog-head { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-bottom: 1px solid #262b33; }
 .ps-dialog-heading { display: grid; gap: 3px; flex: 1 1 auto; min-width: 0; }
 .ps-dialog-title { font: 700 14px/1.3 Inter, sans-serif; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -61,7 +62,7 @@
 .ps-number { width: 72px; height: 28px; padding: 0 6px; font: 500 12px/1 ui-monospace, Menlo, monospace; }
 .ps-number.ps-short { width: 60px; }
 .ps-number.ps-dollars { width: 80px; }
-.ps-dialog input[type="radio"], .ps-dialog input[type="checkbox"] { font: inherit; color: inherit; accent-color: #c49b50; }
+:is(.ps-dialog, .handoff-dialog) input:is([type="radio"], [type="checkbox"]) { font: inherit; color: inherit; accent-color: #c49b50; }
 .ps-dialog .ps-limit input, .ps-dialog input.ps-flush { margin: 0; }
 .ps-color { font: inherit; color: inherit; width: 40px; height: 28px; margin: 0; padding: 2px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; cursor: pointer; }
 .ps-btn { height: 28px; margin: 0; padding: 0 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif; cursor: pointer; white-space: nowrap; }
@@ -73,7 +74,7 @@
 .ps-start { justify-self: start; }
 .ps-grow { flex: 1 1 220px; }
 .ps-invite .ps-grow { flex-basis: auto; }
-.ps-dialog :is(.ps-text, .ps-textarea, .ps-select, .ps-number, .ps-color, .ps-btn):disabled { border-color: #2f353e; background: #171a20; color: #7b828c; cursor: not-allowed; }
+:is(.ps-dialog, .handoff-dialog) :is(.ps-text, .ps-textarea, .ps-select, .ps-number, .ps-color, .ps-btn):disabled { border-color: #2f353e; background: #171a20; color: #7b828c; cursor: not-allowed; }
 .ps-actions { display: flex; gap: 6px; }
 .ps-wrap { flex-wrap: wrap; }
 .ps-row, .ps-inline { display: flex; gap: 8px; align-items: center; }
@@ -105,7 +106,8 @@
 .ps-keyword-add { display: flex; gap: 6px; flex-wrap: wrap; }
 .ps-crops { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 .ps-crop { display: grid; gap: 6px; min-width: 0; }
-.ps-silhouette { width: 100%; aspect-ratio: 16 / 9; border: 1px solid #3a4048; border-radius: 6px; background: #2b3038 center / cover no-repeat; }
+.ps-silhouette { width: 100%; aspect-ratio: 16 / 9; border: 1px solid #3a4048; border-radius: 6px; background: #2b3038 center / cover no-repeat; position: relative; overflow: hidden; }
+.ps-presenter-preview { position: absolute; height: auto; max-width: none; }
 .ps-in-use { padding: 8px 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; font: 600 12.5px/1.4 Inter, sans-serif; color: #f2efe8; }
 .ps-fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: none; min-width: 0; }
 .ps-legend { padding: 0; margin-bottom: 6px; }
@@ -128,6 +130,8 @@
 .ps-fact { font-weight: 600; color: #9aa1ab; }
 .ps-anywhere { overflow-wrap: anywhere; }
 .ps-invite { display: grid; gap: 6px; padding: 6px 0 10px; }
+.ps-member-form, .ps-member-actions { align-items: center; flex-wrap: wrap; }
+.ps-member-form > label { flex-basis: 100%; }
 .ps-roster { display: grid; }
 .ps-band { margin-top: 10px; padding: 6px 0; border-bottom: 2px solid #f2efe8; font: 700 11px/1.2 Inter, sans-serif; letter-spacing: .05em; text-transform: uppercase; }
 .ps-group-head { display: grid; gap: 2px; padding: 10px 0 6px; }

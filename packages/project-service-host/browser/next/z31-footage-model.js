@@ -112,16 +112,19 @@ export function footageOccurrences(document, commentCounts = new Map(), localFil
     const selected = selectedRange(payload, pin, binding, range);
     const fileId = kind === "visual_only" && localVideoId({ payload, researchClip: pin, frameBinding: binding });
     const localVideo = fileId && localFiles?.file(fileId);
-    const title = text(payload.displayName) || text(pin?.video?.title) ||
-      text(payload.source?.description) || "Footage";
-    const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || title;
+    const sourceTitle = text(pin?.video?.title) || text(payload.source?.description) || "Footage";
+    const displayName = text(payload.displayName);
+    const title = displayName || sourceTitle;
+    const isLocalVideo = localVideo?.kind === "video";
+    const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || (isLocalVideo ? title : sourceTitle);
     const comments = footageCommentAnchorId({ kind, placementId: id, payloadId: payload.payloadId })
       ? commentCounts.get(key) : 0;
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
-      kind, cue, ordinal, cutaway, title, transcript, selected, clipKey: clipKey(pin),
-      selectedSeconds: localVideo?.kind === "video" ? localVideoSeconds(localVideo, selected) : selectedSeconds(selected, pin, binding),
-      ...(localVideo?.kind === "video" ? { localVideoId: fileId, hasLocalPicture: localVideo.hasPicture } : {}),
+      kind, cue, ordinal, cutaway, title, ...(displayName && !isLocalVideo ? { sourceTitle } : {}),
+      displayName, transcript, selected, clipKey: clipKey(pin),
+      selectedSeconds: isLocalVideo ? localVideoSeconds(localVideo, selected) : selectedSeconds(selected, pin, binding),
+      ...(isLocalVideo ? { localVideoId: fileId, hasLocalPicture: localVideo.hasPicture } : {}),
       needSeconds: kind === "primary" ? needSeconds(row, id, blocks) : null,
       clipId: clipKey(pin) ? pin.clipId : null, clipVersion: clipKey(pin) ? pin.clipVersion : null,
       audioPolicy: ["mute", "quiet", "full"].includes(payload.audioPolicy) ? payload.audioPolicy : null,

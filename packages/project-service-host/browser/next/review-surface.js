@@ -11,6 +11,8 @@ import { CHOICES, reviewStatus, reviewTotals, VERSION } from "./review-wording.j
 import { addBadge, createReviewRows, reviewWindow } from "./review-rows.js";
 import { mountInspection } from "./review-inspect.js";
 import { transitionWording } from "./review-transitions.js";
+import { reviewCommentLocations } from "./review-comments.js";
+import { renderCommentLocation } from "./z58-discussion.js";
 
 // The parts of the script page that draw rows. No header, Library, menus or editing.
 export const ROW_REGIONS = ["z20-rows", "z21-narration", "z22-annotations", "z23-music-brackets", "z30-on-camera",
@@ -51,14 +53,16 @@ const elements = document => (tag, name, text, attributes = {}) => {
 
 // One change: its panel and its rows. With several on one screen each keeps its rows in its own
 // shadow root, because the script page's code draws one script per page.
-async function createChange({ document, host, direction, change: given, index, count, el, afterRows, onAnswer, onAction }) {
+async function createChange({ document, host, direction, change: given, index, number, count, el, afterRows, onAnswer, onAction }) {
   const rules = DIRECTIONS[direction], newer = rules.surfaces[0], sealed = count > 1, suffix = sealed ? "-" + index : "";
   const { sides, focus } = reviewSides(given, direction);
   const change = transitionWording(direction, given, sides);
+  const comments = reviewCommentLocations(change, sides);
   const version = change.version ?? VERSION, frozen = !!(change.blocked || change.result);
   const state = { surface: newer, answer: direction === "outbound" ? !frozen : null, before: false, after: false };
 
-  const section = el("section", "change", "", { "aria-label": `${rules.noun} ${index + 1}: ${change.summary ?? change.name}` });
+  const label = change.summary ?? change.name;
+  const section = el("section", "change", "", { "aria-label": change.plain ? label : `${rules.noun} ${number}: ${label}` });
   const rail = el("div", "rail");
   const panel = el("div", sealed ? "stage-host" : "stage", "", { id: "review-stage" + suffix, role: "tabpanel" });
   if (change.plain) { section.setAttribute("data-review-plain", ""); section.append(panel); panel.removeAttribute("role"); }
@@ -158,6 +162,7 @@ async function createChange({ document, host, direction, change: given, index, c
   const view = surface => reviewWindow(sides[surface].document, range, state);
   const stageRegion = {
     ...OWN.stage,
+    styles: [...OWN.stage.styles, ...(comments.length ? ["z58-discussion.css"] : [])],
     mount(ctx) {
       // The same style sheets the script page uses, shared with this change's shadow root.
       if (shadow) shadow.adoptedStyleSheets = [...document.adoptedStyleSheets];
@@ -175,14 +180,17 @@ async function createChange({ document, host, direction, change: given, index, c
         return button;
       };
       const column = el("div", "column");
+      column.append(...comments.map(location => renderCommentLocation(ctx.document, location)));
       // A change in the order of rows, in music or across a heading always shows its neighbors, so it needs no "show row" bars.
       if (structure || music || change.crossing || change.plain) column.append(rows);
       else column.append(context("before", "↑ Show row before"), rows, context("after", "↓ Show row after"));
       sheet.append(column);
+      const note = change.plainNote ? statePanel(el, [{ type: "text", text: change.plainNote }], onAction) : null;
+      if (note) stage.append(note);
       stage.append(sheet);
       ctx.slots.set("rowMount", rows);
       ctx.onResize(() => { for (const node of [sheet, rows]) node.setAttribute("data-df-variant", ctx.viewport()); });
-      ctx.defer(() => { ctx.slots.delete("rowMount"); sheet.remove(); });
+      ctx.defer(() => { ctx.slots.delete("rowMount"); note?.remove(); sheet.remove(); });
     },
   };
   // Runs once every row region has drawn, except connectors.
@@ -298,6 +306,7 @@ function statePanel(el, items, onAction) {
 }
 
 // `change` is one change, or `changes` several on one screen. `panel` is an optional message above them.
+// A change can carry saved script threads in `comments` to show any that lost their anchors.
 export async function mountReview({ document, host, direction, change, changes = change ? [change] : [], panel = null, note = null, extra = null, afterRows = () => {} }) {
   const rules = DIRECTIONS[direction];
   if (!rules) throw new Error("Unknown review direction: " + direction);
@@ -308,7 +317,7 @@ export async function mountReview({ document, host, direction, change, changes =
   if (panel) scroller.append(statePanel(el, panel, action => announce("vera-review-action", { action })));
   host.append(scroller, footer);
   const items = [];
-  const open = (one, index) => createChange({ document, host, direction, change: one, index, count: changes.length, el, afterRows, onAnswer: () => paint(),
+  const open = (one, index) => createChange({ document, host, direction, change: one, index, number: changes.slice(0, index + 1).filter(change => !change.plain).length, count: changes.length, el, afterRows, onAnswer: () => paint(),
     onAction: action => one.update?.action === action ? replace(index, { ...one, ...one.update.change, update: null }) : announce("vera-review-action", { action, change: one.id }) });
   // The row shown was changed again in the script: draw the change afresh from the newer script.
   // A second press while that is under way does nothing, or two drawings would claim one place.
@@ -360,14 +369,14 @@ export async function mountReview({ document, host, direction, change, changes =
   const now = el("span", "now", "", { role: "status" });
   const arrows = [["‹ Previous", -1], ["Next ›", 1]].map(([text, step]) => {
     const button = el("button", "step", text);
-    button.addEventListener("click", () => { if (items[at + step]) go(at + step); });
+    button.addEventListener("click", () => { if (decided()[at + step]) go(at + step); });
     return button;
   });
   const go = index => {
     at = index;
-    const section = items[index].section;
+    const item = decided()[index], section = item.section;
     scroller.scrollTop += section.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-    items[index].focus();
+    item.focus();
     paint();
   };
   const listing = opened => { list.hidden = !opened; where.setAttribute("aria-expanded", String(opened)); if (opened) list.querySelector("button")?.focus(); };
@@ -377,7 +386,7 @@ export async function mountReview({ document, host, direction, change, changes =
     middle.addEventListener("keydown", event => { if (event.key === "Escape" && !list.hidden) { listing(false); where.focus(); } });
     middle.append(where, list, now);
     scroller.addEventListener("focusin", event => {
-      const index = items.findIndex(item => item.section.contains(event.target));
+      const index = decided().findIndex(item => item.section.contains(event.target));
       if (index >= 0 && index !== at) { at = index; paint(); }
     });
   }

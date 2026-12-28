@@ -1,3 +1,4 @@
+import { plainLibraryClip, plainOccurrence, researchId, researchNestedNote } from "./issue-367-fixture.js";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -306,6 +307,20 @@ describe("preview plan for an unfinished script", () => {
     console.log(text);
     for (const part of ["[On Camera: no footage yet]", "No narration yet; the row is silent", "The words changed after the narration was made", "[Need to find: harbor at dawn]", "[Need to find: gulls]",
       "[Media offline: Harbor door]", "Nothing to see or hear in this row yet", "Lower third: ", "Rain on the window (file not checked) (runs into a later row)"]) expect(text).toContain(part);
+  });
+
+  it("names a Research clip that has no transcript evidence", () => {
+    const { input, document } = unfinished();
+    const note = researchNestedNote(790000);
+    const slot = note.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected a base visual");
+    slot.payload.researchClip = plainLibraryClip();
+    note.overlayEvents = [];
+    document.activeDraft.blocks = [note, plainOccurrence(790100)];
+    const plan = buildPreviewPlanV2(input);
+    expect(plan.pictures.map(({ rowId, status }) => [rowId, status])).toEqual([[note.id, "missing"], [researchId(790100), "missing"]]);
+    expect(plan.pictures[0]!.name).toBe("Boats leave");
+    expect(formatPreviewPlanV2(plan)).not.toContain("could not be previewed");
   });
 
   it("marks each row by how it was timed", () => {

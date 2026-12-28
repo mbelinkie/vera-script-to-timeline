@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { pins as presentationPins } from "./youtube-presentation-fixture.js";
 import { execFile as execFileCallback } from "node:child_process";
@@ -2554,7 +2555,7 @@ describe("browser authoring over the local project service", () => {
       expect(initial.slot?.frameBinding).toBeUndefined();
       const rootId = initial.root!.id;
       const slotId = initial.slot!.payloadId;
-      const selection = initial.root!.researchClip!.loggedSelection;
+      const selection = transcriptResearchClipV2(initial.root!.researchClip)!.loggedSelection;
       const transcriptVersionId = randomUUID();
       const transcriptClock = {
         schemaVersion: 1 as const, transcriptVersionId,
@@ -2567,7 +2568,7 @@ describe("browser authoring over the local project service", () => {
 
       const python = process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python");
       const media = await makeResearchBindingProofMedia(
-        directory, initial.root!.researchClip!, rootId, initial.root!.payload.payloadId, transcriptClock,
+        directory, transcriptResearchClipV2(initial.root!.researchClip)!, rootId, initial.root!.payload.payloadId, transcriptClock,
       );
       const mediaRoot = await realpath(directory);
       const exportRoot = join(mediaRoot, "exports");
@@ -3766,7 +3767,7 @@ describe("browser authoring over the local project service", () => {
         await page.locator(`[data-z31-row="${rowId}"]`).click();
         await page.getByRole("button", { name: "Edit presentation" }).click();
         await lane.locator(`[data-item-id="${b.id}"]`).click();
-        expect(await details.getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        expect(await editor.locator(".yt-editor__inspector").getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
         expect(await saved()).toEqual(linear);
         if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({ path: `${process.env.VERA_2004_SCREENSHOTS}/app-${viewport.width}.png` });
         for (const id of [a.id, b.id]) {
@@ -3827,7 +3828,7 @@ describe("browser authoring over the local project service", () => {
       expect(before.visualOnlyTiming.systemPreservedDefaultHold).toBe(true);
       expect(before.visualOnlyTiming.durationOverrideMs).toBeGreaterThan(0);
       const mediaRoot = await realpath(await mkdtemp(join(directory, "bind-hold-")));
-      const media = await makeResearchBindingProofMedia(mediaRoot, before.researchClip!, before.id, before.payload.payloadId);
+      const media = await makeResearchBindingProofMedia(mediaRoot, transcriptResearchClipV2(before.researchClip)!, before.id, before.payload.payloadId);
       const exportRoot = join(mediaRoot, "exports");
       await mkdir(exportRoot);
       await cp(dirname(media.path), join(exportRoot, loggedClip.id), { recursive: true });
@@ -6333,7 +6334,7 @@ describe("browser authoring over the local project service", () => {
       await drop(clip, card(slot.id), 422);
       expect(await read()).toEqual(before);
       await writeFile(audio, audioBytes);
-      const staleRequest = await drop(clip, card(slot.id), 200);
+      const replacementRequest = await drop(clip, card(slot.id), 200) as { clientMutationId: string };
       await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
       const replaced = await read();
       expect(await page.locator("html").getAttribute("data-replacement-cue")).toBe("solid");
@@ -6352,7 +6353,11 @@ describe("browser authoring over the local project service", () => {
         .toEqual(before.document.activeDraft.blocks.filter((item) => item.id !== row.id));
       expect((await appRequest(page, path, "PUT", { expectedRevision: replaced.revision,
         clientMutationId: randomUUID(), document: before.document })).status).toBe(409);
-      expect((await appRequest(page, replacePath, "POST", staleRequest)).status).toBe(409);
+      const replay = await appRequest(page, replacePath, "POST", replacementRequest);
+      expect(replay.status).toBe(200);
+      expect(replay.body).toMatchObject({ duplicateDelivery: true, digest: replaced.digest, undoProof: expect.any(String) as string });
+      expect((replay.body as { undoProof: string }).undoProof).toMatch(/^[a-f0-9]{64}$/u);
+      expect((await appRequest(page, replacePath, "POST", { ...replacementRequest, clientMutationId: randomUUID() })).status).toBe(409);
       await drop(clip, card(longHold.id), 422);
       const missing = page.getByRole("button", { name: "Choose footage: Unavailable footage" });
       await drop(missing, card(hold.id), 422);

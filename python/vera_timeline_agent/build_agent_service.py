@@ -13,6 +13,7 @@ import os
 import re
 import stat
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -59,11 +60,19 @@ from .ordinary_pdf_build import (
     authorize_ordinary_pdf,
     freeze_ordinary_pdf,
 )
+from .wall_countdown import (
+    MAX_FRAME_BYTES,
+    MAX_MANIFEST_BYTES,
+    countdown_digest,
+    countdown_frames,
+    has_wall_of_text,
+)
 from .workflow_v2 import load_verified_package_v2
 
 _SHA = re.compile(r"sha256:[a-f0-9]{64}\Z")
 _AGENT = re.compile(r"sttag_[A-Za-z0-9_-]{43}\Z")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+
 _MAX_RESPONSE = 2 * 1024 * 1024
 _MAX_INPUT = 512 * 1024
 # Only dependencies that list verified PDF frames may exceed the usual limit.
@@ -310,6 +319,37 @@ class LoopbackBuildTransport:
         except (HTTPError, URLError, UnicodeError, ValueError, OSError):
             raise AgentTransportRefusal(
                 "agent transport unavailable or refused"
+            ) from None
+
+    def countdown_bytes(
+        self, job_id: str, epoch: int, ordinal: int, limit: int
+    ) -> bytes:
+        path = (
+            self._root() + f"/jobs/{_uuid(job_id)}/leases/{epoch}/countdown/{ordinal}"
+        )
+        request = Request(
+            self._base + path,
+            headers={
+                "Authorization": f"Bearer {self._credentials.token}",
+                "X-Agent-Credential-Version": str(self._credentials.version),
+            },
+        )
+        try:
+            with self._opener.open(request, timeout=8) as response:
+                expected = "application/json" if ordinal == 0 else "image/png"
+                if (
+                    response.status != 200
+                    or response.headers.get("Cache-Control") != "no-store"
+                    or response.headers.get_content_type() != expected
+                ):
+                    raise AgentTransportRefusal("Invalid frozen countdown response.")
+                raw: bytes = response.read(limit + 1)
+                if not 0 < len(raw) <= limit:
+                    raise AgentTransportRefusal("Invalid frozen countdown size.")
+                return raw
+        except (HTTPError, URLError, OSError):
+            raise AgentTransportRefusal(
+                "The selected countdown is unavailable from the project host."
             ) from None
 
     def _root(self) -> str:
@@ -776,6 +816,75 @@ class LocalBuildAgentService:
                 else _MAX_INPUT,
             )
         source_inputs: dict[str, Path] = {}
+        settings = json.loads(manifest["settingsJson"])
+        descriptor = settings.get("wallOfTextCountdown")
+        if descriptor is not None and has_wall_of_text(
+            json.loads(manifest["documentJson"])
+        ):
+            fetch = getattr(self.transport, "countdown_bytes", None)
+            try:
+                if not callable(fetch):
+                    raise AgentTransportRefusal(
+                        "This transport cannot retrieve the countdown."
+                    )
+                local_manifest = inputs / "countdown-manifest.json"
+                if local_manifest.exists() or local_manifest.is_symlink():
+                    if (
+                        "sha256:" + hash_file(local_manifest)
+                        != descriptor["contentHash"]
+                    ):
+                        raise ValueError("Countdown manifest changed.")
+                    with local_manifest.open("rb") as stream:
+                        raw = stream.read(MAX_MANIFEST_BYTES + 1)
+                else:
+                    raw = fetch(job_id, epoch, 0, MAX_MANIFEST_BYTES)
+                frames = countdown_frames(raw, descriptor, self.project_id)
+                _immutable(local_manifest, raw, MAX_MANIFEST_BYTES)
+                source_inputs["countdown:manifest.json"] = local_manifest
+                downloaded = 0
+                for ordinal, (name, length, frame_hash) in enumerate(frames, 1):
+                    path = inputs / ("countdown-" + name)
+                    if path.exists() or path.is_symlink():
+                        if "sha256:" + hash_file(path) != frame_hash:
+                            raise ValueError("Frozen countdown frame changed.")
+                    else:
+                        if downloaded % 16 == 0:
+                            self.transport.progress(
+                                job_id,
+                                epoch,
+                                "transport",
+                                "running",
+                                None,
+                                "freezing_countdown",
+                            )
+                        raw = fetch(job_id, epoch, ordinal, length)
+                        if len(raw) != length or countdown_digest(raw) != frame_hash:
+                            raise ValueError(
+                                "Countdown frame differs from the frozen manifest."
+                            )
+                        _immutable(path, raw, MAX_FRAME_BYTES)
+                        downloaded += 1
+                    source_inputs["countdown:" + name] = path
+            except (
+                AgentTransportRefusal,
+                BuildJobError,
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+            ):
+                with suppress(AgentTransportRefusal, OSError):
+                    self.transport.progress(
+                        job_id,
+                        epoch,
+                        "transport",
+                        "needs_action",
+                        None,
+                        "countdown_unavailable",
+                    )
+                raise AgentTransportRefusal(
+                    "The selected countdown could not be retrieved and verified."
+                ) from None
         try:
             for source_id, (revision, digest) in pins.items():
                 path = inputs / f"source-{source_id}.bin"

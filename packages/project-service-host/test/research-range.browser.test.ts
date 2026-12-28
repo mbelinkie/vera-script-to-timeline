@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -157,6 +158,21 @@ it("leaves the saved use alone when access is lost or the range changes again", 
   });
 });
 
+it("reports a Research refusal when opening Compare", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const before = await f.head();
+    await card(page, f).locator(flag).waitFor();
+    f.allow(false);
+    await card(page, f).locator(flag).click();
+
+    const message = card(page, f).locator('[data-z36-message="deny"]');
+    await message.waitFor();
+    expect(await message.innerText()).toContain("You no longer have access to this Research project.");
+    expect(await page.locator(`${dialog}, ${flag}`).count()).toBe(0);
+    expect(await f.head()).toEqual(before);
+  });
+});
+
 it("offers Try again after a failed preparation, without another revision", async () => {
   await opened(sizes[0]!, async (page, f) => {
     await compare(page, f);
@@ -204,7 +220,7 @@ it("clears a failed preparation after retrying a supported one-frame sound lead"
     if (row?.type !== "narration") throw new Error("Expected the saved narrated use");
     const slot = row.primaryVisualSequence?.slots[0];
     if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected the saved visual");
-    expect(slot.payload.researchClip?.loggedSelection).toMatchObject({ exportStartMs: 134_000, exportEndMs: 142_000 });
+    expect(transcriptResearchClipV2(slot.payload.researchClip)?.loggedSelection).toMatchObject({ exportStartMs: 134_000, exportEndMs: 142_000 });
     expect(slot.payload.selectedSourceRange).toBeUndefined();
     expect(await f.head()).toEqual(saved);
   }, f => f.media("missing"));
@@ -294,7 +310,7 @@ it("names its controls, keeps the page behind out of reach, and never strands th
     // Reselect is now the next keyboard stop on an eligible narrated Footage card.
     // Reach both controls by real Tab presses, not by focusing the flag directly.
     await card(page, f).locator("[data-vmore]").focus();
-    const reselect = card(page, f).getByRole("button", { name: "Reselect the words this footage covers", exact: true });
+    const reselect = card(page, f).getByRole("button", { name: "Reselect the words this footage covers in “By six it is back…”", exact: true });
     await page.keyboard.press("Tab");
     expect(await reselect.evaluate(element => element === document.activeElement)).toBe(true);
     await page.keyboard.press("Tab");

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { compileTimelineV2, planWallCountdownsV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, planWallCountdownsV2 } from "../src/compiler-core-v2.js";
 import { createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import type { CompilerDependenciesV2, NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 
@@ -43,18 +43,14 @@ describe("Wall of Text countdown planning", () => {
         predecessorEventId: clip.eventId, recordRange: { startFrame: 0, endFrame: 96 },
         sourceRange: { startFrame: 24, endFrame: 120 } }],
     });
-    const refusal = {
-      ok: false, diagnostics: [{
-        code: "WALL_OF_TEXT_BUILD_UNSUPPORTED",
-        message: "Wall of Text rows cannot be built yet. Move the row to Stash before building.",
-        jsonPath: "/activeDraft/blocks/1/payload", entityId: row.payload.payloadId,
-      }],
-    };
-    expect(compileTimelineV2(document, dependencies)).toEqual(refusal);
-    expect(resolveMediaRequirementsV2(document, {
-      timing: dependencies.narrationTimingMaps, defaults: dependencies.authoringDefaults,
-      sourceDescriptors: dependencies.occurrenceResolutions, frameRate: dependencies.timeline.frameRate,
-    })).toEqual(refusal);
+    const configured = withCountdown(dependencies, 120);
+    expect(readyCompile(document, configured).events.find(event => event.kind === "wall_of_text")?.wallOfText).toEqual({
+      text: "Countdown test",
+      countdown: {
+        predecessorEventId: clip.eventId, recordRange: { startFrame: 0, endFrame: 96 },
+        sourceRange: { startFrame: 24, endFrame: 120 }, trackIndex: countdownTrackIndex(dependencies),
+      },
+    });
     expect(JSON.stringify([document, dependencies])).toBe(before);
   });
 
@@ -64,6 +60,8 @@ describe("Wall of Text countdown planning", () => {
     row.orderKey = "Zz";
     document.activeDraft.blocks.unshift(row);
     expect(planWallCountdownsV2(document, dependencies, 72)).toEqual({ ok: true, entries: [] });
+    expect(readyCompile(document, withCountdown(dependencies, 72)).events.find(event => event.kind === "wall_of_text")?.wallOfText)
+      .toEqual({ text: "Countdown test" });
   });
 
   it("returns no entries for a valid program without walls", () => {
@@ -71,6 +69,16 @@ describe("Wall of Text countdown planning", () => {
     expect(planWallCountdownsV2(document, dependencies, 72)).toEqual({ ok: true, entries: [] });
   });
 });
+
+function withCountdown(dependencies: CompilerDependenciesV2, frameCount: number): CompilerDependenciesV2 {
+  return { ...dependencies, wallOfTextCountdown: {
+    assetId: "00000000-0000-4000-8000-000000090001", contentHash: `sha256:${"1".repeat(64)}`, frameCount,
+  } };
+}
+
+function countdownTrackIndex(dependencies: CompilerDependenciesV2): number {
+  return Math.max(...dependencies.tracks.filter(track => track.kind === "video").map(track => track.index)) + 1;
+}
 
 function readyCompile(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2) {
   const result = compileTimelineV2(document, dependencies);
@@ -209,13 +217,18 @@ describe("Wall countdown visible composition and lifecycle", () => {
     document.activeDraft.blocks.push(row);
     const session = createRowEditSessionV2(document);
     expectPlan(session.document, dependencies, 72, [entry(row, secondEvent.eventId, 120, 192, 72)]);
+    const compiledCountdowns = (current: ScriptDocumentV2) => readyCompile(current, withCountdown(dependencies, 72)).events
+      .filter(event => event.kind === "wall_of_text").map(event => event.wallOfText?.countdown);
+    expect(compiledCountdowns(session.document)).toEqual([expect.objectContaining({ predecessorEventId: secondEvent.eventId })]);
     const moved = session.apply({ kind: "move_rows", rowIds: [row.id],
       destination: { sectionId: null, afterRowId: original.id, beforeRowId: second.id } });
     expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
     expectPlan(moved.document, dependencies, 72, [entry(row, firstEvent.eventId, 24, 96, 72)]);
+    expect(compiledCountdowns(moved.document)).toEqual([expect.objectContaining({ predecessorEventId: firstEvent.eventId })]);
     const stashed = session.apply({ kind: "stash_rows", rowIds: [row.id], bundleId: "00000000-0000-4000-8000-000000093003" });
     expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
     expectPlan(stashed.document, dependencies, 72, []);
+    expect(compiledCountdowns(stashed.document)).toEqual([]);
     const restored = session.apply({ kind: "restore_stash_rows", rowIds: [row.id],
       destination: { sectionId: null, afterRowId: second.id, beforeRowId: null } });
     expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
@@ -223,6 +236,7 @@ describe("Wall countdown visible composition and lifecycle", () => {
     expect(reloaded.ok).toBe(true);
     if (!reloaded.ok) throw new Error(JSON.stringify(reloaded));
     expectPlan(reloaded.document, dependencies, 72, [entry(row, secondEvent.eventId, 120, 192, 72)]);
+    expect(compiledCountdowns(reloaded.document)).toEqual([expect.objectContaining({ predecessorEventId: secondEvent.eventId })]);
   });
 
   it("refuses stale bindings and invalid geometry rather than guessing a predecessor", () => {
@@ -280,6 +294,13 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
     slot.payload = { kind: "undefined", payloadId: "00000000-0000-4000-8000-0000000093f1", description: "Pick" };
     document.activeDraft.blocks.push(wall());
     expectRefusal(document, dependencies, 72, "VISUAL_UNDEFINED");
+    const ordinary = compileTimelineV2(document, dependencies);
+    const configured = compileTimelineV2(document, withCountdown(dependencies, 72));
+    if (!ordinary.ok) throw new Error(JSON.stringify(ordinary));
+    expect(ordinary.report.status).toBe("blocked");
+    expect(ordinary.report.diagnostics.map(item => item.code)).toContain("VISUAL_UNDEFINED");
+    expect(configured).toMatchObject({ ok: true, report: { status: "blocked",
+      diagnostics: ordinary.report.diagnostics.filter(item => item.code !== "WALL_COUNTDOWN_NOT_SET") } });
   });
 
   it("refuses a missing overlay role even when the compiler falls back to a named track", () => {
@@ -331,6 +352,13 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
   it("refuses two top-track pictures ending at the wall cut", () => {
     const { document, dependencies } = twoOverlays(3000, "same", 3000);
     expectRefusal(document, dependencies, 72, "TRACK_ROLE_COLLISION");
+    const configured = compileTimelineV2(document, withCountdown(dependencies, 72));
+    if (!configured.ok) throw new Error(JSON.stringify(configured));
+    expect(configured.report.status).toBe("blocked");
+    const diagnostic = configured.report.diagnostics.find(item =>
+      item.code === "TRACK_ROLE_COLLISION" && item.entity.path === "wallOfTextCountdown");
+    expect(diagnostic?.entity).toEqual({ kind: "block", id: wall().id, path: "wallOfTextCountdown" });
+    expect(diagnostic?.message).toMatch(/countdown.*ambiguous/iu);
   });
 
   it("refuses staggered same-track overlays that overlap inside the countdown range", () => {

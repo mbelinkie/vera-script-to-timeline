@@ -169,6 +169,9 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
         "Locked by " + (snapshot.scriptLock.lockedByName ?? "a Producer") + ". You can read and comment.",
       snapshot.refusedWords?.length > 0 && "The script was locked before this was saved. Copy it here: " +
         snapshot.refusedWords.map(({ text }) => text).join(" / "),
+      snapshot.updateRefusals > 0 && (snapshot.updateRefusedWords?.length > 0
+        ? "A change wasn’t saved. Copy it here: " + snapshot.updateRefusedWords.map(({ text }) => text).join(" / ")
+        : "A change wasn’t saved. The script will continue from the saved version."),
     ].filter(Boolean).join(" ");
     if (lockNotice.textContent !== lockText) lockNotice.textContent = lockText;
     lockNotice.hidden = !lockText;
