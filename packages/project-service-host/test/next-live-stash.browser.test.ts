@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { Page } from "playwright";
+import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
+import { researchRangeFixture } from "./research-range-fixture.js";
 import { caret, prose, savedTexts, shows, studio, undoFocused } from "./next-live-studio.js";
 
 // #2229: a Stash item's own actions in a signed-in session, with someone else writing.
@@ -78,4 +79,101 @@ it("#2229 edits, moves and deletes a Stash row while the other person writes, on
     await expect.poll(words).toBe("beta two");
     await expect.poll(() => savedTexts(h)).toEqual(["alpha one peer more", "gamma three"]);
   });
+}, 90_000);
+
+it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, and creates its visual-only row in one Undo step, %s", async mode => {
+  const f = await researchRangeFixture({ signedIn: mode === "signed in" });
+  const browser = await chromium.launch();
+  try {
+    // The trimmed clip left the script as its own row and is a clip in Stash.
+    const owner = f.host.actors.owner!, id = f.otherId, start = await f.head();
+    const document = structuredClone(start.document), blocks = document.activeDraft.blocks;
+    const clip = blocks.pop()!;
+    if (clip.type !== "visual_only") throw new Error("Missing the trimmed clip");
+    document.stash = [{ id: randomUUID(), rows: [clip], supportingItems: [],
+      originalGap: { sectionId: null, afterRowId: blocks.at(-1)!.id, beforeRowId: null } }];
+    document.stashOutline = [{ rowId: id, kind: "clip", parentRowId: null, sectionId: null }];
+    await f.host.documents.putDocument(f.host.projectId, owner, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const errors: string[] = [];
+    // The player only takes a well-formed video ID, which the synthetic clip lacks.
+    await page.addInitScript(() => {
+      const read = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const reply = await read(input, init);
+        if (!reply.ok || !/\/authoring\/research\/.+\/clips\/[0-9a-f-]{36}$/u.test(new URL(reply.url).pathname)) return reply;
+        const body = await reply.json() as { clip: { video: { youtubeVideoId: string } } };
+        body.clip.video.youtubeVideoId = "synthetic01";
+        return Response.json(body);
+      };
+    });
+    page.on("pageerror", error => errors.push(error.message));
+    const ready = () => page.locator('#next-frame[data-state="ready"]').waitFor();
+    if (mode === "signed in") await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11), url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+    else await f.open(page);
+    const address = `${f.host.origin}/next/?project=${f.host.projectId}&panel=stash`;
+    await page.goto(address);
+    await ready();
+
+    // Research logs 24–32 s. This saved use plays 26–30 s of it.
+    const more = page.locator(`[data-more="${id}"]`);
+    await more.click();
+    await page.locator('[data-sact="open"]').click();
+    await expect.poll(() => page.locator("[data-z55-stash-player] [data-footage-preview-range]").innerText())
+      .toBe("Saved range: 26.000–30.000 s");
+    await page.keyboard.press("Escape");
+
+    await page.goto(address + "&stash-view=script");
+    await ready();
+    const restore = page.locator(`[data-xrestore="${id}"]`), dialog = page.locator("[data-z56-dialog][open]");
+    const createRow = async () => {
+      await dialog.getByRole("button", { name: /^Create visual-only row · / }).last().click();
+      await dialog.waitFor({ state: "detached" });
+      await page.locator("[data-oback]").click();
+      await page.locator("[data-oaccept]").click();
+      await dialog.waitFor({ state: "detached" });
+    };
+    const placed = async () => {
+      const { document: now } = await f.head();
+      return [now.activeDraft.blocks.map(row => row.id), now.stash?.length ?? 0];
+    };
+    const rows = blocks.map(row => row.id), parked = await f.head();
+    expect(await restore.innerText()).toBe("Restore in Sorting…");
+    await restore.click();
+    await createRow();
+    await expect.poll(placed).toEqual([[...rows, id], 0]);
+    const created = await f.head();
+    expect(created.revision).toBe(parked.revision + 1);
+    // The same clip with its trim, not a copy or the whole logged range.
+    expect(created.document.activeDraft.blocks.at(-1)).toMatchObject({ id, type: "visual_only", researchClip: clip.researchClip,
+      visualOnlyTiming: { selectedSourceRange: { startFrame: 48, durationFrames: 96 } } });
+    const reader = await context.newPage();
+    await reader.goto(address);
+    await reader.locator('#next-frame[data-state="ready"]').waitFor();
+    await reader.locator(`[data-rowid="${id}"]`).first().waitFor();
+    expect(await reader.locator(`[data-more="${id}"]`).count()).toBe(0);
+    await reader.close();
+    await page.locator("[data-undo]").click();
+    await expect.poll(placed).toEqual([rows, 1]);
+
+    // Research re-logs it: Use current goes with the same Accept, as one revision and one Undo.
+    f.change();
+    const before = await f.head();
+    await restore.click();
+    await page.locator('[data-z68-research-choice="update"]').click();
+    await dialog.waitFor();
+    expect(await f.head()).toEqual(before);
+    await createRow();
+    await expect.poll(placed).toEqual([[...rows, id], 0]);
+    const used = await f.head();
+    expect(used.revision).toBe(before.revision + 1);
+    expect(used.document.activeDraft.blocks.at(-1)).toMatchObject({ id, researchClip: { clipVersion: 4 } });
+    await page.locator("[data-undo]").click();
+    await expect.poll(placed).toEqual([rows, 1]);
+    expect((await f.head()).document).toEqual(before.document);
+    expect(errors).toEqual([]);
+  } finally { await browser.close(); await f.stop(); }
 }, 90_000);

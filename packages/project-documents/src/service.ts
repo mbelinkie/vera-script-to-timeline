@@ -60,6 +60,7 @@ import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, 
 import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand } from "./extras-operations.js";
+import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp } from "./research-follow-up.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
 import {
@@ -332,6 +333,8 @@ export interface ResearchChoiceInput {
   expectedLatestVersion: number;
   clientMutationId?: string;
   writeSessionId?: string;
+  /** With "update" only: the item's other changed clips, and where it goes, in the same revision. */
+  followUp?: ResearchFollowUp;
 }
 export interface FootageReplacementRequest {
   timelineProjectId: string;
@@ -1873,7 +1876,7 @@ export class ProjectDocumentService {
   /** No Research network request is made within this authorized SQL transaction/retry. */
   async applyResearchChoice(
     projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput,
-    latest: ResearchClipSnapshotV2,
+    latest: ResearchClipSnapshotV2, followUpLatest: readonly ResearchClipSnapshotV2[] = [],
   ): Promise<MutationReceipt | ResearchKeepReceipt> {
     const projectId = requireUuid(projectIdInput);
     const occurrenceId = requireUuid(input.occurrenceId);
@@ -1894,9 +1897,17 @@ export class ProjectDocumentService {
       throw new ProjectDocumentInputError("Keep requires no mutation identifier.");
     }
     const mutationId = input.choice === "update" ? requireUuid(input.clientMutationId) : undefined;
+    const followUp = input.followUp === undefined ? undefined : parseResearchFollowUp(input.followUp);
+    if (followUp && input.choice !== "update") throw new ProjectDocumentInputError("Keep has no follow-up.");
+    if ((followUp?.choices.length ?? 0) !== followUpLatest.length || followUp?.choices.some((choice, index) => {
+      const next = followUpLatest[index]!;
+      return next.clipVersion !== choice.expectedLatestVersion ||
+        next.researchProjectId.toLowerCase() !== choice.researchProjectId || next.clipId.toLowerCase() !== choice.clipId;
+    })) throw conflict();
     const requestDigest = fingerprint({ kind: "research_choice", projectId, choice: input.choice,
       occurrenceId, researchProjectId, clipId, expectedRevision: expected,
-      expectedClipVersion: pinnedVersion, expectedLatestVersion: latestVersion });
+      expectedClipVersion: pinnedVersion, expectedLatestVersion: latestVersion,
+      ...(followUp ? { followUp } : {}) });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       if (mutationId) {
         await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
@@ -1926,18 +1937,29 @@ export class ProjectDocumentService {
           projectId, current.document_id).document;
       } catch { throw unavailable(); }
       if (int(current.revision) !== expected) throw conflict();
-      const occurrence = enumerateResearchOccurrences(previous)
-        .find((entry) => entry.occurrenceId === occurrenceId);
-      if (!occurrence || occurrence.pinned.clipVersion !== pinnedVersion ||
-          occurrence.pinned.researchProjectId.toLowerCase() !== researchProjectId ||
-          occurrence.pinned.clipId.toLowerCase() !== clipId) throw conflict();
+      const occurrences = enumerateResearchOccurrences(previous);
+      const reviewed = (choice: { occurrenceId: string; researchProjectId: string; clipId: string; expectedClipVersion: number }) => {
+        const saved = occurrences.find((entry) => entry.occurrenceId === choice.occurrenceId)?.pinned;
+        return !!saved && saved.clipVersion === choice.expectedClipVersion &&
+          saved.researchProjectId.toLowerCase() === choice.researchProjectId && saved.clipId.toLowerCase() === choice.clipId;
+      };
+      if (!reviewed({ occurrenceId, researchProjectId, clipId, expectedClipVersion: pinnedVersion }) ||
+          !(followUp?.choices ?? []).every(reviewed)) throw conflict();
       if (input.choice === "keep") {
         // No writes, head bump, receipt or suppression flag. Its old bytes remain valid.
         return { projectId, choice: "keep", revision: expected,
           digest: current.content_digest, unchanged: true };
       }
-      const next = checkedDocument(updateResearchOccurrence(previous, occurrenceId, latest),
+      let next = checkedDocument(updateResearchOccurrence(previous, occurrenceId, latest),
         projectId, current.document_id);
+      if (followUp) {
+        const updated = followUp.choices.reduce((document, choice, index) =>
+          updateResearchOccurrence(document, choice.occurrenceId, followUpLatest[index]!), next.document);
+        const basis = checkedDocument(updated, projectId, current.document_id).document;
+        next = checkedDocument(applyResearchFollowUp(basis, followUp.operations), projectId, current.document_id);
+        // The moves carry the reviewed clips; they never change one.
+        assertFrozenResearchPinsOnPut(basis, next.document);
+      }
       return await this.appendDocumentHead(db, projectId, current, previous, expected,
         actor, mutationId!, requestDigest, next);
     }, sessionId);

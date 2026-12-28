@@ -172,8 +172,11 @@ async function saysItself(page: Page, mark: Locator, name: string) {
   expect(await mark.evaluate(node => node === document.activeElement)).toBe(true);
   await whole();
   await page.keyboard.press("Tab");
-  // This mark's tip goes. The next stop can be another clip's mark, which shows its own.
+  // This mark's tip goes. Only when the next stop is another clip's mark is there one on the page: its own.
   expect(await mark.locator("[data-approximate-times-tip]").count()).toBe(0);
+  const onMark = await page.evaluate(selector => document.activeElement!.matches(selector), MARK);
+  expect(await tip.count()).toBe(onMark ? 1 : 0);
+  if (onMark) expect(await page.locator(MARK + ":focus > [data-approximate-times-tip]").count()).toBe(1);
   // Back to it from out of sight: the page scrolls it into view after it takes focus, and the tip comes along.
   const away = await mark.evaluate(node => {
     for (let box = node.parentElement; box; box = box.parentElement) {

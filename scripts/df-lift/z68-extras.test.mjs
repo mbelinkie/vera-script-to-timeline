@@ -674,7 +674,7 @@ test("TL1107 asks per saved occurrence, not per Research source; Cancel writes n
   const row = doc.stash[1].rows[0];
   Object.assign(row.researchClip, { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
   row.additionalVisuals = [{ payload: { payloadId: "child" }, researchClip: { ...row.researchClip } }];
-  const source = captureExtraSource(doc, "v1"), requests = [], notices = [], writes = [];
+  const source = captureExtraSource(doc, "v1"), requests = [], notices = [], before = structuredClone(doc);
   assert.deepEqual(extraResearchUses(doc, source).map(use => use.id), ["v1", "child"]);
   const compare = async id => {
     requests.push(id);
@@ -682,63 +682,49 @@ test("TL1107 asks per saved occurrence, not per Research source; Cancel writes n
       saved: { clipVersion: 2, startMs: 2000, endMs: 8000 }, changed: { clipVersion: 3, startMs: 3000, endMs: 9000 } };
   };
   const result = await resolveExtraResearch({ source, state: () => ({ document: doc, revision: 1 }), compare,
-    decide: async notice => { notices.push(notice.use.id); return notices.length === 1 ? "update" : "cancel"; },
-    rangeChoice: (...args) => writes.push(args) });
+    decide: async notice => { notices.push(notice.use.id); return notices.length === 1 ? "update" : "cancel"; } });
   assert.deepEqual(requests, ["v1", "child"]);
   assert.deepEqual(notices, requests);
   assert.equal(result.ok, false);
-  assert.deepEqual(writes, []);
+  assert.deepEqual(doc, before);
 });
 
-test("Use invokes guarded rangeChoice and recaptures only a one-revision update; Keep and unknown never write", async () => {
-  const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
-  const { resolveExtraResearch } = await import("../../packages/project-service-host/browser/next/z68-research.js");
-  let doc = sample().head.document, revision = 5;
-  Object.assign(doc.stash[1].rows[0].researchClip, { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
-  const source = captureExtraSource(doc, "v1"), calls = [];
-  const view = { kind: "update_available", occurrenceId: "v1", researchProjectId: "rp", clipId: "c",
-    saved: { clipVersion: 2, startMs: 2000, endMs: 8000 }, changed: { clipVersion: 3, startMs: 3000, endMs: 9000 } };
-  const args = { source, state: () => ({ document: doc, revision }), compare: async () => view,
-    rangeChoice: async (choice, offered) => {
-      calls.push([choice, offered]);
-      doc = structuredClone(doc); doc.stash[1].rows[0].researchClip.clipVersion = 3; revision++;
-      return { ok: true };
-    } };
-  assert.equal((await resolveExtraResearch({ ...args, decide: async () => "keep" })).ok, true);
-  assert.deepEqual(calls, []);
-  assert.equal((await resolveExtraResearch({ ...args, compare: async () => null, decide: async notice => {
-    assert.equal(notice.view, null); return "keep";
-  } })).ok, true);
-  assert.equal((await resolveExtraResearch({ ...args, compare: async () => ({ ...view, clipId: "wrong" }),
-    decide: async notice => { assert.equal(notice.view, null); return "update"; } })).ok, false);
-  assert.deepEqual(calls, []);
-  const result = await resolveExtraResearch({ ...args, decide: async () => "update" });
-  assert.equal(result.ok, true);
-  assert.equal(result.updated, true);
-  assert.deepEqual(calls, [["update", view]]);
-  assert.deepEqual(result.source, captureExtraSource(doc, "v1"));
-  assert.notDeepEqual(result.source, source);
-});
-
-test("Sorting's exclusive lease refuses Use without accepting or losing the saved item", async () => {
-  const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
-  const { resolveExtraResearch } = await import("../../packages/project-service-host/browser/next/z68-research.js");
+test("Use is remembered with the item and writes nothing; Keep and an unknown source never offer it", async () => {
+  const { captureExtraSource, sameExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const { resolveExtraResearch, confirmSortingSources } = await import("../../packages/project-service-host/browser/next/z68-research.js");
   const doc = sample().head.document;
   Object.assign(doc.stash[1].rows[0].researchClip, { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
-  const source = captureExtraSource(doc, "v1");
+  const source = captureExtraSource(doc, "v1"), before = structuredClone(doc);
   const view = { kind: "update_available", occurrenceId: "v1", researchProjectId: "rp", clipId: "c",
     saved: { clipVersion: 2, startMs: 2000, endMs: 8000 }, changed: { clipVersion: 3, startMs: 3000, endMs: 9000 } };
-  let attempts = 0;
-  const result = await resolveExtraResearch({ source, sorting: true, state: () => ({ document: doc, revision: 1 }),
-    compare: async () => view, decide: async () => "update", rangeChoice: async (choice, offered) => {
-      assert.equal(choice, "update"); assert.equal(offered, view); attempts++; return { ok: false };
-    } });
-  assert.equal(attempts, 1);
-  assert.equal(result.ok, false);
-  assert.match(result.message, /Sorting cannot follow.*stays in Stash/u);
-  assert.equal(doc.stash[1].rows[0].researchClip.clipVersion, 2);
-});
+  const args = { source, state: () => ({ document: doc, revision: 5 }), compare: async () => view };
+  assert.deepEqual((await resolveExtraResearch({ ...args, decide: async () => "keep" })).updates, []);
+  const unknown = await resolveExtraResearch({ ...args, compare: async () => null, decide: async notice => {
+    assert.equal(notice.view, null); return "keep";
+  } });
+  assert.deepEqual([unknown.ok, unknown.updates], [true, []]);
+  assert.equal((await resolveExtraResearch({ ...args, compare: async () => ({ ...view, clipId: "wrong" }),
+    decide: async notice => { assert.equal(notice.view, null); return "update"; } })).ok, false);
+  const result = await resolveExtraResearch({ ...args, decide: async () => "update" });
+  assert.deepEqual([result.ok, result.updates], [true, [view]]);
+  assert.deepEqual(doc, before);
+  assert.ok(sameExtraSource(doc, result.source), "the item with its choice is still the saved item");
 
+  // Before Accept it is read again: the same offer is not asked twice, a newer one is.
+  const again = decide => resolveExtraResearch({ ...args, source: result.source, decide });
+  assert.deepEqual((await again(() => assert.fail("already chosen"))).updates, [view]);
+  const newer = { ...view, changed: { clipVersion: 4, startMs: 4000, endMs: 9000 } };
+  let asked = 0;
+  const keep = await resolveExtraResearch({ ...args, source: result.source, compare: async () => newer,
+    decide: async () => { asked++; return "keep"; } });
+  assert.deepEqual([asked, keep.updates], [1, []]);
+  const saved = sample(), used = [];
+  saved.project = { projectId: "p" };
+  saved.scriptActions = { state: () => ({ document: doc }), captureCurrent: () => () => true, headers: () => ({}),
+    request: async () => Response.json(view) };
+  assert.equal(await confirmSortingSources({ alert: assert.fail }, saved, [result.source], (...choice) => used.push(choice)), true);
+  assert.deepEqual(used, [["v1", [view]]]);
+});
 
 test("region Research wiring refuses missing capabilities and stale page ownership before Sorting acceptance", async () => {
   const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
@@ -755,7 +741,7 @@ test("region Research wiring refuses missing capabilities and stale page ownersh
       current = false;
       return Response.json({ kind: "current", occurrenceId: "v1", researchProjectId: "rp", clipId: "c",
         saved: { clipVersion: 2 } });
-    }, rangeChoice: () => assert.fail("stale page must not write") };
+    } };
   assert.equal(await confirmSortingSources(view, saved, [source]), false);
   assert.match(alerts[0], /could not be verified/u);
   assert.match(alerts[1], /saved item changed/u);

@@ -194,8 +194,6 @@ function regionReceipt(project) {
       },
       request: (path, options) => (edits.request ?? fetch)(path, options),
       headers: () => requestHeaders,
-      rangeChoice: (...args) => edits.rangeChoice(...args),
-      followSaved: async () => { if (liveScript) await liveScript.current(); },
       sortingTrial: () => sortTrial,
     },
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,

@@ -696,6 +696,69 @@ describe("Research choices: explicit keep/update CAS", () => {
   });
 });
 
+describe("#2229: Use current and what it was chosen for, in one saved revision", () => {
+  const use = (stashed: { id: string }, expectedRevision: number, followUp: unknown, more: Record<string, unknown> = {}) => ({
+    ...choice(stashed.id, "update", expectedRevision, randomUUID()), clipId: researchId(710009), followUp, ...more });
+  const place = (rowId: string, afterRowId: string | null, beforeRowId: string | null = null) => ({ kind: "command",
+    command: { kind: "place_stash_rows", rowIds: [rowId], destination: { sectionId: null, afterRowId, beforeRowId } } });
+  const pins = (rows: readonly { id: string }[]) => rows.map((row) =>
+    [row.id, (row as { researchClip?: { clipVersion: number } }).researchClip?.clipVersion]);
+
+  it("restores the updated clip as its own row, replays its receipt, and refuses what it must without a write", async () => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const post = async (body: Record<string, unknown>, who = "owner") => (await h.api(choiceRequest(h.projectId, body, who))).status;
+    const go = { choices: [], operations: [place(h.different.id, h.first.id, h.second.id)] };
+    // Not a member who can edit, a gap that is not there, a second clip whose version nobody reviewed, a Keep, and content.
+    expect(await post(use(h.different, 0, go), "viewer")).toBe(403);
+    expect(await post(use(h.different, 0, { choices: [], operations: [place(h.different.id, h.second.id, h.first.id)] }))).toBe(409);
+    expect(await post(use(h.different, 0, { ...go, choices: [{ occurrenceId: h.first.id, researchProjectId: h.first.researchClip!.researchProjectId,
+      clipId: h.first.researchClip!.clipId, expectedClipVersion: 3, expectedLatestVersion: 5 }] }))).toBe(409);
+    expect(await post({ ...choice(h.different.id, "keep"), clipId: researchId(710009), followUp: go })).toBe(400);
+    for (const command of [{ kind: "delete_rows", rowIds: [h.first.id] }, { kind: "create_row", row: h.first },
+      { ...place(h.different.id, null).command, note: "extra" }]) {
+      expect(await post(use(h.different, 0, { choices: [], operations: [{ kind: "command", command }] }))).toBe(400);
+    }
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(before);
+
+    const body = use(h.different, 0, { ...go, choices: [{ occurrenceId: h.first.id, researchProjectId: h.first.researchClip!.researchProjectId,
+      clipId: h.first.researchClip!.clipId, expectedClipVersion: 3, expectedLatestVersion: 4 }] });
+    expect(await post(body)).toBe(200);
+    const after = await h.service.getDocument(h.projectId, h.owner);
+    expect(after.revision).toBe(1);
+    expect(pins(after.document.activeDraft.blocks)).toEqual([[h.first.id, 4], [h.different.id, 4], [h.second.id, 3]]);
+    expect(after.document.stash ?? []).toEqual([]);
+    // A lost answer is asked for again: the same receipt, and nothing moves twice.
+    const again = await h.api(choiceRequest(h.projectId, body));
+    expect(await json(again)).toMatchObject({ revision: 1, digest: after.digest, duplicateDelivery: true });
+    expect(await post({ ...body, followUp: go })).toBe(409);
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(after);
+  });
+
+  it("puts the updated clip on chosen words", async () => {
+    const h = await setup();
+    const head = await h.service.getDocument(h.projectId, h.owner);
+    const row = researchNote(790000);
+    delete row.plainDirection;
+    for (const token of row.tokens) token.spoken = true;
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...head.document, activeDraft: { ...head.document.activeDraft, blocks: [row] } } });
+    const slotId = randomUUID();
+    const status = await h.api(choiceRequest(h.projectId, use(h.different, 1, { choices: [], operations: [
+      { kind: "command", command: { kind: "insert_stash_visual", stashRowId: h.different.id, destinationRowId: row.id, destinationSlotId: slotId } },
+      { kind: "visual", expectedSequenceVersion: row.primaryVisualSequence!.version + 1, command: { kind: "attach_visual_to_words",
+        blockId: row.id, slotId, startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[0]!.id } },
+    ] })));
+    expect([status.status, await json(status)]).toMatchObject([200, { revision: 2 }]);
+    const after = await h.service.getDocument(h.projectId, h.owner);
+    const placed = after.document.activeDraft.blocks[0];
+    if (placed?.type !== "narration") throw new Error("Missing row");
+    const slot = placed.primaryVisualSequence!.slots.find((item) => item.kind === "content" && item.payload.kind === "visual");
+    expect(slot).toMatchObject({ payload: { researchClip: { clipVersion: 4 } } });
+    expect(after.document.stash ?? []).toEqual([]);
+  });
+});
+
 describe("verified occurrence trim save/Undo CAS", () => {
   it("persists one trimmed use, leaves pin, sibling and frozen revision intact, and restores through one Undo save", async () => {
     const h = await setup();

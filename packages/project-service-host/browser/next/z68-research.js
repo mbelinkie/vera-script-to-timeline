@@ -29,16 +29,20 @@ const matches = (view, use) => !!view && typeof use.id === "string" &&
   view.saved?.clipVersion === use.pin.clipVersion;
 const validRange = range => Number.isSafeInteger(range?.startMs) && range.startMs >= 0 &&
   Number.isSafeInteger(range.endMs) && range.endMs > range.startMs;
+const sameReview = (a, b) => a.occurrenceId === b.occurrenceId && a.saved.clipVersion === b.saved.clipVersion &&
+  a.changed.clipVersion === b.changed.clipVersion && a.changed.startMs === b.changed.startMs && a.changed.endMs === b.changed.endMs;
 const stopped = message => ({ ok: false, message });
 
 // The decision is based on the existing authorized Compare API, not the
 // Library catalog (which can say a clip changed but cannot authorize Use).
 // Collect decisions first: Cancel on any occurrence leaves every pin untouched.
-export async function resolveExtraResearch({ source, state, compare, decide, rangeChoice, sorting = false, current = () => true }) {
+// Nothing is written here. `updates` are the ranges the writer chose to use; whoever
+// places the item saves them in the same revision, so it is one Undo (#2229).
+export async function resolveExtraResearch({ source, state, compare, decide, current = () => true }) {
   const initial = state();
   const uses = initial?.document && extraResearchUses(initial.document, source);
   if (!uses) return stopped("The saved item changed. Choose it again.");
-  const decisions = [];
+  const updates = [];
   for (const [index, use] of uses.entries()) {
     let view;
     try { if (use.id) view = await compare(use.id); } catch { /* unverifiable */ }
@@ -47,49 +51,26 @@ export async function resolveExtraResearch({ source, state, compare, decide, ran
     const verified = matches(view, use) && view.kind === "update_available" &&
       Number.isSafeInteger(view.changed?.clipVersion) && view.changed.clipVersion > use.pin.clipVersion &&
       validRange(view.saved) && validRange(view.changed);
+    // Chosen when the item joined Sorting, and Research still logs that exact range.
+    if (verified && source.updates?.some(chosen => sameReview(chosen, view))) { updates.push(view); continue; }
     const choice = await decide({ use, view: verified ? view : null, index, total: uses.length });
     if (!current() || !sameExtraSource(state()?.document, source)) return stopped("The saved item changed. Choose it again.");
     if (choice === "cancel") return stopped("");
     if (choice === "update") {
       if (!verified) return stopped("This Research range could not be verified. The item stays in Stash.");
-      decisions.push(view);
+      updates.push(view);
     } else if (choice !== "keep") return stopped("");
   }
-  let fresh = source;
-  for (const view of decisions) {
-    const before = state();
-    if (!current() || !sameExtraSource(before?.document, fresh)) return stopped("The saved item changed. Choose it again.");
-    const result = await rangeChoice("update", view);
-    // Sorting owns the writer. Never circumvent its lease or accept a stale
-    // preview. If the writer cannot update/follow, leave the saved item alone.
-    if (!result?.ok || sorting) return stopped(sorting
-      ? "Sorting cannot follow this range change. The item stays in Stash. Return to the script before using the current range."
-      : "The Research range could not be updated. The item stays in Stash. Choose it again.");
-    if (result.continuation === false)
-      return stopped("The range was updated, but the saved script could not be confirmed. The item stays in Stash. Choose it again.");
-    const after = state();
-    const next = current() && after?.document && captureExtraSource(after.document, fresh.id);
-    // The trusted range write changes exactly one revision. Do not recapture
-    // an unrelated edit, newer saved source, or changed destination as consent.
-    if (!next || next.projectId !== fresh.projectId || next.documentId !== fresh.documentId ||
-        next.groupId !== fresh.groupId || JSON.stringify(next.ids) !== JSON.stringify(fresh.ids) ||
-        after.revision !== before.revision + 1 ||
-        JSON.stringify(after.document.activeDraft) !== JSON.stringify(before.document.activeDraft) ||
-        savedRangeUse(after.document, view.occurrenceId)?.pin.clipVersion !== view.changed.clipVersion)
-      return stopped("The range was updated, but the saved item or script changed. It stays in Stash. Choose it again.");
-    fresh = next;
-  }
-  if (!current() || !sameExtraSource(state()?.document, fresh)) return stopped("The saved item changed. Choose it again.");
-  return { ok: true, source: fresh, document: state().document, updated: decisions.length > 0 };
+  return { ok: true, source: { ...source, updates }, updates };
 }
 
 // Region-owned choice wiring. The page only exposes its current writer/read
 // capabilities; it does not import or project the Extras region.
-export async function resolveExtraSource(view, saved, source, sorting = false) {
+export async function resolveExtraSource(view, saved, source) {
   const actions = saved.scriptActions;
   if (!actions) return stopped("The saved item could not be verified. Choose it again.");
   const projectId = saved.project.projectId;
-  return resolveExtraResearch({ source, sorting, current: actions.captureCurrent(), state: actions.state,
+  return resolveExtraResearch({ source, current: actions.captureCurrent(), state: actions.state,
     async compare(id) {
       const response = await actions.request("/authoring/projects/" + projectId + "/research-choices/" + encodeURIComponent(id),
         { method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
@@ -97,26 +78,17 @@ export async function resolveExtraSource(view, saved, source, sorting = false) {
       return response.ok ? await response.json() : null;
     },
     decide: choice => extraResearchNotice(view.document, source.id, choice),
-    async rangeChoice(choice, comparison) {
-      const result = await actions.rangeChoice(choice, comparison,
-        { selector: '[data-xrestore=' + JSON.stringify(source.id) + ']' });
-      // Follow the existing saved-page barrier before recapturing a source.
-      if (result.ok && choice === "update") {
-        try { await actions.followSaved(); }
-        catch { return { ...result, continuation: false }; }
-      }
-      return result;
-    },
   });
 }
 
-export async function confirmSortingSources(view, saved, sources) {
+export async function confirmSortingSources(view, saved, sources, use = () => {}) {
   for (const source of sources) {
-    const result = await resolveExtraSource(view, saved, source, true);
+    const result = await resolveExtraSource(view, saved, source);
     if (!result.ok) {
       if (result.message) view.alert(result.message);
       return false;
     }
+    use(source.id, result.updates);
   }
   return true;
 }

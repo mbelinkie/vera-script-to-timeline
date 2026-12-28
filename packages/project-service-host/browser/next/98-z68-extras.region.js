@@ -94,23 +94,12 @@ export default {
             report("The saved item or destination changed. Choose it again."); return;
           }
         }
-        const research = await resolveExtraSource(view, ctx.savedProject, source, Boolean(trial));
+        const research = await resolveExtraSource(view, ctx.savedProject, source);
         if (!research.ok) { report(research.message); return; }
-        if (disposed && !research.updated) return;
+        if (disposed) return;
         source = research.source;
-        if (!sameExtraSource(trial?.read().document ?? ctx.edits.state()?.document, source)) {
-          report("The saved item changed. Choose it again."); return;
-        }
         if (!trial && key === "restore-extra" && intent) {
-          if (research.updated) {
-            const fresh = captureExtraRestore(research.document, source.id);
-            const exact = value => value && JSON.stringify([value.kind, value.rowIds, value.groupId, value.destination, value.draftSnapshot]);
-            if (!fresh || exact(fresh) !== exact(intent)) {
-              report("The range was updated, but the original place changed. The item stays in Stash."); return;
-            }
-            intent = fresh;
-          }
-          const result = await restoreExtra(ctx.edits, intent, item);
+          const result = await restoreExtra(ctx.edits, intent, item, research.updates);
           if (!result?.ok) report(result?.message || "The item could not be restored.");
           return;
         }

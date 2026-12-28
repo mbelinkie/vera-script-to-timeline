@@ -11,15 +11,25 @@ import { createPlacementChooser, filterChoices, placementIntent, placementFocus,
 import { createStashActions, documentStashSnapshot } from "../stash-actions.js";
 import { sameExtraSource } from "./z68-extras-model.js";
 import { mountStashClipPlayer } from "./z55-library-player.js";
+import { playedRange } from "./z36-range-model.js";
+
+/** The logged clip cut down to the part this saved item plays, so the player plays the writer's own trim. */
+export function playedClip(clip, row) {
+  const { startMs, endMs } = playedRange({ pin: row.researchClip, binding: row.frameBinding ?? null,
+    range: row.visualOnlyTiming?.selectedSourceRange ?? null });
+  return { ...clip, selection: { ...clip.selection, exportStartMs: startMs, exportEndMs: endMs } };
+}
 
 // Direct Restore is a captured choice just like a placement dialog. Never
 // derive its destination again on a later head or dispatch in read-only mode.
-export async function restoreExtra(edits, intent, item) {
+// `updates` are the changed Research ranges the writer chose; they are saved with the placement.
+export async function restoreExtra(edits, intent, item, updates = []) {
   if (!edits?.writable || !intent || !item || intent.rowIds[0] !== item.id) return { ok: false };
-  return edits.placement(intent, "Restore " + item.sum, {
+  const label = "Restore " + item.sum, focus = {
     undoFocus: { selector: '[data-xrestore=' + JSON.stringify(item.id) + ']' },
     after: { selector: '[data-rowmenu=' + JSON.stringify(item.id) + ']' },
-  });
+  };
+  return updates.length ? edits.rangePlacement(updates, intent, label, focus) : edits.placement(intent, label, focus);
 }
 
 export function renderStashMenu(document, viewport, trigger, items) {
@@ -451,7 +461,10 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     const picture = row?.querySelector("[data-z44-picture]");
     const player = mountStashClipPlayer({ frame, viewport, anchor, opener,
       title: pin.video?.title || "Saved clip", picture: picture?.style.backgroundImage,
-      loadClip: () => edits.stashClip(pin), onClose: () => closeAuxiliary() });
+      loadClip: async () => {
+        const clip = await edits.stashClip(pin);
+        return clip && playedClip(clip, basis.entry.row);
+      }, onClose: () => closeAuxiliary() });
     auxiliary = { id, destroy: player.destroy, resize: player.resize };
   }
   function dispatch(id, action) {

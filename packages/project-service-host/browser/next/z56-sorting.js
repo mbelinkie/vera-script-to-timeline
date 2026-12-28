@@ -546,7 +546,7 @@ export function requestSortExit(view, saved, go) {
         if (now.held?.length && !view.confirm(now.held.length + " waiting item(s) have no destination. Accept the other changes and leave these in Stash?")) return;
         void run(async () => {
           if (!now.uncertain && now.placedSources?.length &&
-              !await confirmSortingSources(view, saved, now.placedSources)) return { ok: false, message: "Sorting was not accepted." };
+              !await confirmSortingSources(view, saved, now.placedSources, trial.useRanges)) return { ok: false, message: "Sorting was not accepted." };
           return trial.accept();
         });
       }));

@@ -209,6 +209,24 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     after?.();
     return { ok: true };
   });
+  // #2229: Accept when a placed item uses the range now in Research. The host updates the
+  // chosen ranges and makes the same moves in one revision; until then nothing is written.
+  const acceptRanges = views => run(async () => {
+    const moves = operations.flatMap(item => item.kind === "batch" ? item.operations : [item]);
+    for (let attempt = 0; ; attempt++) {
+      const result = await replayCurrent("accept", operations);
+      if (!same(content(result.document), content(document))) throw new Error("The accepted Sorting document could not be verified.");
+      const saved = await lease.acceptRanges(basis, views, copy(moves));
+      requireCurrent();
+      if (saved.ok) {
+        const accepted = finish(null, saved.head.document);
+        if (!live) onAccepted(copy(saved.head));
+        return accepted;
+      }
+      if (!live || !saved.moved || attempt === followAttempts) throw new Error(saved.message);
+      await onCurrentScript();
+    }
+  });
   const finish = (saved, sorted) => {
     if (saved) {
       if (!lease.adopt(copy(saved))) throw new Error("The saved writer is no longer current.");
@@ -263,6 +281,11 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
         transfers.set(id, { source, op }); held.delete(id);
       }, () => sameExtraSource(document, source) && JSON.stringify(document.activeDraft) === draft);
     },
+    /** The ranges the writer now wants for a placed item, reviewed again just before Accept. */
+    useRanges(id, updates) {
+      const transfer = transfers.get(id);
+      if (transfer) transfer.source = { ...transfer.source, updates: copy(updates) };
+    },
     cancelExtra(id) {
       if (!current() || busy || stale || acceptance) return Promise.resolve(refusal("Sorting is not available."));
       if (held.delete(id)) { notify(); return Promise.resolve({ ok: true }); }
@@ -306,6 +329,8 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       return true;
     },
     accept() {
+      const views = [...transfers.values()].flatMap(({ source }) => source.updates ?? []);
+      if (views.length) return acceptRanges(views);
       if (live) return acceptShared();
       return run(async () => {
         if (!acceptance) {

@@ -739,6 +739,13 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
+    /** #2229: the same, with the Research ranges the writer chose for the item, saved as one step. */
+    async rangePlacement(views, intent, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const result = await writer.rangePlacement(views, intent, label, { undoFocus, redoFocus: after });
+      if (result.ok) await redraw(result.focus);
+      return result;
+    },
     /** Cancel the draft and read the writer's current copy before restoring focus. */
     refreshWallCopy(rowId, focus) {
       writer?.discardRefusedWallCopy(rowId);

@@ -780,19 +780,29 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return true;
     } catch { return false; }
   }
-  async function rangeChoice(choice, view) {
+  // `follow` (#2229) saves an updated Stash item's next move in the same revision, so it is one
+  // Undo: `views` are its other changed clips, `build(script)` the moves on the script as it is now.
+  const followUp = follow => {
+    try { return { value: follow && { views: follow.views, operations: follow.build(document) } }; }
+    catch (error) { return { refused: { ok: false, failure: "stale", message: error.message } }; }
+  };
+  const rangeOf = (view, originalRevision, value, next) => ({ view: structuredClone(view), originalRevision, digest: value.digest,
+    undoProof: value.undoProof, ...(next ? { follow: { views: structuredClone(next.views), build: () => next.operations } } : {}) });
+  async function rangeChoice(choice, view, follow) {
     group = null;
     refusal = "";
     if (blocked() || !await acknowledged()) return { ok: false, failure: "unconfirmed" };
     if (savedRangeUse(document, view.occurrenceId)?.pin.clipVersion !== view.saved.clipVersion) return { ok: false, failure: "stale" };
+    const next = followUp(follow);
+    if (next.refused) return next.refused;
     trustedPending = true; changed();
     try {
       const originalRevision = revision;
-      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId));
+      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId, next.value));
       if (result.failure === "uncertain" && choice === "update") refuse(uncertainRange, true);
       if (!result.ok || choice !== "update") return result;
       if (!await adoptRange(result.value)) { refuse(uncertainRange, true); return { ok: false, failure: "uncertain" }; }
-      return { ok: true, range: { view: structuredClone(view), originalRevision, undoProof: result.value.undoProof } };
+      return { ok: true, range: rangeOf(view, originalRevision, result.value, next.value) };
     } finally { trustedPending = false; changed(); }
   }
   /** Whether the host still offers the two reviewed versions, so only the script had moved on. */
@@ -809,23 +819,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   // #1979: the same choice in a signed-in session. Someone else's words do not change
   // the two reviewed versions, so it is asked again on the newest saved script.
-  async function liveRangeChoice(choice, view) {
+  async function liveRangeChoice(choice, view, follow) {
     group = null;
     refusal = "";
     for (let attempt = 0; attempt < savedAttempts; attempt++) {
       if (!await takeSettledHead()) return { ok: false, failure: "unconfirmed" };
       if (savedRangeUse(document, view.occurrenceId)?.pin.clipVersion !== view.saved.clipVersion) return { ok: false, failure: "stale" };
+      const next = followUp(follow);
+      if (next.refused) return next.refused;
       const originalRevision = revision;
-      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId));
+      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId, next.value));
       if (result.failure === "stale" && await sameRange(view)) continue;
       if (result.failure === "uncertain" && choice === "update") refuse(uncertainRange);
       if (!result.ok || choice !== "update") return result;
-      const { revision: saved, digest: savedAs, undoProof } = result.value;
+      const { revision: saved, digest: savedAs } = result.value;
       if (saved !== originalRevision + 1 || !savedDigest.test(savedAs)) { refuse(uncertainRange); return { ok: false, failure: "uncertain" }; }
       // Already committed by the host, which brings it here through the shared script.
       await live.arrived(saved);
       document = latest();
-      return { ok: true, range: { view: structuredClone(view), originalRevision, digest: savedAs, undoProof } };
+      return { ok: true, range: rangeOf(view, originalRevision, result.value, next.value) };
     }
     return { ok: false, failure: "stale" };
   }
@@ -833,7 +845,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   async function replayRange(entry) {
     const { range } = entry;
     if (!range.undoProof) {
-      const result = await liveRangeChoice("update", range.view);
+      const result = await liveRangeChoice("update", range.view, range.follow);
       if (result.ok) entry.range = result.range;
       return result.ok ? result : { ...refuse(result.message ?? rangeRefusal(result.failure)), incompatible: result.failure === "stale" };
     }
@@ -844,14 +856,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (result.failure === "uncertain") return refuse(uncertainRange);
     if (!result.ok) return { ...refuse(result.message ?? "Couldn’t undo the range change. The script stays as it is."), incompatible: result.failure === "stale" };
     await live.arrived(result.value.revision);
-    entry.range = { view: range.view };
+    entry.range = { view: range.view, follow: range.follow };
     return { ok: true };
+  }
+  /** One Undo step for a range update the host has saved, with anything saved along with it. */
+  function recordRange(label, range, focus, reverseFocus = focus) {
+    if (live) {
+      const entry = { focus, reverseFocus, range, replay: () => replayRange(entry) };
+      live.recordSaved(label, entry);
+    } else {
+      undo.push({ label, focus, reverseFocus, range });
+      redo.length = 0;
+    }
+    historyChanged();
   }
   async function rangeHistory(from, to, entry) {
     const { range } = entry;
     if (!range.undoProof) {
       // Redo is a new choice: access and the exact reviewed range are checked again.
-      const result = await rangeChoice("update", range.view);
+      const result = await rangeChoice("update", range.view, range.follow);
       if (!result.ok) return result.failure === "uncertain" ? result : refuse(result.message ?? rangeRefusal(result.failure));
       from.pop();
       to.push({ ...entry, range: result.range });
@@ -869,7 +892,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!result.ok) return refuse(result.message ?? "Couldn’t undo the range change. The script stays as it is.");
       if (!await adoptRange(result.value)) return refuse(uncertainRange, true);
       from.pop();
-      to.push({ ...entry, range: { view: range.view } });
+      to.push({ ...entry, range: { view: range.view, follow: range.follow } });
       return { ok: true, document, focus: entry.focus };
     } finally { trustedPending = false; changed(); }
   }
@@ -1329,6 +1352,23 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           document = latest();
           return true;
         },
+        /**
+         * #2229: Accept with ranges chosen in Sorting. The host updates them and makes the moves
+         * in one revision. `moved`: the script is no longer the trial's basis, so follow it first.
+         */
+        async acceptRanges(at, views, operations) {
+          let moved = false;
+          const [first, ...others] = views;
+          const result = await (live ? liveRangeChoice : rangeChoice)("update", first, { views: others, build() {
+            moved = digest !== at.digest;
+            if (moved) throw new Error("The script changed. Try again.");
+            return operations;
+          } });
+          if (!result.ok) return { ok: false, moved, message: result.message ?? rangeRefusal(result.failure) };
+          recordRange("Sort rows", result.range, null);
+          changed();
+          return { ok: true, head: { projectId, ...headNow() } };
+        },
         adopt(saved) {
           if (!current() || revision !== basis.revision || digest !== basis.digest) return false;
           undo.push({ document, label: "Sort rows", focus: null });
@@ -1416,16 +1456,21 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return run(async () => {
         const result = live ? await liveRangeChoice(choice, view) : await rangeChoice(choice, view);
         if (!result.ok || choice !== "update") return result;
-        if (live) {
-          const entry = { focus, range: result.range, replay: () => replayRange(entry) };
-          live.recordSaved("Use changed range", entry);
-          historyChanged();
-          return { ok: true, undoToken: undoEpoch };
-        }
-        undo.push({ label: "Use changed range", focus, range: result.range });
-        redo.length = 0;
-        historyChanged();
+        recordRange("Use changed range", result.range, focus);
         return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /** #2229: Restore with Use current. The reviewed ranges and the placement are one saved revision and one Undo. */
+    rangePlacement(views, intent, label, { undoFocus = null, redoFocus = null } = {}) {
+      return run(async () => {
+        if (!read().writable) return refuse("The script is not editable.");
+        const [first, ...others] = views;
+        const result = await (live ? liveRangeChoice : rangeChoice)("update", first, { views: others,
+          build: script => [{ kind: "command", command: placementCommand(script, intent, !!live) }] });
+        if (!result.ok) return refuse(result.message ?? rangeRefusal(result.failure));
+        recordRange(label, result.range, undoFocus, redoFocus);
+        changed();
+        return { ok: true, document, focus: redoFocus };
       });
     },
     bindFootage(basis, owner, focus) {

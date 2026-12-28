@@ -589,57 +589,61 @@ it("#2229 changed Research in Stash offers Use, Keep and Cancel before Restore, 
     await restore.waitFor();
     await expect.poll(savedPin).toEqual([true, 3]);
 
-    // Use is its own saved history step. Opening Sorting does not place the
-    // item until its destination is chosen and accepted; discard keeps it.
-    const beforeUse = await f.head();
-    const alerts: string[] = [], replies: string[] = [];
-    const recordAlert = async (dialog: import("playwright").Dialog) => {
-      alerts.push(dialog.message()); await dialog.dismiss();
-    };
-    const recordReply = (response: import("playwright").Response) => {
-      if (response.url().includes("/research-choices") && response.request().method() === "POST")
-        replies.push(String(response.status()));
-    };
-    a.on("dialog", recordAlert);
-    a.on("response", recordReply);
+    const parkedAgain = await f.head();
+
+    // Place elsewhere in Sorting: Use is remembered with the item, and nothing is saved until Accept.
     await a.locator(`[data-more="${id}"]`).click();
     await a.locator('[data-sact="elsewhere"]').click();
     await choice("update").click();
-    try {
-      await expect.poll(savedPin).toEqual([true, 4]);
-      expect((await f.head()).revision).toBe(beforeUse.revision + 1);
-      await a.locator("[data-z56-dialog][open]").waitFor();
-      expect(alerts).toEqual([]);
-    } catch (error) {
-      throw new Error(`Use before Sorting: alerts=${JSON.stringify(alerts)} choice POST statuses=${JSON.stringify(replies)} saved=${JSON.stringify(await savedPin())} revision=${(await f.head()).revision} before=${beforeUse.revision} url=${a.url()}`, { cause: error });
-    } finally {
-      a.off("dialog", recordAlert); a.off("response", recordReply);
-    }
+    await a.locator("[data-z56-dialog][open]").waitFor();
+    expect(await f.head()).toEqual(parkedAgain);
     await a.keyboard.press("Escape");
     await a.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
     await a.locator("[data-oback]").click();
     a.once("dialog", dialog => dialog.accept());
     await a.locator("[data-odiscardall]").click();
     await restore.waitFor();
-    await a.locator("[data-undo]").click();
-    await expect.poll(savedPin).toEqual([true, 3]);
-    expect((await f.head()).document).toEqual(beforeUse.document);
+    expect(await f.head()).toEqual(parkedAgain);
 
-    // Direct Restore follows the exact updated saved source; it does not
-    // replace the separate active occurrence of the same Research clip.
+    // Direct Restore with Use: the range and the placement are one saved revision and one Undo.
     await restore.click();
     await choice("update").click();
     await expect.poll(savedPin).toEqual([false, 4]);
     const restored = await f.head();
+    expect(restored.revision).toBe(parkedAgain.revision + 1);
+    // It does not replace the separate active use of the same Research clip.
     expect(restored.document.activeDraft.blocks.find(block => block.id === f.otherId))
       .toEqual(parked.document.activeDraft.blocks.find(block => block.id === f.otherId));
     await a.locator("[data-undo]").click();
-    await expect.poll(savedPin).toEqual([true, 4]);
+    await expect.poll(savedPin).toEqual([true, 3]);
+    expect((await f.head()).document).toEqual(parkedAgain.document);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(savedPin).toEqual([false, 4]);
+    expect((await f.head()).document).toEqual(restored.document);
+    await a.locator("[data-undo]").click();
+    await expect.poll(savedPin).toEqual([true, 3]);
+
+    // Add to Sorting from inside Sorting: the same choice, asked once, saved with Accept as one Undo.
+    const beforeSorting = await f.head();
+    await a.locator("[data-otosort]").click();
+    await restore.filter({ hasText: "Add to Sorting" }).click();
+    await choice("update").click();
+    await a.locator("[data-z56-dialog] [data-extra-gap]").first().click();
+    await a.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
+    expect(await f.head()).toEqual(beforeSorting);
+    await a.locator("[data-oback]").click();
+    await a.locator("[data-oaccept]").click();
+    await a.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
+    await expect.poll(savedPin).toEqual([false, 4]);
+    const sorted = await f.head();
+    expect(sorted.revision).toBe(beforeSorting.revision + 1);
+    expect(sorted.document.activeDraft.blocks[0]!.id).toBe(id);
+    await a.locator("[data-undo]").click();
+    await expect.poll(savedPin).toEqual([true, 3]);
+    expect((await f.head()).document).toEqual(beforeSorting.document);
     await a.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(savedPin).toEqual([false, 4]);
     const after = await f.head();
-    expect(after.document.rowEditRevision).toBe((restored.document.rowEditRevision ?? 0) + 2);
-    expect(after.document).toEqual({ ...restored.document, rowEditRevision: after.document.rowEditRevision });
     // The app's ready marker, not unrelated assets' load event, proves that
     // the restored document was read and rendered from the saved head.
     await a.reload({ waitUntil: "commit", timeout: 30_000 });

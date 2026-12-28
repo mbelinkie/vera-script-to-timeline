@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { withViewerSession } from "./measure-seed.mjs";
 import { assertNamedFocus } from "./z81-focus-order.mjs";
+import { playedRange } from "../../packages/project-service-host/browser/next/z36-range-model.js";
 
 const frame = "#next-frame";
 
@@ -779,11 +780,14 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     await auxiliary.locator("[data-footage-preview-title]").waitFor();
     assert.equal(await auxiliary.locator("[data-footage-preview-title]").innerText(), "Preview: " + source.video.title);
     const range = source.selection;
+    // The player plays this saved use's own trim, not always all that Research logged.
+    const played = playedRange({ pin, binding: savedClip.frameBinding ?? null,
+      range: savedClip.visualOnlyTiming?.selectedSourceRange ?? null });
     if (/^[A-Za-z0-9_-]{11}$/u.test(source.video?.youtubeVideoId ?? "") &&
         Number.isSafeInteger(range?.exportStartMs) && Number.isSafeInteger(range?.exportEndMs) &&
         range.exportStartMs >= 0 && range.exportEndMs > range.exportStartMs && range.exportEndMs <= 86400000) {
       assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(),
-        "Saved range: " + (range.exportStartMs / 1000).toFixed(3) + "–" + (range.exportEndMs / 1000).toFixed(3) + " s");
+        "Saved range: " + (played.startMs / 1000).toFixed(3) + "–" + (played.endMs / 1000).toFixed(3) + " s");
     } else {
       assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(), "No supported YouTube video and saved export range.");
       assert.equal(await auxiliary.locator("[data-footage-play]").isDisabled(), true);
