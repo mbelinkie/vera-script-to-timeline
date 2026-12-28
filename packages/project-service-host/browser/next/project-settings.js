@@ -7,6 +7,7 @@ import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
 import { createCatalogSettingsClient } from "./catalog-settings-client.js";
 import { createProjectClosure } from "./project-closure.js";
+import { createResolveCheck } from "./resolve-check.js";
 import { validMember } from "./read-project.js";
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -175,10 +176,10 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     artwork = next;
     if (before !== undefined && before !== next) onCountdown();
   });
-  const request = async (path, method = "GET", body) => {
+  const request = async (path, method = "GET", body, signal) => {
     const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
       method, credentials: "same-origin", cache: "no-store", redirect: "error",
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]),
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000), ...(signal ? [signal] : [])]),
       headers: { ...access.headers, ...(body && { "Content-Type": "application/json" }) },
       ...(body && { body: JSON.stringify(body) }),
     });
@@ -186,6 +187,11 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     return response;
   };
   const get = async path => (await request(path)).json();
+  const resolveCheck = createResolveCheck({ projectId: access.projectId,
+    request: async (path, method, signal) => (await request(path, method, undefined, signal)).json(),
+    canCheck: () => access.role === "producer" && !access.archived,
+    canRead: () => ["producer", "editor", "viewer", "researcher"].includes(access.role),
+  });
   const canManageMembers = () => signedIn && !sharedCatalog && access.role === "producer" && !access.archived;
   const denied = error => error?.status === 401 || error?.status === 403;
   const rosterListeners = new Set();
@@ -216,7 +222,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     Object.assign(access, { role, headers, archived });
     if (!canManageMembers()) memberAddFeedback = "";
     void settings.dictionary.setAccess({ role, headers, archived });
-    if (moved) emit({});
+    if (moved) { resolveCheck.accessChanged(); if (view.open) void resolveCheck.open(); emit({}); }
   }
   async function recheckMemberAccess() {
     let fresh;
@@ -233,6 +239,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   }
   return {
     ...settings,
+    resolveCheck,
     quoteTemplateLabel,
     get quoteChoices() { return quoteChoices; },
     presenterImage: createPresenterImageAccess(access),
@@ -315,10 +322,10 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     },
     view: () => view,
     subscribe(listener) { listeners.add(listener); listener(view); return () => listeners.delete(listener); },
-    show(section = view.section, sub = null) { emit({ open: true, section, sub }); },
+    show(section = view.section, sub = null) { void resolveCheck.open(); emit({ open: true, section, sub }); },
     close() { emit({ open: false, sub: null }); },
     dispose() {
-      lifetime.abort(); listeners.clear(); rosterListeners.clear(); memberFeedbackListeners.clear();
+      lifetime.abort(); resolveCheck.dispose(); listeners.clear(); rosterListeners.clear(); memberFeedbackListeners.clear();
       for (const setting of Object.values(settings)) setting.dispose();
     },
   };

@@ -1,3 +1,4 @@
+import type { ResolveCheckController } from "./resolve-check.js";
 import type { DictionarySettings } from "./spellcheck-settings-model.js";
 import type { ProjectClosure } from "./project-closure.js";
 import type { SettingController, SettingKind, SettingOptions } from "./setting-controller.js";
@@ -25,6 +26,7 @@ export function createProjectSettings(options: SettingOptions & {
   onClosed?: (left: { kind: "archived" | "deleted"; name: string }) => void;
 }): {
   dictionary: DictionarySettings;
+  resolveCheck: ResolveCheckController;
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>; lowAudio: SettingController<number>;
   quoteTemplate: SettingController<string>;
