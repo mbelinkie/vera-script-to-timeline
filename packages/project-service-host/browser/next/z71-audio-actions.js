@@ -48,7 +48,14 @@ export function mountAudioActions(ctx) {
         return;
       }
       const snapshot = await edits.captureSelection(raw);
-      if (!current() || !snapshot || pending) return;
+      if (!current() || pending) return;
+      if (!snapshot) {
+        if (choice.kind === "clip") {
+          status.textContent = "The selected words changed. Choose the words again.";
+          parent.after(status);
+        }
+        return;
+      }
       const clip = choice.kind === "clip" || !!choice.item?.source?.researchClipAudio;
       // Only a logged clip asks, and only about the right to use it. A sound over narration is the writer's call.
       const confirmed = clip && document.defaultView.confirm("Use this logged clip’s sound only? Confirm you have the rights to use it. Picture and narration don’t change.");
@@ -59,7 +66,10 @@ export function mountAudioActions(ctx) {
       parent.after(status);
       try {
         const result = await edits.placeAudio(choice, snapshot, confirmed);
-        if (current()) status.textContent = result.ok ? "Audio placed." : result.message || "Audio placement refused.";
+        if (current()) {
+          if (result?.superseded) status.remove();
+          else status.textContent = result?.ok === true ? "Audio placed." : result?.message || "Audio placement refused.";
+        }
       } finally {
         pending = false;
         if (current()) b.disabled = false;

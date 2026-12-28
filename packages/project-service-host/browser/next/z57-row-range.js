@@ -67,11 +67,15 @@ export function rowActionFor(intent, action, newId = () => crypto.randomUUID()) 
   throw new Error("Choose a supported row action.");
 }
 
-export const guardedRowAction = command => ["delete_rows", "stash_group_rows"].includes(command?.kind);
+export const guardedRowAction = command => ["delete_rows", "stash_group_rows", "create_row_audio_span"].includes(command?.kind);
 
 export function matchesRowAction(model, intent, command) {
-  if (!guardedRowAction(command) || !sameRowIntent(model, intent) ||
-      !Array.isArray(command.rowIds) || command.rowIds.length !== intent.rowIds.length ||
+  if (!guardedRowAction(command) || !sameRowIntent(model, intent)) return false;
+  if (command.kind === "create_row_audio_span") {
+    const row = model.activeDraft.blocks.find(block => block.id === command.rowId);
+    return intent.rowIds.length === 1 && intent.rowIds[0] === row?.id && row.version === command.expectedRowVersion;
+  }
+  if (!Array.isArray(command.rowIds) || command.rowIds.length !== intent.rowIds.length ||
       !command.rowIds.every((id, i) => id === intent.rowIds[i])) return false;
   if (command.kind === "delete_rows") return !Object.hasOwn(command, "stashBranch");
   return command.rowIds.length > 1 && command.sectionId === null && command.parentRowId === null &&

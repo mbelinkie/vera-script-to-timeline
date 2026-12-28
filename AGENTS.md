@@ -4,7 +4,7 @@ These rules supersede older plans and issues. See [D-0018](DECISIONS.md).
 
 ## How we work
 
-Agents decide engineering. Follow [Zodex routing](docs/SUPERVISED_ZODEX.md) before assignment.
+Agents decide engineering. Before choosing work, read the [shared plan](docs/SUPERVISED_ZODEX.md).
 **Matthew decides product and taste.** Keep `main` green and fix bugs forward.
 
 Ask Matthew only about unspecified product behaviour, taste (look, sound,

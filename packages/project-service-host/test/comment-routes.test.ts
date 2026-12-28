@@ -282,3 +282,80 @@ it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer 
     expect(await readLeases()).toEqual(leases);
   } finally { socket?.close(); if (socket) await socket.closed; client.destroy(); await h.stop(); }
 }, 45_000);
+
+it("reattaches an unresolved orphan to one exact materialized card, not a payload alias or resolved thread", async () => {
+  const h = await accountFixture();
+  const client = new CollaborationClient();
+  let socket: Awaited<ReturnType<typeof connectCollaborationSocket>> | undefined;
+  try {
+    const row = h.document.activeDraft.blocks[0];
+    if (row?.type !== "narration" || !row.tokens[0] || !row.primaryVisualSequence?.slots[0]) throw new Error("Expected fixture row and card");
+    const first = row.tokens[0], slot = row.primaryVisualSequence.slots[0];
+    const service = new ProjectCommentService(h.pool,h.auth);
+    const threadId = randomUUID(), resolvedId = randomUUID();
+    const anchor: CommentAnchorV2 = {kind:"text",blockId:row.id,startTokenId:first.id,endTokenId:first.id};
+    for (const [revision,id] of [threadId,resolvedId].entries()) {
+      await service.applyOperation(h.projectId,h.actors.owner!,{expectedCommentRevision:revision,clientMutationId:randomUUID(),
+        operation:{kind:"create",threadId:id,messageId:randomUUID(),body:"Keep this discussion",mentionActorIds:[],anchor}});
+    }
+    await service.applyOperation(h.projectId,h.actors.owner!,{expectedCommentRevision:2,clientMutationId:randomUUID(),
+      operation:{kind:"resolve",threadId:resolvedId}});
+    const edited = structuredClone(h.document);
+    const next = edited.activeDraft.blocks[0];
+    if (next?.type !== "narration" || !next.tokens[0]) throw new Error("Expected editable fixture row");
+    const token = next.tokens[0], replacement = (token.value[0] === "j" ? "k" : "j") + token.value.slice(1);
+    next.text = next.text.slice(0,token.startOffset) + replacement + next.text.slice(token.endOffset);
+    token.value = replacement;
+    next.version++;
+    await h.documents.putDocument(h.projectId,h.actors.owner!,{expectedRevision:0,clientMutationId:randomUUID(),document:edited});
+    const project = "/authoring/projects/" + h.projectId;
+    const read = async () => await (await h.request(project+"/comments","editor")).json() as CommentView;
+    socket = await connectCollaborationSocket(client,h.origin.replace(/^http:/u,"ws:")+
+      "/v1/projects/"+h.projectId+"/collaboration",{authorization:h.bearers.editor!});
+    await expect.poll(()=>[client.state,client.status?.materialization],{timeout:10_000}).toEqual(["synced","current"]);
+    const card: CommentAnchorV2 = {kind:"card",blockId:row.id,cardId:slot.id};
+    const capture = await captureLiveCommentAnchor(client.doc,client.status!,card);
+    expect(capture).toBeTruthy();
+    const before = await read();
+    expect(before.threads.find(t=>t.id===threadId)?.attachment.status).toBe("stale");
+    const lease = await h.auth.openWriteSession(h.projectId,h.actors.editor!);
+    const submit = (input:object,who="editor")=>h.request(project+"/comments/operations",who,{method:"POST",
+      headers:{"content-type":"application/json","x-vera-write-session":lease},body:JSON.stringify(input)});
+    const body = {expectedCommentRevision:before.commentRevision,clientMutationId:randomUUID(),
+      operation:{kind:"reattach",threadId,anchor:card,anchorCapture:capture}};
+    expect((await submit(body,"viewer")).status).toBe(403);
+    expect((await submit({...body,expectedCommentRevision:before.commentRevision-1})).status).toBe(409);
+    const bogus = {...card,cardId:randomUUID()};
+    expect((await submit({...body,operation:{...body.operation,anchor:bogus,anchorCapture:{...capture,anchor:bogus}}})).status).toBe(409);
+    expect((await submit({...body,operation:{...body.operation,anchorCapture:{...capture,liveSequence:undefined}}})).status).toBe(409);
+    expect((await submit({...body,operation:{...body.operation,threadId:resolvedId}})).status).toBe(400);
+    expect(await read()).toEqual(before);
+    const saved = await submit(body);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({commentRevision:before.commentRevision+1,duplicateDelivery:false});
+    expect(await (await submit(body)).json()).toMatchObject({commentRevision:before.commentRevision+1,duplicateDelivery:true});
+    const after = await read(), old = before.threads.find(t=>t.id===threadId), attached = after.threads.find(t=>t.id===threadId);
+    expect(attached?.attachment).toMatchObject({status:"attached",anchor:card,quotedText:null});
+    expect(attached?.messages).toEqual(old?.messages);
+    expect(attached?.history.at(-1)?.kind).toBe("reattach");
+    expect(after.threads.find(t=>t.id===resolvedId)).toEqual(before.threads.find(t=>t.id===resolvedId));
+    const undo = {expectedCommentRevision:after.commentRevision,clientMutationId:randomUUID(),
+      operation:{kind:"reattach_history",threadId,originalOperationId:body.clientMutationId,direction:"undo"}};
+    expect((await submit(undo,"viewer")).status).toBe(403);
+    expect((await submit({...undo,operation:{...undo.operation,reattachHistory:{}}})).status).toBe(400);
+    expect((await submit({...undo,expectedCommentRevision:after.commentRevision-1})).status).toBe(409);
+    expect((await submit(undo)).status).toBe(200);
+    expect(await (await submit(undo)).json()).toMatchObject({commentRevision:after.commentRevision+1,duplicateDelivery:true});
+    const undone = await read();
+    expect(undone.threads.find(t=>t.id===threadId)?.attachment).toEqual(old?.attachment);
+    expect(undone.threads.find(t=>t.id===threadId)?.messages).toEqual(old?.messages);
+    const redo = {expectedCommentRevision:undone.commentRevision,clientMutationId:randomUUID(),operation:{...undo.operation,direction:"redo"}};
+    expect((await submit(redo)).status).toBe(200);
+    expect(await (await submit(redo)).json()).toMatchObject({commentRevision:undone.commentRevision+1,duplicateDelivery:true});
+    const redone = await read();
+    expect(redone.threads.find(t=>t.id===threadId)?.attachment).toEqual(attached?.attachment);
+    expect(redone.threads.find(t=>t.id===resolvedId)).toEqual(before.threads.find(t=>t.id===resolvedId));
+    expect(redone.documentRevision).toBe(before.documentRevision);
+
+  } finally { socket?.close(); if (socket) await socket.closed; client.destroy(); await h.stop(); }
+}, 90_000);
