@@ -798,6 +798,7 @@ describe("saved prompter export HTTP boundary", () => {
     }
     expect((await authorized(path, { ...asked, settings })).status).toBe(400);
     expect((await authorized(path, { ...asked, settings: { ...asked.settings, includeBeatNumbers: true } })).status).toBe(400);
+    expect((await authorized(path, { ...asked, settings: { ...asked.settings, simplifyCameraChanges: true } })).status).toBe(400);
     expect(projects.mock.calls.length).toBe(reads);
 
     // A row whose status can't be read is named, never left out silently.
@@ -834,6 +835,7 @@ describe("saved prompter export HTTP boundary", () => {
       { ...body, settings: { ...settings, extra: 1 } },
       { ...body, settings: { ...settings, includeBeatNumbers: "false" } },
       { ...body, settings: { ...settings, includeNonSpokenAnnotations: "false" } },
+      { ...body, settings: { ...settings, simplifyCameraChanges: "true" } },
       { ...body, settings: { includeBeatNumbers: true } },
     ];
     for (const invalid of bad) {

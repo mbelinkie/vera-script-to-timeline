@@ -1,3 +1,5 @@
+import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
+import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
@@ -23,6 +25,7 @@ import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAu
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
+import { isPrompterExportSettings } from "@vera/contracts/prompter-export";
 import { pickupSettings, prepareSavedPickups } from "./pickup-authoring.js";
 import {
   boundedResearchMemberName, publicResearchQuote, ResearchReadError, validResearchLabel, type createResearchClient, type ResearchQuoteRecord,
@@ -93,6 +96,13 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/spellcheck-worker.js", ["spellcheck-worker.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-vendor.js", ["spellcheck-vendor.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-dictionary-key.js", ["spellcheck-dictionary-key.js", "text/javascript; charset=utf-8"]],
+  // Edit row on a Stash item (#2229) opens this editor in both shells.
+  ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
+  ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
+  ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
+  ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
+  ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
+  ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
   // The browser tab icon. Behind the shared front door, Research serves the same address.
   ["/vera-icon.svg", ["vera-icon.svg", "image/svg+xml"]],
   ["/vera-icon-32.png", ["vera-icon-32.png", "image/png"]],
@@ -126,13 +136,7 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/account-panel.css", ["account-panel.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/stash-panel.js", ["stash-panel.js", "text/javascript; charset=utf-8"]],
-  ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
-  ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
-  ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
-  ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
-  ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
-  ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
 ]);
 /** Page files read from the checkout. They use no account, API or database, so
  * shared mode serves them without a maintenance lease. Anything not listed
@@ -992,9 +996,9 @@ export function createAuthoringHandler(
   // still enforces the same proof and all command/document authorization.
   const canReadLargeBody = (request: Request) => !trustedAccountBrowser &&
     sameOriginBrowser(request) && matchesProof(request.headers.get("x-vera-session"), browserProof);
-  const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string) =>
+  const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string, followUp = false) =>
     createHmac("sha256", authorization).update(JSON.stringify([
-      "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
+      followUp ? "vera-research-follow-up-undo" : "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
     ])).digest();
   // D124 is session history, not a property of the submitted document. Keep
   // exactly one server-owned split and require its opaque proof and *whole*
@@ -1193,6 +1197,7 @@ export function createAuthoringHandler(
     const restoreRoute = request.method === "POST" &&
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
+    const imageRoute = presenterImageRoute(path, request.method);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1244,7 +1249,7 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1684,20 +1689,10 @@ export function createAuthoringHandler(
       const requestedSettings = body.settings;
       const pickups = pickupsOnly ? pickupSettings(requestedSettings, body.pickups) : undefined;
       if (pickups === null) return prompterReply({ error: "invalid_prompter_export" }, 400);
-      if (requestedSettings !== undefined &&
-          (!record(requestedSettings) ||
-            !exact(requestedSettings, Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") ?
-              ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations"] :
-              ["includeSectionNavigation", "includeBeatNumbers"]) ||
-            typeof requestedSettings.includeSectionNavigation !== "boolean" ||
-            typeof requestedSettings.includeBeatNumbers !== "boolean" ||
-            (Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") &&
-              typeof requestedSettings.includeNonSpokenAnnotations !== "boolean"))) {
+      if (requestedSettings !== undefined && !isPrompterExportSettings(requestedSettings)) {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
       }
-      const settings = requestedSettings === undefined ?
-        { includeSectionNavigation: false, includeBeatNumbers: false } :
-        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean; includeNonSpokenAnnotations?: boolean };
+      const settings = requestedSettings ?? { includeSectionNavigation: false, includeBeatNumbers: false };
       try {
         const read = (part: string) => projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/${part}`, {
           method: "GET", headers: { authorization },
@@ -3041,7 +3036,9 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
-    if (countdownRoute) for (const key of COUNTDOWN_FRAME_HEADERS) {
+    if (historyRoute && request.headers.get(HISTORY_FIRST_NAMES) === "1") headers.set(HISTORY_FIRST_NAMES, "1");
+    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : [];
+    for (const key of assetHeaders) {
       const value = request.headers.get(key);
       if (value !== null) headers.set(key, value);
     }

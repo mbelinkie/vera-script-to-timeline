@@ -58,8 +58,9 @@ import { reconcileCommentsForDocumentRevision } from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
-import { applyExtrasHistory } from "./extras-history.js";
-import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
+import { applyExtrasHistory, undoResearchFollowUp } from "./extras-history.js";
+import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand } from "./extras-operations.js";
+import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp } from "./research-follow-up.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
 import {
@@ -332,6 +333,8 @@ export interface ResearchChoiceInput {
   expectedLatestVersion: number;
   clientMutationId?: string;
   writeSessionId?: string;
+  /** With "update" only: the item's other changed clips, and where it goes, in the same revision. */
+  followUp?: ResearchFollowUp;
 }
 export interface FootageReplacementRequest {
   timelineProjectId: string;
@@ -350,7 +353,9 @@ export interface FootageReplacementSave {
   expectedDigest: string;
   clientMutationId: string;
   edit: { kind: "replace"; request: FootageReplacementRequest; verified: VerifiedFootageReplacementV2 } |
-    { kind: "undo"; originalRevision: number };
+    /** `savedDigest`: the revision after the original, when it was saved with a `followUp` (#2229).
+     * Its Undo keeps what other people have saved since; without it, nothing else may have been. */
+    { kind: "undo"; originalRevision: number; savedDigest?: string };
 }
 /** Host port (#945): what the trusted import worker's private records prove about one pick. */
 export interface LocalFileRelinkVerifier {
@@ -1873,7 +1878,7 @@ export class ProjectDocumentService {
   /** No Research network request is made within this authorized SQL transaction/retry. */
   async applyResearchChoice(
     projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput,
-    latest: ResearchClipSnapshotV2,
+    latest: ResearchClipSnapshotV2, followUpLatest: readonly ResearchClipSnapshotV2[] = [],
   ): Promise<MutationReceipt | ResearchKeepReceipt> {
     const projectId = requireUuid(projectIdInput);
     const occurrenceId = requireUuid(input.occurrenceId);
@@ -1894,9 +1899,17 @@ export class ProjectDocumentService {
       throw new ProjectDocumentInputError("Keep requires no mutation identifier.");
     }
     const mutationId = input.choice === "update" ? requireUuid(input.clientMutationId) : undefined;
+    const followUp = input.followUp === undefined ? undefined : parseResearchFollowUp(input.followUp);
+    if (followUp && input.choice !== "update") throw new ProjectDocumentInputError("Keep has no follow-up.");
+    if ((followUp?.choices.length ?? 0) !== followUpLatest.length || followUp?.choices.some((choice, index) => {
+      const next = followUpLatest[index]!;
+      return next.clipVersion !== choice.expectedLatestVersion ||
+        next.researchProjectId.toLowerCase() !== choice.researchProjectId || next.clipId.toLowerCase() !== choice.clipId;
+    })) throw conflict();
     const requestDigest = fingerprint({ kind: "research_choice", projectId, choice: input.choice,
       occurrenceId, researchProjectId, clipId, expectedRevision: expected,
-      expectedClipVersion: pinnedVersion, expectedLatestVersion: latestVersion });
+      expectedClipVersion: pinnedVersion, expectedLatestVersion: latestVersion,
+      ...(followUp ? { followUp } : {}) });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       if (mutationId) {
         await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
@@ -1926,18 +1939,29 @@ export class ProjectDocumentService {
           projectId, current.document_id).document;
       } catch { throw unavailable(); }
       if (int(current.revision) !== expected) throw conflict();
-      const occurrence = enumerateResearchOccurrences(previous)
-        .find((entry) => entry.occurrenceId === occurrenceId);
-      if (!occurrence || occurrence.pinned.clipVersion !== pinnedVersion ||
-          occurrence.pinned.researchProjectId.toLowerCase() !== researchProjectId ||
-          occurrence.pinned.clipId.toLowerCase() !== clipId) throw conflict();
+      const occurrences = enumerateResearchOccurrences(previous);
+      const reviewed = (choice: { occurrenceId: string; researchProjectId: string; clipId: string; expectedClipVersion: number }) => {
+        const saved = occurrences.find((entry) => entry.occurrenceId === choice.occurrenceId)?.pinned;
+        return !!saved && saved.clipVersion === choice.expectedClipVersion &&
+          saved.researchProjectId.toLowerCase() === choice.researchProjectId && saved.clipId.toLowerCase() === choice.clipId;
+      };
+      if (!reviewed({ occurrenceId, researchProjectId, clipId, expectedClipVersion: pinnedVersion }) ||
+          !(followUp?.choices ?? []).every(reviewed)) throw conflict();
       if (input.choice === "keep") {
         // No writes, head bump, receipt or suppression flag. Its old bytes remain valid.
         return { projectId, choice: "keep", revision: expected,
           digest: current.content_digest, unchanged: true };
       }
-      const next = checkedDocument(updateResearchOccurrence(previous, occurrenceId, latest),
+      let next = checkedDocument(updateResearchOccurrence(previous, occurrenceId, latest),
         projectId, current.document_id);
+      if (followUp) {
+        const updated = followUp.choices.reduce((document, choice, index) =>
+          updateResearchOccurrence(document, choice.occurrenceId, followUpLatest[index]!), next.document);
+        const basis = checkedDocument(updated, projectId, current.document_id).document;
+        next = checkedDocument(applyResearchFollowUp(basis, followUp.operations), projectId, current.document_id);
+        // The moves carry the reviewed clips; they never change one.
+        assertFrozenResearchPinsOnPut(basis, next.document);
+      }
       return await this.appendDocumentHead(db, projectId, current, previous, expected,
         actor, mutationId!, requestDigest, next);
     }, sessionId);
@@ -2481,8 +2505,19 @@ export class ProjectDocumentService {
         const originalRevision = requireRevision(input.edit.originalRevision);
         if (originalRevision >= expected) throw conflict();
         const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
-        if (replacement.digest !== priorHead.digest) throw conflict();
-        nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+        const original = await this.selectRevision(db, projectId, originalRevision);
+        if (replacement.digest === priorHead.digest) nextDocument = original.document;
+        else if (replacement.digest !== input.edit.savedDigest) throw conflict();
+        else {
+          const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
+          const restored = await db.query("SELECT 1 FROM stt_document_restores WHERE project_id=$1 " +
+            "AND new_revision>$2 AND new_revision<=$3 LIMIT 1", [projectId, replacement.revision, expected]);
+          const reversed = restored.rows[0] ? null
+            : undoResearchFollowUp(replacement.document, original.document, priorHead.document);
+          if (!reversed) throw incompatible();
+          try { nextDocument = checkedDocument(reversed, projectId, current.document_id).document; }
+          catch (error) { throw error instanceof ProjectDocumentInputError ? incompatible() : error; }
+        }
       }
       const next = checkedDocument(nextDocument, projectId, current.document_id);
       const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
@@ -2721,11 +2756,10 @@ export class ProjectDocumentService {
       let command: ReturnType<typeof parseExtrasOperationCommand> = null;
       let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
       try {
-        const raw = requireObject(input.operation);
-        if (raw.kind === "extras_history" && Object.keys(raw).length === 4 &&
-            (raw.direction === "undo" || raw.direction === "redo")) {
-          history = { direction: raw.direction, originalMutationId: requireUuid(raw.originalMutationId) };
-          command = parseExtrasOperationCommand(raw.originalOperation);
+        const replay = parseExtrasHistoryCommand(input.operation);
+        if (replay) {
+          history = { direction: replay.direction, originalMutationId: requireUuid(replay.originalMutationId) };
+          command = replay.originalOperation;
         } else {
           command = parseExtrasOperationCommand(input.operation);
         }
@@ -2754,7 +2788,7 @@ export class ProjectDocumentService {
         const revision = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
         if (revision.digest !== prior.rows[0].content_digest) throw unavailable();
         // The first answer may have been lost, so a repeated copy says again what it left out.
-        const copied = !history && command.kind === "duplicate_stash_rows" ? applyExtrasStorageOperation(
+        const copied = !history && (command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash") ? applyExtrasStorageOperation(
           (await this.selectRevision(db, projectId, revision.revision - 1)).document, command, randomUUID) : null;
         return { projectId, clientMutationId: mutationId, revision: revision.revision,
           digest: revision.digest, duplicateDelivery: true, ...savedWarnings(copied?.diagnostics) };
@@ -2818,7 +2852,7 @@ export class ProjectDocumentService {
             { operationCode });
         }
         next = checkedDocument(result.document, projectId, current.document_id);
-        warnings = savedWarnings(command.kind === "duplicate_stash_rows" ? result.diagnostics : []);
+        warnings = savedWarnings(command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash" ? result.diagnostics : []);
       }
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });
@@ -2975,6 +3009,7 @@ export class ProjectDocumentService {
 
   async patchSetting(
     projectIdInput: string, principal: PrincipalRef, input: PatchSettingInput,
+    options?: { retainPresenterFraming: true },
   ): Promise<PatchSettingReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
@@ -2982,7 +3017,9 @@ export class ProjectDocumentService {
     const key = requireSettingKey(input.setting);
     requireJsonValue(input.value);
     const value = structuredClone(input.value);
-    const requestDigest = fingerprint({ baseSettingsRevision: base, setting: key, value });
+    const retainPresenterFraming = options?.retainPresenterFraming && key === "presenterImage" && value !== null;
+    const requestDigest = fingerprint({ baseSettingsRevision: base, setting: key, value,
+      ...(retainPresenterFraming && { retainPresenterFraming }) });
     return await retryFirstSettingsInsert(() => this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
       const current = await this.lockedSettingsHead(db, projectId);
       const prior = await this.settingsReceipt(db, projectId, actor, mutationId);
@@ -3014,7 +3051,16 @@ export class ProjectDocumentService {
       }
       if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = headRevision + 1;
-      const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      // Rebind the crops from the same locked settings head used for conflict detection.
+      const previousFraming = retainPresenterFraming && headDoc?.schemaVersion === "authoring-project-settings/v2"
+        ? headDoc.framingProfile : undefined;
+      let nextValue = value;
+      if (previousFraming) {
+        const group = requireObject(value);
+        const still = requireObject(group.presenterStill);
+        nextValue = { ...group, framingProfile: { ...previousFraming, stillContentHash: still.contentHash } };
+      }
+      const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, nextValue);
       assertTransitionDefaultsRetained(headDoc, next.settings);
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);

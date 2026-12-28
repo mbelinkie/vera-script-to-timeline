@@ -726,35 +726,56 @@ test("local short clock, long and unsafe names, checkpoint approval and stable r
   assert.equal(empty.querySelector("[data-z62-checkpoint-empty]").textContent, "No named checkpoints.");
 });
 
-test("acknowledged save retains the loaded older revision page", async () => {
-  const f = fixture(), change = writerFixture(f);
-  const hash = "sha256:" + "b".repeat(64);
-  const rows = head => Array.from({ length: head + 1 }, (_, i) => ({
-    revision: head - i, expectedRevision: head - i === 0 ? null : head - i - 1,
-    actorId: "actor", clientMutationId: "mutation-" + (head - i), digest: hash,
-    createdAt: "2026-12-01T00:00:00Z", restoreOrigin: null,
-  }));
-  change({ revision: 124, digest: hash });
-  const prefix = head => ({ status: "available", revisions: rows(head).slice(0, 100),
-    checkpoints: [], nextBeforeRevision: head - 99, nextBeforeCheckpointId: null });
-  f.ctx.document.defaultView.fetch = async path => {
-    assert.match(path, /history\?limit=20&beforeRevision=25$/);
-    return { ok: true, status: 200, json: async () => ({
-      projectId, revisions: rows(24).slice(0, 20), nextBeforeRevision: 5,
-    }) };
-  };
-  await openWith(f, async receipt => prefix(receipt.head.revision));
-  const revisions = () => f.root().querySelectorAll("[data-z62-revision]").map(n => Number(n.getAttribute("data-z62-revision")));
-  assert.deepEqual(revisions(), rows(124).slice(0, 100).map(r => r.revision));
-  activate(f.root().querySelector('[data-z62-more="revisions"]'));
-  await settle();
-  assert.deepEqual(revisions(), rows(124).slice(0, 120).map(r => r.revision));
-  change({ revision: 125, digest: hash });
-  await settle();
-  assert.deepEqual(revisions(), rows(125).slice(0, 121).map(r => r.revision),
-    "save must retain the previously loaded tail");
-  f.dispose();
-});
+for (const collision of [false, true]) test(
+  collision ? "a new first-name collision refreshes authors after Load more" : "acknowledged save retains the loaded older revision page",
+  async () => {
+    const f = fixture(), change = writerFixture(f);
+    const hash = "sha256:" + "b".repeat(64);
+    let fullNames = false;
+    const authorLabelsVersion = () => "sha256:" + (fullNames ? "c" : "a").repeat(64);
+    const rows = head => Array.from({ length: head + 1 }, (_, i) => ({
+      revision: head - i, expectedRevision: head - i === 0 ? null : head - i - 1,
+      actorId: "actor", actorDisplayName: fullNames ? "Mira Chen" : "Mira",
+      clientMutationId: "mutation-" + (head - i), digest: hash,
+      createdAt: "2026-12-01T00:00:00Z", restoreOrigin: null,
+    }));
+    change({ revision: 124, digest: hash });
+    const prefix = head => ({ status: "available", revisions: rows(head).slice(0, 100),
+      checkpoints: [], nextBeforeRevision: head - 99, nextBeforeCheckpointId: null, authorLabelsVersion: authorLabelsVersion() });
+    const cursors = [];
+    f.ctx.document.defaultView.fetch = async path => {
+      const match = /history\?limit=20&beforeRevision=(25|26|6)$/.exec(path);
+      assert.ok(match);
+      const cursor = Number(match[1]);
+      cursors.push(cursor);
+      return { ok: true, status: 200, json: async () => ({
+        projectId, revisions: rows(cursor - 1).slice(0, 20), nextBeforeRevision: cursor > 20 ? cursor - 20 : null,
+        authorLabelsVersion: authorLabelsVersion(),
+      }) };
+    };
+    await openWith(f, async receipt => prefix(receipt.head.revision));
+    const revisions = () => f.root().querySelectorAll("[data-z62-revision]").map(n => Number(n.getAttribute("data-z62-revision")));
+    assert.deepEqual(revisions(), rows(124).slice(0, 100).map(r => r.revision));
+    activate(f.root().querySelector('[data-z62-more="revisions"]'));
+    await settle();
+    assert.deepEqual(revisions(), rows(124).slice(0, 120).map(r => r.revision));
+    assert.match(f.root().querySelector('[data-z62-revision="5"]').textContent, / · Mira · /);
+    fullNames = collision;
+    change({ revision: 125, digest: hash });
+    await settle();
+    if (collision) {
+      for (const revision of f.root().querySelectorAll("[data-z62-revision]")) {
+        assert.match(revision.textContent, / · Mira Chen · /);
+      }
+      assert.ok(revisions().includes(5), "the oldest previously loaded revision is still visible");
+      assert.deepEqual(cursors, [25, 26, 6]);
+    } else {
+      assert.deepEqual(revisions(), rows(125).slice(0, 121).map(r => r.revision),
+        "save must retain the previously loaded tail");
+      assert.deepEqual(cursors, [25]);
+    }
+    f.dispose();
+  });
 
 test("script remount transfers the draft and desired scroll once, never across a different token or receipt", async () => {
   for (const kind of ["same", "same-saving", "saving-other-token", "saving-other-proof", "different-token", "different-proof", "different-actor", "different-membership", "full-dispose", "regressing"]) {
@@ -1105,4 +1126,20 @@ test("visual picker preserves exact selection and focus across redraw, serialize
     if (role === "viewer") assert.equal(f.root().querySelector("[data-r32cp-restore]"), null);
     f.dispose();
   }
+});
+
+test("checkpoint metadata names its creator and prefixes today's local time", () => {
+  const today = new Date();
+  today.setHours(11, 5, 0, 0);
+  const older = new Date(today);
+  older.setDate(older.getDate() - 1);
+  const checkpoint = { ...available.checkpoints[0], sourceRevision: 42, createdByDisplayName: "Jonah" };
+  const root = renderHistory(fixture().ctx.document, "1280x800", saved, {
+    ...available, checkpoints: [
+      { ...checkpoint, createdAt: today.toISOString() },
+      { ...checkpoint, checkpointId: "older", createdAt: older.toISOString() },
+    ],
+  });
+  const lines = root.querySelectorAll('[data-df-node="0.4.1.0"]').map(node => node.textContent);
+  assert.deepEqual(lines, ["Revision 42 · named by Jonah · Today, 11:05", "Revision 42 · named by Jonah · 11:05"]);
 });
