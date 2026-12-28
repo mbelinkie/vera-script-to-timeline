@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
-import { selectQuoteProject, projectQuoteCards, quoteUses, citationParts } from "../../packages/project-service-host/browser/next/z42-quote-model.js";
+import { selectQuoteProject, projectQuoteCards, quoteUses, quoteUseTarget, citationParts } from "../../packages/project-service-host/browser/next/z42-quote-model.js";
+import { quoteUseChoices, jumpToQuoteUse } from "../../packages/project-service-host/browser/next/z42-quote-uses.js";
 import { readQuoteCatalog, authorizedQuoteCatalog } from "../../packages/project-service-host/browser/next/z42-catalog.js";
 import { renderQuoteCard, mountLibraryQuotes, quoteTemplates, quoteTemplate } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import region from "../../packages/project-service-host/browser/next/99-z42-quotes.region.js";
@@ -764,5 +765,77 @@ test("imported quote marks are plain text and do not enable placement on read-on
     assert.equal(mark.getAttribute("href"), null);
     assert.equal(imported.getAttribute("data-z42-card"), native.getAttribute("data-z42-card"));
     assert.equal(imported.querySelector("[data-q30place]").getAttribute("aria-disabled"), "true");
+  }
+});
+
+test("quote uses resolve saved words and boxes by project, item, use and row", () => {
+  const one = { ...row, id: "first", text: "First sentence", tokens: [
+    { id: "word-one", researchQuoteProvenance: provenance },
+    { id: "word-two", researchQuoteProvenance: provenance },
+    { id: "word-three", researchQuoteProvenance: { ...provenance, useId: "two" } },
+  ], overlayEvents: [{ id: "box-one", quoteBox: { researchProjectId: p, researchQuoteId: item, researchQuoteUseId: "one" } }] };
+  const two = { ...row, id: "second", text: "Second sentence", tokens: [], overlayEvents: [
+    { id: "box-three", quoteBox: { researchProjectId: p, researchQuoteId: item, researchQuoteUseId: "three" } },
+    { id: "foreign", quoteBox: { researchProjectId: other, researchQuoteId: item, researchQuoteUseId: "four" } },
+    { id: "other-item", quoteBox: { researchProjectId: p, researchQuoteId: second, researchQuoteUseId: "five" } },
+  ] };
+  const model = { activeDraft: { blocks: [one, two] }, stash: [{ rows: [row] }] };
+  const [card] = projectQuoteCards([quote], model, p);
+  const choices = quoteUseChoices(model, card);
+  assert.deepEqual(choices.map(choice => [choice.use.useId, choice.label, choice.excerpt]), [
+    ["one", "Use 1 · row 1", "First sentence"], ["two", "Use 2 · row 1", "First sentence"],
+    ["three", "Use 3 · row 2", "Second sentence"],
+  ]);
+  assert.equal(card.useCount, choices.length);
+  assert.deepEqual(quoteUseTarget(model, card, choices[0].use), { rowId: "first", eventId: "box-one", tokenId: "word-one" });
+  assert.deepEqual(quoteUseTarget(model, card, choices[1].use), { rowId: "first", eventId: undefined, tokenId: "word-three" });
+  assert.deepEqual(quoteUseTarget(model, card, choices[2].use), { rowId: "second", eventId: "box-three", tokenId: undefined });
+  assert.equal(quoteUseTarget(model, card, { rowId: "second", useId: "one" }), null);
+  assert.equal(quoteUseTarget({ activeDraft: { blocks: [two] } }, card, choices[0].use), null);
+  assert.equal(quoteUseTarget(model, card, { rowId: "second", useId: "four" }), null);
+  const legacy = { activeDraft: { blocks: [{ ...two, overlayEvents: [
+    { id: "legacy-box", quoteBox: { researchQuoteId: item } },
+  ] }] } };
+  assert.deepEqual(quoteUseChoices(legacy, card), []);
+  const [legacyCard] = projectQuoteCards([quote], legacy, p, true);
+  assert.equal(quoteUseTarget(legacy, legacyCard, legacyCard.uses[0]).eventId, "legacy-box");
+
+  const scroller = { scrollTop: 0, getBoundingClientRect: () => ({ top: 10 }) };
+  const box = new Node("button"), word = new Node("span"), band = new Node("div"), root = new Node("div");
+  for (const [node, attr, id] of [[band, "data-rowband", "first"], [box, "data-z33-card", "box-one"], [word, "data-w", "word-three"]]) {
+    node.setAttribute(attr, id);
+    node.closest = () => scroller;
+    node.getBoundingClientRect = () => ({ top: 200 });
+  }
+  band.append(box, word);
+  root.append(band);
+  let flashes = 0;
+  const timers = { setTimeout: fn => fn() };
+  box.animate = word.animate = () => { flashes++; };
+  assert.equal(jumpToQuoteUse(root, model, card, choices[0].use, timers), box);
+  assert.equal(jumpToQuoteUse(root, model, card, choices[1].use, timers), word);
+  assert.equal(jumpToQuoteUse(root, model, card, choices[2].use, timers), null);
+  assert.equal(flashes, 2);
+  assert.equal(scroller.scrollTop, 200);
+});
+
+test("only used quote controls with a real navigation binding become enabled, including read-only cards", () => {
+  for (const viewport of ["1280x800", "1024x768"]) for (const readOnly of [true, false]) {
+    const calls = [];
+    const uses = { open: (...args) => calls.push(args) };
+    const node = renderQuoteCard(dom, viewport, cards[0], { uses, readOnly });
+    const pill = node.querySelector("[data-q30used]");
+    assert.equal(pill.getAttribute("aria-disabled"), null);
+    assert.equal(pill.getAttribute("data-z42-unwired"), null);
+    assert.equal(pill.getAttribute("aria-label"), "Used once. Go to it in the script");
+    assert.equal(pill.fire("click").prevented, true);
+    assert.deepEqual(calls, [[node, pill, cards[0]]]);
+    assert.equal(node.querySelector("[data-q30place]") === null, readOnly);
+    const unused = renderQuoteCard(dom, viewport, cards[1], { uses, readOnly });
+    assert.equal(unused.querySelector("[data-q30used]"), null);
+    const multi = renderQuoteCard(dom, viewport, { ...cards[0], useCount: 2 }, { uses, readOnly });
+    const many = multi.querySelector("[data-q30used]");
+    assert.equal(many.getAttribute("aria-haspopup"), "menu");
+    assert.equal(many.getAttribute("aria-expanded"), "false");
   }
 });
