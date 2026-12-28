@@ -128,7 +128,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     const send = access.request ?? fetch;
     if (init.method !== "GET") return send(path, init);
     // Options and their settings revision come from the same authorized read.
-    const response = await send(path.replace(/\/settings$/u, "/quote-template-options"), init);
+    const response = await send(path.replace(/\/settings(?:\?.*)?$/u, "/quote-template-options"), init);
     if (!response.ok) return response;
     const { projectId, settings, choices } = await response.json();
     if (projectId !== access.projectId || !Array.isArray(choices) || !choices.every(choice =>

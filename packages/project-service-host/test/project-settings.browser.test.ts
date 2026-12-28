@@ -1236,7 +1236,11 @@ it("saves only approved Quote box defaults, preserving existing quotes", async (
       body: JSON.stringify({ baseSettingsRevision: view.settingsRevision, clientMutationId: randomUUID(),
         setting: "quoteTemplateProjectRevisionId", value: otherChoice.projectRevisionId }) });
     expect(change.status, await change.text()).toBe(200);
-    await select.selectOption({ label: "EV24 Quote Box (default)" });
+    const [options] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/quote-template-options")),
+      select.selectOption({ label: "EV24 Quote Box (default)" }),
+    ]);
+    expect(options.ok()).toBe(true);
     await card(page, "tpl").getByText("This changed while you had settings open").waitFor();
     expect(await select.inputValue()).toBe(otherChoice.projectRevisionId);
     expect(await stored()).toHaveProperty("quoteTemplateProjectRevisionId", otherChoice.projectRevisionId);
