@@ -53,6 +53,7 @@ import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
+import { createYouTubePresentationCapturePorts } from "./youtube-presentation-capture.js";
 
 export class QaStartupRefusal extends Error {
   override readonly name = "QaStartupRefusal";
@@ -451,12 +452,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     } : undefined);
     const pageInfrastructure = accountResearch
       ? { ...pageAuthoring, researchFor: accountResearch.researchFor } : pageAuthoring;
+    const buildRequests = new ProjectBuildRequestService(pool, auth, documents,
+      (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId));
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
-      requests: new ProjectBuildRequestService(auth, documents,
-        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
+      requests: buildRequests,
       withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
@@ -579,10 +581,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     };
     const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) =>
       savePresentationAs(await enrolledPrincipal(), projectId, input);
-    const presentationPorts = {
+    const captureService = pageInfrastructure?.capture;
+    const presentationPortsFor = (principal: () => Promise<PrincipalRef>) => ({
+      ...(captureService && createYouTubePresentationCapturePorts(captureService, principal)),
       ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
-    };
+    });
     const accountAuthoringFor = async (principal: PrincipalRef): Promise<AccountAuthoring> => {
       const authorizeTimelineProject = async (projectId: string, action = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
@@ -594,12 +598,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
-        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
+        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input),
+          ...presentationPortsFor(() => Promise.resolve(principal)) } };
     };
     const speech = previewNarration && { narration: previewNarration, readSaved: readSavedHead };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead,
+        { save: saveYouTubePresentation, ...presentationPortsFor(enrolledPrincipal) },
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
@@ -611,6 +617,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
+      principal => buildRequests.listUnread(principal),
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The

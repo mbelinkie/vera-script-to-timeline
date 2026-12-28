@@ -1016,6 +1016,11 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const opened = await call("owner", requests, "POST", { requestId, editorId: ids.editor,
       kind: "rough_cut", note: "Synthetic handoff", sourceRevision: head.revision, sourceDigest: head.digest });
     expect(opened.status).toBe(201);
+    const unread = await call("editor", "/account?build-requests=unread");
+    expect(unread.status).toBe(200);
+    expect(await unread.json()).toEqual({ sharedCatalog: true, requests: [
+      { projectId: rolesId, id: requestId, kind: "rough_cut", ready: false, producerName: "Synthetic owner" },
+    ] });
     const path = requests + "/" + requestId;
     const [takenBack, started] = await Promise.all([
       call("owner", path + "/take-back", "POST"),

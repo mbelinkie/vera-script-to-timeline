@@ -15,6 +15,13 @@ async function inFixture(work: (f: Awaited<ReturnType<typeof commentDesignFixtur
 }
 const focused = (target: Locator) => expect.poll(() => target.evaluate(node => document.activeElement === node)).toBe(true);
 const marked = (page: Page) => page.locator("[data-comment-destination]");
+async function reattachmentLine(panel: Locator, body: string) {
+  const event = panel.locator('[data-df-lift="z58-message-system"]').filter({ hasText: "Reattached to " });
+  await expect.poll(() => event.count()).toBe(1);
+  expect(await event.locator("p").innerText()).toBe(body);
+  expect(await event.locator("p").evaluate(node => getComputedStyle(node).fontStyle)).toBe("italic");
+  expect(await event.locator('[data-df-node="0.0.1"]').innerText()).toBe("Just now");
+}
 const usefulView = (target: Locator, selector: string) => target.evaluate((node, selector) => {
   const root = node.closest(selector);
   if (!root) return false;
@@ -178,6 +185,7 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       await page.reload(); await ready(page);
       panel = await openThread(page,id);
       expect(await panel.locator("[data-cmt-loc]").count()).toBe(0);
+      await reattachmentLine(panel, "Reattached to “Footage”.");
       expect(await f.read()).toEqual(after);
       const wordsId = f.threads.t11!;
       await panel.locator("[data-cmt-close]").click();
@@ -206,6 +214,7 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       await page.reload(); await ready(page);
       panel = await openThread(page,wordsId);
       expect(await panel.locator("[data-cmt-loc]").count()).toBe(0);
+      await reattachmentLine(panel, "Reattached to “" + word.value + "” in “When the harbor bell sounded…”.");
       expect(await f.read()).toEqual(wordsRedone);
     } finally { await page.context().close(); }
     const viewer = await f.open(browser,"viewer",size);
