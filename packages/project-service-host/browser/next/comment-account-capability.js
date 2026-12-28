@@ -80,7 +80,9 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       return true;
     },
     dispose,
-    capture: (head, anchor) => captureAnchor(head, anchor),
+    // Moving a discussion needs an Editor; a new comment does not.
+    capture: (head, anchor, {reattach = false} = {}) =>
+      reattach && !canEditAuthoring(basis.role) ? Promise.resolve(null) : captureAnchor(head, anchor),
     recaptureCard: (head, previous) => previous?.anchor?.kind === "card"
       ? captureAnchor(head, previous.anchor, previous) : null,
     async create(input) {
@@ -101,7 +103,7 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       } finally { busy = false; }
     },
     async status(input) {
-      if (busy || readOnly || !canEditAuthoring(basis.role) || !["resolve", "reopen"].includes(input?.operation?.kind)) throw denied();
+      if (busy || readOnly || !canEditAuthoring(basis.role) || !["resolve", "reopen", "reattach", "reattach_history"].includes(input?.operation?.kind)) throw denied();
       busy = true;
       try {
         await verify();
