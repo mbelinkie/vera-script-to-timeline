@@ -40,7 +40,7 @@ class CompileStagePort:
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> BridgeOutput:
         result = invoke_bridge(
-            "compile", snapshot.file("document"), self.dependencies(context, snapshot)
+            "compile", snapshot.build_document, self.dependencies(context, snapshot)
         )
         previous = (
             snapshot.write_root
@@ -67,6 +67,9 @@ class CompileStagePort:
                 if name.startswith("ordinary-pdf:")
             ),
         )
+        spotlight_payloads = {
+            item["payloadId"] for item in original.get("pageSpotlights", [])
+        }
         for row in expected["requirements"]:
             matches = [
                 d
@@ -82,7 +85,14 @@ class CompileStagePort:
             ]
             if (
                 len(matches) == len(final) == 1
-                and matches[0]["sourceSnapshot"]["system"] == "local_import"
+                and (
+                    matches[0]["sourceSnapshot"]["system"] == "local_import"
+                    or (
+                        matches[0]["sourceSnapshot"]["system"] == "captured_frame"
+                        and matches[0].get("selectedPage")
+                        and row["payloadId"] in spotlight_payloads
+                    )
+                )
                 and snapshot.file(f"source:{row['mediaReferenceId']}").suffix.lower()
                 in IMAGE_SUFFIXES
                 and matches[0]["preparedMediaRequirementKey"]
@@ -122,7 +132,7 @@ class CompileStagePort:
                 adapter_id="compiler-v2",
                 adapter_version="compiler/v2",
                 inputs={
-                    "document": snapshot.file("document"),
+                    snapshot.build_document_key: snapshot.build_document,
                     "preparedDependencies": self.dependencies(context, snapshot),
                     "mediaNeeds": snapshot.write_root
                     / context.job_id

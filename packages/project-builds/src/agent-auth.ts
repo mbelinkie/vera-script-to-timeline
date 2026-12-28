@@ -21,15 +21,29 @@ export class AgentAuthenticationError extends Error {
   constructor() { super("agent_authentication_required"); }
 }
 
-interface AgentRow extends CredentialStamp {
+export interface AgentPairingRow extends CredentialStamp {
   offer_generation: number | null;
   offer_admission: string | null;
-  id: string;
   created_by: string;
-  credential_digest: string;
-  credential_version: string | number;
   protocol_version: string;
   revoked_at: Date | string | null;
+}
+
+interface AgentRow extends AgentPairingRow {
+  id: string;
+  credential_digest: string;
+  credential_version: string | number;
+}
+
+/** Pairing validity common to live agent requests and stored inventory selection. */
+export function isCurrentAgentPairing(
+  authorization: ProjectAuthorizationService, agent: AgentPairingRow,
+  decision: Awaited<ReturnType<ProjectAuthorizationService["authorizeInTransaction"]>>,
+): boolean {
+  return agent.revoked_at === null && agent.protocol_version === AGENT_PROTOCOL_VERSION &&
+    currentCredentialStamp(authorization, agent, decision) &&
+    (!authorization.sharedCatalog || (agent.catalog_generation === agent.offer_generation &&
+      agent.admission_generation === agent.offer_admission));
 }
 
 /** Not a SuiteIdentityPort and never an authorization to edit a project. */
@@ -107,11 +121,8 @@ export class ProjectAgentAuthenticationService {
         const agent = (await readAgent(true)).rows[0];
         if (!agent || agent.id !== candidate.id || agent.created_by !== candidate.created_by ||
             !sameDigest(digest, agent.credential_digest) ||
-            agent.revoked_at !== null || agent.protocol_version !== AGENT_PROTOCOL_VERSION ||
             Number(agent.credential_version) !== input.credentialVersion ||
-            !currentCredentialStamp(this.authorization, agent, decision) ||
-            (this.authorization.sharedCatalog && (agent.catalog_generation !== agent.offer_generation ||
-              agent.admission_generation !== agent.offer_admission))) {
+            !isCurrentAgentPairing(this.authorization, agent, decision)) {
           throw new AgentAuthenticationError();
         }
         const result = await action(db, agent.id, now.toISOString());

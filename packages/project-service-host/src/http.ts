@@ -6,7 +6,8 @@ import type { AdmissionLease } from "./shared-admission-fence.js";
 import { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
 export { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
 
-import { agentResponseDelivery, AgentAuthenticationError } from "@vera/project-builds";
+import { ProjectAuthError } from "@vera/project-authorization";
+import { agentResponseDelivery, AgentAuthenticationError, BuildServiceError } from "@vera/project-builds";
 import { MAX_PRESENTER_ANALYSIS_BODY_BYTES, MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
 
 const SAFE_HEADERS = {
@@ -109,7 +110,10 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
       });
     } catch (error) {
       if (out.headersSent) { out.destroy(); return; }
-      if (error instanceof AgentAuthenticationError) { fail(out, 401, error.code); return; }
+      if (error instanceof AgentAuthenticationError || error instanceof BuildServiceError || error instanceof ProjectAuthError) {
+        fail(out, error.status, error.code);
+        return;
+      }
       throw error;
     }
     return;

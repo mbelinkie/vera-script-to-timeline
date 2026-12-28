@@ -28,6 +28,11 @@ type FrameRangeV2 = compiler_dependencies_v2_schema.FrameRangeV2
 type RationalTime = compiler_dependencies_v2_schema.RationalTime
 
 
+class RowAudioLevelPointV2(TypedDict):
+    frameOffset: compiler_dependencies_v2_schema.NonNegativeSafeInteger
+    gainMilliDb: int
+
+
 class Page(TypedDict):
     capture: script_document_v2_schema.YouTubePresentationCapturePinV2
     raster: compiler_dependencies_v2_schema.PixelSizeV1
@@ -200,6 +205,7 @@ class MusicEventV2(TypedDict):
     endRowId: compiler_dependencies_v2_schema.EntityId
     audioHash: ContentHash
     gainDb: float
+    levelPoints: NotRequired[list[RowAudioLevelPointV2]]
     fadeInFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     fadeOutFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger

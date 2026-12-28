@@ -77,3 +77,53 @@
 #z20-script [data-z57-range-end]:focus-visible { outline: 2px solid #a46c10; outline-offset: 2px; }
 #z20-script [data-z57-range-selected] { outline: 2px solid #b4893b; outline-offset: -2px; }
 #z20-script [data-z57-range-end] { opacity: 1; cursor: crosshair; }
+
+/* Match the approved light Place in script chooser. Native modal semantics
+   stay intact; the rest of its chrome follows the same design tokens. */
+.z57-stash-dialog {
+  box-sizing: border-box; width: min(480px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px); padding: 0;
+  background: #fbfbfa; color: #2b2f36;
+  border: 1px solid #c9cdd3; border-radius: 10px;
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+  font: 500 12.5px/1.4 Inter, sans-serif;
+}
+.z57-stash-dialog[open] { display: flex; flex-direction: column; }
+.z57-stash-dialog::backdrop { background: rgb(17 19 24 / 50%); }
+.z57-stash-dialog .z57-dialog-heading {
+  margin: 0; padding: 14px 16px 10px; color: #16181c; font: 600 14px/1.4 Inter, sans-serif;
+  border-bottom: 1px solid #e4e7eb;
+}
+.z57-stash-dialog fieldset {
+  display: grid; gap: 4px; min-width: 0; margin: 8px 16px;
+  padding: 0; border: 0; overflow: auto;
+}
+.z57-stash-dialog legend { padding: 0 0 6px; color: #3f4650; font: 600 12px/1.4 Inter, sans-serif; }
+.z57-stash-dialog label {
+  display: flex; gap: 8px; align-items: center; padding: 8px 10px; border: 1px solid #e1e4e8;
+  border-radius: 6px; background: #fff; color: #16181c; cursor: pointer;
+}
+.z57-stash-dialog label:hover { background: #f1f2f4; }
+.z57-stash-dialog label:has(:checked) { border-color: #c49b50; background: #fff8e8; }
+.z57-stash-dialog input[type="radio"] {
+  appearance: none; flex: 0 0 14px; width: 14px; height: 14px; margin: 0; border: 1px solid #8b929e;
+  border-radius: 50%; background: #fff;
+}
+.z57-stash-dialog input[type="radio"]:checked { border: 4px solid #c49b50; }
+.z57-stash-dialog select {
+  appearance: none; margin: 12px 16px 0; padding: 5px 26px 5px 8px;
+  border: 1px solid #c9cdd3; border-radius: 6px; background: #fff;
+  color: #16181c; font: inherit;
+  background-image: linear-gradient(45deg, transparent 50%, #3f4650 50%), linear-gradient(135deg, #3f4650 50%, transparent 50%);
+  background-position: calc(100% - 12px) 50%, calc(100% - 8px) 50%; background-size: 4px 4px; background-repeat: no-repeat;
+}
+.z57-stash-dialog [role="status"] { margin: 10px 16px; }
+.z57-stash-dialog [role="status"]:empty { display: none; }
+.z57-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid #e4e7eb; }
+.z57-dialog-footer button {
+  height: 30px; padding: 0 12px; border: 1px solid #c9cdd3; border-radius: 6px;
+  background: #fff; color: #2b2f36; font: 600 12.5px/1 Inter, sans-serif; cursor: pointer;
+}
+.z57-dialog-footer .z57-dialog-primary { border-color: #d1ad67; background: #c49b50; color: #17120a; font-weight: 700; }
+.z57-dialog-footer button:disabled { opacity: .55; cursor: not-allowed; }
+.z57-stash-dialog :is(button, input, select):focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }

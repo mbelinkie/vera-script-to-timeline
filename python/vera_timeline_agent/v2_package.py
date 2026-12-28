@@ -17,7 +17,7 @@ import shutil
 import stat
 import tempfile
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -27,7 +27,7 @@ from json import encoder as json_encoder
 from json.encoder import encode_basestring, encode_basestring_ascii
 from pathlib import Path, PurePosixPath
 from time import perf_counter
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import jsonschema  # type: ignore[import-untyped]
 import opentimelineio as otio  # type: ignore[import-untyped]
@@ -35,9 +35,13 @@ from referencing import Registry, Resource
 
 from vera_timeline_agent import cropdetect, native_image_motion
 from vera_timeline_agent.build_jobs import BuildJobError
+from vera_timeline_agent.ev24_fusion_spike import EV24_SETTING_PATH
 from vera_timeline_agent.lower_third_native import (
+    SETTING_REL,
     StudioGraphicError,
+    lower_third_badge_ids,
     lower_third_controls,
+    verify_packaged_badges,
 )
 from vera_timeline_agent.media_preparation_support import (
     sound_ends_too_early,
@@ -107,6 +111,7 @@ from vera_timeline_agent.table_native import (
     TableNativeError,
     validate_table_snapshot,
 )
+from vera_timeline_agent.studio_graphics_runtime import ATLAS
 from vera_timeline_agent.text_plus_template import (
     TemplateValidationError,
     validate_text_plus_template,
@@ -126,6 +131,9 @@ from vera_timeline_agent.youtube_page_package import (
     page_key,
     page_paths,
 )
+
+if TYPE_CHECKING:
+    from vera_timeline_agent.studio_graphics import StudioBadgeImports
 
 BUILD_DIRECTORY = "Builds"
 MEDIA_DIRECTORY = "Media"
@@ -1345,7 +1353,9 @@ def _validate_manifest_semantics(
                 if record_end - record_start < 64:
                     raise _error(f"lower third {event_id} requires at least 64 frames")
                 try:
-                    lower_third_controls(title)
+                    lower_third_controls(
+                        title, badge_asset_id=title["values"]["badgeOverrideAssetId"]
+                    )
                 except StudioGraphicError as error:
                     raise _error(str(error)) from error
             if event_kind == "table":
@@ -1707,6 +1717,10 @@ def _validate_manifest_semantics(
             )
 
         events_by_track[track_id].append(event)
+
+    _validate_row_audio_ducking(
+        events.values(), rate, dependencies.get("rowAudioDucking") == "speech-v1"
+    )
 
     # Reconstruct all topmost credited picture intervals independently from the
     # frozen authored occurrence and the verified picture inventory.
@@ -2494,6 +2508,56 @@ def _validate_music_event(
         raise _error(
             f"music event {event_id} duration, gain or fades differ from signed span"
         )
+
+
+def _validate_row_audio_ducking(
+    events: Collection[JsonObject], rate: Fraction, enabled: bool
+) -> None:
+    ramp = max(1, (rate.numerator + rate.denominator - 1) // (2 * rate.denominator))
+    holds: list[tuple[int, int]] = []
+    if enabled:
+        voices = sorted(
+            _range(event["recordRange"], "voice record range")
+            for event in events
+            if event["kind"] == "narration"
+            or (event["kind"] == "row_audio" and event["trackRole"] == "dialogue")
+        )
+        for start, end in voices:
+            if holds:
+                previous_start, previous_end = holds[-1]
+                gap = start - previous_end
+                if gap < rate or gap < 2 * ramp:
+                    holds[-1] = (previous_start, max(previous_end, end))
+                    continue
+            holds.append((start, end))
+
+    for event in events:
+        if event["kind"] not in {"music", "row_audio"}:
+            continue
+        music = event["music"]
+        base = round(music["gainDb"] * 1_000)
+        target = {"music": -18_000, "ambience": -24_000}.get(event["trackRole"], base)
+        expected: list[JsonObject] = []
+        if base > target:
+            cue_start, cue_end = _range(event["recordRange"], "cue record range")
+            for start, end in holds:
+                first = max(cue_start, start - ramp)
+                last = min(cue_end, end + ramp)
+                if first >= last:
+                    continue
+                for frame in (first, start, end, last):
+                    offset = frame - cue_start
+                    if not first <= frame <= last or (
+                        expected and expected[-1]["frameOffset"] == offset
+                    ):
+                        continue
+                    distance = max(start - frame, frame - end, 0)
+                    gain = target + ((base - target) * distance + ramp // 2) // ramp
+                    expected.append({"frameOffset": offset, "gainMilliDb": gain})
+        if music.get("levelPoints") != (expected or None):
+            raise _error(
+                f"event {event['eventId']} level points differ from frozen ducking"
+            )
 
 
 def _validate_report_semantics(
@@ -4997,7 +5061,11 @@ def _native_motion_for_event(
             binding,
             proof,
             framing=framing,
-            version=proof.version if proof is not None else "21.1.1.10",
+            version=(
+                proof.version
+                if proof is not None
+                else native_image_motion.IMAGE_MOTION_PROOF_VERSION
+            ),
         )
         return native_image_motion.native_effect_records(
             motion, qualified
@@ -6116,9 +6184,11 @@ def _spotlight_artifacts(
 
 
 def _package_status(manifest: JsonObject) -> str:
-    """The interchange file leaves these compositions out, so it is not ready."""
+    """Wait when the interchange file lacks a composition or ducking curve."""
     waits = any(
-        is_page_event(event) or is_spotlight_event(event)
+        is_page_event(event)
+        or is_spotlight_event(event)
+        or "levelPoints" in (event.get("music") or {})
         for event in manifest["events"]
     )
     return AWAITING_RESOLVE_CHECK if waits else "ready_to_import"
@@ -6141,6 +6211,7 @@ def _build_staging(
     encoded_bars_evidence: JsonObject | None = None,
     timing: _PackageSubtimings | None = None,
     cache: _MediaCacheSession | None = None,
+    badge_imports: StudioBadgeImports | None = None,
 ) -> JsonObject:
     build_id = _id_component(cast(str, manifest["buildId"]), "build id")
     build_root = staging / BUILD_DIRECTORY / build_id
@@ -6159,6 +6230,21 @@ def _build_staging(
         )
     for item in prepared.values():
         _write_exclusive(staging / item.relative_path, item.raw)
+    badge_hashes: dict[str, str] = {}
+    badge_ids = lower_third_badge_ids(manifest["events"])
+    if badge_ids:
+        if badge_imports is None:
+            raise _error("Missing authorized Lower Third badge imports")
+        for name in (SETTING_REL.name, ATLAS):
+            _write_exclusive(
+                build_root / SETTING_REL.with_name(name),
+                EV24_SETTING_PATH.with_name(name).read_bytes(),
+            )
+        for asset_id in sorted(badge_ids):
+            badge = badge_imports.materialize(
+                build_root / "Templates", document["projectId"], asset_id
+            )
+            badge_hashes[asset_id] = badge.content_hash
     for artifact in artifacts.values():
         stage = (
             "audio"
@@ -6202,6 +6288,8 @@ def _build_staging(
         "sourceHashes": {source["id"]: source["contentHash"] for source in sources},
         "preparations": _receipt_preparations(prepared),
     }
+    if badge_hashes:
+        receipt["lowerThirdBadgeHashes"] = badge_hashes
     if (
         dep_build.get("buildId") != build_id
         or dep_build.get("manifestId") != manifest["id"]
@@ -6275,7 +6363,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         "preparations",
     }
     if (
-        set(receipt) != receipt_keys
+        set(receipt) - {"lowerThirdBadgeHashes"} != receipt_keys
         or receipt.get("schemaVersion") != VERIFICATION_SCHEMA_VERSION
         or receipt.get("status") not in {"ready_to_import", AWAITING_RESOLVE_CHECK}
     ):
@@ -6328,6 +6416,12 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     if _canonical_json(view) != view_raw:
         raise _error("delivery view is not canonical JSON")
     _validate_inputs(document, dependencies, manifest, report)
+    try:
+        badges = verify_packaged_badges(
+            build_root, manifest["events"], receipt.get("lowerThirdBadgeHashes", {})
+        )
+    except StudioGraphicError as error:
+        raise _error(str(error)) from error
     if receipt["status"] != _package_status(manifest):
         raise _error("package status differs from what the package can deliver")
     if (
@@ -6611,6 +6705,16 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         expected_inventory.add(f"{BUILD_DIRECTORY}/{build_id}/{ENCODED_BARS_FILENAME}")
     expected_inventory.update(item.relative_path for item in prepared.values())
     expected_inventory.update(source["path"] for source in sources.values())
+    if badges:
+        expected_inventory.update(
+            (build_root / SETTING_REL.with_name(name))
+            .relative_to(project_root)
+            .as_posix()
+            for name in (SETTING_REL.name, ATLAS)
+        )
+        expected_inventory.update(
+            badge.path.relative_to(project_root).as_posix() for badge in badges.values()
+        )
     expected_inventory.update(packaged_pdf.values())
     expected_inventory.update(pdf_fills)
     if any(event["kind"] == "wall_of_text" for event in manifest["events"]):
@@ -6771,6 +6875,7 @@ def _build_v2_package(
     preparation_paths: Mapping[str, Path],
     timing: _PackageSubtimings | None = None,
     cache: _MediaCacheSession | None = None,
+    badge_imports: StudioBadgeImports | None = None,
 ) -> V2PackageResult:
     """Create one immutable verified v2 package under a fresh project root."""
     paths = (manifest_path, report_path, document_path, dependencies_path, project_root)
@@ -6864,6 +6969,7 @@ def _build_v2_package(
             encoded_bars_evidence=encoded_bars_evidence,
             timing=timing,
             cache=cache,
+            badge_imports=badge_imports,
         )
         with _measure(timing, "verification"):
             try:
@@ -6976,6 +7082,7 @@ def build_v2_package(
     stage_observer: Callable[[str, float, bool], None] | None = None,
     package_cache: Path | None = None,
     cache_observer: Callable[[int, int], None] | None = None,
+    badge_imports: StudioBadgeImports | None = None,
 ) -> V2PackageResult:
     """Build a v2 package, optionally reporting non-overlapping substep timings.
 
@@ -7009,6 +7116,7 @@ def build_v2_package(
                     preparation_paths=preparation_paths,
                     timing=timing,
                     cache=cache,
+                    badge_imports=badge_imports,
                 )
             except _CachedIntegrityFailure:
                 if attempt or cache is None:

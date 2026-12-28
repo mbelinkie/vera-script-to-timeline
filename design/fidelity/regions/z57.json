@@ -104,20 +104,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-smenu]",
-        "setup": [
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-cmt-stash] [data-more=\"e7b456bd-c0d9-5c72-bb0b-a31ee2a56d1d\"]",
-              "nth": 0
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          }
-        ]
+        "selector": "[data-smenu]"
       },
       "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
       "state": "s03.z57-stash-note-menu"
@@ -141,20 +128,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-smenu]",
-        "setup": [
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-cmt-stash] [data-more=\"94b44a74-c86f-5be3-8a5a-0dcaaea581c0\"]",
-              "nth": 0
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          }
-        ]
+        "selector": "[data-smenu]"
       },
       "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
       "state": "s03.z57-stash-note-with-footage-menu"
@@ -178,20 +152,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-smenu]",
-        "setup": [
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-cmt-stash] [data-sitem][data-kind=\"clip\"] [data-more]",
-              "nth": 0
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          }
-        ]
+        "selector": "[data-smenu]"
       },
       "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
       "state": "s03.z57-stash-clip-menu"
@@ -263,26 +224,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-place]",
-        "setup": [
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-cmt-stash] [data-more=\"94b44a74-c86f-5be3-8a5a-0dcaaea581c0\"]",
-              "nth": 0
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-smenu] [data-sact=\"place\"]"
-            }
-          }
-        ]
+        "selector": "[data-place]"
       },
       "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
       "state": "s03.z57-stash-note-with-descendants-chooser"
@@ -306,26 +248,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-place]",
-        "setup": [
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-cmt-stash] [data-sitem][data-kind=\"clip\"] [data-more]",
-              "nth": 0
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-smenu] [data-sact=\"place\"]"
-            }
-          }
-        ]
+        "selector": "[data-place]"
       },
       "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
       "state": "s03.z57-stash-clip-chooser"

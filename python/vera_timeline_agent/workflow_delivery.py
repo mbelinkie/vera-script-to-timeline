@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+from .resolve_studio_versions import (
+    LEGACY_BUILD_IDENTITIES,
+    STUDIO_21_1_0,
+    unsupported_resolve_message,
+)
 from .studio_spike import (
     PublicResolveAdapter as AcceptedResolveAdapter,
 )
@@ -18,7 +23,6 @@ from .studio_spike import _project_settings
 from .workflow_package import SOURCE_PINS, load_verified_package, sha256
 
 DELIVERY_VERSION = "1"
-SUPPORTED_IDENTITIES = {("21.1.0", "14"), ("21.1.1", "10")}
 
 
 class PublicResolveAdapter(AcceptedResolveAdapter):
@@ -584,12 +588,19 @@ def run_workflow_delivery(
             connected.edition != "studio"
             or not connected.scripting_available
             or connected.suffix
-            or (connected.version, connected.build) not in SUPPORTED_IDENTITIES
+            or (connected.version, connected.build) not in LEGACY_BUILD_IDENTITIES
         ):
-            raise ValueError("unsupported injected Studio version/build/edition")
+            raise ValueError(
+                unsupported_resolve_message(
+                    connected.edition,
+                    connected.version,
+                    connected.build,
+                    LEGACY_BUILD_IDENTITIES,
+                )
+            )
         result["versionEvidence"] = (
             "accepted-34-baseline"
-            if connected.version == "21.1.0"
+            if (connected.version, connected.build) == STUDIO_21_1_0
             else "21.1.1-10-calibration-candidate-awaiting-producer-acceptance"
         )
         settings = _project_settings(manifest["timeline"])
