@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createCatalogSettingsClient } from "../browser/next/catalog-settings-client.js";
 import {
-  assignableCatalogRoles, catalogInviteCommand, catalogRoleCommand, invitationName,
+  assignableCatalogRoles, catalogInviteCommand, catalogRoleCommand, createCatalogMembers, invitationName,
   membershipFailure, membershipRoleLabel, readCatalogInvitation, readCatalogInvitations, toAuthoringMember,
   type CatalogMember,
 } from "../browser/next/catalog-members.js";
@@ -182,5 +182,113 @@ describe("verified Research membership transport", () => {
     expect(membershipFailure(error, "invite")).toContain(feedback);
     expect(request).toHaveBeenCalledTimes(2);
     if (status === 500) expect(membershipFailure(error, "invite")).not.toContain(message);
+  });
+});
+
+describe("catalog Members controller", () => {
+  const owner: CatalogMember = { ...member, userId: actorId, role: "owner", displayName: "Owner" };
+  const setupController = () => {
+    const { client, request } = setup();
+    const lifetime = new AbortController();
+    let allowed = true;
+    const recheckAccess = vi.fn(() => Promise.resolve());
+    const controller = createCatalogMembers({ client, projectId, actorId, allowed: () => allowed,
+      signal: lifetime.signal, recheckAccess });
+    const read = (rows: CatalogMember[] = [owner, member], invitations: unknown[] = [], role = "owner") => {
+      request.mockResolvedValueOnce(session()).mockResolvedValueOnce(Response.json([{ id: projectId, name: "Project", version: 1, currentUserRole: role }]));
+      if (role === "owner" || role === "administrator") {
+        request.mockResolvedValueOnce(session()).mockResolvedValueOnce(Response.json(rows));
+        if (rows.find(row => row.userId === actorId)?.role === role && rows.filter(row => row.role === "owner").length === 1)
+          request.mockResolvedValueOnce(session()).mockResolvedValueOnce(Response.json(invitations));
+      }
+    };
+    return { controller, request, lifetime, recheckAccess, read, revoke: () => { allowed = false; controller.accessChanged(); } };
+  };
+  it("enables only a consistent current Producer roster and blocks owner/stale-object writes", async () => {
+    const { controller, request, read } = setupController();
+    read();
+    await controller.refresh();
+    const snapshot = controller.state().snapshot!;
+    expect(snapshot.members).toEqual([owner, member]);
+    request.mockClear();
+    await controller.changeRole(snapshot.members[0]!, "editor");
+    await controller.changeRole({ ...snapshot.members[1]! }, "viewer");
+    expect(request).not.toHaveBeenCalled();
+    expect(controller.state().snapshot).toBe(snapshot);
+    read([owner, member], [], "administrator");
+    await controller.refresh();
+    expect(controller.state().snapshot).toBeNull();
+    expect(request.mock.calls.map(([url]) => url)).not.toContain(path + "/invitations?names=1&inviteeNames=1");
+  });
+  it("keeps the draft and key after an ambiguous write; reconciles the exact receipt on retry", async () => {
+    const { controller, request, read } = setupController();
+    read();
+    await controller.refresh();
+    controller.setDraft("person@example.org", "researcher");
+    request.mockClear();
+    request.mockResolvedValueOnce(session()).mockRejectedValueOnce(new Error("Connection lost"));
+    read([owner, member], [receipt]);
+    const first = controller.invite("person@example.org", "researcher");
+    expect(controller.state().busy).toBe(true);
+    expect(controller.invite("other@example.org", "viewer")).toBeUndefined();
+    await first;
+    expect(controller.state().message).toContain("Could not confirm");
+    expect(controller.state().draft.email).toBe("person@example.org");
+    const original = request.mock.calls[1]?.[1]?.body;
+    request.mockClear();
+    request.mockResolvedValueOnce(session()).mockResolvedValueOnce(Response.json(receipt, { status: 201 }));
+    read([owner, member], [receipt]);
+    await controller.invite("PERSON@example.org", "researcher");
+    expect(request.mock.calls[1]?.[1]?.body).toBe(original);
+    expect(controller.state().message).toBe("Invitation confirmed.");
+    expect(controller.state().draft.email).toBe("");
+  });
+  it("uses new authoritative versions after a refusal and never claims a failed role change", async () => {
+    const { controller, request, read } = setupController();
+    read();
+    await controller.refresh();
+    const previous = controller.state().snapshot!.members[1]!;
+    request.mockClear();
+    request.mockResolvedValueOnce(session()).mockResolvedValueOnce(Response.json({}, { status: 409 }));
+    read([owner, { ...member, version: 8 }]);
+    await controller.changeRole(previous, "viewer");
+    expect(controller.state().message).toContain("another session");
+    expect(controller.state().snapshot!.members[1]).toMatchObject({ role: "editor", version: 8 });
+    const fresh = controller.state().snapshot!.members[1]!;
+    request.mockClear();
+    request.mockResolvedValueOnce(session()).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    read([owner, { ...member, role: "viewer", version: 9 }]);
+    await controller.changeRole(fresh, "viewer");
+    assertCommand(request, "/members/" + userId, "PATCH", { role: "viewer", expectedVersion: 8 });
+    expect(controller.state().message).toBe("Role changed.");
+  });
+  it("does not fetch invitation contacts for a non-Producer or restore stale state after access loss", async () => {
+    const { controller, request, read, revoke, recheckAccess } = setupController();
+    read([], [], "viewer");
+    await controller.refresh();
+    expect(recheckAccess).toHaveBeenCalledOnce();
+    expect(request.mock.calls.map(([url]) => url)).toEqual(["/api/session", "/api/projects"]);
+    read();
+    const pending = controller.refresh();
+    revoke();
+    await pending;
+    expect(controller.state().snapshot).toBeNull();
+    expect(controller.state().draft.email).toBe("");
+    expect(controller.invite("person@example.org", "researcher")).toBeUndefined();
+  });
+  it("does not deliver late reads after project disposal", async () => {
+    const { controller, request, lifetime } = setupController();
+    let finish!: (response: Response) => void;
+    request.mockResolvedValueOnce(session()).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const listener = vi.fn();
+    controller.subscribe(listener);
+    const running = controller.refresh();
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    lifetime.abort();
+    const before = listener.mock.calls.length;
+    finish(Response.json([{ id: projectId, name: "Project", version: 1, currentUserRole: "owner" }]));
+    await running;
+    expect(listener).toHaveBeenCalledTimes(before);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });

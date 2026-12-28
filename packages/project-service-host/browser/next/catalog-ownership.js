@@ -20,13 +20,14 @@ export function mountCatalogOwnership({ h, add, settings, actorId, readOnly, onT
   const select = h("select", "ps-select", { "aria-label": "Hand ownership on to" });
   actions.prepend(select);
   row.append(status);
-  let now, recipients = [], question;
+  let now, recipients = [], question, saving = false;
+  let readNumber = 0;
   const own = () => !readOnly && settings.writable && !settings.archived &&
     now?.project.currentUserRole === "owner" && now.owner.userId === actorId;
   function draw() {
     if (signal.aborted) return;
     actions.hidden = !own();
-    select.disabled = open.disabled = !!question || !recipients.length;
+    select.disabled = open.disabled = saving || !!question || !recipients.length;
   }
   async function read() {
     const [project, members] = await Promise.all([client.project(signal, settings.archived), client.members(signal)]);
@@ -54,6 +55,8 @@ export function mountCatalogOwnership({ h, add, settings, actorId, readOnly, onT
   async function save(target) {
     if (signal.aborted || !question || !own()) return;
     const previous = now.owner;
+    saving = true;
+    readNumber += 1;
     question.remove();
     question = undefined;
     now = undefined;
@@ -80,6 +83,7 @@ export function mountCatalogOwnership({ h, add, settings, actorId, readOnly, onT
       if (signal.aborted) return;
       status.textContent = "Could not verify the current owner. Reopen Project settings to check.";
     } finally {
+      saving = false;
       draw();
       if (!signal.aborted && row.ownerDocument.activeElement === row.ownerDocument.body) (actions.hidden || open.disabled ? row : open).focus();
     }
@@ -98,17 +102,22 @@ export function mountCatalogOwnership({ h, add, settings, actorId, readOnly, onT
     draw();
   });
   async function load() {
+    if (saving || signal.aborted) return;
+    const readId = ++readNumber;
+    dismiss();
+    now = undefined;
     status.textContent = "Reading shared ownership…";
     draw();
     try {
       const current = await read();
-      if (signal.aborted) return;
+      if (signal.aborted || readId !== readNumber) return;
       show(current);
       status.textContent = "";
     } catch {
+      if (signal.aborted || readId !== readNumber) return;
       status.textContent = "Could not read shared ownership. Reopen Project settings to retry.";
     } finally { draw(); }
   }
   void load();
-  return () => lifetime.abort();
+  return { release: () => lifetime.abort(), refresh: load };
 }

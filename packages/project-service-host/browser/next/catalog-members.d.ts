@@ -20,3 +20,21 @@ export function invitationName(invitation: CatalogInvitation): string;
 export function catalogInviteCommand(email: unknown, role: unknown, key: unknown): CatalogInviteCommand;
 export function catalogRoleCommand(member: unknown, role: unknown, projectId: string): CatalogRoleCommand;
 export function membershipFailure(error: unknown, action: "invite" | "role"): string;
+export type CatalogMembersState = {
+  snapshot: { members: CatalogMember[]; invitations: CatalogInvitation[] } | null;
+  busy: boolean; message: string; draft: { email: string; role: string }; revision: number;
+};
+export type CatalogMembers = {
+  refresh(): Promise<void> | undefined;
+  invite(email: string, role: string): Promise<void> | undefined;
+  changeRole(member: CatalogMember, role: string): Promise<void> | undefined;
+  state(): CatalogMembersState;
+  setDraft(email: string, role: string): void;
+  subscribe(listener: (state: CatalogMembersState) => void): () => void;
+  accessChanged(): void;
+};
+export function createCatalogMembers(options: {
+  client: import("./catalog-settings-client.js").CatalogSettingsClient;
+  projectId: string; actorId: string; allowed: () => boolean; signal: AbortSignal;
+  recheckAccess: () => Promise<void>; newKey?: () => string;
+}): CatalogMembers;
