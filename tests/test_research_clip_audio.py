@@ -451,14 +451,20 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         )
         for event in audio
     }
+    lengths = {
+        event["music"]["spanId"]: event["recordRange"]["endFrame"]
+        - event["recordRange"]["startFrame"]
+        for event in audio
+    }
     defaults = {"music": 24, "ambience": 12, "effects": 0, "dialogue": 0}
     for span in document["rowAudioSpans"]:
         default = defaults[span.get("role", "music")]
         by_hand = span["settings"]
-        assert fades[span["id"]] == (
-            by_hand.get("fadeInMs", default * 1000 // 24) * 24 // 1000,
-            by_hand.get("fadeOutMs", default * 1000 // 24) * 24 // 1000,
-        )
+        fade_in = by_hand.get("fadeInMs", default * 1000 // 24) * 24 // 1000
+        fade_out = by_hand.get("fadeOutMs", default * 1000 // 24) * 24 // 1000
+        # Resolve holds both fades only up to one frame less than the sound.
+        room = lengths[span["id"]] - 1 - fade_in
+        assert fades[span["id"]] == (fade_in, max(0, min(fade_out, room)))
 
     if mixed:
         # The attested package above admits Ambience on A6. Exercise the

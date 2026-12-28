@@ -381,7 +381,8 @@ def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
     # The Producer's defaults: an effect has no fade; a short bed fades at half.
     assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 0
     bed = events["music"]["music"]
-    assert bed["fadeInFrames"] == bed["fadeOutFrames"] == 12
+    # Resolve holds both fades only up to one frame less than the sound.
+    assert (bed["fadeInFrames"], bed["fadeOutFrames"]) == (12, 11)
     assert placed["eventId"] != events["music"]["eventId"]
     source_id = placed["provenance"]["sourceId"]
     verified = next(s for s in package.view["sources"] if s["id"] == source_id)

@@ -424,10 +424,10 @@ def _speech_overlap_warning(span_id: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("role", "settings", "fades", "mutation", "error"),
     [
-        ("music", {}, (12, 12), None, None),
+        ("music", {}, (12, 11), None, None),
         ("music", {"fadeInMs": 0}, (0, 12), None, None),
         ("music", {"fadeInFrames": 6}, (6, 12), None, None),
-        ("music", {"fadeOutMs": 1000}, (0, 24), None, None),
+        ("music", {"fadeOutMs": 1000}, (0, 23), None, None),
         ("ambience", {}, (10, 10), None, None),
         ("effects", {}, (0, 0), None, None),
         ("dialogue", {}, (0, 0), None, None),
@@ -1304,7 +1304,7 @@ def test_music_package_rejects_mutated_data(tmp_path: Path, mutation: str) -> No
 def test_music_otio_verifier_rejects_rehashed_tampering(
     tmp_path: Path, mutation: str
 ) -> None:
-    case, _, _ = _music_package_case(tmp_path, fade_out=(3000, 75))
+    case, _, _ = _music_package_case(tmp_path, fade_out=(3000, 68))
     built = case.build()
     root = built.project_root / BUILD_DIRECTORY / built.build_id
     otio_path = root / OTIO_FILENAME
