@@ -59,6 +59,20 @@ test("confirmation, fresh exact target, then one quote placement; duplicate clic
   assert.equal((await h.controller.confirm(input,()=>assert.fail("duplicate"))).status,"duplicate");
 });
 
+test("a valid request for a different target project is refused before submit", async () => {
+  const operations = new Map();
+  const h = harness({operations});
+  let submits = 0;
+  const result = await h.controller.confirm({...input, request:{...request,targetProjectId:id(90)}}, async () => {
+    submits++;
+    return {...confirmed,targetProjectId:id(90)};
+  });
+  assert.equal(result.status,"refused");
+  assert.equal(submits,0);
+  assert.deepEqual(h.calls,[]);
+  assert.equal(operations.size,0);
+});
+
 test("unknown can only be explicitly checked with the same operation and destination; denial never places", async () => {
   const h = harness();
   assert.equal((await h.controller.confirm(input,async()=>{throw Error("timeout");})).status,"unknown");
@@ -199,4 +213,33 @@ test("entry uses only a captured destination and discards callbacks from a close
   assert.equal((await pending).status,"imported-not-placed");
   assert.ok(!h.calls.some(c=>c[0]==="quote"));
   close();
+});
+
+test("recapturing a different selection during target read retains the copy without placing at the old selection", async () => {
+  let releaseRead;
+  const operations = new Map();
+  const h = harness({operations,readTarget:async () => new Promise(resolve => {releaseRead=resolve;})});
+  const opened = [];
+  h.edits.captureQuoteTarget=async target=>captureQuoteTarget(h.edits.state().document,target);
+  const close=openLibraryImport({edits:h.edits,savedProject:{libraryImport:h.ports}},
+    {open(port){opened.push(port);return()=>{};}},{opener:{isConnected:false},query:"",current:()=>true});
+  const port=opened[0];
+  try {
+    const destination=await port.capturePlacement("quote",raw);
+    assert.deepEqual(destination,input.destination);
+    let submits=0;
+    const pending=port.confirmPlacement({...input,destination},async()=>{submits++;return confirmed;});
+    await Promise.resolve();
+    assert.equal(typeof releaseRead,"function");
+    const replacement=await port.capturePlacement("quote",{...raw,selection:{start:0,end:3}});
+    assert.ok(replacement);
+    assert.notDeepEqual(replacement,destination);
+    assert.deepEqual(h.edits.state().document,doc);
+    releaseRead(quoteCatalog);
+    assert.equal((await pending).status,"imported-not-placed");
+    assert.equal(submits,1);
+    assert.deepEqual(h.calls.map(c=>c[0]),["refresh"]);
+    assert.equal(operations.get(request.operationId).status,"confirmed");
+    assert.equal((await port.confirmPlacement({...input,destination:replacement},()=>assert.fail("duplicate submit"))).status,"duplicate");
+  } finally { close(); }
 });
