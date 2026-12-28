@@ -46,7 +46,7 @@ describe("snapshot and stage display", () => {
     for (const build of [
       { ...job, projectId: "project-b" }, { ...job, documentDigest: "other" },
       { ...job, revision: 3 }, { ...job, mode: "other" }, { ...job, jobId: "" },
-      { ...job, leaseEpoch: -1 },
+      { ...job, leaseEpoch: -1 }, { ...job, superseded: true as const },
     ]) expect(matchingBuild(build, head)).toBe(false);
     const first = advanceOffer(null, job, head, 5);
     expect(advanceOffer(first, { ...job, stageKey: null }, head, 5000).offered).toBe(false);

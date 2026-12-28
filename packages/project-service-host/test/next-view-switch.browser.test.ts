@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Page } from "playwright";
+import type { Page, Request } from "playwright";
 import { expect, it } from "vitest";
 import { caret, place, prose, savedTexts, shows, status, studio, texts } from "./next-live-studio.js";
 
@@ -420,11 +420,15 @@ it("adds no listeners or requests however often views are opened and closed", as
     });
     await page.reload();
     await ready(page);
+    // These reads are page-owned and can run at any point in a view switch.
+    const buildDisplayRead = (request: Request) =>
+      request.method() === "GET" && new URL(request.url()).pathname.endsWith("/builds/latest-display");
     const requests: string[] = [];
     page.on("request", request => {
       const { pathname } = new URL(request.url());
-      // On a timer: the comments of an open page, and the quote catalog this fixture does not have.
-      if (!/\/comments$|\/account$|\/research\/[^/]+\/projects$/u.test(pathname)) requests.push(request.method() + " " + pathname);
+      if (!/\/comments$|\/account$|\/research\/[^/]+\/projects$/u.test(pathname) && !buildDisplayRead(request)) {
+        requests.push(request.method() + " " + pathname);
+      }
     });
     const round = async () => {
       requests.length = 0;
@@ -444,7 +448,7 @@ it("adds no listeners or requests however often views are opened and closed", as
     const late: string[] = [];
     const notice = `GET ${h.origin}/authoring/account?build-requests=unread`;
     page.on("request", request => {
-      if (!request.url().endsWith("/comments")) late.push(request.method() + " " + request.url());
+      if (!request.url().endsWith("/comments") && !buildDisplayRead(request)) late.push(request.method() + " " + request.url());
     });
     await expect.poll(() => late.filter(request => request === notice).length).toBe(2);
     expect(late).toEqual([notice, notice]);

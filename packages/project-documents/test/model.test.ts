@@ -379,6 +379,11 @@ describe("per-setting project settings model", () => {
         defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
       },
       rowAudioLowAttenuationDb: -7.5,
+      quoteTemplateProjectRevisionId: "revision_" + "b".repeat(24),
+      renderPresets: {
+        entries: [{ id: "resolve/render-preset/my-review", name: "My Review", fingerprint: old.settingsHash }],
+        defaultId: "resolve/render-preset/my-review",
+      },
     };
     expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));
     let head: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 = old;

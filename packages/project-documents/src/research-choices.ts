@@ -383,6 +383,13 @@ export class ResearchChoiceReadService {
     return { projectId, revision: document.revision, digest: document.digest, occurrences: result };
   }
 
+  /** Only current, independently authorized Research evidence can start a Stash trim. */
+  async verifyCurrentTrimPin(principal: PrincipalRef, pin: ResearchClipSnapshotV2): Promise<void> {
+    if (this.assess(pin, await this.readCandidate(principal, pin)).kind !== "current") {
+      throw new ProjectDocumentError("version_conflict", 409, { operationCode: "STASH_CLIP_VERSION_STALE" });
+    }
+  }
+
   async compare(projectIdInput: string, principal: PrincipalRef, occurrenceIdInput: string): Promise<ResearchCompareView> {
     const projectId = requireUuid(projectIdInput);
     const occurrenceId = requireUuid(occurrenceIdInput);

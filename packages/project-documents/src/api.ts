@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { parsePageCompare, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { PrincipalRef } from "@vera/contracts";
 import {
   ProjectAuthError,
@@ -140,6 +142,8 @@ export interface ProjectApiDependencies {
   };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  resolveStashTrimBinding?: (projectId: string, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
+    signal: AbortSignal) => Promise<ResearchFrameBindingV2 | undefined>;
   pageAuthoring?: PageAuthoringService;
   /** Unmounted unless host injects a verified artifact/time-evidence reader. */
   secondaryTiming?: SecondaryTimingReadService;
@@ -358,7 +362,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|takes|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|takes|pace-samples|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
       if (presenter) {
         const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
         const publishes = request.method === "POST" && resource === "analyses" && !id;
@@ -377,6 +381,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (resource === "status") return response(200, await deps.presenterRecordings.status(projectId, principal));
         if (resource === "takes") return response(200, await deps.presenterRecordings.takes(projectId, principal,
           query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision)));
+        if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "analyses") {
           return response(200, await deps.presenterRecordings.getAnalysis(projectId, principal, id!));
         }
@@ -596,7 +601,16 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           operation: data.operation,
           recordHistory: data.recordHistory,
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
+        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead),
+        deps.researchChoices && (async (pin, row, binding) => {
+          await deps.researchChoices!.verifyCurrentTrimPin(principal, pin);
+          if (!binding) return;
+          const verified = await deps.resolveStashTrimBinding?.(extras[1]!, pin, row.id, row.payload.payloadId, request.signal);
+          if (!verified || !isDeepStrictEqual(verified, binding)) {
+            throw new ProjectDocumentError("invalid_request", 400, { operationCode: "STASH_CLIP_BINDING_UNVERIFIED" });
+          }
+          await deps.researchChoices!.verifyCurrentTrimPin(principal, pin);
+        })));
       }
       const dictionary = PROJECT_DICTIONARY_PATH.exec(path);
       if (dictionary) {

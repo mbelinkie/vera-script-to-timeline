@@ -19,6 +19,10 @@
   box-shadow: 0 24px 60px #0006; overflow: auto;
 }
 .clip-breaker::backdrop { background: rgba(20,22,27,.55); }
+.clip-breaker-offer:focus-visible, .clip-breaker :focus-visible {
+  outline: 3px solid #e1b45e;
+  outline-offset: 3px;
+}
 .cb-body { display: flex; flex-direction: column; gap: 14px; }
 .cb-header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .cb-title { display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px; }

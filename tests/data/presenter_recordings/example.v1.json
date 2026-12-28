@@ -649,6 +649,24 @@
             "startFrame": 20,
             "endFrame": 170
           },
+          "said": {
+            "firstHeard": 2,
+            "words": [
+              "the",
+              "harbor",
+              "gate",
+              "opened",
+              "at",
+              "dawn",
+              "it",
+              "cost",
+              "three",
+              "point",
+              "five",
+              "million",
+              "dollars"
+            ]
+          },
           "readings": [
             {
               "sentenceIndex": 0,
@@ -837,6 +855,19 @@
             "startFrame": 220,
             "endFrame": 300
           },
+          "said": {
+            "firstHeard": 18,
+            "words": [
+              "it",
+              "costs",
+              "three",
+              "point",
+              "five",
+              "million",
+              "dollars",
+              "hmm"
+            ]
+          },
           "readings": [
             {
               "sentenceIndex": 1,
@@ -933,6 +964,17 @@
           "span": {
             "startFrame": 350,
             "endFrame": 440
+          },
+          "said": {
+            "firstHeard": 30,
+            "words": [
+              "nobody",
+              "could",
+              "um",
+              "explain",
+              "the",
+              "bell"
+            ]
           },
           "readings": [
             {
@@ -1038,6 +1080,14 @@
             "startFrame": 10,
             "endFrame": 80
           },
+          "said": {
+            "firstHeard": 0,
+            "words": [
+              "explain",
+              "the",
+              "bell"
+            ]
+          },
           "readings": [
             {
               "sentenceIndex": 2,
@@ -1127,6 +1177,15 @@
           "span": {
             "startFrame": 100,
             "endFrame": 180
+          },
+          "said": {
+            "firstHeard": 3,
+            "words": [
+              "The",
+              "ferry",
+              "left",
+              "empty"
+            ]
           },
           "readings": [
             {
@@ -1346,6 +1405,24 @@
             "startFrame": 20,
             "endFrame": 170
           },
+          "said": {
+            "firstHeard": 2,
+            "words": [
+              "the",
+              "harbor",
+              "gate",
+              "opened",
+              "at",
+              "dawn",
+              "it",
+              "cost",
+              "three",
+              "point",
+              "five",
+              "million",
+              "dollars"
+            ]
+          },
           "readings": [
             {
               "sentenceIndex": 0,
@@ -1542,6 +1619,19 @@
             "startFrame": 220,
             "endFrame": 300
           },
+          "said": {
+            "firstHeard": 18,
+            "words": [
+              "it",
+              "costs",
+              "three",
+              "point",
+              "five",
+              "million",
+              "dollars",
+              "hmm"
+            ]
+          },
           "readings": [
             {
               "sentenceIndex": 1,
@@ -1645,6 +1735,17 @@
           "span": {
             "startFrame": 350,
             "endFrame": 440
+          },
+          "said": {
+            "firstHeard": 30,
+            "words": [
+              "nobody",
+              "could",
+              "um",
+              "explain",
+              "the",
+              "bell"
+            ]
           },
           "readings": [
             {
@@ -1918,6 +2019,24 @@
             "startFrame": 20,
             "endFrame": 170
           },
+          "said": {
+            "firstHeard": 2,
+            "words": [
+              "the",
+              "harbor",
+              "gate",
+              "opened",
+              "at",
+              "dawn",
+              "it",
+              "cost",
+              "three",
+              "point",
+              "five",
+              "million",
+              "dollars"
+            ]
+          },
           "readings": [
             {
               "readingId": "00000007-0000-4000-8000-000000000009",
@@ -2110,6 +2229,19 @@
             "startFrame": 220,
             "endFrame": 300
           },
+          "said": {
+            "firstHeard": 18,
+            "words": [
+              "it",
+              "costs",
+              "three",
+              "point",
+              "five",
+              "million",
+              "dollars",
+              "hmm"
+            ]
+          },
           "readings": [
             {
               "readingId": "00000007-0000-4000-8000-000000000011",
@@ -2209,6 +2341,17 @@
           "span": {
             "startFrame": 350,
             "endFrame": 440
+          },
+          "said": {
+            "firstHeard": 30,
+            "words": [
+              "nobody",
+              "could",
+              "um",
+              "explain",
+              "the",
+              "bell"
+            ]
           },
           "readings": [
             {
@@ -2317,6 +2460,14 @@
             "startFrame": 10,
             "endFrame": 80
           },
+          "said": {
+            "firstHeard": 0,
+            "words": [
+              "explain",
+              "the",
+              "bell"
+            ]
+          },
           "readings": [
             {
               "readingId": "00000007-0000-4000-8000-000000000013",
@@ -2409,6 +2560,15 @@
           "span": {
             "startFrame": 100,
             "endFrame": 180
+          },
+          "said": {
+            "firstHeard": 3,
+            "words": [
+              "The",
+              "ferry",
+              "left",
+              "empty"
+            ]
           },
           "readings": [
             {
@@ -2636,6 +2796,24 @@
             "startFrame": 20,
             "endFrame": 170
           },
+          "said": {
+            "firstHeard": 2,
+            "words": [
+              "the",
+              "harbor",
+              "gate",
+              "opened",
+              "at",
+              "dawn",
+              "it",
+              "cost",
+              "three",
+              "point",
+              "five",
+              "million",
+              "dollars"
+            ]
+          },
           "readings": [
             {
               "readingId": "00000007-0000-4000-8000-000000000009",
@@ -2836,6 +3014,19 @@
             "startFrame": 220,
             "endFrame": 300
           },
+          "said": {
+            "firstHeard": 18,
+            "words": [
+              "it",
+              "costs",
+              "three",
+              "point",
+              "five",
+              "million",
+              "dollars",
+              "hmm"
+            ]
+          },
           "readings": [
             {
               "readingId": "00000007-0000-4000-8000-000000000017",
@@ -2942,6 +3133,17 @@
           "span": {
             "startFrame": 350,
             "endFrame": 440
+          },
+          "said": {
+            "firstHeard": 30,
+            "words": [
+              "nobody",
+              "could",
+              "um",
+              "explain",
+              "the",
+              "bell"
+            ]
           },
           "readings": [
             {
