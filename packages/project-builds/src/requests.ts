@@ -1,4 +1,4 @@
-import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
+import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { ProjectDocumentError, type ProjectDocumentService } from "@vera/project-documents";
 
 import { validProjectUuid } from "./pairing.js";
@@ -44,6 +44,11 @@ function verified(row: RequestRow): boolean {
   return row.status === "verified_native" && row.native_verified;
 }
 
+function unreadFor(row: RequestRow, actor: string, role: string): boolean {
+  return row.outcome === null && (role === "editor" && actor === row.editor_id && row.editor_seen_at === null ||
+    role === "producer" && actor === row.producer_id && row.video_url !== null && row.producer_seen_at === null);
+}
+
 function view(row: RequestRow, actor: string, role: string, names?: ReadonlyMap<string, string>) {
   const status = row.outcome ?? (row.video_url !== null ? "ready_to_watch" :
     row.started_at === null ? "sent" : verified(row) ?
@@ -54,8 +59,7 @@ function view(row: RequestRow, actor: string, role: string, names?: ReadonlyMap<
     checkpointId: row.id, sourceRevision: safeNumber(row.source_revision), sourceDigest: row.source_digest,
     status, jobId: row.job_id ?? row.reuse_job_id, jobStatus: row.status, reasonCode: row.reason_code,
     reusesTimeline: row.reuse_job_id !== null, updateFromJobId: row.update_from_job_id, videoUrl: row.video_url,
-    unread: row.outcome === null && (role === "editor" && actor === row.editor_id && row.editor_seen_at === null ||
-      role === "producer" && actor === row.producer_id && row.video_url !== null && row.producer_seen_at === null),
+    unread: unreadFor(row, actor, role),
   };
 }
 
@@ -76,6 +80,7 @@ function videoLink(input: unknown): string {
 
 export class ProjectBuildRequestService {
   constructor(
+    private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly documents: ProjectDocumentService,
     private readonly savedHead: SavedHeadBuildGuard,
@@ -137,13 +142,42 @@ export class ProjectBuildRequestService {
 
   async read(projectId: string, user: User, requestId?: string) {
     if (!validProjectUuid(projectId) || (requestId !== undefined && !validProjectUuid(requestId))) return invalid();
-    return await this.auth.withAuthorizedMutation(projectId, user, "view_build_results", async (db, actor, { role }) => {
+    return await this.readRequest(projectId, user, requestId, false);
+  }
+
+  async listUnread(user: User) {
+    const db = await this.pool.connect();
+    let projects: readonly { project_id: string }[];
+    try {
+      projects = (await db.query<{ project_id: string }>(
+        "SELECT project_id FROM stt_build_requests WHERE outcome IS NULL AND " +
+        "((editor_id=$1 AND editor_seen_at IS NULL) OR " +
+        "(producer_id=$1 AND video_url IS NOT NULL AND producer_seen_at IS NULL)) " +
+        "ORDER BY sent_at DESC,id", [user.principalId])).rows;
+    } finally {
+      db.release?.();
+    }
+    const messages = [];
+    for (const { project_id: projectId } of projects) {
+      // A former recipient can remain on the request after their project access changes.
+      const request = await this.readRequest(projectId, user, undefined, true).catch((error: unknown) => {
+        if (error instanceof ProjectAuthError && (error.status === 403 || error.code === "project_archived")) return null;
+        throw error;
+      });
+      if (request?.unread) messages.push({ projectId, id: request.id, kind: request.kind,
+        ready: request.producerId === user.principalId, producerName: request.producerName });
+    }
+    return messages;
+  }
+
+  private async readRequest(projectId: string, user: User, requestId: string | undefined, unread: boolean) {
+    return await this.auth.withAuthorizedMutation(projectId, user, unread ? "preview_build" : "view_build_results", async (db, actor, { role }) => {
       if (role !== "producer" && role !== "editor") return forbidden();
       const row = (await db.query<RequestRow>(REQUEST +
         " AND ($2::uuid IS NULL AND r.outcome IS NULL OR r.id=$2)" +
         " AND ($3 OR r.editor_id=$4)", [projectId, requestId ?? null, role === "producer", actor])).rows[0];
       if (!row && requestId !== undefined) throw new BuildServiceError("not_found", 404);
-      if (!row) return null;
+      if (!row || (unread && !unreadFor(row, actor, role))) return null;
       const names = await this.auth.historyAuthorNamesInTransaction(db, projectId, [row.producer_id, row.editor_id]);
       return view(row, actor, role, names);
     });

@@ -451,12 +451,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     } : undefined);
     const pageInfrastructure = accountResearch
       ? { ...pageAuthoring, researchFor: accountResearch.researchFor } : pageAuthoring;
+    const buildRequests = new ProjectBuildRequestService(pool, auth, documents,
+      (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId));
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
-      requests: new ProjectBuildRequestService(auth, documents,
-        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
+      requests: buildRequests,
       withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
@@ -611,6 +612,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
+      principal => buildRequests.listUnread(principal),
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
