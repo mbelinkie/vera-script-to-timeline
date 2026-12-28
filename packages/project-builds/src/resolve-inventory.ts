@@ -217,14 +217,14 @@ function buildPlaces(id: string, version: string): boolean {
 function blocked(item: ItemRow, version: string): ResolveReason | null {
   if (item.missing_since !== null) return reason("missing");
   if (item.unsupported) return reason(item.unsupported.code, item.unsupported.missing);
-  if (item.kind === "render_preset" && item.fingerprint === null) return reason("preset_unreadable");
-  // The agent reports a render preset pass only after verifying MP4.
   const test = item.last_test;
   if (!test) return reason("not_tested");
   // A result for another Resolve build or an older file says nothing about this one.
   if (test.resolveVersion !== version) return reason("resolve_changed");
   if (test.fingerprint !== item.fingerprint) return reason("item_changed");
   if (test.outcome === "failed") return reason(test.reason ?? "not_accepted");
+  // A render preset pass verifies MP4. A matching fingerprint also proves its settings are unchanged.
+  if (item.kind === "render_preset" && item.fingerprint === null) return reason("preset_unreadable");
   if (item.kind === "builtin_transition" || item.kind === "fusion_transition") {
     if (!transitionMenuDescriptorV2(item.item_id)) return reason("no_build_route");
     if (!buildPlaces(item.item_id, version)) return reason("build_not_cleared");
