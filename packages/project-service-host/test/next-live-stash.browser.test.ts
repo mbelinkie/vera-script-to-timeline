@@ -189,6 +189,8 @@ it("#2252 stashes only the selected repeated word as a note, saves and undoes", 
     await caret(page, rows[0]!, 11, 16);
     await prose(page, rows[0]!).dispatchEvent("mouseup");
     const button = page.locator('[data-cmt-selbtn="stash"]');
+    await button.waitFor();
+    expect(await button.getAttribute("data-z51-unwired"), "selected-word Stash is still unwired").toBeNull();
     await button.click();
     await shows(page, ["alpha beta delta", "whole row"]);
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha beta delta", "whole row"]);

@@ -263,7 +263,7 @@ it("#2252 local authoring checks edit authorization before preparing a selected-
   })) as Response;
   const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
   const denied = await post("command", { document, command }, { "X-VERA-Session": sessionProof });
-  expect(denied.status).toBe(403);
+  expect(denied.status, "local selected-word Stash edit authorization").toBe(403);
   expect(await denied.json()).toEqual({ error: "action_not_allowed" });
   expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
 });
