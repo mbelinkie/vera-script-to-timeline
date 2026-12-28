@@ -125,6 +125,12 @@
 .ps-in-use { padding: 8px 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; font: 600 12.5px/1.4 Inter, sans-serif; color: #f2efe8; }
 .ps-fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: none; min-width: 0; }
 .ps-legend { padding: 0; margin-bottom: 6px; }
+.ps-pace-samples { display: grid; gap: 8px; min-width: 0; margin-inline-start: 24px; padding: 10px; border: 1px solid #2a2f38; border-radius: 8px; background: #12151a; }
+.ps-pace-samples[hidden], .ps-pace-samples [hidden] { display: none; }
+.ps-sample-details { display: grid; gap: 4px; padding: 8px 10px; border-inline-start: 3px solid #5a616b; background: #171a20; overflow-wrap: anywhere; }
+.ps-sample-excerpt { font: italic 400 12px/1.5 Inter, sans-serif; color: #f2efe8; }
+.ps-pace-samples > .ps-btn { justify-self: start; }
+.ps-btn.ps-btn-use { border-color: #2f7d46; background: #2f7d46; color: white; }
 .ps-now { display: grid; gap: 3px; padding-top: 10px; border-top: 1px solid #262b33; }
 .ps-now-text { font: 400 12px/1.5 Inter, sans-serif; color: #f2efe8; text-wrap: pretty; }
 .ps-scope { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 8px 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; }

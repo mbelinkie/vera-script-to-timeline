@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 type EntityId = str
 
@@ -206,6 +206,7 @@ class SubmittedTake(TypedDict):
     order: int
     span: FrameRange
     readings: list[ReadingEvidence]
+    said: NotRequired[SaidWords]
 
 
 class PublishedTake(TypedDict):
@@ -216,6 +217,7 @@ class PublishedTake(TypedDict):
     order: int
     span: FrameRange
     readings: list[PublishedReading]
+    said: NotRequired[SaidWords]
 
 
 class AnalysisSummary(TypedDict):
