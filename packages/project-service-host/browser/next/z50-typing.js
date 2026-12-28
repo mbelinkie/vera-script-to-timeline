@@ -142,7 +142,7 @@ export function createEdits({ document, status, remount }) {
     if (owner !== writer || sequence !== receiptSequence) return;
     const state = owner.read();
     if (loggedClip && result.ok && state.undoEpoch !== result.undoToken) return;
-    if (!result.ok || state.save !== "saved") {
+    if (!result.ok || !result.saved && state.save !== "saved") {
       // A clip acquisition refusal belongs to the action; the save strip still
       // retains its own unsaved/conflict warning independently.
       publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
@@ -444,6 +444,10 @@ export function createEdits({ document, status, remount }) {
     captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
+    refuseAction(message) {
+      receiptSequence++;
+      publish({ kind: "refusal", message });
+    },
     changed: notify,
     composition(active) { composing = active; },
     beginRestore(basis, token) {
