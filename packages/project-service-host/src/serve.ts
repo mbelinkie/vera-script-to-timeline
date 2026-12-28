@@ -518,7 +518,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         }
         return response;
       }
-      return await presentHistoryAuthors(request, await projects(request), auth, identity);
+      return await presentHistoryAuthors(request, await projects(request), auth, identity, infrastructure.historyAuthorNames);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
       try {

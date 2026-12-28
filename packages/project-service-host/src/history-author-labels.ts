@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ProjectAuthorizationService, SuiteIdentityPort } from "@vera/project-authorization";
-import type { CheckpointPage, DocumentHistoryPage } from "@vera/project-documents";
+import type { CheckpointPage, DocumentHistoryPage, HistoryAuthorNames } from "@vera/project-documents";
 
 export const HISTORY_FIRST_NAMES = "x-vera-history-first-names";
 const pagePath = /^\/v1\/projects\/([a-f0-9-]{36})\/(history|checkpoints)$/iu;
@@ -8,7 +8,7 @@ const firstName = (name: string) => name.split(/\s+/u, 1)[0]!;
 const nameKey = (name: string) => firstName(name).normalize().toLowerCase();
 
 export async function presentHistoryAuthors(request: Request, response: Response,
-  auth: ProjectAuthorizationService, identity: SuiteIdentityPort): Promise<Response> {
+  auth: ProjectAuthorizationService, identity: SuiteIdentityPort, historyAuthorNames?: HistoryAuthorNames): Promise<Response> {
   if (!response.ok || request.method !== "GET" || request.headers.get(HISTORY_FIRST_NAMES) !== "1") return response;
   const match = pagePath.exec(new URL(request.url).pathname);
   if (!match) return response;
@@ -23,7 +23,10 @@ export async function presentHistoryAuthors(request: Request, response: Response
       const { rows } = await db.query<{ actor_id: string }>(auth.sharedCatalog
         ? "SELECT user_id AS actor_id FROM public.project_members WHERE project_id=$1"
         : "SELECT actor_id FROM vera_project_members WHERE project_id=$1 AND active=true", [projectId]);
-      return await auth.historyAuthorNamesInTransaction(db, projectId, rows.map(row => row.actor_id));
+      const actorIds = rows.map(row => row.actor_id);
+      return historyAuthorNames
+        ? historyAuthorNames(projectId, actorIds)
+        : await auth.historyAuthorNamesInTransaction(db, projectId, actorIds);
     });
     const counts = new Map<string, number>();
     for (const name of names.values()) {
