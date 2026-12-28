@@ -235,10 +235,26 @@ it("#2226 card Stash and camera commands require an Editor's current write sessi
     const stashed = applyRowEditV2(document, revision, stash);
     expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
     if (!stashed.ok) throw new Error("invalid fixture");
+    const stillDocument = structuredClone(document), stillRow = stillDocument.activeDraft.blocks[0];
+    const stillSlot = stillRow?.type === "narration" ? stillRow.primaryVisualSequence?.slots[0] : undefined;
+    if (stillSlot?.kind !== "content") throw new Error("missing still slot");
+    stillSlot.payload = { kind: "visual", payloadId: slot.payload.payloadId, pictureKind: "image", audioPolicy: "mute",
+      source: { kind: "media_reference", mediaReferenceId: randomUUID() }, sourceUsage: null,
+      researchStill: { researchProjectId: randomUUID(), itemId: randomUUID(), itemVersion: 1, sourceId: randomUUID(), title: "Synthetic still",
+        provenance: { kind: "url", sourceUrl: "https://offline.example.invalid/still.webp", inputSha256: "a".repeat(64) },
+        original: { versionId: "original-v1", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp", width: 1, height: 1 } } };
+    const stashedStill = applyRowEditV2(stillDocument, revision, stash);
+    expect(stashedStill.ok, JSON.stringify(stashedStill.diagnostics)).toBe(true);
     const target = stashed.document.activeDraft.blocks[0];
     if (target?.type !== "narration") throw new Error("missing target");
     const camera = target.primaryVisualSequence?.slots.find(s => s.kind === "content" && s.payload.kind === "on_camera");
     if (!camera) throw new Error("missing camera");
+    const longDocument = structuredClone(document), longRow = longDocument.activeDraft.blocks[0];
+    if (longRow?.type !== "narration") throw new Error("missing long row");
+    longRow.text = "one two three";
+    longRow.tokens = [{ id: randomUUID(), value: "one", startOffset: 0, endOffset: 3 },
+      { id: randomUUID(), value: "two", startOffset: 4, endOffset: 7 }, { id: randomUUID(), value: "three", startOffset: 8, endOffset: 13 }];
+    const middle = longRow.tokens[1]!;
     const bodies = [
       { document, expectedRowEditRevision: revision, command: stash },
       { document, command: stash },
@@ -246,6 +262,13 @@ it("#2226 card Stash and camera commands require an Editor's current write sessi
         stashRowId: stash.stashRowId, destinationRowId: row.id, destinationSlotId: randomUUID() } },
       { document: stashed.document, expectedSequenceVersion: target.primaryVisualSequence!.version,
         command: { kind: "set_on_camera_framing", blockId: row.id, slotId: camera.id, framing: "tight" } },
+      // #2330: On Camera on words in the middle of the visual.
+      { document: longDocument, expectedSequenceVersion: row.primaryVisualSequence!.version, command: { kind: "add_visual_on_selection",
+        blockId: row.id, slotId: randomUUID(), payloadId: randomUUID(), startTokenId: middle.id, endTokenId: middle.id, visualType: "on_camera" } },
+      // #2343: the same two moves for a Research still.
+      { document: stillDocument, expectedRowEditRevision: revision, command: stash },
+      { document: stashedStill.document, expectedRowEditRevision: revision + 1, command: { kind: "insert_stash_visual",
+        stashRowId: stash.stashRowId, destinationRowId: row.id, destinationSlotId: randomUUID() } },
     ];
     const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);

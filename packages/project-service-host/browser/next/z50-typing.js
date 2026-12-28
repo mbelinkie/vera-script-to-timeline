@@ -7,12 +7,12 @@ import { textRanges } from "../spellcheck-controller.js";
 import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { row2Markers } from "./sidebar-navigation.js";
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
+import { wallControl, wallFocus } from "./z32-wall-of-text.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
 // The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
-export const wallControl = target => target?.closest?.('[data-z32-kind="wall-of-text"]');
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
 const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn], [data-z30-card] [data-frame], [data-z35-return] [data-frame]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
@@ -26,6 +26,8 @@ const editableProse = (target) => {
 // its row's controls and its name, in the toolbar (History, once closed) by its marker.
 function sameControl(document) {
   const active = document.activeElement;
+  const wall = wallFocus(active);
+  if (wall) return { ifActive: active, find: () => document.querySelector(wall) };
   const marker = active?.closest?.("#next-z11-row2") && row2Markers.find(name => active.hasAttribute(name));
   if (marker) return { ifActive: active, find: () => document.querySelector(`#next-z11-row2 [${marker}]`) };
   const id = active?.closest?.("[data-z20-block]")?.getAttribute("data-z20-block");
@@ -137,12 +139,16 @@ export function createEdits({ document, status, remount }) {
   let notice = () => "";
   let receiptSequence = 0;
   const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
-  async function actionReceipt(owner, sequence, result, message) {
+  async function actionReceipt(owner, sequence, result, message, loggedClip = false) {
     await owner.settled();
     if (owner !== writer || sequence !== receiptSequence) return;
     const state = owner.read();
+    if (loggedClip && result.ok && state.undoEpoch !== result.undoToken) return;
     if (!result.ok || !result.saved && state.save !== "saved") {
-      publish({ kind: "refusal", message: state.message || result.message || "The action could not be completed." });
+      // A clip acquisition refusal belongs to the action; the save strip still
+      // retains its own unsaved/conflict warning independently.
+      publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
+        state.message || result.message || "The action could not be completed." });
     } else {
       publish({ kind: "action", message, undoToken: result.undoToken });
     }
@@ -260,7 +266,7 @@ export function createEdits({ document, status, remount }) {
     }
   };
   const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
-  const redraw = (focus, focusOptions, owner = writer) => {
+  const redraw = (focus, focusOptions, owner = writer, wallAction) => {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
@@ -309,7 +315,7 @@ export function createEdits({ document, status, remount }) {
         if (target?.find) { target.find()?.focus?.({ preventScroll: true }); return; }
         if (focus?.selector) (document.querySelector(focus.selector) ??
           (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focus.options ?? focusOptions);
-      });
+      }, wallAction);
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
     }).finally(() => { redraws--; notify(); });
@@ -318,6 +324,12 @@ export function createEdits({ document, status, remount }) {
     // every region has settled and the redraw has finished restoring focus.
     notify();
     return remounting;
+  };
+  const redrawWallCopy = async (owner, focus) => {
+    // Narration typed while the copy was saving or reading back belongs in this redraw.
+    await owner.settled();
+    await writing?.finished;
+    if (owner === writer) await redraw(null, undefined, owner, focus);
   };
   // Only the blur refresh waits for a menu gesture. Explicit model redraws
   // supersede it, including a refused edit, and invalidate old mount holds.
@@ -661,6 +673,16 @@ export function createEdits({ document, status, remount }) {
         return result;
       });
     },
+    async selectedRowTransform(intent) {
+      if (!edits.writable) return { ok: false };
+      pendingBlur = null;
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.selectedRowTransform(intent);
+      if (owner !== writer) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, (result.label ?? "Move selected words") + " completed.");
+      return result;
+    },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. `message`
      * words the receipt. `beforeRedraw` (#1854) lets a press that began elsewhere finish on the old
      * page; false means the writer is now in a row's text, so the redraw waits until they leave it. */
@@ -688,8 +710,10 @@ export function createEdits({ document, status, remount }) {
       // S17 r11: a placed sound opens in Trim and timing.
       if (result.ok) audioCueId = result.cueId;
       if (result.ok || result.committed) await redraw(result.ok ? null : result.focus);
-      await actionReceipt(owner, sequence, result, "Audio placed.");
-      return result;
+      const loggedClip = source?.kind === "clip";
+      await actionReceipt(owner, sequence, result, "Audio placed.", loggedClip);
+      return loggedClip && result.ok && owner.read().undoEpoch !== result.undoToken
+        ? { ...result, superseded: true } : result;
     },
     /** The quote controller supplies a mount-owned authorization/lifetime guard. */
     async placeQuote(card, target, options = {}) {
@@ -724,6 +748,19 @@ export function createEdits({ document, status, remount }) {
         if (writer === owner) await release();
       }
     },
+    stageStash: (...args) => writer?.stageStash(...args),
+    stashProjection: current => writer?.stashProjection(current),
+    stashClip: pin => writer?.stashClip(pin),
+    stashCatalog: (...args) => writer?.stashCatalog(...args),
+    async stashCommand(resolve, label, focus, basis, research = false, after = focus) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.stashCommand(resolve, label, focus, basis, research, after);
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, label + " completed.");
+      return result;
+    },
     /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
     async placement(intent, label, { undoFocus = null, after = null } = {}) {
       if (!edits.writable) return { ok: false };
@@ -731,24 +768,37 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
+    /** #2229: the same, with the Research ranges the writer chose for the item, saved as one step. */
+    async rangePlacement(views, intent, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const result = await writer.rangePlacement(views, intent, label, { undoFocus, redoFocus: after });
+      if (result.ok) await redraw(result.focus);
+      return result;
+    },
     /** Cancel the draft and read the writer's current copy before restoring focus. */
-    refreshWallCopy(rowId, focus) {
-      writer?.discardRefusedWallCopy(rowId);
-      return redraw({ ...focus, ifActive: document.activeElement });
+    async refreshWallCopy(rowId, focus) {
+      const owner = writer, target = { ...focus, rowId, ifActive: document.activeElement };
+      if (!owner) return;
+      await owner.cancelWallCopy(rowId);
+      await redrawWallCopy(owner, target);
     },
     /**
      * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */
-    async visual(rowId, command, label, focus, expectedCopy) {
+    async visual(rowId, command, label, focus, expectedCopy, onSaved) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
+      const wallCopy = command.kind === "set_wall_of_text_copy";
+      const wallAction = wallCopy ? { ...focus, rowId, ifActive: document.activeElement } : undefined;
       const result = await owner.visual(rowId, command, label, focus, expectedCopy);
       if (owner !== writer) return result;
-      if (result.ok || command.kind !== "set_wall_of_text_copy") await redraw(focus);
+      if (result.ok) onSaved?.();
+      if (result.ok && wallAction) await redrawWallCopy(owner, wallAction);
+      else if (!wallCopy) await redraw(focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },

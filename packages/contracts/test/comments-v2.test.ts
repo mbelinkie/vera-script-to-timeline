@@ -522,7 +522,8 @@ it("replays one reattachment inverse across compaction without changing replies 
   expect(proof.before.status).toBe("stale");
   expect(applyCommentOperationV2(stale, stale.revision,
     { ...repair, reattachHistory: { ...proof, before: { ...proof.before, quotedText: "forged" } } }).ok).toBe(false);
-  let attached = apply(stale, { ...repair, reattachHistory: proof });
+  const targetLabel = "“Saved card”";
+  let attached = apply(stale, { ...repair, reattachHistory: proof, targetLabel });
   attached = apply(attached, { id: "reply", actorId: "peer", kind: "reply", threadId: repair.threadId,
     messageId: "peer-message", body: "Keep my reply", mentionActorIds: [] });
   attached = apply(attached, { id: "title", actorId: "peer", kind: "replace_document",
@@ -546,6 +547,8 @@ it("replays one reattachment inverse across compaction without changing replies 
   const folded = compactCommentStateV2(undone, false, digests);
   const roundtrip = deserializeCommentStateV2(serializeCommentStateV2(folded));
   expect(roundtrip).toEqual(folded);
+  expect(roundtrip.compacted?.operations.find(({ operation }) => operation.id === repair.id)?.operation)
+    .toMatchObject({ targetLabel });
   const redone = apply(roundtrip, { ...inverse, id: "redo", direction: "redo" });
   expect(redone.threads).toEqual(attached.threads);
   expect(redone.document).toEqual(attached.document);

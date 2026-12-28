@@ -1,4 +1,4 @@
-import { createBlankNarrationRow, rowGaps } from "./rows-editor.js";
+import { createBlankNarrationRow, rowGaps } from "./row-model.js";
 import { moveVisualBracket, proposeVisualRange, stepVisualBracket } from "./range-proposal.js";
 import { soundCrowdMessage, soundCrowds } from "./next/z23-music-model.js";
 import { ADD_VISUAL_TYPES, selectedSpokenWords } from "./visual-selection.js";

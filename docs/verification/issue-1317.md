@@ -1,10 +1,12 @@
 # What Resolve on this computer can do (#1317)
 
-**Status: not yet run against Resolve.** The code was written in a cloud session
-with no Resolve. Its tests use hand-written example answers
-(`tests/data/resolve_inventory/answers.json`) and a hand-written fake
-(`tests/test_resolve_inventory_native.py`). Both show that VERA handles such
-answers correctly. Neither shows that Resolve gives them.
+**Status: run against Resolve on 2026-12-27**, Studio 21.2.1 build 7, on the Mac.
+Results are under [What the Mac run showed](#what-the-mac-run-showed). The code
+was written without Resolve; the run found three faults, now fixed.
+
+`tests/data/resolve_inventory/answers.json` is what Resolve answered.
+`scenario.json` beside it, and the fake in
+`tests/test_resolve_inventory_native.py`, are hand-written cases.
 
 Every call to Resolve is in `resolve_inventory_native.py`. The decisions are in
 `resolve_inventory.py`, and the server's rules are in
@@ -20,25 +22,28 @@ Every call to Resolve is in `resolve_inventory_native.py`. The decisions are in
 | Throwaway project, quote-template check | [#647](issue-647.md), 21.2.0 build 6 |
 | Lower third with these exact values | #9 in RK-04, 21.2.0 build 6 |
 
-## Assumed, never seen by this code
+## What the Mac run showed
 
-1. The app's process is named exactly `Resolve`.
-2. `GetRenderPresetList` returns plain names, including Resolve's own presets.
-3. `ExportRenderPreset` works for Resolve's own presets, and an unchanged
-   preset exports identical bytes each time. If it doesn't, a tested preset
-   always asks for a new test.
-4. The bundled `Templates.drfx` is under
-   `DaVinci Resolve.app/Contents/Resources/Fusion/Templates`, and the all-users
-   folder is `/Library/Application Support/Blackmagic Design/DaVinci Resolve/Fusion/Templates`.
-   If the first is wrong, template lists stay partial and nothing is reported gone.
-5. The name `AddTransition` expects for a Fusion transition is its file name.
-   This held for the three tried in RK-40.
-6. After `LoadRenderPreset`, `SetRenderSettings` still controls the output folder,
-   and the render job reports that folder as `TargetDir`.
-7. No preset uploads when rendered this way. VERA refuses to test presets
-   named after a sharing service, but a renamed one would not be recognised.
-8. Closing the throwaway project leaves Resolve usable. The person has to
-   reopen their own project afterwards.
+| Assumption made before the run | Result on 21.2.1 build 7 |
+| --- | --- |
+| 1. The app's process is named exactly `Resolve` | Held. |
+| 2. `GetRenderPresetList` returns plain names, including Resolve's own presets | Held: 42 names, 37 of them Resolve's own. |
+| 3. `ExportRenderPreset` works for Resolve's own presets, and an unchanged preset exports identical bytes | **Wrong in part.** All 37 of Resolve's own presets are refused (`False`). Saved presets export, identically twice in a row. Identity after a restart was not checked. |
+| 4. The bundled `Templates.drfx` and the all-users folder are where the code looks | Held for `Templates.drfx`. The all-users folder exists and held no templates. |
+| 5. `AddTransition` takes a Fusion transition's file name | Held for Cross Dissolve and Slide Left from the bundled pack and one loose `.setting` file. |
+| 6. After `LoadRenderPreset`, `SetRenderSettings` still controls the output folder | Held for one saved preset, as QuickTime and as MP4. |
+| 7. No preset uploads when rendered this way | **Not proven.** Only a preset saved for this run was rendered, and its export names no sharing service. `Replay - …` presets were not refused by name; they are now. |
+| 8. Closing the throwaway project leaves Resolve usable | **Wrong in part.** A render test left Resolve on the Deliver page, and the next test refused to start. The page is now restored. Resolve shows an empty "Untitled Project" afterwards. |
+
+Also seen: the export path is a folder, and Resolve writes `<name>.xml` inside
+it. The code read it as a file, so every preset was "unreadable". Fixed.
+
+**Still true after the fixes: none of Resolve's own presets can be tested or
+selected.** They can't be exported, so VERA has nothing to notice a change by.
+Only presets saved on that computer can be. Changing this is a product decision.
+
+The test projects are saved in the library, except the empty ones used only to
+save a preset, which Resolve discarded on close.
 
 ## Steps for a session on the Mac
 

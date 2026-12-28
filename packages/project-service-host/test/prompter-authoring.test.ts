@@ -6,6 +6,7 @@ import { checkedDocument, type DocumentView } from "@vera/project-documents";
 import { describe, expect, it } from "vitest";
 
 import { prepareSavedPrompter, type PrompterExpectedSnapshot } from "../src/prompter-authoring.js";
+import { base, camera, clip, follow, narration } from "./review-pilot/harbor.js";
 
 const settings: PrompterExportSettings = {
   includeSectionNavigation: false, includeBeatNumbers: false,
@@ -58,6 +59,31 @@ function hash(value: string): string {
 }
 
 describe("prepareSavedPrompter", () => {
+  it("simplifies the saved text and retains the original beat and source data", () => {
+    const document = documentFixture();
+    const row = narration(1, "Watch the passing ferry now.", at => [
+      base(11, camera("wide")), follow(12, at("the passing"), clip(12, "Ferry")), follow(13, at("now."), camera("wide")),
+    ]);
+    document.activeDraft.blocks = [row as unknown as ScriptDocumentV2["activeDraft"]["blocks"][number]];
+    const view = savedView(document);
+    const before = structuredClone(view);
+    const original = prepareSavedPrompter(view, snapshot(view), settings);
+    const simplified = prepareSavedPrompter(view, snapshot(view), { ...settings, simplifyCameraChanges: true });
+    expect(original.status).toBe(200);
+    expect(simplified.status).toBe(200);
+    if (original.status !== 200 || simplified.status !== 200) return;
+    expect(original.body.text).toBe("[OC] Watch [VO] the passing ferry [OC] now.\n");
+    expect(simplified.body.text).toBe("[OC] Watch the passing ferry now.\n");
+    expect(simplified.body.textSha256).toBe(hash(simplified.body.text));
+    expect(simplified.body.sourceDocument).toEqual(original.body.sourceDocument);
+    const { textSha256, settings: frozenSettings, ...companion } = JSON.parse(simplified.body.sidecarJson) as
+      Extract<ReturnType<typeof exportPrompter>, { ok: true }>["sidecar"];
+    expect(frozenSettings).toEqual({ ...settings, simplifyCameraChanges: true });
+    expect(textSha256).toBe(simplified.body.textSha256);
+    expect(JSON.parse(original.body.sidecarJson)).toEqual({ ...companion, settings, textSha256: original.body.textSha256 });
+    expect(view).toEqual(before);
+  });
+
   it("returns one frozen #37 pair for the verified saved head, identical across runs without mutation", () => {
     const view = savedView();
     const before = structuredClone(view);

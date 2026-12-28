@@ -94,7 +94,8 @@ export function visualOf(savedDocument, rowId, slotId) {
 
 // The current host's delete and type-change commands address narration slots,
 // including waiting slots, not visual-only rows. Never manufacture such a command.
-const canDelete = visual => !!visual && visual.kind !== "oc" && visual.placement !== "standalone";
+// On Camera in the middle of a visual is a cutaway of it: deleting it gives the words back to that visual.
+const canDelete = visual => !!visual && (visual.kind !== "oc" || !!visual.cutaway) && visual.placement !== "standalone";
 // On Camera isn't a saved visual: a new type is a new visual on exactly its words, so only types with no source to pick.
 const CAMERA_TO = { capture: "web_capture", placeholder: "onscreen_placeholder", needfind: "need_to_find", undefined: "visual_undefined" };
 function canChange(visual, type) {
@@ -107,14 +108,14 @@ function canChange(visual, type) {
 const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { meta } : {}) });
 
 /** r36 "vmore": the card's ⋯. Pinned clips use a new occurrence when their type changes. */
-export function cardMenu({ kind, words, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, commentAnchor, camera }) {
-  const visual = canDelete({ kind, placement });
+export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, commentAnchor, camera }) {
+  const visual = canDelete({ kind, cutaway, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
   if (named) items.push(entry("Rename…", renameBasis ? "rename" : null, "this placement only; the source file keeps its name"));
   if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
-  items.push(entry("Change type…", (visual && (!pinned || replacePinned)) || (kind === "oc" && camera) ? "type" : null));
+  items.push(entry("Change type…", (kind === "oc" ? camera : visual && (!pinned || replacePinned)) ? "type" : null));
   if (stashBasis) items.push(entry("Stash", "stash"));
   if (commentAnchor !== null) items.push(entry("Comment", commentAnchor ? "comment" : null));
   items.push(entry("Delete", visual && !standalone ? "delete" : null));

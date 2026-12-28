@@ -50,6 +50,7 @@ export type SaveForPreview = (projectId: string, intent: BuildIntent & { buildCl
 
 export interface AcceptedSourceAuthority {
   /** Trusted backend adapter. Must read *accepted*, versioned records using this exact SQL transaction.
+   * Hold any mutable acceptance state stable until the transaction ends.
    * A user-supplied list, #158 observation or general Research access is NOT an implementation. */
   verifySelected(db: SqlClient, projectId: string, selected: readonly SourcePin[]):
     Promise<readonly SourcePin[] | null>;
@@ -326,13 +327,12 @@ export async function assertReleaseSource(db: SqlClient, row: FrozenRow): Promis
   }
 }
 
-/** A head edit must NOT silently rebase an older frozen Preview, nor changed settings
- * any job. A Release keeps its approved checkpoint however far the head has moved. */
-export async function stillCurrent(db: SqlClient, row: FrozenRow): Promise<boolean> {
+/** During delivery, lock mutable inputs through enqueue. Release uses the append-only checkpoint. */
+export async function stillCurrent(db: SqlClient, row: FrozenRow, lock = false): Promise<boolean> {
   await assertReleaseSource(db, row);
   const settings = (await db.query<SettingsRow>(
     "SELECT settings_revision,settings_json,content_digest FROM stt_project_settings " +
-      "WHERE project_id=$1", [row.project_id],
+      "WHERE project_id=$1" + (lock ? " FOR SHARE" : ""), [row.project_id],
   )).rows[0];
   if (!settings) return false;
   verifyStoredBytes(settings.settings_json, settings.content_digest, row.project_id);
@@ -341,7 +341,7 @@ export async function stillCurrent(db: SqlClient, row: FrozenRow): Promise<boole
   if (row.build_class === "release") return true;
   const head = (await db.query<HeadRow>(
     "SELECT document_id,revision,document_json,content_digest FROM stt_document_heads " +
-      "WHERE project_id=$1", [row.project_id],
+      "WHERE project_id=$1" + (lock ? " FOR SHARE" : ""), [row.project_id],
   )).rows[0];
   if (!head) return false;
   verifyStoredBytes(head.document_json, head.content_digest, row.project_id, head.document_id);

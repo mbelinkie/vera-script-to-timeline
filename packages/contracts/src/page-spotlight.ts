@@ -3,7 +3,7 @@ import { planSpotlightCues } from "./authoring-v2-spotlight-cues.js";
 import { pagePlacementProblem } from "./authoring-v2-page.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import type {
-  NarratedVisualPayloadV2, NarrationBlockV2, PageSpotlightInputV1, PageSpotlightV1, RationalRate, StandaloneVisualPayloadV2,
+  NarratedVisualPayloadV2, NarrationBlockV2, PageSpotlightInputV1, PageSpotlightV1, RationalRate, StandaloneVisualPayloadV2, TimelineEventV2,
 } from "./generated/contracts-v2.js";
 import { readPageRevision } from "./page-revision.js";
 import { DEFAULT_FADE_SECONDS } from "./youtube-presentation-evaluator.js";
@@ -17,15 +17,21 @@ const fadeFrames = ({ numerator, denominator }: RationalRate): number =>
 export interface PageSpotlightPlacement {
   payload: NarratedVisualPayloadV2 | StandaloneVisualPayloadV2;
   projectId: string;
-  row: NarrationBlockV2;
+  row: NarrationBlockV2 | undefined;
   /** Each spoken word's program frame. */
   wordFrames: ReadonlyMap<string, number>;
-  recordRange: { startFrame: number; endFrame: number };
+  pictures: readonly Pick<TimelineEventV2, "recordRange" | "pictureTreatment">[];
   frameRate: RationalRate;
 }
 
 export function pageSpotlight(placement: PageSpotlightPlacement, input: PageSpotlightInputV1 | undefined): PageSpotlightV1 | string {
-  const { payload, row, recordRange } = placement;
+  const { payload, row, pictures } = placement;
+  const picture = pictures[0];
+  if (!picture || pictures.length !== 1 || !row)
+    return "A page with highlight cues must be one uninterrupted shot over its own narration.";
+  if (picture.pictureTreatment && "background" in picture.pictureTreatment)
+    return "Highlights can't be built on a page with a colored background. Use black for this project's images.";
+  const { recordRange } = picture;
   const { source, pageCues: cues = [] } = payload;
   if (!input) return "The highlights for this page are not prepared. Prepare the page again.";
   const problem = pagePlacementProblem(payload, placement.projectId);
