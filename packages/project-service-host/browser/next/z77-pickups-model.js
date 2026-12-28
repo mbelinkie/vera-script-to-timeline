@@ -6,6 +6,13 @@ const record = value => value !== null && typeof value === "object" && !Array.is
 const isLine = line => record(line) && [line.id, line.rowId, line.endTokenId, line.text, line.readCamera].every(value => typeof value === "string") &&
   Array.isArray(line.cameraCues);
 
+// Export receipts round-trip through JSONB, which can reorder object keys.
+export function recordingStatusKey(value) {
+  return JSON.stringify(value, (_, part) => record(part)
+    ? Object.fromEntries(Object.keys(part).sort().map(key => [key, part[key]]))
+    : part);
+}
+
 export function pickupRequest(head, options, choices) {
   return { ...prompterRequest(head, options), pickups: { includeContext: options.includeContext, choices } };
 }

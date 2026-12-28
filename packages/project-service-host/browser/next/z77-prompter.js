@@ -6,7 +6,8 @@ import { recordingRead } from "./recording-read.js";
 import { openAddress } from "./sidebar-navigation.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { drawNothingLeft, drawPickups, nothingChosen, placeNodes } from "./z77-pickups.js";
-import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest, readNoMore, readToo, unlabeledPassages } from "./z77-pickups-model.js";
+import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest, readNoMore, readToo, recordingStatusKey,
+  unlabeledPassages } from "./z77-pickups-model.js";
 
 // The toolbar's Prompter button (#2010) opens the project's own address with
 // float=prompter; this region owns the page itself.
@@ -214,7 +215,7 @@ export function mountPrompter(ctx) {
 
   function showCount() {
     // Two reasons to record one sentence are one passage, which only the list itself can tell.
-    const list = JSON.stringify(recording()?.status?.entries);
+    const list = recordingStatusKey(recording()?.status?.entries);
     if (shownPickups) counted = { head: basis, list, count: shownPickups.passages.length };
     const count = counted && counted.list === list && samePrompterHead(counted.head, head()) ? counted.count : recording()?.count ?? null;
     modeCount.textContent = count === null ? "" : String(count);
@@ -527,8 +528,8 @@ export function mountPrompter(ctx) {
     if (disposed || !pickupsMode() || !shownPickups || recording()?.failed) return;
     const current = recording()?.status;
     if (shownPickups.revision !== current?.script.revision) return;
-    if (JSON.stringify(shownPickups.needed) !== JSON.stringify(current.entries)) void prepare(false);
-    else if (JSON.stringify(shownPickups.lastPrompter) !== JSON.stringify(current.lastPrompter)) {
+    if (recordingStatusKey(shownPickups.needed) !== recordingStatusKey(current.entries)) void prepare(false);
+    else if (recordingStatusKey(shownPickups.lastPrompter) !== recordingStatusKey(current.lastPrompter)) {
       showPickups({ ...shownPickups, lastPrompter: current.lastPrompter });
     }
   }
