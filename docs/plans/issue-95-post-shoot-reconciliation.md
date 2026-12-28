@@ -293,3 +293,62 @@ appropriate synthetic browser test and the managed `validate:fast` gate are
 deferred to final phase; independent review and required CI remain pending.
 No separate visual/native evidence, full gate, provider or real media check
 was attempted. Preserve the local-only publication hold.
+
+### Phase 2 recovery and bounded decision (2026-12-28)
+
+Recovered the committed phase-1 head
+`bb3e053aee11e61b6eb8ee7a351d9e857bc4a926` without uncommitted work.
+The archived handoff records phase 1 done; the new assignment names phase 2
+and explicitly authorizes recovery. No prior phase-2 gate receipt or published
+PR association is present in the ticket records; no matching remote-tracking
+branch was observed. The inspected main ref remains
+`6e2178ab9c8e4363d6d106ec1effaa0b9bf6af61`.
+Phase-1 results above are retained evidence, not new phase-2 executions.
+
+**Decision: keep the authorized slice documentation-only.** Read the actual
+existing assertions, not only the test names. The Python
+`test_projection_reword_one_row_punctuation_another` checks formatting-only
+classification, preserved take state, stale wording, no usable old cut or
+alternate, and orphan reporting. The V2 "punctuation only" test checks both
+chosen reading IDs and ranges; "change word h after the split, then type it
+back" checks retained and suspended ranges simultaneously, then restoration.
+The touched-helper suite distinguishes untouched punctuation/join from changed
+spoken words; saved-service coverage checks exact revision/digest, changed
+entry and restoration, while host coverage checks read-only role/project
+boundaries. A second synthetic mixed V2 case would repeat those existing
+invariants without proving the missing browser-to-build authority or
+incremental conform integration. No independently authorized missing product
+behavior was established. Do not add a redundant regression or edit another
+owner's matcher, UI, contract, or schema. Mutation testing is **N/A**: no
+production/test guard is added or modified.
+
+**Author review:** reviewed the plan and complete docs-only diff for source
+identity, dependency/owner attribution, stale vs current authority, permission
+and read/write separation, retained evidence, unknown vs offline, explicit
+consent and the no-publication boundary. Existing tests cited above support
+the bounded decision. No material finding in the documentation-only slice;
+the absence of accepted V2-to-recorded-build linkage, exact approved
+held-edit/restore UI and verified selective-rebuild proof remains explicit.
+This is author review, not independent acceptance. The repo's code-change
+review threshold is not triggered by this Markdown-only change; independent
+technical/issue-specific acceptance remains required before delivery/closure.
+
+**Exact-head verification intent:** Conductor runs the immutable candidate
+through the managed Linux checkout, including these existing focused suites:
+
+- `npm run lint:typescript`
+- `npm run test -w @vera/contracts -- test/presenter-recording-status.test.ts test/presenter-choices-v2.test.ts test/presenter-sentences.test.ts`
+- `uv run --frozen pytest -q tests/test_presenter_approvals.py tests/test_recorded_conform.py tests/test_recorded_conform_cli.py`
+- `npm run test -w @vera/project-documents -- test/presenter-recording-status.test.ts`
+- `npm run test -w @vera/project-service-host -- test/presenter-recording-status.test.ts test/presenter-recording-list.test.ts`
+- `npm run test -w @vera/project-service-host -- test/presenter-recording-list.browser.test.ts`
+- Standard exact-SHA preflight and `npm run validate:fast`.
+
+The browser suite uses generated local fixtures; this is functional automation,
+not independent visual acceptance. No design region is changed or locked by
+this Markdown-only diff, so no targeted design-seed gate is applicable.
+No new failing assertion or baseline comparison is known. These commands
+are **pending**, not passed, at author handoff; Conductor owns terminal
+receipts and final handoff. No aggregate gate is started from this chat.
+The Director's hold still prohibits push or PR creation; later PR text must
+use Refs #95, not Closes, and leave the outstanding acceptance work visible.
