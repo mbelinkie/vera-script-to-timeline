@@ -40,15 +40,16 @@ test("the account label and email come from the verified account context", () =>
   assert.equal(headerModel(saved).accountEmail, "");
 });
 
-test("the design comparison renders the full administrator account menu", async () => {
+test("live account menu: keyboard, resize, outside dismissal and fake signout", { timeout: 120_000 }, async () => {
   const { chromium } = await import("playwright");
   const { startStaticServer, LAUNCH_ARGS } = await import("../visual-fidelity-capture.mjs");
   const server = await startStaticServer(join(REPOSITORY_ROOT, "packages/project-service-host/browser"));
-  let browser;
+  const startUrl = server.baseUrl + "/next/frame.css";
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   try {
-    browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
-    const page = await browser.newPage();
-    await page.goto(server.baseUrl + "/next/frame.css");
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(startUrl);
+    // The comparison fixture must include the full approved Administrator menu.
     for (const viewport of ["1280x800", "1024x768"]) {
       await page.setContent('<div id="next-z10-header"><div data-popwrap="acct"></div></div>');
       await setupAccount({ page, viewport });
@@ -56,24 +57,10 @@ test("the design comparison renders the full administrator account menu", async 
       assert.equal(await menu.getByText("alex@harborlights.org").count(), 1, viewport);
       assert.equal(await menu.getByRole("menuitem", { name: /Planned downtime notice/ }).count(), 1, viewport);
     }
-  } finally {
-    await browser?.close();
-    await server.close();
-  }
-});
-
-test("live account menu: keyboard, resize, outside dismissal and fake signout", { timeout: 120_000 }, async () => {
-  const { chromium } = await import("playwright");
-  const { startStaticServer, LAUNCH_ARGS } = await import("../visual-fidelity-capture.mjs");
-  const server = await startStaticServer(REPOSITORY_ROOT);
-  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
-  try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await page.goto(server.baseUrl + "/package.json");
     await page.setContent('<div id="host"></div><button id="outside">Outside</button>');
-    await page.addStyleTag({ url: server.baseUrl + "/packages/project-service-host/browser/next/z10-account.generated.css" });
+    await page.addStyleTag({ url: server.baseUrl + "/next/z10-account.generated.css" });
     await page.evaluate(async () => {
-      const { mountHeader, releaseHeader } = await import("/packages/project-service-host/browser/next/z10-header.js");
+      const { mountHeader, releaseHeader } = await import("/next/z10-header.js");
       const host = document.getElementById("host");
       window.mount = (saved) => {
         window.cleanup?.(); releaseHeader(host);
@@ -138,7 +125,7 @@ test("live account menu: keyboard, resize, outside dismissal and fake signout", 
       await Promise.resolve();
     }, receipt("local", "producer", proof));
     assert.equal(await page.evaluate(() => window.fakeCalls[0].options.signal.aborted), true);
-    assert.equal(page.url(), server.baseUrl + "/package.json");
+    assert.equal(page.url(), startUrl);
     await button.click();
     assert.equal(await signout.count(), 0);
     assert.equal(await panel.getAttribute("aria-label"), "Local browser");
