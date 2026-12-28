@@ -854,11 +854,33 @@ it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, w
   const projectRevisionId = "revision_" + "b".repeat(24);
   const settingSha256 = "sha256:" + "c".repeat(64);
   let templateAvailable = true;
-  await footage(true, async ({ h, rows, open }) => {
+  await footage(true, async ({ h, rows, open, errors }) => {
     await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
       settings: { schemaVersion: "authoring-project-settings/v2", id: randomUUID(), projectId: h.projectId,
         version: 1, settingsHash: "sha256:" + "a".repeat(64), quoteTemplateProjectRevisionId: projectRevisionId } });
-    const page = await open("editor", "&panel=closed");
+    // Closed-Library startup waits for the hidden count read (whose own
+    // deadline is 60 s). This workflow test is not a startup speed test.
+    // Allow that bounded setup to settle, then restore the ordinary 10 s
+    // interaction default. Explicit assertion/poll deadlines stay unchanged.
+    let openingPage: Page | undefined;
+    let countRead = "not observed";
+    const page = await open("editor", "&panel=closed", async opening => {
+      openingPage = opening;
+      opening.setDefaultTimeout(75_000);
+      opening.on("request", request => {
+        if (new URL(request.url()).pathname.endsWith("/library-counts")) countRead = "pending";
+      });
+      opening.on("response", response => {
+        if (new URL(response.url()).pathname.endsWith("/library-counts")) countRead = `HTTP ${response.status()}`;
+      });
+      opening.on("requestfailed", request => {
+        if (new URL(request.url()).pathname.endsWith("/library-counts")) countRead = request.failure()?.errorText ?? "failed";
+      });
+    }).catch(async (error: unknown) => {
+      const state = await openingPage?.locator("#next-frame").getAttribute("data-state", { timeout: 1_000 }).catch(() => "unavailable");
+      throw new Error(`Closed Library startup: frame=${state ?? "missing"}; count read=${countRead}; page errors=${JSON.stringify(errors)}`, { cause: error });
+    });
+    page.setDefaultTimeout(10_000);
     const before = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
     const row = before.activeDraft.blocks.find(block => block.id === rows[0])!;
     if (row.type !== "narration") throw new Error("Missing narration");
