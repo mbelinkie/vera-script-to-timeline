@@ -6,12 +6,14 @@ import type {
 } from "./generated/contracts-v2.js";
 import { articleAnchorProblem, articlePin, articlePresentationProblem } from "./article-presentation.js";
 import { articlePage } from "./article-presentation-framing.js";
+import { resolveHighlightAppearance } from "./highlight-appearance.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { evaluateYouTubePresentation, type EvaluationInput, type ShotSample } from "./youtube-presentation-evaluator.js";
 
 type Visual = NarratedVisualPayloadV2 | StandaloneVisualPayloadV2;
 export interface ArticleShotPlan {
   pin: Pick<ArticlePresentationV2, "captureId" | "captureVersion" | "rasterDigest">;
+  raster: { width: number; height: number };
   recordRange: FrameRangeV2;
   frameRate: RationalRate;
   input: EvaluationInput;
@@ -85,7 +87,7 @@ export function planArticleShot({
     // Validate all saved geometry, ordering, fades and resolved ranges even
     // when the first displayed frame has no highlights.
     evaluateYouTubePresentation(input, 0);
-    return { pin, recordRange: { ...picture }, frameRate: { ...frameRate }, input };
+    return { pin, raster: { width: raster.width, height: raster.height }, recordRange: { ...picture }, frameRate: { ...frameRate }, input };
   } catch (error) {
     return error instanceof Error ? error.message : "Article timing could not be resolved.";
   }
@@ -97,4 +99,27 @@ export function sampleArticleShot(plan: ArticleShotPlan, recordFrame: number): S
   if (!Number.isSafeInteger(recordFrame) || recordFrame < startFrame || recordFrame >= endFrame)
     throw new RangeError("Article sample is outside its shot.");
   return evaluateYouTubePresentation(plan.input, (recordFrame - startFrame) * plan.frameRate.denominator / plan.frameRate.numerator);
+}
+
+/** Compact, bounded renderer input. Keep sampling in the shared evaluator, not
+ * in a second Python interpolation implementation. Ranges are absolute and
+ * half-open; callers may request adjacent batches without a repeated frame. */
+export function sampleArticleFrames(plan: ArticleShotPlan, range: FrameRangeV2) {
+  const { startFrame, endFrame } = range;
+  if (![startFrame, endFrame].every(Number.isSafeInteger) ||
+      startFrame < plan.recordRange.startFrame || endFrame > plan.recordRange.endFrame ||
+      endFrame <= startFrame || endFrame - startFrame > 1200)
+    throw new RangeError("Invalid or oversized article render frame batch.");
+  // Cap the worst-case box/frame product before allocating the batch.
+  // Dense highlight sets can be sampled in smaller adjacent batches.
+  const boxCount = plan.input.groups.reduce((count, group) => count + group.boxes.length, 0);
+  if ((endFrame - startFrame) * boxCount > 80_000)
+    throw new RangeError("Article render frame batch has too much highlight geometry; request a smaller batch.");
+  const featherPageUnits = resolveHighlightAppearance(plan.input.appearance).featherPageUnits;
+  return Array.from({ length: endFrame - startFrame }, (_, index) => {
+    const recordFrame = startFrame + index;
+    const { crop, dimOpacity, groups } = sampleArticleShot(plan, recordFrame);
+    return { recordFrame, crop, dimOpacity, featherPageUnits,
+      boxes: groups.flatMap(group => group.boxes).filter(box => box.strength > 0) };
+  });
 }

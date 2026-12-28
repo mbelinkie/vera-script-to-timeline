@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { articleAnchorProblem, articlePin, articlePresentationProblem } from "../src/article-presentation.js";
-import { planArticleShot, sampleArticleShot } from "../src/article-presentation-timing.js";
+import { planArticleShot, sampleArticleShot, sampleArticleFrames } from "../src/article-presentation-timing.js";
 import { validateArticlePresentationStructure } from "../src/authoring-v2-structure.js";
 import type { ArticlePresentationV2, NarratedVisualPayloadV2, NarrationBlockV2, WordInpointAnchor } from "../src/generated/contracts-v2.js";
 
@@ -87,6 +87,23 @@ describe("recorded article timing", () => {
     if (typeof cut === "string") throw new Error(cut);
     expect(sampleArticleShot(cut, 147).crop.width).toBe(1480);
     expect(sampleArticleShot(cut, 148).crop.width).toBe(960);
+  });
+  it("supplies exact adjacent renderer batches without repeating the Out frame", () => {
+    const plan = planArticleShot(setup());
+    if (typeof plan === "string") throw new Error(plan);
+    expect(plan.raster).toEqual({ width: 1280, height: 4800 });
+    const frames = sampleArticleFrames(plan, { startFrame: 107, endFrame: 113 });
+    expect(frames.map(frame => frame.recordFrame)).toEqual([107, 108, 109, 110, 111, 112]);
+    expect(frames.at(-1)!.crop).toEqual(sampleArticleShot(plan, 112).crop);
+    expect(frames.at(-1)!.dimOpacity).toBe(sampleArticleShot(plan, 112).dimOpacity);
+    expect(frames.at(-1)!.featherPageUnits).toBe(5);
+    expect(sampleArticleFrames(plan, { startFrame: 113, endFrame: 114 })[0]!.recordFrame).toBe(113);
+    expect(() => sampleArticleFrames(plan, { startFrame: 159, endFrame: 161 })).toThrow(/batch/);
+    expect(() => sampleArticleFrames(plan, { startFrame: 100, endFrame: 100 })).toThrow(/batch/);
+    const group = plan.input.groups[0]!;
+    const dense = { ...plan, input: { ...plan.input,
+      groups: [{ ...group, boxes: Array.from({ length: 2000 }, (_, i) => ({ ...group.boxes[0]!, id: String(i) })) }] } };
+    expect(() => sampleArticleFrames(dense, { startFrame: 100, endFrame: 160 })).toThrow(/too much highlight geometry/);
   });
   it("refuses interruption, missing timing, stale capture, and off-shot cues", () => {
     const input = setup();

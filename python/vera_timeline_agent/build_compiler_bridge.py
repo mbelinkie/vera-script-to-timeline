@@ -85,9 +85,13 @@ def invoke_bridge(
     dependencies: Path,
     *,
     timeout: float = 60.0,
+    article_sample: tuple[str, int, int] | None = None,
 ) -> BridgeOutput:
     if kind not in _SCRIPTS:
         raise BuildJobError("unrecognized local compiler operation")
+    if article_sample is not None and kind != "article-plan":
+        raise BuildJobError("frame sampling requires the article planner")
+    extra = [str(value) for value in article_sample] if article_sample else []
     raw_doc, raw_deps = hash_file(document), hash_file(dependencies)
     script = _SCRIPTS[kind]
     hash_file(script)
@@ -105,7 +109,7 @@ def invoke_bridge(
         raise NeedsAction("local compiler requires pinned Node v24.19.0")
     try:
         result = subprocess.run(
-            ["node", str(script), str(document), str(dependencies)],
+            ["node", str(script), str(document), str(dependencies), *extra],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -138,12 +142,31 @@ def invoke_bridge(
         raise BuildJobError("compiler input changed during compilation")
     if kind == "article-plan":
         plan = data.get("result")
-        if (
-            not isinstance(plan, dict)
-            or plan.get("ok") is not True
-            or not isinstance(plan.get("entries"), list)
-        ):
+        if not isinstance(plan, dict) or plan.get("ok") is not True:
             raise BuildJobError("article shot plan is blocked")
+        if article_sample is None:
+            if not isinstance(plan.get("entries"), list) or "request" in data:
+                raise BuildJobError("unexpected article plan response")
+        else:
+            payload_id, start, end = article_sample
+            samples = plan.get("samples")
+            entry = plan.get("entry")
+            if (
+                data.get("request")
+                != {"payloadId": payload_id, "startFrame": start, "endFrame": end}
+                or not isinstance(entry, dict)
+                or entry.get("payloadId") != payload_id
+                or not isinstance(samples, list)
+                or not 0 < end - start <= 1200
+                or len(samples) != end - start
+                or any(
+                    not isinstance(sample, dict) or sample.get("recordFrame") != frame
+                    for frame, sample in enumerate(samples, start)
+                )
+            ):
+                raise BuildJobError(
+                    "article frame batch differs from the requested occurrence or range"
+                )
         return BridgeOutput(kind, raw_doc, raw_deps, data)
     needs = data.get("needs")
     if not isinstance(needs, dict) or needs.get("ok") is not True:
