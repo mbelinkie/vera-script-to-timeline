@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
-import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
+import type { VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { researchClipTitleV2, transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -346,6 +347,89 @@ it("#2226 Viewer cannot change a card or framing, even with a forged valid Renam
   });
 }, 120_000);
 
+it("#2248 edits only the chosen visual-only hold, refuses invalid values, saves, undoes and reloads", async () => {
+  const h = await accountFixture();
+  const rowId = randomUUID(), firstId = randomUUID(), secondId = randomUUID();
+  try {
+    const before = await saved(h);
+    const document = structuredClone(before.document);
+    const picture = (payloadId: string, description: string) => ({
+      kind: "visual" as const, payloadId, pictureKind: "unresolved_visual" as const,
+      source: { kind: "unresolved_visual" as const, wantedPictureKind: "image" as const, description },
+      audioPolicy: "mute" as const, framingPolicy: "contain" as const,
+    });
+    const row: VisualOnlyBlockV2 = {
+      type: "visual_only", id: rowId, orderKey: "row-" + rowId, version: 1,
+      payload: picture(firstId, "First still"),
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      additionalVisuals: [{ payload: picture(secondId, "Second still"),
+        visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 2500 } }],
+    };
+    document.activeDraft.blocks.push(row);
+    const validation = validateScriptDocumentV2(document);
+    expect(validation.valid, JSON.stringify(validation.diagnostics)).toBe(true);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document,
+    });
+  } catch (error) { await h.stop(); throw error; }
+  await opened(h, async ({ open }) => {
+    const page = await open("editor");
+    const card = (p: Page, id: string) => p.locator(`[data-z32-row="${rowId}"][data-z32-payload="${id}"]`);
+    const field = (p: Page, id: string) => card(p, id).locator("[data-holdin]");
+    const target = field(page, secondId);
+    const holds = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === rowId);
+      if (row?.type !== "visual_only") throw new Error("Missing synthetic visual-only row");
+      return [row, ...(row.additionalVisuals ?? [])].map(item =>
+        [item.payload.payloadId, item.visualOnlyTiming.durationOverrideMs]);
+    };
+    const expected = (ms: number) => [[firstId, 4000], [secondId, ms]];
+    expect(await target.inputValue()).toBe("2.5");
+    await target.click();
+    expect(await target.getAttribute("data-z32-unwired")).toBeNull();
+    expect(await target.isEditable()).toBe(true);
+    await target.hover();
+    expect(await card(page, secondId).evaluate(node => getComputedStyle(node, "::after").display)).toBe("none");
+    const untouched = await saved(h);
+    for (const invalid of ["0", "-1", "1.0009", "1e2"]) {
+      await target.fill(invalid);
+      await target.press("Enter");
+      expect(await target.inputValue()).toBe("2.5");
+    }
+    await target.fill("6");
+    await target.press("Escape");
+    expect(await target.inputValue()).toBe("2.5");
+    expect(await saved(h)).toEqual(untouched);
+    await target.fill("1.001");
+    await target.press("Enter");
+    await expect.poll(holds, poll).toEqual(expected(1001));
+    await expect.poll(() => target.inputValue(), poll).toBe("1.001");
+    await undo(page);
+    await expect.poll(holds, poll).toEqual(expected(2500));
+    await expect.poll(() => target.inputValue(), poll).toBe("2.5");
+    await target.fill("3.125");
+    await target.press("Tab");
+    await expect.poll(holds, poll).toEqual(expected(3125));
+    await reload(page);
+    expect(await target.inputValue()).toBe("3.125");
+    expect(await field(page, firstId).inputValue()).toBe("4.0");
+    const viewer = await open("viewer");
+    await card(viewer, secondId).waitFor();
+    expect(await field(viewer, secondId).count()).toBe(0);
+    expect(await card(viewer, secondId).innerText()).toContain("3.125");
+    const before = await saved(h);
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const denied = await h.request("/authoring/command", "viewer", {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ document: before.document, expectedRowEditRevision: before.document.rowEditRevision ?? 0,
+        command: { kind: "set_visual_only_hold", rowId, payloadId: secondId, holdSeconds: 5 } }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    expect(await saved(h)).toEqual(before);
+  });
+}, 120_000);
+
 
 it("#2226 Add visual opens the authorized Library picker, cancel is inert and choose saves one waiting placement", async () => {
   const root = await mkdtemp(join(tmpdir(), "vera-card-picker-"));
@@ -477,13 +561,15 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     const seed = await createPresentationSeed(root);
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
     const original = seed.document.activeDraft.blocks[1];
-    if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !original.researchClip || !original.frameBinding ||
+    const researchClip = original?.type === "visual_only" ? transcriptResearchClipV2(original.researchClip) : undefined;
+    if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !researchClip || !original.frameBinding ||
         !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
+    const sourceTitle = researchClipTitleV2(researchClip);
     const row = { ...narration("Here is the verified footage"), id: original.id };
     const slot = row.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw Error("Missing base slot");
     const range = original.visualOnlyTiming.selectedSourceRange;
-    slot.payload = { ...original.payload, pictureKind: "clip", source: original.payload.source, audioPolicy: "mute", researchClip: original.researchClip, frameBinding: original.frameBinding,
+    slot.payload = { ...original.payload, pictureKind: "clip", source: original.payload.source, audioPolicy: "mute", researchClip, frameBinding: original.frameBinding,
       selectedSourceRange: range, sourceUsage: { sourceInFrame: range.startFrame } };
     seed.document.activeDraft.blocks = [row, narration("A separate destination")];
     const validation = validateScriptDocumentV2(seed.document);
@@ -524,13 +610,13 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await page.locator("[data-r20rensave]").click();
       await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Harbor placement");
       await expect.poll(() => card.locator('[data-df-node="0.1.1.0"]').innerText(), poll).toBe("Harbor placement");
-      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + researchClipTitleV2(original.researchClip!));
+      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + sourceTitle);
       await capture(page, "03-verified-renamed");
       await action(page, rowId, "stash");
       const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
         .find(item => item.type === "visual_only" && item.payload.payloadId === original.payload.payloadId);
       await expect.poll(parked, poll).toMatchObject({ payload: { displayName: "Harbor placement" },
-        researchClip: original.researchClip, frameBinding: original.frameBinding, visualOnlyTiming: { selectedSourceRange: range } });
+        researchClip, frameBinding: original.frameBinding, visualOnlyTiming: { selectedSourceRange: range } });
       await page.locator(`[data-more="${(await parked())!.id}"]`).waitFor();
       await capture(page, "04-verified-stashed");
       await undo(page);

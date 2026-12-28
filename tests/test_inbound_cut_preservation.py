@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from test_inbound_decisions import example
 from test_inbound_review import drag_c13
-from test_inbound_write import ROOT, bind, digest, expand, quiet_edges, uid
+from test_inbound_write import ROOT, bind, digest, expand, prepare, quiet_edges, uid
 from vera_timeline_agent.inbound_write import (
     _persist_wordless_boundary,
     _shortened_wordless_frames,
@@ -755,6 +755,7 @@ def test_combine_drops_a_clip_the_script_removed() -> None:
         ("added", "added a clip"),
         ("restyled", "look, sound or media"),
         ("on its page", "look, sound or media"),
+        ("highlight moved", "look, sound or media"),
         ("resounded", "look, sound or media"),
         ("sound in point", "look, sound or media"),
         ("earlier", "more source than"),
@@ -774,6 +775,11 @@ def test_combine_refuses_what_it_cannot_identify(problem: str, message: str) -> 
     elif problem == "on its page":
         # #165: a native cut has only the bare clip, not its YouTube page.
         graphic["youtubePageComposite"] = {"version": 1}
+    elif problem == "highlight moved":
+        event(case, "baselineManifest", GRAPHIC_2)["pageSpotlight"] = {
+            "cues": [{"frame": 1}]
+        }
+        graphic["pageSpotlight"] = {"cues": [{"frame": 2}]}
     elif problem == "resounded":
         graphic["audio"] = {"audioPolicy": "full", "gainDb": 0}
     elif problem == "sound in point":
@@ -845,6 +851,159 @@ def test_combine_keeps_a_music_span_the_script_changed(change: str) -> None:
     # The authored bed plays once, as the script now has it.
     assert json.loads(script)["rowAudioSpans"] == [span]
     assert "bed" not in {c["name"] for c in cut_of(script, "r15")["clips"]}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", ["unchanged", "trimmed", "removed"])
+def test_joined_rows_compile_one_music_representation(
+    change: str, tmp_path: Path
+) -> None:
+    """A real authored bed must not also become a native cut on a row join."""
+    fixture, _ = example("C12")
+    fixture["baselineDocument"]["activeDraft"]["blocks"] = [
+        b
+        for b in fixture["baselineDocument"]["activeDraft"]["blocks"]
+        if b["id"] in {"r8", "r9", "r10"}
+    ]
+    frozen = prepare(fixture, "baselineDocument")
+    document, deps = frozen["document"], frozen["dependencies"]
+    first, second, third = document["activeDraft"]["blocks"]
+    row, absorbed, later = first["id"], second["id"], third["id"]
+    # The abbreviated C12 fixture imports M1 as native media. In this real
+    # baseline it is an authored cue only, with a ready WAV binding.
+    first["resolveCut"]["clips"] = [
+        c
+        for c in first["resolveCut"]["clips"]
+        if c["mediaId"] != "media-harbor-tide-bed"
+    ]
+    source = {
+        "mediaReferenceId": uid("c12-media"),
+        "artifactId": uid("c12-wav"),
+        "artifactVersion": 1,
+        "contentHash": digest("c12 synthetic WAV"),
+    }
+    span = {
+        "id": uid("c12-m1"),
+        "startRowId": row,
+        "endRowId": absorbed,
+        "source": source,
+        "settings": {"gainDb": -14, "fadeInMs": 250, "fadeOutMs": 500},
+    }
+    # An independent occurrence of the same source must survive the join.
+    other = dict(deepcopy(span), id=uid("c12-other"), startRowId=later, endRowId=later)
+    document["rowAudioSpans"] = [span, other]
+    deps["roles"]["musicTrackId"] = "music"
+    deps["musicBindings"] = [
+        {
+            "spanId": s["id"],
+            "source": deepcopy(source),
+            "displayFilename": "bed.wav",
+            "status": "ready",
+            "sampleRate": 48000,
+            "channels": 1,
+            "durationSamples": 48000 * 30,
+        }
+        for s in (span, other)
+    ]
+    baseline = compile_inputs(frozen)
+    (bed,) = [
+        e for e in baseline["events"] if e.get("music", {}).get("spanId") == span["id"]
+    ]
+    assert bed["recordRange"] == {"startFrame": 0, "endFrame": 600}
+    assert bed["sourceRange"] == {"startFrame": 0, "endFrame": 600}
+    assert bed["music"]["gainDb"] == -14
+    assert (bed["music"]["fadeInFrames"], bed["music"]["fadeOutFrames"]) == (6, 12)
+    (other_event,) = [
+        e for e in baseline["events"] if e.get("music", {}).get("spanId") == other["id"]
+    ]
+    assert len([e for e in baseline["events"] if e["trackRole"] == "music"]) == 2
+
+    items = native_items(baseline)
+    owners = {e["eventId"]: e["provenance"]["blockId"] for e in baseline["events"]}
+    rows = [
+        {
+            "rowId": key,
+            "startFrame": start,
+            "items": [i for i in items if owners[i["eventId"]] == key],
+        }
+        for key, start in ((row, 0), (absorbed, 300), (later, 600))
+    ]
+    case = {
+        "baselineDocument": document,
+        "currentDocument": deepcopy(document),
+        "baselineManifest": baseline,
+        "currentManifest": deepcopy(baseline),
+        "baselineMap": {"rows": rows},
+        "observation": {
+            "rows": [
+                {"rowId": r["rowId"], "items": unchanged(r["items"])} for r in rows
+            ]
+        },
+    }
+    case["observation"]["rows"].append(
+        {
+            "rowId": None,
+            "items": [
+                {
+                    "resolveItemId": "new-bridging-graphic",
+                    "mediaId": "graphic-media",
+                    "name": "bridging Graphic",
+                    "trackKind": "video",
+                    "trackIndex": 3,
+                    "startFrame": 150,
+                    "durationFrames": 300,
+                    "sourceStartFrame": 0,
+                    "sourceEndFrame": 300,
+                    "status": ["added"],
+                }
+            ],
+        }
+    )
+    native = saved_item(case, bed["eventId"])
+    seen = seen_item(case, bed["eventId"])
+    if change == "trimmed":
+        seen.update(
+            status=["trimmed"],
+            changes={
+                "durationFrames": {"before": 600, "after": 480},
+                "sourceStartFrame": {"before": 0, "after": 24},
+                "sourceEndFrame": {"before": 600, "after": 504},
+            },
+        )
+    elif change == "removed":
+        seen["status"] = ["removed"]
+    (card,) = inbound_review(case)["cards"]
+    assert card["coveredRows"] == [row, absorbed]
+    assert "Accept Resolve" in card["choices"]
+    saved = save_and_reload(
+        reconcile_script(json.dumps(document).encode(), case, {row: "Accept Resolve"}),
+        tmp_path,
+    )
+    rebuilt = bind(saved, (deps, deps))
+    result_doc = rebuilt["document"]
+    assert [b["id"] for b in result_doc["activeDraft"]["blocks"]] == [row, later]
+    live_ids = {s["id"] for s in result_doc["rowAudioSpans"]}
+    rebuilt["dependencies"]["musicBindings"] = [
+        binding for binding in deps["musicBindings"] if binding["spanId"] in live_ids
+    ]
+    manifest = compile_inputs(rebuilt)
+    sounds = [e for e in manifest["events"] if e["trackRole"] == "music"]
+    assert other_event in sounds
+    sounds.remove(other_event)
+    if change == "removed":
+        assert sounds == []
+        assert live_ids == {other["id"]}
+    else:
+        (cue,) = sounds
+        if change == "unchanged":
+            assert live_ids == {span["id"], other["id"]}
+            assert cue == {**bed, "music": {**bed["music"], "endRowId": row}}
+        else:
+            assert live_ids == {other["id"]}
+            assert cue["kind"] == "resolve_clip"
+            assert cue["resolveClip"]["mediaId"] == native["mediaId"]
+            assert cue["recordRange"] == {"startFrame": 0, "endFrame": 480}
+            assert cue["sourceRange"] == {"startFrame": 24, "endFrame": 504}
 
 
 def test_combine_with_compiler_made_event_ids(tmp_path: Path) -> None:

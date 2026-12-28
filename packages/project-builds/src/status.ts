@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+
 import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, sha256, type ProjectSettings } from "@vera/project-documents";
@@ -205,6 +207,17 @@ function assertLease(row: DispatchRow, agentId: string, epoch: number, now: stri
   }
 }
 
+export type PrepareFrozenPageInputs = (input: {
+  projectId: string;
+  payloadId: string;
+  principal: UserPrincipal;
+  revision: number;
+  digest: string;
+  document: ScriptDocumentV2;
+  settings: ProjectSettings;
+  signal: AbortSignal;
+}) => Promise<{ projectRoot: string; handoff: unknown } | undefined>;
+
 export class ProjectBuildStatusService {
   constructor(
     private readonly pool: SqlPool,
@@ -213,6 +226,7 @@ export class ProjectBuildStatusService {
     private readonly sources?: AcceptedSourceAuthority,
     private readonly clock: BuildClock = () => new Date(),
     private readonly evidenceInspector?: IndependentEvidenceInspector,
+    private readonly preparePageInputs?: PrepareFrozenPageInputs,
   ) {}
 
   /** Store only the music-warning projection of a local successful build report. */
@@ -480,8 +494,7 @@ export class ProjectBuildStatusService {
     return outcome;
   }
 
-  /** Private manifest read for the ACTIVE, versioned, scoped transport lease. */
-  async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
+  private async readFrozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
     if (!validId(input.projectId) || !validId(jobId) || !validEpoch(epoch)) return invalid();
     const outcome = await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
@@ -509,21 +522,21 @@ export class ProjectBuildStatusService {
         const effect = transitionMenuDescriptorV2(item_id)?.effect;
         return effect ? [effect] : [];
       });
-      return {
-        ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
-        jobId, targetId: frozen.row.target_id, projectId,
-        documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
-        documentRevision: safeNumber(frozen.row.expected_revision),
-        source: frozenSource(frozen.row),
-        settingsJson: frozen.row.settings_json, settingsDigest: frozen.row.settings_digest,
-        settingsRevision: safeNumber(frozen.row.settings_revision),
-        selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
-        buildClass: frozen.row.build_class, mode: frozen.row.mode,
-        ...(frozen.row.production_notes_json !== null && {
-          productionNotesJson: frozen.row.production_notes_json,
-          productionNotesDigest: sha256(frozen.row.production_notes_json),
-        }),
-      };
+      return { submitter: frozen.row.submitted_by, manifest: {
+          ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
+          jobId, targetId: frozen.row.target_id, projectId,
+          documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
+          documentRevision: safeNumber(frozen.row.expected_revision),
+          source: frozenSource(frozen.row),
+          settingsJson: frozen.row.settings_json, settingsDigest: frozen.row.settings_digest,
+          settingsRevision: safeNumber(frozen.row.settings_revision),
+          selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
+          buildClass: frozen.row.build_class, mode: frozen.row.mode,
+          ...(frozen.row.production_notes_json !== null && {
+            productionNotesJson: frozen.row.production_notes_json,
+            productionNotesDigest: sha256(frozen.row.production_notes_json),
+          }),
+      } };
     }, { jobId });
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
     return outcome;
@@ -545,6 +558,35 @@ export class ProjectBuildStatusService {
       assertLease(dispatch, agentId, epoch, checkedNow(this.clock));
       enqueue();
     }, { jobId, delivery: true });
+  }
+
+  /** Private manifest read for the active transport lease. */
+  async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
+    return (await this.readFrozenForAgent(input, jobId, epoch)).manifest;
+  }
+
+  /** Transfer one pinned page so a slow page can be retried independently. */
+  async frozenPageForAgent(input: AgentCredentialInput, jobId: string, epoch: number,
+    payloadId: string, signal: AbortSignal) {
+    if (!validId(payloadId)) return invalid();
+    const { manifest, submitter } = await this.readFrozenForAgent(input, jobId, epoch);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+    // The Research reader may need its own database connection.
+    const pageInputs = await this.preparePageInputs?.({
+      projectId: manifest.projectId, payloadId, principal: { principalKind: "user", principalId: submitter },
+      revision: manifest.documentRevision, digest: manifest.documentDigest,
+      document: JSON.parse(manifest.documentJson) as ScriptDocumentV2,
+      settings: JSON.parse(manifest.settingsJson) as ProjectSettings,
+      signal: deadline,
+    });
+    deadline.throwIfAborted();
+    if (!pageInputs) throw new BuildServiceError("not_found", 404);
+    // Preparation can outlast the lease or overlap a change to the saved head.
+    const latest = await this.frozenForAgent(input, jobId, epoch);
+    if (latest.snapshotDigest !== manifest.snapshotDigest)
+      throw new BuildServiceError("stale_snapshot", 409);
+    deadline.throwIfAborted();
+    return { snapshotDigest: manifest.snapshotDigest, pageInputs };
   }
 
   /** Untrusted agent report remains labeled as untrusted, never verified-native. */

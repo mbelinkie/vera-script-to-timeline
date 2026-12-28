@@ -35,7 +35,8 @@ async function fixture(buildClass: "preview" | "release" = "preview") {
   const pool: SqlPool = { connect: () => Promise.resolve(client) };
   const agents = new ProjectAgentAuthenticationService(pool, auth, now);
   const submissions = new ProjectBuildSubmissionService(pool, auth, () => Promise.resolve(), undefined, now);
-  const status = new ProjectBuildStatusService(pool, auth, agents, undefined, now);
+  const status = new ProjectBuildStatusService(pool, auth, agents, undefined, now, undefined,
+    () => Promise.resolve({ projectRoot: "/synthetic-project", handoff: { synthetic: true } }));
   const pairing = new ProjectAgentPairingService(pool, auth, now);
   const offer = await pairing.createOffer(projectId, owner, {
     agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION,
@@ -57,7 +58,7 @@ async function fixture(buildClass: "preview" | "release" = "preview") {
   const api = createProjectBuildHttpHandler({ authorization: auth, agents, submissions, status,
     identity: { authenticate: () => Promise.reject(new Error("agent requests have no suite identity")) },
     resolveInventory: new ProjectResolveInventoryService(auth, agents) });
-  async function read(afterPrepared: () => Promise<void>) {
+  async function read(afterPrepared: () => Promise<void>, resource = "frozen") {
     const port = await unusedLoopbackPort();
     const server = await listenQaHttp("127.0.0.1", port, async request => {
       const prepared = await api(request);
@@ -66,7 +67,7 @@ async function fixture(buildClass: "preview" | "release" = "preview") {
       return prepared;
     });
     onTestFinished(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
-    return fetch(`http://127.0.0.1:${port}/v1/agent/projects/${projectId}/jobs/${build.jobId}/leases/${lease.leaseEpoch}/frozen`, {
+    return fetch(`http://127.0.0.1:${port}/v1/agent/projects/${projectId}/jobs/${build.jobId}/leases/${lease.leaseEpoch}/${resource}`, {
       headers: { authorization: `Bearer ${agent.agentToken}`, "x-agent-credential-version": String(agent.credentialVersion) },
     });
   }
@@ -112,14 +113,15 @@ it("withholds a prepared response when the lease expires during the send transac
   expect(await allRows(h.db)).toEqual(beforeSend);
 });
 
-it("withholds an old submitter's prepared build after removal and re-invitation in development QA", async () => {
-  const h = await fixture();
-  let afterMembershipChange: Awaited<ReturnType<typeof allRows>> | undefined;
-  const response = await h.read(async () => {
-    await h.replaceMembership();
-    afterMembershipChange = await allRows(h.db);
+it.each(["frozen", "page-inputs"])(
+  "withholds prepared %s after the submitter is removed and re-invited in development QA", async resource => {
+    const h = await fixture();
+    let afterMembershipChange: Awaited<ReturnType<typeof allRows>> | undefined;
+    const response = await h.read(async () => {
+      await h.replaceMembership();
+      afterMembershipChange = await allRows(h.db);
+    }, resource === "frozen" ? resource : `page-inputs/${randomUUID()}`);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "submitter_access_changed" });
+    expect(await allRows(h.db)).toEqual(afterMembershipChange);
   });
-  expect(response.status).toBe(409);
-  expect(await response.json()).toEqual({ error: "submitter_access_changed" });
-  expect(await allRows(h.db)).toEqual(afterMembershipChange);
-});

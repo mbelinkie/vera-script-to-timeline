@@ -11,7 +11,7 @@
         "entry": "default"
       },
       "state": "s04.base",
-      "note": "The whole page body. Approved difference: r3 puts OC and VO in line with the text (S04 gives them their own line), and the text is the saved test script's, not the design's sample. Simplify brief camera changes isn't built, so it is off.",
+      "note": "The whole page body. Approved difference: r3 puts OC and VO in line with the text (S04 gives them their own line), and the text is the saved test script's, not the design's sample. Simplify brief camera changes starts off.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -160,7 +160,7 @@
         "design": "s04-s05-prompter",
         "entry": "default"
       },
-      "note": "Simplify brief camera changes, compared with the design's own off look. Pending: it isn't built yet, so it says \"Not available yet\" and doesn't take the clicked button's ring.",
+      "note": "Pending: measure the enabled Simplify brief camera changes control in its off state at both viewports.",
       "viewports": [
         "1280x800",
         "1024x768"

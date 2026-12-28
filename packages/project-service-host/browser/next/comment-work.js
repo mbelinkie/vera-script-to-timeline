@@ -8,7 +8,7 @@ const kept = new WeakMap();
 export function discussionWork(account) {
   let work = account ? kept.get(account) : undefined;
   if (!work) {
-    work = {drafts: new Map(), failedReplies: new Map(), versions: new Set(), unsaved: new Map(), editing: null, deleting: null, sending: false};
+    work = {drafts: new Map(), failedReplies: new Map(), versions: new Set(), unsaved: new Map(), editing: null, deleting: null, sending: false, reattach: null};
     if (account) kept.set(account, work);
   }
   return work;

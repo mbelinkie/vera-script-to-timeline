@@ -220,7 +220,9 @@ it("changes real authoring, thumbnails and shared Stash size locally, with nativ
     await closeSettings(owner);
     await switchActor("viewer");
     expect(await owner.locator("[data-chip]").innerText()).toContain("Viewer");
-    expect(await owner.locator("[data-prose][contenteditable], [data-strel], [data-undo], [data-vmore]").count()).toBe(0);
+    // #2229: a Viewer reads Stash at their own text size, never the owner's, and can't edit anything.
+    expect(await owner.locator("[data-prose][contenteditable], [data-undo], [data-vmore], [data-cmt-stash] [data-more], [data-cmt-stash] [data-done]").count()).toBe(0);
+    expect(await stash.inputValue()).toBe("100");
     await openSettings(owner);
     expect(await authoring.inputValue()).toBe("100");
     expect(await thumbs.inputValue()).toBe("22");

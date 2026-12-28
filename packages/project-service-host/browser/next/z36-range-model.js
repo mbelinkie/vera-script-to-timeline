@@ -9,7 +9,7 @@ export function savedRangeUse(document, occurrenceId) {
   const id = lower(occurrenceId);
   const use = (pin, binding, range) => pin ? { pin, binding: binding ?? null, range: range ?? null } : null;
   const visual = owner => use(owner.researchClip, owner.frameBinding, owner.visualOnlyTiming?.selectedSourceRange);
-  for (const row of document?.activeDraft?.blocks ?? []) {
+  for (const row of [...(document?.activeDraft?.blocks ?? []), ...(document?.stash ?? []).flatMap(bundle => bundle.rows)]) {
     if (row.type === "visual_only") {
       if (lower(row.id) === id) return visual(row);
       const child = row.additionalVisuals?.find(item => lower(item.payload?.payloadId) === id);
@@ -104,9 +104,16 @@ export function rangeFailure(status, body) {
 }
 export const rangeRefusal = failure => messages[failure] ?? messages.unconfirmed;
 
-/** The exact versions the writer reviewed; the host refuses anything newer. */
-export function rangeChoiceBody(choice, view, revision, newId) {
-  return { choice, researchProjectId: view.researchProjectId, clipId: view.clipId, expectedRevision: revision,
-    expectedClipVersion: view.saved.clipVersion, expectedLatestVersion: view.changed.clipVersion,
+const reviewed = view => ({ researchProjectId: view.researchProjectId, clipId: view.clipId,
+  expectedClipVersion: view.saved.clipVersion, expectedLatestVersion: view.changed.clipVersion });
+/**
+ * The exact versions the writer reviewed; the host refuses anything newer. `followUp` is
+ * what an updated Stash item does next, saved with the update: its other changed clips
+ * (`views`) and the moves that put it in the script (#2229).
+ */
+export function rangeChoiceBody(choice, view, revision, newId, followUp) {
+  return { choice, ...reviewed(view), expectedRevision: revision,
+    ...(followUp ? { followUp: { operations: followUp.operations,
+      choices: followUp.views.map(other => ({ occurrenceId: other.occurrenceId, ...reviewed(other) })) } } : {}),
     ...(choice === "update" ? { clientMutationId: newId() } : {}) };
 }

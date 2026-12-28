@@ -7,11 +7,11 @@ import { prompterBindings, recordingBindings, row2Bindings, row2OmittedBadges, r
 
 const templates = new Map([
   ["default", editor], ["role-producer", producer], ["role-viewer", viewer],
-  ["stash", stash], ["comments", comments], ["viewer-comments", viewer], ["closed", stash],
+  ["stash", stash], ["comments", comments], ["viewer-stash", viewer], ["viewer-comments", viewer], ["closed", stash],
   ["recording", comments], ["viewer-recording", viewer], ["viewer-closed", viewer],
 ]);
 const tabMarkers = { "data-foot-btn": "library", "data-stash-btn": "stash", "data-cmt-view-btn": "comments", "data-rec-btn": "recording" };
-const viewerPanels = ["viewer-comments", "viewer-recording", "viewer-closed"];
+const viewerPanels = ["viewer-stash", "viewer-comments", "viewer-recording", "viewer-closed"];
 
 // The live mount's template, so the region loads exactly the delta it will render.
 export function row2StyleStates(state) { return [templates.get(row2State(state))]; }

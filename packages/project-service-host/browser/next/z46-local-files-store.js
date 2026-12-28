@@ -2,6 +2,24 @@
 // It asks the host to open the Mac's chooser. No file name, path or bytes go from here to the host.
 const failed = "The file couldn’t be handled on this Mac. Nothing was added.";
 
+// One project list backs both the Library and its placed script cards.
+let store = null, owner = null;
+
+export function releaseLocalFiles() {
+  store?.dispose();
+  store = owner = null;
+}
+
+export function localFileStore(saved) {
+  if (!saved?.localFiles) return null;
+  if (owner !== saved.localFiles) {
+    releaseLocalFiles();
+    owner = saved.localFiles;
+    store = createLocalFiles({ projectId: saved.project.projectId, headers: saved.requestHeaders, files: owner });
+  }
+  return store;
+}
+
 export function createLocalFiles({ projectId, headers, files, request = fetch }) {
   const root = "/authoring/projects/" + projectId + "/local-files";
   const listeners = new Set(), pictures = new Map(), lifetime = new AbortController();
@@ -48,6 +66,7 @@ export function createLocalFiles({ projectId, headers, files, request = fetch })
 
   return {
     read: () => state,
+    file: fileId => state.files.find(file => file.fileId === fileId),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     choose: () => run(async (signal, current) => {
       emit({ ...idle, phase: "choosing", message: "Choose a file in the window that opened on this Mac.", tone: "" });
