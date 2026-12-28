@@ -122,7 +122,8 @@ it.each(sizes)("opens Research’s downtime editor only for an Administrator at 
   }
 }, 60_000);
 
-it.each(sizes)("shows Research rename attribution against the readback at $width x $height (#2325)", async size => {
+it.each(sizes.flatMap(size => [true, false].map(named => ({ size, named }))))(
+  "shows Research rename attribution at $size.width x $size.height (named: $named, #2325)", async ({ size, named }) => {
   const path = `/authoring/projects/${h.projectId}`;
   let renamed = false;
   const { context, page } = await open("owner", size, async page => {
@@ -138,7 +139,7 @@ it.each(sizes)("shows Research rename attribution against the readback at $width
       expect(route.request().postDataJSON()).toMatchObject({ expectedVersion: 4, name: "My new name" });
       renamed = true;
       await route.fulfill({ status: 409, json: { error: { code: "stale_change", message: "The project version is stale.",
-        current: { name: "Their new name", version: 5, changedBy: "Sam Lee", changedAt: "2026-12-27T15:04:00.000Z" } } } });
+        current: { name: "Their new name", version: 5, changedBy: named ? "Sam Lee" : null, changedAt: "2026-12-27T15:04:00.000Z" } } } });
     });
   });
   try {
@@ -150,7 +151,9 @@ it.each(sizes)("shows Research rename attribution against the readback at $width
     await name.locator("[data-ps-name-save]").click();
     const conflict = name.locator("[data-ps-conflict]");
     await conflict.waitFor();
-    expect(await conflict.innerText()).toContain("Now in effect: “Their new name”, saved by Sam Lee at 3:04 pm.");
+    const attribution = named ? "saved by Sam Lee at 3:04 pm" : "saved at 3:04 pm";
+    expect(await conflict.innerText()).toContain(`Now in effect: “Their new name”, ${attribution}.`);
+    await capture(page, named ? "shared-name-conflict" : "shared-name-conflict-unknown");
   } finally { await context.close(); }
 }, 60_000);
 
