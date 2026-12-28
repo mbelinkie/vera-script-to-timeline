@@ -530,7 +530,10 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      if (url.search) throw new ProjectDocumentInputError("Query parameters are not supported.");
+      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
+      if (url.search && (request.method !== "GET" || project?.[2] !== "settings")) {
+        throw new ProjectDocumentInputError("Query parameters are not supported.");
+      }
       if (path === "/v1/projects" && request.method === "POST") {
         const body = fields(await jsonBody(request),
           ["clientRequestId", "projectId", "title", "document", "settings"],
@@ -615,14 +618,20 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
       const id = project[1]!;
       const resource = project[2];
       if (request.method === "GET") {
         if (resource === "document") return response(200, await deps.documents.getDocument(id, principal));
         if (resource === "settings") {
-          queryFields(url, []);
+          if (url.search) {
+            const keys = ["setting", "baseSettingsRevision"];
+            const params = queryFields(url, keys, keys);
+            return response(200, await deps.documents.getSettings(id, principal, {
+              setting: requireSettingKey(params.setting),
+              baseSettingsRevision: numericParam(params.baseSettingsRevision!),
+            }));
+          }
           return response(200, await deps.documents.getSettings(id, principal));
         }
         if (resource === "quote-template-options") {

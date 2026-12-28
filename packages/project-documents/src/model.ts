@@ -238,8 +238,9 @@ export function sameSettingValue(a: ProjectSettings | null, b: ProjectSettings |
 }
 
 export class SettingConflictError extends ProjectDocumentError {
-  constructor(setting: ProjectSettingKey, currentValue: ProjectSettingValue, currentSettingsRevision: number) {
-    super("setting_conflict", 409, { setting, currentValue, currentSettingsRevision });
+  constructor(setting: ProjectSettingKey, currentValue: ProjectSettingValue, currentSettingsRevision: number,
+    attribution?: { currentChangedBy: string | null; currentChangedAt: string }) {
+    super("setting_conflict", 409, { setting, currentValue, currentSettingsRevision, ...attribution });
   }
 }
 
