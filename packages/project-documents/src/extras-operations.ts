@@ -4,7 +4,7 @@ import {
   type RowEditCommandV2,
   type RowEditResultV2,
 } from "@vera/contracts/authoring-v2";
-import type { ResearchClipSnapshotV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import type { ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { duplicateExtrasRows, type ExtrasDuplicateCommand } from "./extras-duplicate.js";
 
 /** Extras currently uses the existing Stash backing store, NOT the reserved v2 extras field. */
@@ -23,6 +23,7 @@ export interface StashClipTrimCommand {
   expectedDigest: string;
   startFrame: number;
   endFrame: number;
+  binding?: ResearchFrameBindingV2;
 }
 
 type ExtrasOperation = ExtrasStorageCommand | ExtrasDuplicateCommand | StashClipTrimCommand;
@@ -32,11 +33,17 @@ export function stashClipTrimRow(document: ScriptDocumentV2, command: StashClipT
   if (row?.type === "visual_only") return row;
 }
 
+export function canBindStashClipTrim(row: VisualOnlyBlockV2): boolean {
+  return !row.frameBinding && !row.visualOnlyTiming.selectedSourceRange &&
+    row.payload.pictureKind === "unresolved_visual" && row.payload.source.kind === "unresolved_visual";
+}
+
 export function supportedStashClipTrim(row: VisualOnlyBlockV2): row is VisualOnlyBlockV2 & { researchClip: ResearchClipSnapshotV2 } {
   const pin = row.researchClip;
   return !!pin && "loggedSelection" in pin && /^[A-Za-z0-9_-]{11}$/u.test(pin.video.youtubeVideoId) &&
-    pin.loggedSelection.exportEndMs <= 86_400_000 && row.payload.pictureKind === "clip" &&
-    !!row.frameBinding && !!row.visualOnlyTiming.selectedSourceRange && !row.payload.youtubePresentation;
+    pin.loggedSelection.exportEndMs <= 86_400_000 && !row.payload.youtubePresentation &&
+    (canBindStashClipTrim(row) || row.payload.pictureKind === "clip" &&
+      !!row.frameBinding && !!row.visualOnlyTiming.selectedSourceRange);
 }
 
 export function stashClipTrimLocked(document: ScriptDocumentV2, rowId: string): boolean {
@@ -44,6 +51,14 @@ export function stashClipTrimLocked(document: ScriptDocumentV2, rowId: string): 
 }
 
 const UUID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
+
+function trimBinding(value: unknown, clipId: unknown, clipVersion: unknown): boolean {
+  return exactObject(value, ["clipId", "clipVersion", "mediaReferenceId", "loggedStartFrame", "loggedEndFrame"]) &&
+    value.clipId === clipId && value.clipVersion === clipVersion &&
+    typeof value.mediaReferenceId === "string" && UUID.test(value.mediaReferenceId) &&
+    Number.isSafeInteger(value.loggedStartFrame) && Number(value.loggedStartFrame) >= 0 &&
+    Number.isSafeInteger(value.loggedEndFrame) && Number(value.loggedEndFrame) > Number(value.loggedStartFrame);
+}
 
 function exactObject(value: unknown, keys: readonly string[], optional: readonly string[] = []): value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -124,11 +139,12 @@ export function parseExtrasStorageCommand(value: unknown): ExtrasStorageCommand 
 /** Duplicate is a separate exact operation: never cast it as a row-engine command. */
 export function parseExtrasOperationCommand(value: unknown): ExtrasOperation | null {
   if (exactObject(value, ["kind", "bundleId", "rowId", "rowVersion", "researchProjectId", "clipId", "clipVersion",
-    "expectedDigest", "startFrame", "endFrame"]) && value.kind === "trim_stash_clip" &&
+    "expectedDigest", "startFrame", "endFrame"], ["binding"]) && value.kind === "trim_stash_clip" &&
     [value.bundleId, value.rowId, value.researchProjectId, value.clipId].every(id => typeof id === "string" && UUID.test(id)) &&
     [value.rowVersion, value.clipVersion, value.startFrame, value.endFrame].every(n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0) &&
     Number(value.rowVersion) > 0 && Number(value.clipVersion) > 0 && Number(value.endFrame) > Number(value.startFrame) &&
-    typeof value.expectedDigest === "string" && /^sha256:[0-9a-f]{64}$/u.test(value.expectedDigest)) {
+    typeof value.expectedDigest === "string" && /^sha256:[0-9a-f]{64}$/u.test(value.expectedDigest) &&
+    (!Object.hasOwn(value, "binding") || trimBinding(value.binding, value.clipId, value.clipVersion))) {
     return value as unknown as StashClipTrimCommand;
   }
   if (exactObject(value, ["kind", "rowIds", "destination"]) &&
@@ -175,11 +191,27 @@ export function applyExtrasStorageOperation(
     if (stashClipTrimLocked(document, row.id)) {
       return refused("STASH_GROUP_ATOMIC_REQUIRED", "This clip is locked to its saved group.");
     }
-    if (!supportedStashClipTrim(row)) {
+    if (!supportedStashClipTrim(row) || canBindStashClipTrim(row) !== !!command.binding) {
       return refused("STASH_CLIP_TRIM_UNSUPPORTED", "This saved clip does not support trimming.");
     }
-    return applyRowEditV2(document, document.rowEditRevision ?? 0, { kind: "trim_research_clip", clipRowId: row.id,
+    const binding = command.binding;
+    const working = binding ? structuredClone(document) : document;
+    if (binding) {
+      const target = stashClipTrimRow(working, command)!;
+      target.frameBinding = binding;
+      target.payload.pictureKind = "clip";
+      target.payload.source = { kind: "media_reference", mediaReferenceId: binding.mediaReferenceId };
+      if (target.visualOnlyTiming.systemPreservedDefaultHold) {
+        delete target.visualOnlyTiming.systemPreservedDefaultHold;
+        delete target.visualOnlyTiming.durationOverrideMs;
+      }
+      target.visualOnlyTiming.selectedSourceRange = {
+        startFrame: binding.loggedStartFrame, durationFrames: binding.loggedEndFrame - binding.loggedStartFrame,
+      };
+    }
+    const edited = applyRowEditV2(working, working.rowEditRevision ?? 0, { kind: "trim_research_clip", clipRowId: row.id,
       edge: "range", startFrame: command.startFrame, endFrame: command.endFrame });
+    return edited.ok ? edited : { ...edited, document };
   }
   try {
     const edited = applyRowEditV2(document, document.rowEditRevision ?? 0, command);

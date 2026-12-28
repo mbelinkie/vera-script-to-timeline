@@ -4,7 +4,7 @@ import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { RowStashBundleV2 } from "@vera/contracts/v2";
 import { expect, it } from "vitest";
 
-import { researchRangeFixture } from "./research-range-fixture.js";
+import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
 
 it("refuses a saved Stash trim without edit permission, a current basis, or a supported source", async () => {
   const f = await researchRangeFixture({ playableStash: true });
@@ -59,12 +59,16 @@ it("refuses a saved Stash trim without edit permission, a current basis, or a su
     expect(await f.head()).toEqual(locked);
 
     delete document.stashGroups;
+    const binding = clip.frameBinding!;
     delete clip.frameBinding;
     delete clip.visualOnlyTiming.selectedSourceRange;
     clip.payload.pictureKind = "unresolved_visual";
     clip.payload.source = { kind: "unresolved_visual", description: "No verified media" };
     const unsupported = await save();
     expect(await post(unsupported)).toMatchObject({ status: 400, body: { operationCode: "STASH_CLIP_TRIM_UNSUPPORTED" } });
+    f.change({ ...loggedRange, video: { ...loggedRange.video, youtubeVideoId: "synthetic01", canonicalUrl: "https://youtu.be/synthetic01" } });
+    expect(await post(unsupported, { binding: { ...binding, mediaReferenceId: randomUUID() } }))
+      .toMatchObject({ status: 422, body: { operationCode: "STASH_CLIP_BINDING_UNVERIFIED" } });
     expect(await f.head()).toEqual(unsupported);
   } finally { await f.stop(); }
 }, 45_000);

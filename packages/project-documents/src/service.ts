@@ -11,7 +11,8 @@ import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/c
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import { isProjectDictionaryWord, projectDictionaryWordKey, PROJECT_DICTIONARY_LIMIT } from "@vera/contracts/project-dictionary";
-import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2,
+  ResearchFrameBindingV2, RowGapV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   ProjectAuthorizationService,
@@ -60,7 +61,7 @@ import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, 
 import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory, undoResearchFollowUp } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand,
-  stashClipTrimLocked, stashClipTrimRow, supportedStashClipTrim } from "./extras-operations.js";
+  canBindStashClipTrim, stashClipTrimLocked, stashClipTrimRow, supportedStashClipTrim } from "./extras-operations.js";
 import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp } from "./research-follow-up.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
@@ -2768,7 +2769,7 @@ export class ProjectDocumentService {
   async applyExtrasOperation(
     projectIdInput: string, principal: PrincipalRef, input: ExtrasOperationInput,
     guard?: (db: SqlClient) => Promise<void>,
-    verifyResearch?: (pin: ResearchClipSnapshotV2) => Promise<void>,
+    verifyResearch?: (pin: ResearchClipSnapshotV2, row: VisualOnlyBlockV2, binding?: ResearchFrameBindingV2) => Promise<void>,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
@@ -2796,8 +2797,9 @@ export class ProjectDocumentService {
         const row = stashClipTrimRow(basis.document, command);
         if (row?.researchClip && row.version === command.rowVersion && row.researchClip.clipId === command.clipId &&
             row.researchClip.researchProjectId === command.researchProjectId && row.researchClip.clipVersion === command.clipVersion &&
-            !stashClipTrimLocked(basis.document, row.id) && supportedStashClipTrim(row)) {
-          await verifyResearch(row.researchClip);
+            !stashClipTrimLocked(basis.document, row.id) && supportedStashClipTrim(row) &&
+            canBindStashClipTrim(row) === !!command.binding) {
+          await verifyResearch(row.researchClip, row, command.binding);
           verifiedTrimDigest = basis.digest;
         }
       }

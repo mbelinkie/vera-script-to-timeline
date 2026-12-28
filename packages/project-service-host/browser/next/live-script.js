@@ -856,14 +856,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     for (const stopAt = view.performance.now() + savingMs; view.performance.now() < stopAt && !signal.aborted;) {
       const at = await settledHead();
       if (!at) return { ok: false, message: unsettled };
+      const command = operation(at.document, at);
       const body = JSON.stringify({ expectedRevision: at.revision, clientMutationId: view.crypto.randomUUID(),
-        operation: operation(at.document, at), ...more, liveHead: { digest: at.digest, liveSequence: at.liveSequence } });
+        operation: command, ...more, liveHead: { digest: at.digest, liveSequence: at.liveSequence } });
+      const deliveryTimeout = command.kind === "trim_stash_clip" && command.binding ? 125_000 : acknowledgeMs;
       let response;
       for (let delivery = 0; delivery < deliveries && !signal.aborted; delivery++) {
         if (delivery) await new Promise(resolve => view.setTimeout(resolve, redeliverMs * delivery));
         response = await send(`/authoring/projects/${access.projectId}/document/extras-operations`, { method: "POST",
           credentials: "same-origin", cache: "no-store", redirect: "error", headers: { ...headers, "Content-Type": "application/json" },
-          body, signal: AbortSignal.any([signal, AbortSignal.timeout(acknowledgeMs)]) }).catch(() => undefined);
+          body, signal: AbortSignal.any([signal, AbortSignal.timeout(deliveryTimeout)]) }).catch(() => undefined);
         if (response && response.status < 500) break;
       }
       if (!response || response.status >= 500) return { ok: false, message: unknownOutcome };

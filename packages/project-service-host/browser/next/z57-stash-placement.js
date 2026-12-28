@@ -458,8 +458,10 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     const bundle = basis.model.stash?.find(bundle => bundle.rows.some(row => row.id === id));
     const { settled, revision, digest: expectedDigest } = state;
     const binding = savedRow.frameBinding, range = savedRow.visualOnlyTiming?.selectedSourceRange;
-    const canTrim = edits.writable && settled && bundle && !basis.groupId && expectedDigest && binding && range && pin.loggedSelection &&
-      savedRow.payload?.pictureKind === "clip" && !savedRow.payload.youtubePresentation;
+    const bindOnSave = !binding && !range && savedRow.payload?.pictureKind === "unresolved_visual" &&
+      savedRow.payload.source?.kind === "unresolved_visual";
+    const canTrim = edits.writable && settled && bundle && !basis.groupId && expectedDigest && pin.loggedSelection &&
+      !savedRow.payload?.youtubePresentation && (bindOnSave || binding && range && savedRow.payload?.pictureKind === "clip");
     const opener = findTrigger(host, id);
     const anchor = opener?.closest("[data-cmt-stash]");
     if (!opener || !anchor) return;
@@ -471,13 +473,19 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         const clip = await edits.stashClip(pin);
         return clip && playedClip(clip, basis.entry.row);
       },
-      ...(canTrim ? { trim: {
-        binding, range, logged: pin.loggedSelection,
-        save: frames => edits.placement({ kind: "trim_stash_clip", bundleId: bundle.id, rowId: id,
-          rowVersion: savedRow.version, researchProjectId: pin.researchProjectId, clipId: pin.clipId,
-          clipVersion: pin.clipVersion, expectedRevision: revision, expectedDigest, ...frames }, "Trim saved clip", {
-          undoFocus: focusFor(id), redoFocus: focusFor(id),
-        }),
+      ...(canTrim ? { prepareTrim: async () => {
+        const verified = bindOnSave ? await edits.stashTrimBinding(state, savedRow) : binding;
+        if (!verified) return null;
+        return {
+          binding: verified, range: range ?? { startFrame: verified.loggedStartFrame,
+            durationFrames: verified.loggedEndFrame - verified.loggedStartFrame }, logged: pin.loggedSelection,
+          save: frames => edits.placement({ kind: "trim_stash_clip", bundleId: bundle.id, rowId: id,
+            rowVersion: savedRow.version, researchProjectId: pin.researchProjectId, clipId: pin.clipId,
+            clipVersion: pin.clipVersion, expectedRevision: revision, expectedDigest, ...frames,
+            ...(bindOnSave && { binding: verified }) }, "Trim saved clip", {
+            undoFocus: focusFor(id), redoFocus: focusFor(id),
+          }),
+        };
       } } : {}),
       onClose: () => closeAuxiliary() });
     auxiliary = { id, destroy: player.destroy, resize: player.resize };

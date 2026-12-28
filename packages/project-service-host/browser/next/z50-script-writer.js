@@ -1315,8 +1315,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   function savedStashTrim(script, operation) {
     const row = script.stash?.find(bundle => bundle.id === operation.bundleId)?.rows.find(row => row.id === operation.rowId);
     const range = row?.visualOnlyTiming?.selectedSourceRange;
+    const binding = row?.frameBinding;
     return row?.version === operation.rowVersion + 1 && row.researchClip?.clipVersion === operation.clipVersion &&
       row.researchClip.clipId === operation.clipId && row.researchClip.researchProjectId === operation.researchProjectId &&
+      row.payload.pictureKind === "clip" && binding?.clipId === operation.clipId && binding.clipVersion === operation.clipVersion &&
+      (!operation.binding || same(binding, operation.binding) && row.payload.source?.mediaReferenceId === binding.mediaReferenceId) &&
       range?.startFrame === operation.startFrame && range.durationFrames === operation.endFrame - operation.startFrame;
   }
 
@@ -1901,6 +1904,18 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
       return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
     },
+    async stashTrimBinding(state, row) {
+      const response = await send("/authoring/research-media", "POST", {
+        timelineProjectId: projectId, expectedRevision: state.revision, expectedDigest: state.digest,
+        expectedRowEditRevision: state.document.rowEditRevision ?? 0, stashClipRowId: row.id, action: "describe",
+      }, undefined, 125_000);
+      if (!response.ok) return null;
+      const receipt = await response.json(), binding = receipt.binding;
+      return receipt.revision === state.revision && receipt.digest === state.digest &&
+        binding?.clipId === row.researchClip.clipId && binding.clipVersion === row.researchClip.clipVersion &&
+        Number.isSafeInteger(binding.loggedStartFrame) && binding.loggedStartFrame >= 0 &&
+        Number.isSafeInteger(binding.loggedEndFrame) && binding.loggedEndFrame > binding.loggedStartFrame ? binding : null;
+    },
     /**
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
      * saved as one Undo step named `label`. Undo returns focus to `focus`.
@@ -2044,22 +2059,29 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message: uncertainPlacement };
         };
         try {
-          const response = await send(path + "/extras-operations", "POST", body);
+          const trimming = operation.kind === "trim_stash_clip";
+          const matchesReceipt = receipt => receipt?.projectId === projectId && receipt.clientMutationId === body.clientMutationId &&
+            receipt.revision === basisRevision + 1 && typeof receipt.digest === "string" && savedDigest.test(receipt.digest);
+          let response, receipt;
+          for (let delivery = 0; delivery < (trimming ? 2 : 1); delivery++) {
+            response = await send(path + "/extras-operations", "POST", body, undefined, operation.binding ? 125_000 : 12_000)
+              .catch(() => null);
+            if (!response || response.status >= 500 || response.status === 408) continue;
+            if (!response.ok) break;
+            receipt = await response.json().catch(() => null);
+            if (matchesReceipt(receipt)) break;
+          }
+          if (!response) return uncertain();
           if (response.status === 409) {
-            if (operation.kind === "trim_stash_clip") {
-              return refuse("The saved clip or script changed. Reopen the clip player.");
-            }
             failure = "conflict";
-            return { ok: false, message: conflictSave };
+            return refuse(trimming ? "The saved clip or script changed. Reload the saved script before trimming again." : conflictSave);
           }
           if ([400, 401, 403, 404, 422].includes(response.status) && !response.ok) {
             const error = await response.json().catch(() => null);
             return refuse(error?.diagnostics?.[0]?.message || error?.message || (error?.operationCode ? "The saved Stash action was refused (" + error.operationCode + "). Choose again." : "The saved Stash action was refused. Choose again."));
           }
           if (!response.ok) return uncertain();
-          const receipt = await response.json();
-          if (receipt?.projectId !== projectId || receipt.clientMutationId !== body.clientMutationId ||
-              receipt.revision !== basisRevision + 1 || typeof receipt.digest !== "string" || !savedDigest.test(receipt.digest)) return uncertain();
+          if (!matchesReceipt(receipt)) return uncertain();
           const readback = await send(path, "GET");
           if (!readback.ok) return uncertain();
           const saved = await readback.json();
@@ -2068,7 +2090,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               saved.document.id !== prior.id || saved.document.schemaVersion !== "script-document/v2" ||
               !Array.isArray(saved.document.activeDraft?.blocks) || !Array.isArray(saved.document.activeDraft?.supportingItems) ||
               saved.revision !== receipt.revision || saved.digest !== receipt.digest ||
-              operation.kind === "trim_stash_clip" && !savedStashTrim(saved.document, operation)) {
+              trimming && !savedStashTrim(saved.document, operation)) {
             return uncertain();
           }
           undo.push({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus });

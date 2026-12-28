@@ -95,7 +95,7 @@ export function positionClipPlayer({ frame, panel, header, resize, viewport, anc
 
 // A Stash pin is a saved row use, not a Library personal trim preference.
 // Keep the existing authorized, version-checked saved-range transport here.
-export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip, onClose, title, picture, trim }) {
+export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip, onClose, title, picture, prepareTrim }) {
   const doc = frame.ownerDocument;
   const { panel, node, button, header, heading, closer } = clipPlayerShell(doc, title, null);
   panel.setAttribute("data-z55-stash-player", "");
@@ -129,8 +129,7 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
   const clearOut = button("Clear out", tools, () => setEdge("endFrame", trim.binding.loggedEndFrame));
   const save = button("Save trim", tools, saveTrim);
   const cancel = button("Cancel", tools, close);
-  let saving = false, presented;
-  const draft = trim && { startFrame: trim.range.startFrame, endFrame: trim.range.startFrame + trim.range.durationFrames };
+  let saving = false, presented, lastTime, trim, draft;
   const frameTime = frame => {
     const { logged, binding } = trim;
     return (logged.exportStartMs + (frame - binding.loggedStartFrame) * (logged.exportEndMs - logged.exportStartMs) /
@@ -158,6 +157,23 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
   }
   const saveStatus = node("div", "z55-status");
   saveStatus.setAttribute("role", "status");
+  async function loadTrim() {
+    saveStatus.textContent = "Checking frame evidence…";
+    const prepared = await prepareTrim().catch(() => null);
+    if (!alive()) return;
+    if (!prepared) {
+      saveStatus.textContent = "Trim is unavailable without verified frames for this saved clip.";
+      geometry.clamp();
+      return;
+    }
+    trim = prepared;
+    draft = { startFrame: trim.range.startFrame, endFrame: trim.range.startFrame + trim.range.durationFrames };
+    if (lastTime !== undefined) showTime(lastTime);
+    saveStatus.textContent = "";
+    controls.hidden = false;
+    controlsChanged();
+    geometry.clamp();
+  }
   async function saveTrim() {
     if (save.disabled) return;
     saving = true;
@@ -179,8 +195,9 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
   resize.className = "z55-resize";
   let disposed = false, range;
   const alive = () => !disposed && panel.isConnected;
-  const player = mountFootagePlayer(panel, { onClose: close, onTime(seconds) {
+  function showTime(seconds) {
     if (!alive() || !range) return;
+    lastTime = seconds;
     const ms = Math.max(range.startMs, Math.min(range.endMs, seconds * 1000));
     stamp.textContent = (ms / 1000).toFixed(1) + "s";
     bar.style.width = (100 * (ms - range.startMs) / (range.endMs - range.startMs)) + "%";
@@ -190,7 +207,8 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
         (binding.loggedEndFrame - binding.loggedStartFrame) / (logged.exportEndMs - logged.exportStartMs));
       controlsChanged();
     }
-  } });
+  }
+  const player = mountFootagePlayer(panel, { onClose: close, onTime: showTime });
   panel.addEventListener("keydown", event => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
   });
@@ -203,8 +221,7 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
     range = savedYoutubeRange(clip);
     player.show(clip);
     play.hidden = false;
-    controls.hidden = !range || !draft;
-    controlsChanged();
+    if (range && prepareTrim) void loadTrim();
     geometry.clamp();
   }).catch(() => { if (alive()) status.textContent = "Research could not load this saved clip."; });
   return { resize: geometry.resize, destroy() { disposed = true; player.hide(); panel.remove(); } };
