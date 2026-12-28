@@ -238,6 +238,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
+  const recordedReattachments = new Set();
   let labelRefresh = 0;
   // A confirmed inverse restores the metadata at an earlier version. Only
   // versions linked by our own exact inverse may be used in older history.
@@ -280,10 +281,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // the shared script moves on to the restored one before its receipt is checked.
   let restoring = null;
   const readLive = () => {
-    if (restoreLock) return { ...restoring, writable: false, draftReadRetry: false, restoreLocked: true, restoreVerified };
+    if (restoreLock) return { ...restoring, writable: false, commentUndo: false, commentRedo: false, draftReadRetry: false, restoreLocked: true, restoreVerified };
     const state = live.state();
     return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
+      commentUndo: !disposed && !sortingOwner && state.commentUndo === true,
+      commentRedo: !disposed && !sortingOwner && state.commentRedo === true,
       save: queued && state.save === "saved" ? "saving" : state.save,
       restoreDraftReadState: state.restoreDraftReadState, draftReadWarning: state.draftReadWarning,
       draftReadRetry: !disposed && !sortingOwner && state.draftReadRetry === true,
@@ -299,14 +302,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     restoreLocked: !!restoreLock, restoreVerified,
   });
   const changed = () => onChange(read());
-  const applyDocument = async (path, body) => {
+  const applyDocument = async (path, body, timeout) => {
     if (disposed) throw new Error("The script editor has closed.");
-    const response = await send(path, "POST", body);
+    const response = await send(path, "POST", body, undefined, timeout);
     const result = await response.json();
     if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message || result?.error);
     return result.document;
   };
-  const apply = (current, command, extra = {}) => applyDocument("/authoring/command", { document: current, command, ...extra });
+  const apply = (current, command, extra = {}, timeout) =>
+    applyDocument("/authoring/command", { document: current, command, ...extra }, timeout);
   const commit = (entry, next, typing) => {
     if (live) {
       if (!live.commit(document, next, entry, typing)) throw scriptMoved;
@@ -451,8 +455,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     }
     return refuse(movedMessage);
   }
-  const run = (task, isEdit = false, wallCopy = null) => {
-    if (live && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
+  const run = (task, isEdit = false, wallCopy = null, besideScript = false) => {
+    if (disposed || live && !besideScript && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
     if (!isEdit) {
@@ -562,6 +566,50 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (saving) await saving;
     if (!failure && (dirty || pending)) await save();
     return !failure && !saving && !dirty && !pending;
+  }
+  const rowAudioChanged = "The script changed. Choose audio again.";
+  const rowAudioUnconfirmed = "The audio save could not be confirmed. Check the saved script.";
+  const cueAt = (script, id) => script.rowAudioSpans?.find(cue => cue.id === id);
+  async function saveRowAudio(at, next) {
+    const path = `/authoring/projects/${projectId}/document`;
+    const clientMutationId = newId();
+    const body = { expectedRevision: at.revision, clientMutationId, document: next,
+      ...(live && { liveHead: { digest: at.digest, liveSequence: at.liveSequence } }) };
+    // The host checks the live head in the write transaction and can replay a
+    // lost receipt by mutation ID. Never retry against a newer script.
+    for (let delivery = 0; delivery < 2; delivery++) {
+      let response;
+      try { response = await send(path, "PUT", body); } catch { continue; }
+      if (response.status === 409) return refuse(rowAudioChanged);
+      if (!response.ok && response.status < 500 && response.status !== 408)
+        return refuse(limited(response, await response.json().catch(() => null)) ?? "The script refused the audio save.");
+      if (!response.ok) continue;
+      const receipt = await response.json().catch(() => null);
+      if (receipt?.projectId !== projectId || receipt.clientMutationId !== clientMutationId ||
+          receipt.revision !== at.revision + 1 || !savedDigest.test(receipt.digest)) continue;
+      if (live) {
+        await live.arrived(receipt.revision);
+        document = latest();
+      } else {
+        document = next;
+        ({ revision, digest } = receipt);
+      }
+      return { ok: true, saved: true };
+    }
+    return refuse(rowAudioUnconfirmed, true);
+  }
+  async function replayRowAudio(direction, row, cue) {
+    const at = await live.settledHead();
+    if (!at) return refuse("Finish saving the script before changing audio history.");
+    const removing = direction === "undo", existing = cueAt(at.document, cue.id);
+    if (removing ? !same(existing, cue) : existing || !same(
+      at.document.activeDraft.blocks.find(block => block.id === row.id), row))
+      return { ...refuse(rowAudioChanged), incompatible: true };
+    const spans = (at.document.rowAudioSpans ?? []).filter(item => item.id !== cue.id);
+    if (!removing) spans.push(cue);
+    const next = { ...at.document, rowEditRevision: (at.document.rowEditRevision ?? 0) + 1, rowAudioSpans: spans };
+    if (!spans.length) delete next.rowAudioSpans;
+    return saveRowAudio(at, next);
   }
   const currentReselect = opening => !!opening && opening === reselectOpening &&
     opening.document === read().document && opening.draft === read().document.activeDraft && read().writable;
@@ -1160,7 +1208,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const priorRefresh = labelRefresh;
     const result = await live.step(direction, steps);
     if (result.ok || result.partial) historyChanged();
-    if (result.message) refusal = result.message;
+    if (result.message || result.notice) refusal = result.message || result.notice;
     document = latest();
     changed();
     return { ...result, ...(labelRefresh !== priorRefresh ? { refreshCatalog: true } : {}) };
@@ -1362,6 +1410,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         return result;
       });
+    },
+    /** A separately authorized comment write belongs in the same chronological history.
+     * This does not grant script editing authority (comments can be changed beside a locked script). */
+    reattachDiscussion(submit, replay) {
+      if (!live || disposed) return Promise.resolve({changed:false});
+      return run(async () => {
+        if (disposed) return {changed:false};
+        const result = await submit();
+        const receipt = result.changed && result.receipt;
+        if (receipt?.projectId === projectId && !recordedReattachments.has(receipt.clientMutationId)) {
+          recordedReattachments.add(receipt.clientMutationId);
+          live.recordSaved("Reattach discussion", { commentHistory: true, replay: direction => replay(receipt.clientMutationId, direction) });
+          historyChanged();
+        }
+        return result;
+      }, false, null, true);
     },
     pageCapture(occurrenceId, command, expectedPayload) {
       const route = ["job", "preview", "current"].includes(command.kind) ? command.kind : "acquire";
@@ -1611,9 +1675,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      */
     action(command, label, focus, reverseFocus, rowIntent) {
       // Capture the caller's command before any earlier queued operation yields.
-      // The only existing /next/ whole-row caller is single Stash; deletion and
-      // group Stash must always carry the exact captured active-Draft intent.
+      // Delete, group Stash and Add audio carry the exact captured Draft intent.
       const guarded = guardedRowAction(command) || rowIntent !== undefined;
+      const rowAudio = command.kind === "create_row_audio_span";
       if (guarded) {
         command = structuredClone(command);
         rowIntent = structuredClone(rowIntent);
@@ -1622,18 +1686,44 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
-        if (guarded && !matchesRowAction(document, rowIntent, command)) {
-          refusal = staleRangeMessage;
+        const at = rowAudio && (live ? await live.settledHead() : await acknowledged() && headNow());
+        if (rowAudio && (!at || !read().writable))
+          return refuse("Finish saving the script before placing audio.");
+        if (at) document = at.document;
+        if (guarded && (!matchesRowAction(document, rowIntent, command) || rowAudio && !same(latest(), document))) {
+          refusal = rowAudio ? rowAudioChanged : staleRangeMessage;
           changed();
           return { ok: false, message: refusal };
         }
+        const prior = document;
         let next;
         try {
-          next = await apply(document, command);
+          next = rowAudio
+            ? await apply(prior, command, { expectedRowEditRevision: prior.rowEditRevision ?? 0 }, 135_000)
+            : await apply(prior, command);
         } catch (error) {
           refusal = error.message || "Edit could not be applied.";
           changed();
           return { ok: false, message: refusal };
+        }
+        if (rowAudio) {
+          if (!read().writable || !same(latest(), prior))
+            return refuse(rowAudioChanged);
+          const source = { kind: "file", role: "music", ...command.selection };
+          const cue = cueAt(next, command.cueId);
+          if (cue?.timing || !matchesAudioPlacement(prior, next, source, command.cueId, { rowId: command.rowId }))
+            return refuse("The prepared audio did not match the requested row.");
+          const result = await saveRowAudio(at, next);
+          if (!result.ok) return result;
+          const row = prior.activeDraft.blocks.find(item => item.id === command.rowId);
+          if (live) live.recordSaved(label, { focus, reverseFocus, replay: direction => replayRowAudio(direction, row, cue) });
+          else {
+            undo.push({ document: prior, label, focus, reverseFocus });
+            redo.length = 0;
+          }
+          historyChanged();
+          changed();
+          return { ...result, undoToken: undoEpoch };
         }
         commit({ document, label, focus, reverseFocus }, next);
         changed();
@@ -1859,37 +1949,65 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     async placeAudio(source, target, { confirmed = false, current = () => true } = {}) {
       if (audioPending || !read().writable || !target) return { ok: false, message: "Choose audio and current spoken words." };
       const selection = structuredClone(target), chosen = structuredClone(source), cueId = newId();
+      const loggedClip = chosen?.kind === "clip";
+      const clipRefusal = (reason, detail) => {
+        const message = {
+          denied: "Permission to acquire logged clip audio was denied.",
+          "stale-selection": "The selected words changed. Choose the words again.",
+          "unavailable-audio": detail || "Logged clip audio is unavailable.",
+        }[reason];
+        return { ...refuse(message), clipAudioRefusal: true };
+      };
+      const stale = () => loggedClip ? clipRefusal("stale-selection") : refuse("The audio selection changed. Choose again.");
+      const acquisitionRefusal = error => {
+        if (!loggedClip) return refuse(error?.message || "Audio preparation failed.");
+        if ([401, 403].includes(error?.status)) return clipRefusal("denied");
+        if (error?.code === "stale-selection") return stale();
+        return clipRefusal("unavailable-audio", error?.detail);
+      };
       const active = () => current() && read().writable && !blocked();
       const make = doc => active() && audioIntent(chosen, doc, selection, cueId, confirmed);
       const post = async (path, doc, body, timeout) => {
         const response = await send("/authoring/" + path, "POST", {
           timelineProjectId: projectId, document: doc, expectedDocumentRevision: doc.rowEditRevision ?? 0, ...body,
         }, undefined, timeout);
-        const result = await response.json();
-        if (!response.ok || !result?.ok) throw new Error(result?.diagnostics?.[0]?.message || result?.error || "Audio placement refused.");
+        let result;
+        try { result = await response.json(); }
+        catch (error) {
+          if (loggedClip && [401, 403].includes(response.status))
+            throw Object.assign(new Error("Audio placement refused."), { status: response.status });
+          throw error;
+        }
+        if (!response.ok || !result?.ok) {
+          const detail = result?.diagnostics?.[0]?.message || result?.error;
+          throw Object.assign(new Error(detail || "Audio placement refused."), { status: response.status, code: result?.code, detail });
+        }
         return result;
       };
       audioPending = true;
       try {
         await settled();
         const basis = latest(), intent = make(basis);
-        if (!intent) return refuse("The audio selection changed. Choose again.");
+        if (!intent) return stale();
         let preparedReceipt;
         if (intent.prepare) {
-          const prepared = await post(intent.prepare, basis, intent.body, 1_200_000);
+          let prepared;
+          try { prepared = await post(intent.prepare, basis, intent.body, 1_200_000); }
+          catch (error) { return acquisitionRefusal(error); }
           preparedReceipt = prepared.preparedReceipt;
-          if (typeof preparedReceipt !== "string" || !preparedReceipt) return refuse("Audio preparation could not be confirmed.");
+          if (typeof preparedReceipt !== "string" || !preparedReceipt) return loggedClip
+            ? clipRefusal("unavailable-audio") : refuse("Audio preparation could not be confirmed.");
         }
         return await run(async () => {
           group = null;
           if (!active() || !await acknowledged()) return refuse("Finish saving before placing audio.");
           const prior = document, nextIntent = make(prior);
-          if (!nextIntent || !same(intent, nextIntent)) return refuse("The audio selection changed. Choose again.");
+          if (!nextIntent || !same(intent, nextIntent)) return stale();
           let result;
           try {
             result = await post(intent.path, prior, { ...intent.body,
               ...(preparedReceipt ? { preparedReceipt } : {}) }, intent.prepare ? 12_000 : 250_000);
-          } catch (error) { return refuse(error.message); }
+          } catch (error) { return acquisitionRefusal(error); }
           if (!active() || !matchesAudioPlacement(prior, result.document, chosen, cueId, intent.body.placement))
             return refuse("The prepared audio did not match the requested placement.");
           const focus = { rowId: selection.rowId, offset: selection.startOffset };
@@ -1897,7 +2015,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
           return { ok: true, document, focus, cueId, undoToken: undoEpoch };
         });
-      } catch (error) { return refuse(error.message || "Audio preparation failed."); }
+      } catch (error) { return refuse(error?.message || "Audio preparation failed."); }
       finally { audioPending = false; changed(); }
     },
     /** DF-54: protected quote preparation, then the ordinary revisioned PUT.
@@ -2309,7 +2427,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
         }
         return { ...result, refreshCatalog: labelRefresh !== priorRefresh };
-      });
+      }, false, null, steps === 1 && read().commentUndo === true);
     },
     // A receipt targets only the action that was newest when it was issued.
     undoAction(token) {
@@ -2338,7 +2456,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (remaining > 1) redo.push({ label, batch: redo.splice(start) });
         changed();
         return { ...result, partial: !result.ok && remaining < batch.length, refreshCatalog: labelRefresh !== priorRefresh };
-      });
+      }, false, null, read().commentRedo === true);
     },
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },

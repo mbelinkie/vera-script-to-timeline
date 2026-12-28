@@ -388,6 +388,7 @@ function commentFact(row: CommentRow): ContributionFact | null {
       evidence.message = { id: operation.messageId, body: operation.body, mentionActorIds: operation.mentionActorIds };
       break;
     case "reattach":
+    case "reattach_history":
     case "resolve":
     case "reopen":
       break;
@@ -395,7 +396,7 @@ function commentFact(row: CommentRow): ContributionFact | null {
       return null;
   }
   if (operation.kind === "create" || operation.kind === "reattach") evidence.anchor = operation.anchor;
-  return { targetKind: "comment", semanticId: operation.threadId, changeKind: operation.kind, evidence };
+  return { targetKind: "comment", semanticId: operation.threadId, changeKind: operation.kind === "reattach_history" ? "reattach" : operation.kind, evidence };
 }
 
 /** Only the application event table counts for discussion. Verify actual gaps

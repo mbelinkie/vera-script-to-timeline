@@ -152,11 +152,19 @@ it("detects concurrent deletion and replacement before save, and reattaches only
   await expect(comments.applyOperation(h.projectId, h.editor, request(snapshot.commentRevision,
     { ...reattach, anchor: initial.anchor, anchorCapture: initial }, lease)))
     .rejects.toMatchObject({ status: 409 });
-  const cardId = (commentDocument(owner.client.doc).activeDraft.blocks[1] as NarrationBlockV2)
-    .primaryVisualSequence!.slots[0]!.id;
+  // Index 0 is a section; blocks[1] is the original row, not the other narration row.
+  const rows = commentDocument(owner.client.doc).activeDraft.blocks;
+  const otherRow = rows.find((block): block is NarrationBlockV2 =>
+    block.id === h.rowIds[1] && block.type === "narration")!;
+  const originalRow = rows.find((block): block is NarrationBlockV2 =>
+    block.id === rowId && block.type === "narration")!;
+  const cardId = otherRow.primaryVisualSequence!.slots[0]!.id;
+  expect(otherRow.id).not.toBe(rowId);
+  expect(originalRow.primaryVisualSequence!.slots.map(({ id }) => id)).not.toContain(cardId);
   const card = await capture(owner.client, { kind: "card", blockId: rowId, cardId });
   await expect(comments.applyOperation(h.projectId, h.editor, request(snapshot.commentRevision,
-    { ...reattach, anchor: card.anchor, anchorCapture: card }, lease))).rejects.toMatchObject({ status: 400 });
+    { ...reattach, anchor: card.anchor, anchorCapture: card }, lease))).rejects.toMatchObject({ status: 409 });
+  expect(await comments.getComments(h.projectId, h.viewer)).toEqual(snapshot);
   const reattached = await comments.applyOperation(h.projectId, h.editor, input);
   expect((await service(h).getComments(h.projectId, h.viewer)).threads[0]?.attachment)
     .toMatchObject({ status: "attached", anchor: current.anchor, quotedText: "red" });

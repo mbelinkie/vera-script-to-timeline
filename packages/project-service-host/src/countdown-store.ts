@@ -44,7 +44,7 @@ const canonicalFile = (ordinal: number) => String(ordinal).padStart(16, "0") + "
 /** A private, host-owned root (not browser-served). All paths derive from UUIDs
  * and server ordinals; uploaded names are display/ordering data only. */
 export class CountdownStore {
-  private readonly root: string;
+  readonly projectMediaRoot: string;
   /** Declared bytes per open upload; rebuilt from staging after a restart. */
   private readonly declared = new Map<string, number>();
   constructor(root: string, protectedRoots: readonly string[] = [],
@@ -53,16 +53,16 @@ export class CountdownStore {
     const stat = lstatSync(root);
     if (!stat.isDirectory() || (stat.mode & 0o777) !== 0o700 ||
         (process.getuid !== undefined && stat.uid !== process.getuid())) throw invalid();
-    this.root = realpathSync(root);
+    this.projectMediaRoot = realpathSync(root);
     for (const checkout of protectedRoots) {
-      const rel = relative(realpathSync(checkout), this.root);
+      const rel = relative(realpathSync(checkout), this.projectMediaRoot);
       if (rel === "" || (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel))) throw invalid();
     }
   }
 
   private paths(projectId: string, assetId: string) {
     if (!uuid(projectId) || !uuid(assetId)) throw invalid();
-    const project = join(this.root, projectId);
+    const project = join(this.projectMediaRoot, projectId);
     const locator = "countdowns/" + assetId;
     return { project, locator, staging: join(project, "staging", assetId),
       published: join(project, locator) };
@@ -174,7 +174,7 @@ export class CountdownStore {
       renameSync(temporary, published);
       flush(join(published, ".."));
       flush(paths.project);
-      flush(this.root);
+      flush(this.projectMediaRoot);
     } catch (error) {
       rmSync(temporary, { recursive: true, force: true });
       throw error;

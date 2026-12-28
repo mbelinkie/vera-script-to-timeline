@@ -35,7 +35,8 @@ export function trackTypedDrafts(roots, script, signal) {
   const changed = field => value(field) !== typed.get(field);
   // The script when each field was entered, and just before its words were saved for a lock. The same
   // words may already be elsewhere in it, so only one more of them shows that these were saved.
-  const entered = new WeakMap(), before = new Map();
+  const entered = new WeakMap();
+  let before = new WeakMap();
   const landed = (field, text) => {
     const waiting = field.isConnected && typed.has(field) && changed(field);
     const earlier = before.get(field) ?? (waiting ? undefined : entered.get(field));
@@ -116,7 +117,8 @@ export function trackTypedDrafts(roots, script, signal) {
       return [...held].filter(draft => words(draft) && !landed(...draft))
         .map(([, text]) => text);
     },
-    release() { held.clear(); before.clear(); },
-    forget() { typed.clear(); held.clear(); before.clear(); dialogs.clear(); },
+    // A sync acknowledgement can arrive before the saved field is redrawn.
+    release() { held.clear(); },
+    forget() { typed.clear(); held.clear(); before = new WeakMap(); dialogs.clear(); },
   };
 }

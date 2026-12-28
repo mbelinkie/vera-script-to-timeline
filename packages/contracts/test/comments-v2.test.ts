@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   applyCommentOperationV2, createCommentStateV2, serializeCommentStateV2, deserializeCommentStateV2,
-  compactCommentStateV2,
+  compactCommentStateV2, reattachmentProofV2,
   applyRowEditV2, createRowEditSessionV2, validateScriptDocumentV2,
   type CommentAnchorV2, type CommentOperationV2, type CommentStateV2,
 } from "@vera/contracts/authoring-v2";
@@ -287,6 +287,26 @@ describe("bounded sequential S03 comments", () => {
     expect(applyCommentOperationV2(legacyReturned, legacyReturned.revision, invalidKind)).toMatchObject({
       ok: false, state: legacyReturned,
     });
+  });
+
+  it("replays manual Reattach and its Undo while the original words are in Stash", () => {
+    const { document, second, anchors, parked, returned } = stashedFixture();
+    const initial = apply(createCommentStateV2(document), create(anchors[0]!, 0));
+    const state = apply(initial, { id: "park", actorId, kind: "replace_document", document: parked });
+    expect(state.threads[0]!.attachment.parkedStashRangeV1).toBeDefined();
+    const repair = { id: "repair", actorId, kind: "reattach", threadId: "thread-0",
+      anchor: { kind: "text", blockId: second.id, startTokenId: id(201), endTokenId: id(201) } } as const;
+    const proof = reattachmentProofV2(state, repair)!;
+    expect(proof.before).toEqual({ ...initial.threads[0]!.attachment, status: "stale",
+      orphanedByDocumentOperationId: "park" });
+    const repaired = apply(state, { ...repair, reattachHistory: proof });
+    const reloaded = deserializeCommentStateV2(serializeCommentStateV2(repaired));
+    const undone = apply(reloaded, { id: "undo-reattach", actorId, kind: "reattach_history",
+      threadId: repair.threadId, originalOperationId: repair.id, direction: "undo" });
+    expect(undone.threads[0]!.attachment).toEqual(proof.before);
+    const restored = replace(undone, "return", returned);
+    expect(restored.threads[0]!.attachment).toMatchObject({ status: "stale", anchor: anchors[0] });
+    expect(deserializeCommentStateV2(serializeCommentStateV2(restored))).toEqual(restored);
   });
 
   it.each(["fresh interior ID", "edited word", "partial span", "raw delimiters"] as const)(
@@ -806,4 +826,53 @@ it("deletes a comment whose history is folded, before, across and after the fold
   const saved = JSON.parse(serializeCommentStateV2(states.after)) as { compacted: unknown; operations: unknown[] };
   expect(() => deserializeCommentStateV2(JSON.stringify({ ...saved, compacted: fold(start, false).compacted }))).toThrow("still saved");
   expect(() => deserializeCommentStateV2(JSON.stringify({ ...saved, operations: [] }))).toThrow("no deletion");
+});
+
+it("replays one reattachment inverse across compaction without changing replies or script", () => {
+  const { document, second, anchors } = fixture();
+  const created = apply(createCommentStateV2(document), create(anchors[0]!, 1));
+  const removed = { ...document, activeDraft: { ...document.activeDraft, blocks: document.activeDraft.blocks.slice(1) } };
+  const stale = apply(created, { id: "remove", actorId, kind: "replace_document", document: removed });
+  const repair = { id: "repair", actorId, kind: "reattach", threadId: "thread-1",
+    anchor: { kind: "card", blockId: second.id, cardId: second.primaryVisualSequence!.slots[0]!.id } } as const;
+  const inverse = { id: "inverse", actorId, kind: "reattach_history", threadId: repair.threadId,
+    originalOperationId: repair.id, direction: "undo" } as const;
+  const legacy = apply(stale, repair);
+  expect(deserializeCommentStateV2(serializeCommentStateV2(legacy))).toEqual(legacy);
+  expect(applyCommentOperationV2(legacy, legacy.revision, inverse).ok).toBe(false);
+  const proof = reattachmentProofV2(stale, repair)!;
+  expect(proof.before.status).toBe("stale");
+  expect(applyCommentOperationV2(stale, stale.revision,
+    { ...repair, reattachHistory: { ...proof, before: { ...proof.before, quotedText: "forged" } } }).ok).toBe(false);
+  let attached = apply(stale, { ...repair, reattachHistory: proof });
+  attached = apply(attached, { id: "reply", actorId: "peer", kind: "reply", threadId: repair.threadId,
+    messageId: "peer-message", body: "Keep my reply", mentionActorIds: [] });
+  attached = apply(attached, { id: "title", actorId: "peer", kind: "replace_document",
+    document: { ...attached.document, title: "Keep the peer edit" } });
+  for (const forged of [{ ...inverse, actorId: "peer" }, { ...inverse, originalOperationId: "missing" },
+    { ...inverse, direction: "redo" as const }]) {
+    expect(applyCommentOperationV2(attached, attached.revision, forged).ok).toBe(false);
+  }
+  expect(applyCommentOperationV2(attached, attached.revision - 1, inverse).ok).toBe(false);
+  const changedCard = structuredClone(attached.document);
+  (changedCard.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0]!.version++;
+  const drift = apply(attached, { id: "drift", actorId: "peer", kind: "replace_document", document: changedCard });
+  expect(applyCommentOperationV2(drift, drift.revision, inverse).ok).toBe(false);
+  const undone = apply(attached, inverse);
+  expect(undone.threads[0]!.attachment).toEqual(proof.before);
+  expect(undone.threads[0]!.messages).toEqual(attached.threads[0]!.messages);
+  expect(undone.document).toEqual(attached.document);
+  expect(applyCommentOperationV2(undone, undone.revision, { ...inverse, id: "second-undo" }).ok).toBe(false);
+  const digests = new Map(undone.history.flatMap((operation, index) =>
+    "threadId" in operation ? [[index + 1, "digest-" + (index + 1)] as const] : []));
+  const folded = compactCommentStateV2(undone, false, digests);
+  const roundtrip = deserializeCommentStateV2(serializeCommentStateV2(folded));
+  expect(roundtrip).toEqual(folded);
+  const redone = apply(roundtrip, { ...inverse, id: "redo", direction: "redo" });
+  expect(redone.threads).toEqual(attached.threads);
+  expect(redone.document).toEqual(attached.document);
+  expect(deserializeCommentStateV2(serializeCommentStateV2(redone))).toEqual(redone);
+  const resolved = apply(redone, { id: "resolve", actorId: "peer", kind: "resolve", threadId: repair.threadId });
+  const reopened = apply(resolved, { id: "reopen", actorId: "peer", kind: "reopen", threadId: repair.threadId });
+  expect(applyCommentOperationV2(reopened, reopened.revision, { ...inverse, id: "late-undo" }).ok).toBe(false);
 });
