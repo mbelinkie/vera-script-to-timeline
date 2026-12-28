@@ -811,7 +811,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (response.ok) return { ok: true, value };
       const message = limited(response, value);
       return { ok: false, failure: rangeFailure(response.status, value), ...(message && { message }),
-        ...(typeof value?.operationCode === "string" && { operationCode: value.operationCode }) };
+        ...(value?.operationCode === "EXTRAS_HISTORY_INCOMPATIBLE" && { edited: true }) };
     }
     return { ok: false, failure: "uncertain" };
   }
@@ -907,7 +907,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!range.follow && digest !== range.digest) return { ok: false, incompatible: true };
       result = await undoRange(range);
       // Someone else's save got in first: try again on it, unless the host says this very change was edited.
-      moved = !!range.follow && result.failure === "stale" && result.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE";
+      moved = !!range.follow && result.failure === "stale" && !result.edited;
       if (!moved) break;
     }
     if (moved) return refuse("Someone else is still changing the script. Try Undo again.");
