@@ -1,8 +1,9 @@
 import { transitionMenuAvailabilityV2, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
-import type { ProjectAuthorizationService, SqlClient } from "@vera/project-authorization";
+import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import type { RenderPresetInventory } from "@vera/project-documents";
 
-import type { AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
+import { isCurrentAgentPairing, type AgentPairingRow, type AgentCredentialInput,
+  type ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { type BuildClock, tokenDigest, validProjectUuid } from "./pairing.js";
 
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -233,19 +234,32 @@ function blocked(item: ItemRow, version: string): ResolveReason | null {
 }
 
 /** Read one computer and its presets in the caller's settings transaction. */
-export async function readRenderPresetInventory(db: SqlClient, projectId: string): Promise<RenderPresetInventory> {
-  const { rows } = await db.query<Pick<ComputerRow, "agent_id" | "last_attempt_outcome" | "last_check_at" |
-    "resolve_version" | "lists"> & { item: ItemRow | null }>(
-    "WITH latest AS (" +
-      "SELECT a.id AS agent_id,c.last_attempt_outcome,c.last_check_at,c.resolve_version,c.lists " +
+export async function readRenderPresetInventory(
+  db: SqlClient, projectId: string, authorization: ProjectAuthorizationService,
+): Promise<RenderPresetInventory> {
+  const { rows } = await db.query<Omit<ComputerRow, "agent_label"> & AgentPairingRow>(
+      "SELECT a.id AS agent_id,c.last_attempt_outcome,c.last_check_at,c.resolve_version,c.lists," +
+      "o.created_by,a.revoked_at,a.protocol_version,a.catalog_generation,a.admission_generation::text," +
+      "o.catalog_generation AS offer_generation,o.admission_generation::text AS offer_admission " +
       "FROM stt_project_build_agents a LEFT JOIN stt_resolve_computers c ON c.project_id=a.project_id AND c.agent_id=a.id " +
+      "JOIN stt_build_pairing_offers o ON o.project_id=a.project_id AND o.id=a.pairing_offer_id " +
       "WHERE a.project_id=$1 AND a.revoked_at IS NULL " +
-      "ORDER BY c.last_check_at DESC NULLS LAST,c.last_attempt_at DESC NULLS LAST,a.id LIMIT 1" +
-    ") SELECT latest.*,to_jsonb(i) AS item FROM latest LEFT JOIN stt_resolve_items i " +
-      "ON i.project_id=$1 AND i.agent_id=latest.agent_id AND i.kind='render_preset' ORDER BY i.name,i.item_id",
+      "ORDER BY c.last_check_at DESC NULLS LAST,c.last_attempt_at DESC NULLS LAST,a.id",
     [projectId],
   );
-  const computer = rows[0];
+  let computer;
+  for (const row of rows) {
+    try {
+      const decision = await authorization.authorizeInTransaction(db, projectId,
+        { principalKind: "user", principalId: row.created_by }, "manage_settings");
+      if (isCurrentAgentPairing(authorization, row, decision)) {
+        computer = row;
+        break;
+      }
+    } catch (error) {
+      if (!(error instanceof ProjectAuthError && (error.status === 403 || error.code === "project_archived"))) throw error;
+    }
+  }
   const list = computer?.lists?.render_preset;
   const attempt = computer?.last_attempt_outcome;
   const absentReason = !computer ? reason("no_paired_computer") :
@@ -253,12 +267,15 @@ export async function readRenderPresetInventory(db: SqlClient, projectId: string
     attempt && attempt !== "checked" ? attemptReason(attempt, false) : reason("inventory_not_checked");
   const version = computer?.resolve_version;
   const checkedAt = computer?.last_check_at;
-  const candidates = version && checkedAt ? rows.flatMap(({ item }) => {
-    if (!item) return [];
-    const why = blocked(item, version);
-    return [{ id: item.item_id, name: item.name, fingerprint: item.fingerprint,
-      reason: why ?? (iso(item.last_seen_at) === iso(checkedAt) ? null : absentReason) }];
-  }) : [];
+  const items = computer && version && checkedAt ? (await db.query<ItemRow>(
+    "SELECT item_id,kind,name,fingerprint,unsupported,last_test,last_seen_at,missing_since FROM stt_resolve_items " +
+      "WHERE project_id=$1 AND agent_id=$2 AND kind='render_preset' ORDER BY name,item_id",
+    [projectId, computer.agent_id],
+  )).rows : [];
+  const candidates = version && checkedAt ? items.map(item => ({
+    id: item.item_id, name: item.name, fingerprint: item.fingerprint,
+    reason: blocked(item, version) ?? (iso(item.last_seen_at) === iso(checkedAt) ? null : absentReason),
+  })) : [];
   return { computerId: computer?.agent_id ?? null, candidates, absentReason };
 }
 

@@ -404,7 +404,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         const { role } = await auth.authorizeInTransaction(db, projectId,
           { principalKind: "user", principalId: actor }, "view_document");
         if (role === "producer") await takeBackForProducerEdit(db, projectId, actor);
-      }, readRenderPresetInventory);
+      }, (db, projectId) => readRenderPresetInventory(db, projectId, auth));
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const presenterImage = createPresenterImageHandler(auth, identity, documents, countdownStore.projectMediaRoot);
     const agents = new ProjectAgentAuthenticationService(pool, auth);

@@ -57,9 +57,9 @@ describe("project render presets through the account host", () => {
   const save = (entries: readonly unknown[], defaultId: string | null, revision: number, who?: string) =>
     write(revision, "renderPresets", { entries, defaultId }, who);
 
-  async function pair(target = projectId) {
+  async function pair(target = projectId, who = "owner") {
     const protocolVersion = AGENT_PROTOCOL_VERSION;
-    const offer = await pairing.createOffer(target, h.actors.owner!, { agentLabel: "Synthetic Resolve", protocolVersion });
+    const offer = await pairing.createOffer(target, h.actors[who]!, { agentLabel: "Synthetic Resolve", protocolVersion });
     return await pairing.consumeOffer({ projectId: target, offerToken: offer.offerToken, protocolVersion, capabilities: ["studio_readback_v1"] });
   }
   async function report(items: unknown[], agent: Awaited<ReturnType<typeof pair>>, target = projectId,
@@ -151,6 +151,25 @@ describe("project render presets through the account host", () => {
     await pairing.revokeAgent(projectId, h.actors.owner!, latest.agentId);
     expect((await read()).renderPresets?.computerId).toBe(computer.agentId);
     expect((await read()).settingsRevision).toBe(0);
+  });
+
+  it("uses the latest still-authorized computer after a pairing Producer is demoted", async () => {
+    const computer = await pair();
+    await report([found(main)], computer);
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "producer");
+    const latest = await pair(projectId, "editor");
+    await report([found(backup)], latest);
+    expect((await read()).renderPresets?.computerId).toBe(latest.agentId);
+
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+    const heartbeat = await fetch(`${h.origin}/v1/agent/projects/${projectId}/heartbeat`, {
+      method: "POST", headers: { authorization: "Bearer " + latest.agentToken,
+        "x-agent-credential-version": String(latest.credentialVersion) },
+    });
+    expect([heartbeat.status, await heartbeat.json()]).toEqual([401, { error: "agent_authentication_required" }]);
+    expect((await read()).renderPresets).toMatchObject({ computerId: computer.agentId, candidates: [main] });
+    await refuse(backup, 0, "missing");
+    expect((await save([main], null, 0)).status).toBe(200);
   });
 
   it("allows all settings readers to see saved presets, and saves separately from script edits", async () => {
