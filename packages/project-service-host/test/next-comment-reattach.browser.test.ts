@@ -190,7 +190,8 @@ it("refuses a confirmation when another actor resolves the orphan while the targ
       if (await attach.count()) await attach.click({force:true,timeout:2000}).catch(async error=>{
         if (await attach.count()) throw error;
       });
-      await expect.poll(()=>panel.locator("[data-cmt-status]").innerText(),{timeout:10000}).toBe("Resolved");
+      await expect.poll(()=>panel.locator("[data-cmt-status]").innerText(),{timeout:10000})
+        .toBe("Resolved by Unknown author · Just now");
       const after = await f.read();
       expect(after.commentRevision).toBe(before.commentRevision+1);
       expect(after.threads.find(t=>t.id===id)?.attachment).toEqual(before.threads.find(t=>t.id===id)?.attachment);
