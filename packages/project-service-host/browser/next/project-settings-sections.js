@@ -155,9 +155,9 @@ function paid(context) {
 }
 
 const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
-export function paceNow(document, pace) {
+export function paceNow(document, pace, localFiles) {
   if (!document || !pace) return "";
-  const { words, seconds, untimed } = runtimeParts(document);
+  const { words, seconds, untimed } = runtimeParts(document, localFiles);
   return words + (words === 1 ? " spoken word ÷ " : " spoken words ÷ ") + pace.wpm + " wpm = " + minutes(words * 60 / pace.wpm) + " of narration. Visual-only rows add " +
     minutes(seconds) + "." + (untimed ? " " + (untimed === 1 ? "1 visual-only row has no set length and adds" :
       untimed + " visual-only rows have no set length and add") + " nothing until timed." : "") +
@@ -235,7 +235,7 @@ function script({ h, add, settings, readOnly, drafts }) {
       const pace = paceInUse(s.current?.value ?? null);
       inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
       inUse.hidden = !pace;
-      now.textContent = paceNow(settings.script?.(), pace);
+      now.textContent = paceNow(settings.script?.(), pace, settings.localFiles?.());
       manual.checked = value?.source === "manual"; footage.checked = value?.source === "measured";
       typed.draw(value ? String(value.manualWordsPerMinute) : "", s.writable);
       manual.disabled = wpm.disabled = !enabled;
