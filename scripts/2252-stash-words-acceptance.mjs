@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 assert.equal(process.platform, "linux");
@@ -15,8 +16,10 @@ const run = (file, filter, expectedFailure) => {
     { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
-  const output = result.stdout + result.stderr;
-  console.log(output);
+  console.log(result.stdout + result.stderr);
+  // The managed runner enables color even when output is captured. Compare
+  // the actual reporter text, not its terminal formatting.
+  const output = stripVTControlCharacters(result.stdout + result.stderr);
   if (expectedFailure) {
     assert.equal(result.status, 1);
     assert.match(output, expectedFailure, "Must fail the named assertion, not setup");
