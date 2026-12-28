@@ -46,8 +46,10 @@ it.each(sizes)("checks Resolve from all three real settings rows without saving 
       const context = await browser!.newContext({ viewport: size, timezoneId: "UTC" });
       await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
-      await page.goto(h.origin + "/next/?project=" + h.projectId);
+      // Exercise the normal product entry, not the draft-only /next alias.
+      await page.goto(h.origin + "/?project=" + h.projectId);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(new URL(page.url()).pathname).toBe("/");
       await page.locator("[data-gear]").click();
       return page;
     };
