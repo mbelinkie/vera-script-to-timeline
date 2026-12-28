@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from vera_timeline_agent import presenter_source as ps
-from vera_timeline_agent.presenter_setup import SetupError
+from vera_timeline_agent.presenter_setup import Composition, SetupError, load_setup
 
 RATE = Fraction(30000, 1001)
 START = 108000
@@ -46,7 +46,7 @@ class Item:
     def __init__(self, clip: Clip, kind: str, start: int, end: int, record: int):
         self.clip, self.kind = clip, kind
         self.left, self.length, self.record = start, end - start, record
-        self.props = ps.Composition(1.0, 1.0).properties()
+        self.props = Composition(1.0, 1.0).properties()
 
     def GetUniqueId(self) -> str:
         return str(id(self))
@@ -281,7 +281,9 @@ class Resolve:
         return project
 
 
-def recording(width: int = 3840, height: int = 2160, frames: int = 7320) -> Any:
+def recording(
+    width: int = 3840, height: int = 2160, frames: int = 7320
+) -> ps.Recording:
     return ps.Recording(
         Path("/media/semi1b.mp4"), Path("/media/clean.wav"), width, height, RATE, frames
     )
@@ -383,8 +385,8 @@ def test_existing_project_must_be_open_and_at_the_recording_rate() -> None:
 
 
 DAY = "2026-12-23"
-WIDE = ps.Composition(1.06, 1.05, 9, -2, 1.5)
-TIGHT = ps.Composition(2, 2, -25, 14, -0.5)
+WIDE = Composition(1.06, 1.05, 9, -2, 1.5)
+TIGHT = Composition(2, 2, -25, 14, -0.5)
 
 
 def _local_recording(folder: Path, stem: str) -> ps.Recording:
@@ -472,7 +474,7 @@ def test_captures_the_day_default_and_later_edits_belong_to_one_recording(
         third_built.setup is not None
         and third_built.setup["framings"] == got["framings"]
     )
-    data = ps.load_setup(setup, resolve.projects["P"].GetUniqueId())
+    data = load_setup(setup, resolve.projects["P"].GetUniqueId())
     assert data["recordings"]["a"] == got
     assert data["days"][DAY]["framings"] == got["framings"]
     assert wide.props == WIDE.properties() and tight.props == TIGHT.properties()
@@ -570,7 +572,7 @@ def test_cli_ingests_and_captures_from_the_fake_without_a_native_save(
         ps.main([*args, "--existing-project", "P", "--capture", "--set-day-default"])
         == 0
     )
-    data = ps.load_setup(setup, resolve.projects["P"].GetUniqueId())
+    data = load_setup(setup, resolve.projects["P"].GetUniqueId())
     assert data["days"][DAY]["framings"]["wide"] == WIDE.properties()
     assert (resolve.saved, resolve.closed) == (1, 1)
 
