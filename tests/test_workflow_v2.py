@@ -2442,6 +2442,38 @@ def test_2997_write_requires_named_project_and_its_own_opt_in(
         build_timeline_once._require_workflow_status(result, "verified")
 
 
+@pytest.mark.parametrize("rate", [24, 30])
+def test_2997_opt_in_refuses_even_matching_integer_packages_and_projects(
+    tmp_path: Path, rate: int
+) -> None:
+    attestation, digest, _ = _make_package(tmp_path, frame_rate=(rate, 1))
+    sdk_adapter, project, manager = _existing_project_fixture()
+    project.settings["timelineFrameRate"] = str(rate)
+
+    class ExistingAdapter(_FakeAdapter):
+        preflight_existing_project = staticmethod(
+            sdk_adapter.preflight_existing_project
+        )
+
+    adapter = ExistingAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        adapter_factory=lambda _: adapter,
+        existing_project=project.GetName(),
+        allow_unverified_2997=True,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == "--allow-unverified-2997 requires a 30000/1001 package."
+    assert result["partialTargetRetained"] is False
+    assert adapter.calls == []
+    assert project.pool.bin_creates == project.pool.creates == manager.saves == 0
+
+
 @pytest.mark.parametrize("open_rate", [29.97, "24", "30"])
 def test_2997_existing_project_preflight_and_opt_in_check_real_settings(
     tmp_path: Path, open_rate: str | float
@@ -4462,13 +4494,26 @@ def test_video_bar_removal_only_writes_a_qualified_apply(decision: str | None) -
         assert adapter.expected_properties["clip-event"] == {}
 
 
-def test_still_media_placement_converts_duration_but_preserves_start() -> None:
+@pytest.mark.parametrize(
+    ("source_fps", "timeline_rate", "duration", "expected_duration"),
+    [
+        ("24", (24000, 1001), 142, 143),
+        ("29.97", (30000, 1001), 1_000_001, 1_000_001),
+        (29.97, (30000, 1001), 1_000_001, 1_000_001),
+    ],
+)
+def test_still_media_placement_converts_duration_but_preserves_start(
+    source_fps: str | float,
+    timeline_rate: tuple[int, int],
+    duration: int,
+    expected_duration: int,
+) -> None:
     class Media:
         def __init__(self) -> None:
             self.marked: tuple[int, int] | None = None
 
-        def GetClipProperty(self, _name: str) -> str:
-            return "24"
+        def GetClipProperty(self, _name: str) -> str | float:
+            return source_fps
 
         def SetMarkInOut(self, start: int, end: int, _kind: str) -> bool:
             self.marked = (start, end)
@@ -4515,7 +4560,7 @@ def test_still_media_placement_converts_duration_but_preserves_start() -> None:
     adapter._v2_timeline = {
         "width": 1920,
         "height": 1080,
-        "frameRate": {"numerator": 24000, "denominator": 1001},
+        "frameRate": {"numerator": timeline_rate[0], "denominator": timeline_rate[1]},
     }
     adapter.expected_events = {}
     adapter.expected_stamps = {}
@@ -4528,8 +4573,8 @@ def test_still_media_placement_converts_duration_but_preserves_start() -> None:
         "sourceId": "source",
         "trackId": "video-track",
         "trackKind": "video",
-        "recordRange": {"startFrame": 0, "durationFrames": 142},
-        "sourceRange": {"startFrame": 3, "durationFrames": 142},
+        "recordRange": {"startFrame": 0, "durationFrames": duration},
+        "sourceRange": {"startFrame": 3, "durationFrames": duration},
         "v2Event": {"eventId": "still-event"},
         "gainDb": None,
         "pictureTreatment": None,
@@ -4538,9 +4583,9 @@ def test_still_media_placement_converts_duration_but_preserves_start() -> None:
     adapter.place_event(event)
 
     assert pool.infos[0]["startFrame"] == 3
-    assert pool.infos[0]["endFrame"] == 146
+    assert pool.infos[0]["endFrame"] == 3 + expected_duration
     assert media.marked is None
-    assert adapter.expected_source_ranges[event["id"]] == (3, 145)
+    assert adapter.expected_source_ranges[event["id"]] == (3, 3 + expected_duration - 1)
 
 
 def test_failed_save_retains_named_partial_target(tmp_path: Path) -> None:

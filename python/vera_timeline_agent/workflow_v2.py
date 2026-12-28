@@ -4661,6 +4661,12 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        timeline = cast(Mapping[str, Any], manifest["timeline"])
+        rate = _frame_rate(timeline)
+        is_2997 = rate == _UNVERIFIED_2997_RATE
+        if allow_unverified_2997 is True and not is_2997:
+            result["refusal"] = "--allow-unverified-2997 requires a 30000/1001 package."
+            raise WorkflowV2Error(result["refusal"])
         if action == "build" and any(
             event["kind"] == "wall_of_text" for event in view["events"]
         ):
@@ -4697,9 +4703,6 @@ def run_workflow_delivery_v2(
                 lower_third_setting = lower_third_native.verify_installed_lower_third()
             except lower_third_native.StudioGraphicError as error:
                 raise WorkflowV2Error(str(error)) from error
-        timeline = cast(Mapping[str, Any], manifest["timeline"])
-        rate = _frame_rate(timeline)
-        is_2997 = rate == _UNVERIFIED_2997_RATE
         bar_removal_opt_in = any(
             isinstance(event, Mapping) and "encodedBars" in event
             for event in manifest.get("events", [])
