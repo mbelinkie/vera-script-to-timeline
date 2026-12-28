@@ -116,12 +116,13 @@ async function assertCards(next, saved, viewport, expected) {
     assert.ok(card.label.includes("Footage, " + accessibleHeadline + ". ") && card.label.endsWith(" — activate for details"), card.label);
     // The seed is a local enrollment with pinned Research footage. The menu
     // names exactly its admitted actions, not all actions in the r36 mockup.
-    // A primary clip can be reselected/deleted; a standalone row may only
+    // A primary clip can be reselected, replaced or deleted. A standalone row can
     // be stashed whole when it contains that one picture and no cleared text.
     assert.ok(oracle.kind === "primary" || standalone, "seed has primary or standalone footage");
     const row = saved.document.activeDraft.blocks.find(block => block.id === oracle.rowId);
     assert.ok(row);
     const actions = ["Rename", ...(standalone ? [] : ["Reselect range"]), "Trim"];
+    if (!standalone) actions.push("Change type");
     if (!standalone || (!row.additionalVisuals?.length && !row.clearedNarration)) actions.push("Stash");
     if (!standalone) actions.push("Delete");
     assert.equal(card.more, "Visual actions: " + actions.join(", "));
