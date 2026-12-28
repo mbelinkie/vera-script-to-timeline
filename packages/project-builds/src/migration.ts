@@ -66,6 +66,10 @@ const BUILD_REQUESTS_SQL = readFileSync(
 export const BUILD_REQUESTS_MIGRATION_DIGEST =
   createHash("sha256").update(BUILD_REQUESTS_SQL).digest("hex");
 
+export const BUILD_REQUEST_EMAIL_MIGRATION = "stt_project_builds_011_build_request_email";
+const BUILD_REQUEST_EMAIL_SQL = readFileSync(new URL("../migrations/011_build_request_email.sql", import.meta.url), "utf8");
+export const BUILD_REQUEST_EMAIL_MIGRATION_DIGEST = createHash("sha256").update(BUILD_REQUEST_EMAIL_SQL).digest("hex");
+
 /** Apply *after* authorization, project-documents and project-history migrations on one DB. */
 export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -90,6 +94,8 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: PRODUCTION_NOTES_MIGRATION_DIGEST },
       { name: BUILD_REQUESTS_MIGRATION, sql: BUILD_REQUESTS_SQL,
         digest: BUILD_REQUESTS_MIGRATION_DIGEST },
+      { name: BUILD_REQUEST_EMAIL_MIGRATION, sql: BUILD_REQUEST_EMAIL_SQL,
+        digest: BUILD_REQUEST_EMAIL_MIGRATION_DIGEST },
     ]) {
       const previous = await db.query<{ checksum: string; schema_version: number }>(
         "SELECT encode(checksum,'hex') AS checksum,schema_version " +

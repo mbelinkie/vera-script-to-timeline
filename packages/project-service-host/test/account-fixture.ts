@@ -36,7 +36,13 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
-  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector" | "quoteTemplates">,
+  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector" | "quoteTemplates"> & {
+    buildRequestEmail?: {
+      sender: NonNullable<QaHostInfrastructure["buildRequestEmail"]>["sender"];
+      accounts: Readonly<Record<string, string>>;
+      beforeDirectoryRead?: () => Promise<void>;
+    };
+  },
   seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice,
   presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void },
   contributionSigningKey?: Uint8Array) {
@@ -55,11 +61,14 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   const directory = await mkdtemp(join(tmpdir(), "vera-account-"));
   let setupHost: Awaited<ReturnType<typeof startQaServer>> | undefined;
   try {
+    const { buildRequestEmail, ...otherInfrastructure } = accountInfrastructure ?? {};
     const tokens = new Map<string, string>();
+    const subjects = new Map<string, string>();
     const sessions = new Map<string, { sessionId: string; authorization: string; csrfToken: string }>();
     const cookies: Record<string, string> = {};
     const bearers: Record<string, string> = {};
     for (const who of ["owner", "editor", "researcher", "viewer", "outsider"]) {
+      subjects.set(who, buildRequestEmail ? randomUUID() : who);
       const bearer = randomBytes(32).toString("hex"); tokens.set(`Bearer ${bearer}`, who);
       const cookie = randomBytes(32).toString("hex"); cookies[who] = `qa_account=${cookie}`;
       bearers[who] = `Bearer ${bearer}`;
@@ -79,12 +88,13 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     }), { mode: 0o600 });
     const mode: AccountMode = {
       identity: { authenticate: (request) => {
-        const subject = tokens.get(request.headers.get("authorization") ?? "");
-        if (!subject) return Promise.reject(new Error("unverified"));
-        return Promise.resolve({ issuer: "https://account.synthetic.test", subject });
+        const who = tokens.get(request.headers.get("authorization") ?? "");
+        if (!who) return Promise.reject(new Error("unverified"));
+        return Promise.resolve({ issuer: "https://account.synthetic.test", subject: subjects.get(who)! });
       }, ...(displayNames && {
         displayNameFor(issuer: string, subject: string) {
-          return issuer === "https://account.synthetic.test" ? displayNames[subject] : undefined;
+          const owner = [...subjects].find(([, verified]) => verified === subject)?.[0];
+          return issuer === "https://account.synthetic.test" && owner ? displayNames[owner] : undefined;
         },
       }) },
       ...(!unconfigured && { sessions: {
@@ -99,6 +109,14 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     const projectId = seed?.projectId ?? randomUUID();
     const researchMedia = qaAuthoring?.media?.(projectId);
     const port = await unusedLoopbackPort();
+    const origin = `http://127.0.0.1:${port}`;
+    if (buildRequestEmail) {
+      // Research's verified account projection (catalog migration 0057).
+      await db.exec("CREATE TABLE public.verified_member_emails(user_id uuid PRIMARY KEY, email text, observed_at timestamptz NOT NULL)");
+      for (const [who, address] of Object.entries(buildRequestEmail.accounts)) {
+        await db.query("INSERT INTO public.verified_member_emails VALUES($1,$2,now())", [subjects.get(who), address]);
+      }
+    }
     const startHost = (migrate: boolean) => startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port,
       sourceSha: "a".repeat(40), databaseUrl: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account",
       databaseName: "vera_stt_qa_account", databaseUser: "qa", identityFile, authoringToken: qaToken,
@@ -112,7 +130,12 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(countdownRoot && { countdownRoot }),
       ...(localFiles && { localFiles }),
       ...(presenter && { presenterImport: presenter.imports }),
-      ...accountInfrastructure,
+      ...otherInfrastructure, ...(buildRequestEmail && { buildRequestEmail: {
+        origin, sender: buildRequestEmail.sender, accountDirectory: { async connect() {
+          await buildRequestEmail.beforeDirectoryRead?.();
+          return await pool.connect();
+        } },
+      } }),
       ...(previewVoice && { previewVoice }),
       ...(contributionSigningKey && { contributionSigningKey }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
@@ -129,11 +152,10 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     } });
     let host = await startHost(true);
     setupHost = host;
-    const origin = `http://127.0.0.1:${port}`;
     const auth = new ProjectAuthorizationService(pool);
     const documents = new ProjectDocumentService(pool, auth);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,
-      await auth.resolveActor({ issuer: localMode ? qaIssuer : "https://account.synthetic.test", subject: who })] as const)));
+      await auth.resolveActor({ issuer: localMode ? qaIssuer : "https://account.synthetic.test", subject: localMode ? who : subjects.get(who)! })] as const)));
     const document = seed ? structuredClone(seed) : (JSON.parse(readFileSync(new URL(
       "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 }).document;
     document.projectId = projectId; document.id = seed?.id ?? randomUUID(); document.title = "Synthetic account script";

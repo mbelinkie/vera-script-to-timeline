@@ -53,7 +53,8 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   frame.prepend(bar);
   frame.after(dialog);
   let current, lastResult, confirmed, unavailable = false, busy = false, reading = false;
-  let screen, shownBanner, source, submitKey, focusReturn;
+  let screen, shownBanner, source, submitKey, submittedId, focusReturn, historical;
+  let linkedRequest = new URL(location.href).searchParams.get("buildRequest");
   let openRequest = new URLSearchParams(location.hash.slice(1)).get("build-request");
   let mutation = 0;
   const producer = () => role() === "producer";
@@ -90,6 +91,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
 
   dialog.addEventListener("close", () => {
     screen = null;
+    historical = null;
     (focusReturn?.isConnected ? focusReturn : frame.querySelector("[data-r32build-btn]"))?.focus();
   });
 
@@ -132,10 +134,14 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       unavailable = false;
       const before = current;
       setRequest(request);
-      const changed = ["id", "status", "jobStatus", "reasonCode", "videoUrl", "producerName", "editorName"]
+      const changed = ["id", "status", "jobStatus", "reasonCode", "videoUrl", "producerName", "editorName", "emailStatus"]
         .some(field => request?.[field] !== before?.[field]);
       alert.textContent = "";
-      if (changed && screen === "status") renderStatus();
+      if (screen === "compose" && submittedId && request?.id === submittedId) {
+        submittedId = null;
+        lastResult = null;
+        show("status");
+      } else if (changed && screen === "status") renderStatus();
       if (openRequest) {
         const requestId = openRequest;
         openRequest = null;
@@ -166,11 +172,24 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       return;
     }
     if (busy || reading || document.hidden) return;
-    mutation++;
+    const since = ++mutation, observedRole = role();
     const accept = observe();
     reading = true;
     try {
       accept(await api(requests));
+      if (linkedRequest && !unavailable) {
+        const result = await api(requests + "/" + encodeURIComponent(linkedRequest)).catch(() => null);
+        if (!signal.aborted && !busy && since === mutation && observedRole === role()) {
+          linkedRequest = null;
+          if (result?.request && Object.hasOwn(phases, result.request.status)) {
+            setRequest(result.request);
+            show("status");
+          } else {
+            historical = result?.request;
+            show("historical");
+          }
+        }
+      }
     } catch (error) {
       accept({ status: error.status ?? 503 });
     } finally {
@@ -230,6 +249,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   function compose(previous) {
     source = previous;
     submitKey = crypto.randomUUID();
+    submittedId = null;
     show("compose");
     void loadEditors();
   }
@@ -295,7 +315,9 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       void act(async () => {
         const head = await shownHead();
         if (!head) throw new Error("saved_head_pending");
+        submittedId = input.requestId;
         const created = await api(requests, "POST", { ...input, sourceRevision: head.revision, sourceDigest: head.digest });
+        submittedId = null;
         setRequest({ ...created, editorName });
         lastResult = null;
         screen = "status";
@@ -316,6 +338,32 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   function copy(control, text) {
     void navigator.clipboard.writeText(text).then(() => { control.textContent = "Copied"; },
       () => { problem.textContent = "Couldn’t copy the message."; });
+  }
+
+  function copyHandoff(request, text) {
+    if (request.emailStatus === "copy_message") describe("VERA couldn’t confirm the email. Use Copy message to tell them.");
+    const url = new URL(location.pathname === "/p/" + projectId + "/authoring" ? location.pathname : "/", location.origin);
+    if (url.pathname === "/") url.searchParams.set("project", projectId);
+    url.searchParams.set("buildRequest", request.id);
+    const message = button("Copy message", () => copy(message, text + "\n" + url.href));
+    return message;
+  }
+
+  function watchVideo(request) {
+    const url = URL.parse(request.videoUrl ?? "");
+    if (url && ["https:", "http:"].includes(url.protocol)) body.append(node("a", "Watch video",
+      { href: url.href, target: "_blank", rel: "noopener noreferrer" }));
+  }
+
+  function renderHistorical(request) {
+    if (!request) {
+      describe("You can’t open this build request.");
+      return;
+    }
+    headingText(kinds[request.kind] + " with " + editorOf(request));
+    note(request);
+    describe(request.status === "taken_back" ? "This request was taken back." : "This request is closed.");
+    if (request.status !== "taken_back") watchVideo(request);
   }
 
   function renderProducer(request) {
@@ -339,16 +387,13 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       steps.append(node("li", phases[stage], stage === request.status ? { "aria-current": "step" } : {}));
     }
     body.append(steps);
-    if (request.status === "sent") {
-      const message = button("Copy message", () => copy(message, "I asked you for a " +
-        kinds[request.kind].toLowerCase() + " in VERA.\n" + request.note + "\n" +
-        new URL("/?project=" + projectId, location.origin).href));
-      actions(message, button("Take back the request", () => show("take-back")));
+    if (request.status === "sent" || request.emailStatus === "copy_message") {
+      const message = copyHandoff(request, "I asked you for a " +
+        kinds[request.kind].toLowerCase() + " in VERA." + (request.note ? "\n" + request.note : ""));
+      actions(message, ...(request.status === "sent" ? [button("Take back the request", () => show("take-back"))] : []));
     }
     if (request.videoUrl) {
-      const url = URL.parse(request.videoUrl);
-      if (url && ["https:", "http:"].includes(url.protocol)) body.append(node("a", "Watch video",
-        { href: url.href, target: "_blank", rel: "noopener noreferrer" }));
+      watchVideo(request);
       actions(button("Looks good", () => void review(request, "approved"), { primary: true }),
         button("Needs changes", () => void review(request, "needs_changes")));
     }
@@ -390,6 +435,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       } else describe("Building");
     } else if (request.status === "ready_to_watch") {
       describe("Sent to " + producerOf(request));
+      actions(copyHandoff(request, "Your video is ready to watch in VERA."));
     } else {
       describe(finished ? "Polish it in Resolve, then export the video." : "Export the rough cut.");
       const link = node("input", "", { type: "url", class: "ps-text", required: "", maxlength: "4096" });
@@ -428,7 +474,8 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     headingText("Build");
     if (current === undefined || unavailable) {
       describe(unavailable ? "You can’t open this build request." : "Checking for a build request…");
-    } else if (screen === "compose") renderCompose();
+    } else if (screen === "historical") renderHistorical(historical);
+    else if (screen === "compose") renderCompose();
     else if (request && ["edit", "take-back"].includes(screen)) requestQuestion(request, screen === "edit");
     else if (request && screen === "new-timeline") {
       headingText("A new timeline won’t have your work");

@@ -3632,6 +3632,7 @@ export interface AuthoringProjectSettingsV2 {
     featherPageUnits: number;
   };
   transitions?: ProjectTransitionsV2;
+  renderPresets?: ProjectRenderPresetsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
 export interface PresenterStillReference2 {
@@ -3703,6 +3704,21 @@ export interface ProjectTransitionsV2 {
     brollToPresenter: string | null;
     brollToBroll: string | null;
   };
+}
+/**
+ * Project list of tested Resolve MP4 presets. Absent means an empty list.
+ */
+export interface ProjectRenderPresetsV2 {
+  entries: ProjectRenderPresetV2[];
+  /**
+   * ID of one of the saved entries, or null when no default is set.
+   */
+  defaultId: string | null;
+}
+export interface ProjectRenderPresetV2 {
+  id: string;
+  name: string;
+  fingerprint: string;
 }
 /**
  * Immutable project-owned PNG sequence; absent means no countdown.
