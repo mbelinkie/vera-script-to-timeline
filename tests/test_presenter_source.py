@@ -9,12 +9,19 @@ from __future__ import annotations
 
 from dataclasses import replace
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
+from vera_timeline_agent import presenter_conform as pc
 from vera_timeline_agent import presenter_source as ps
-from vera_timeline_agent.presenter_setup import Composition, SetupError, load_setup
+from vera_timeline_agent.presenter_setup import (
+    Composition,
+    Framings,
+    SetupError,
+    load_setup,
+)
 
 RATE = Fraction(30000, 1001)
 START = 108000
@@ -45,11 +52,26 @@ class Clip:
 class Item:
     def __init__(self, clip: Clip, kind: str, start: int, end: int, record: int):
         self.clip, self.kind = clip, kind
+        self.name, self.color = clip.name, ""
         self.left, self.length, self.record = start, end - start, record
         self.props = Composition(1.0, 1.0).properties()
 
     def GetUniqueId(self) -> str:
         return str(id(self))
+
+    def GetName(self) -> str:
+        return self.name
+
+    def SetName(self, name: str) -> bool:
+        self.name = name
+        return True
+
+    def SetClipColor(self, color: str) -> bool:
+        self.color = color
+        return True
+
+    def GetClipColor(self) -> str:
+        return self.color
 
     def GetProperties(self) -> dict[str, Any]:
         assert self.kind == "video"
@@ -121,6 +143,14 @@ class Timeline:
 
     def GetItemListInTrack(self, kind: str, _index: int) -> list[Item]:
         return self.tracks[kind]
+
+    def GetTrackCount(self, _kind: str) -> int:
+        return 1
+
+    def DeleteClips(self, items: list[Item], _ripple: bool) -> bool:
+        for track in self.tracks.values():
+            track[:] = [item for item in track if item not in items]
+        return True
 
     def CreateCompoundClip(self, items: list[Item], info: dict[str, str]) -> None:
         if self.project.fail == "compound":
@@ -277,6 +307,9 @@ class Resolve:
             for timeline in project.timelines:
                 for item in timeline.tracks["video"]:
                     item.props.update(ZoomX=1.0, ZoomY=1.0)
+        if self.fail == "earlier rotation lost on reopen":
+            earlier = next(t for t in project.timelines if t.name == "First cut")
+            earlier.tracks["video"][0].props["RotationAngle"] = 0.0
         self.current = project
         return project
 
@@ -408,8 +441,51 @@ def _first_setup(resolve: Resolve, setup: Path, first: ps.Recording) -> Timeline
     return resolve.projects["P"].timelines[-1]
 
 
+def _conform_recording(
+    resolve: Resolve, setup: Path, recording: ps.Recording, title: str
+) -> Timeline:
+    project = resolve.projects["P"]
+    compound = ps.check_source(project, recording, ps.Names.of(recording.stem))
+    profile = ps.recording_setup(project, recording, setup, compound)
+    edit = project.pool.CreateEmptyTimeline(title)
+    stub = Clip("stand-in", "Video", "", 120)
+    edit.tracks["video"].append(Item(stub, "video", 0, 120, START))
+    row_map = {
+        "rows": [
+            {
+                "items": [
+                    {
+                        "eventId": "stand-in",
+                        "resolveItemId": edit.tracks["video"][0].GetUniqueId(),
+                    }
+                ]
+            }
+        ]
+    }
+    plan = pc.Plan(
+        (
+            pc.Take("wide", ps.Piece(0, 60, 0, "wide")),
+            pc.Take("tight", ps.Piece(60, 120, 60, "tight")),
+        ),
+        ("stand-in",),
+    )
+    pc.conform_timeline(
+        resolve,
+        "P",
+        title,
+        recording,
+        plan,
+        row_map,
+        pc.other_timelines(project, title),
+        profile=profile,
+    )
+    return edit
+
+
+@pytest.mark.parametrize("lose_earlier_rotation", [False, True])
 def test_captures_the_day_default_and_later_edits_belong_to_one_recording(
     tmp_path: Path,
+    lose_earlier_rotation: bool,
 ) -> None:
     resolve = Resolve()
     setup = tmp_path / "setup.json"
@@ -448,6 +524,11 @@ def test_captures_the_day_default_and_later_edits_belong_to_one_recording(
     sample_b = resolve.projects["P"].timelines[-1]
     tight_b, wide_b = sample_b.tracks["video"]
     assert tight_b.props == tight.props and wide_b.props == wide.props
+    first_cut = _conform_recording(resolve, setup, first, "First cut")
+    assert [item.props for item in first_cut.tracks["video"]] == [
+        WIDE.properties(),
+        TIGHT.properties(),
+    ]
 
     wide_b.props["RotationAngle"] = -3
     tight_b.props["Pan"] = 5
@@ -462,6 +543,25 @@ def test_captures_the_day_default_and_later_edits_belong_to_one_recording(
     assert revised["framings"]["wide"]["RotationAngle"] == -3
     assert revised["framings"]["tight"]["Pan"] == 5
     assert revised["grade"] == "confirmed"
+    if lose_earlier_rotation:
+        resolve.fail = "earlier rotation lost on reopen"
+        with pytest.raises(pc.ConformError, match="An earlier timeline"):
+            _conform_recording(resolve, setup, second, "Second cut")
+        return
+    second_cut = _conform_recording(resolve, setup, second, "Second cut")
+    assert [item.props for item in second_cut.tracks["video"]] == [
+        revised["framings"]["wide"],
+        revised["framings"]["tight"],
+    ]
+    assert [item.props for item in first_cut.tracks["video"]] == [
+        WIDE.properties(),
+        TIGHT.properties(),
+    ]
+    first_new_cut = _conform_recording(resolve, setup, first, "First recording recut")
+    assert [item.props for item in first_new_cut.tracks["video"]] == [
+        WIDE.properties(),
+        TIGHT.properties(),
+    ]
     third_built = ps.build_source(
         resolve,
         third,
@@ -599,3 +699,101 @@ def test_failed_setup_publication_preserves_the_previous_file(
         )
     assert setup.read_bytes() == prior
     assert not list(tmp_path.glob(".presenter-setup-*"))
+
+
+def test_ingest_retries_only_publication_after_the_recording_was_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve = Resolve()
+    setup = tmp_path / "setup.json"
+    first = _local_recording(tmp_path, "a")
+    replace_file = Path.replace
+    fail_once = True
+
+    def replace_setup(staged: Path, target: Path) -> Path:
+        nonlocal fail_once
+        if target == setup and fail_once:
+            fail_once = False
+            raise PermissionError("fake replacement failure")
+        return replace_file(staged, target)
+
+    monkeypatch.setattr(Path, "replace", replace_setup)
+    with pytest.raises(SetupError, match=r"The recording is saved\. Retry ingest"):
+        _first_setup(resolve, setup, first)
+    assert not setup.exists()
+    project = resolve.projects["P"]
+    grade, sample = project.timelines
+    retry = partial(
+        ps.build_source,
+        resolve,
+        first,
+        project_name="P",
+        existing_project=True,
+        setup_file=setup,
+        shoot_day=DAY,
+        new_shoot_day=True,
+    )
+    project.timelines[1] = Timeline(sample.name, project)
+    with pytest.raises(SetupError, match="sample changed identity"):
+        retry()
+    assert not setup.exists()
+    project.timelines[1] = sample
+
+    built = retry()
+    assert (resolve.saved, resolve.closed) == (1, 1)
+    assert project.timelines == [grade, sample]
+    assert built.setup is not None
+    assert built.setup["source"] == grade.tracks["video"][0].clip.GetMediaId()
+    assert built.setup["sample"] == sample.GetUniqueId()
+    assert not list(tmp_path.glob(".*.pending"))
+    assert (
+        ps.capture_setup(resolve, first, project_name="P", setup_file=setup)
+        == built.setup
+    )
+
+
+def test_fresh_setup_keeps_the_day_without_inheriting_a_different_raster(
+    tmp_path: Path,
+) -> None:
+    resolve = Resolve()
+    setup = tmp_path / "setup.json"
+    first = _local_recording(tmp_path, "a")
+    sample = _first_setup(resolve, setup, first)
+    sample.tracks["video"][1].props.update(WIDE.properties())
+    ps.capture_setup(
+        resolve,
+        first,
+        project_name="P",
+        setup_file=setup,
+        grade="confirmed",
+        set_day_default=True,
+        day_grade_still="Dec 23 base",
+    )
+    project = resolve.projects["P"]
+    prior = load_setup(setup, project.GetUniqueId())
+    second = replace(_local_recording(tmp_path, "b"), width=1920, height=1080)
+    project.media = ("1920x1080", second.frames)
+    ingest = partial(
+        ps.build_source,
+        resolve,
+        second,
+        project_name="P",
+        existing_project=True,
+        setup_file=setup,
+        shoot_day=DAY,
+    )
+    with pytest.raises(SetupError, match="different recording or edit geometry"):
+        ingest()
+    assert len(project.timelines) == 2
+
+    result = ingest(fresh_setup=True)
+    assert result.setup is not None
+    assert result.setup["day"] == DAY
+    assert result.setup["framings"] == Framings.neutral(1.0).properties()
+    assert not result.setup["framing_default"]
+    assert result.setup["grade"] == "pending"
+    assert result.setup["grade_reference"] is None
+    saved = load_setup(setup, project.GetUniqueId())
+    assert saved["days"] == prior["days"]
+    assert saved["recordings"]["a"] == prior["recordings"]["a"]

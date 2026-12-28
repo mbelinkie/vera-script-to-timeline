@@ -84,8 +84,18 @@ saved values. Conform uses the recording's settings when run with
 
 Capture reads Resolve and writes the local file only after it has both valid
 compositions from the expected source and sample. A missing day default or
-different source or edit raster stops configured ingest. The original command
-without `--setup` still builds an unconfigured source with neutral framing.
+different source or edit raster stops inheritance. Add `--fresh-setup` to the
+second command to start from neutral framing and a pending grade on that same
+shoot date. The stored day default remains available for other recordings.
+
+If the recording was saved and the setup file could not be published, fix
+the local write error and retry the ingest with `--existing-project` and the
+same recording, audio, setup file, shoot date and setup options. The command
+checks the saved source and sample against its local receipt before publishing
+the setup.
+
+The original command without `--setup` still builds an unconfigured source
+with neutral framing.
 The configured workflow has been exercised with a fake Resolve. Studio
 readback, transform persistence and visual grade reuse still need a native
 check.

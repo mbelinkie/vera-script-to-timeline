@@ -16,6 +16,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from .build_jobs import BuildJobError, publish_immutable_output
 from .presenter_setup import (
     Composition,
     Framings,
@@ -27,6 +28,7 @@ from .presenter_setup import (
     require_id,
     save_setup,
 )
+from .recorded_word_evidence import canonical_json
 from .workflow_package import sha256 as hash_file
 
 EDIT_SIZE = (1920, 1080)
@@ -483,6 +485,7 @@ def _initial_setup(
     project: Any,
     day: str,
     new_day: bool,
+    fresh_setup: bool,
     zoom: float,
     files: Json,
 ) -> Json:
@@ -491,15 +494,18 @@ def _initial_setup(
     context = _context(project, recording)
     default = data["days"].get(day)
     grade_reference = None
-    if new_day:
-        if day in data["days"] or any(
+    if new_day or fresh_setup:
+        known_day = day in data["days"] or any(
             isinstance(profile, dict) and profile.get("day") == day
             for profile in data["recordings"].values()
-        ):
+        )
+        if new_day and known_day:
             raise SetupError(
                 f"Shoot day {day} already has a recording. "
-                "Capture its day default first."
+                "Capture its day default or use --fresh-setup."
             )
+        if fresh_setup and not known_day:
+            raise SetupError(f"Unknown shoot day {day}. Use --new-shoot-day first.")
         framings = Framings.neutral(zoom)
     else:
         if not isinstance(default, dict):
@@ -509,7 +515,8 @@ def _initial_setup(
             )
         if default.get("context") != context:
             raise SetupError(
-                "The shoot-day default has different recording or edit geometry."
+                "The shoot-day default has different recording or edit geometry. "
+                "Use --fresh-setup for this recording."
             )
         framings = Framings.parse(default.get("framings"))
         if grade_status(default) == "confirmed":
@@ -524,7 +531,7 @@ def _initial_setup(
         "project": data["project"],
         "context": context,
         "framings": framings.properties(),
-        "framing_default": not new_day,
+        "framing_default": not (new_day or fresh_setup),
         "grade": "pending",
         "grade_reference": grade_reference,
     }
@@ -592,12 +599,15 @@ def build_source(
     setup_file: Path | None = None,
     shoot_day: str | None = None,
     new_shoot_day: bool = False,
+    fresh_setup: bool = False,
 ) -> Built:
     day = require_day(shoot_day) if setup_file is not None else None
-    if setup_file is None and (shoot_day is not None or new_shoot_day):
+    if new_shoot_day and fresh_setup:
+        raise SetupError("Use either --new-shoot-day or --fresh-setup.")
+    if setup_file is None and (shoot_day is not None or new_shoot_day or fresh_setup):
         raise SetupError("Use a local setup file to identify a shoot day.")
-    if setup_file is not None and not existing_project:
-        if setup_file.exists() or not new_shoot_day:
+    if setup_file is not None:
+        if not existing_project and (setup_file.exists() or not new_shoot_day):
             raise SetupError(
                 "A new Resolve project requires a new setup file and --new-shoot-day."
             )
@@ -606,6 +616,33 @@ def build_source(
     files = _recording_identity(recording) if setup_file is not None else None
     names = Names.of(recording.stem)
     project = _open_project(resolve, recording, project_name, existing_project)
+    edit = _edit_size(project)
+    zoom = tight_zoom((recording.width, recording.height), edit)
+    data, profile, pending = None, None, None
+    if setup_file is not None:
+        project_id = _uid(project, "project")
+        pending = setup_file.with_name(f".{setup_file.name}.{recording.stem}.pending")
+        data = load_setup(setup_file, project_id, create=new_shoot_day)
+        if pending.exists():
+            receipt = load_setup(pending, project_id)
+            compound = check_source(project, recording, names)
+            profile = _bound_profile(project, recording, receipt, compound)
+            inherit = not (new_shoot_day or fresh_setup)
+            if profile["day"] != day or profile.get("framing_default") is not inherit:
+                raise SetupError(
+                    "Use the original shoot day and setup options to retry."
+                )
+            pieces = sample_pieces(recording)
+            _check_sample(
+                project,
+                names,
+                compound,
+                pieces,
+                Framings.parse(profile["framings"]),
+                profile,
+            )
+            _publish_setup(setup_file, pending, data, recording.stem, profile)
+            return Built(project_name, names, recording, edit, zoom, pieces, profile)
     taken = _timelines(project)
     folders = project.GetMediaPool().GetRootFolder().GetSubFolderList()
     if (
@@ -614,14 +651,10 @@ def build_source(
         or any(folder.GetName() == names.folder for folder in folders)
     ):
         raise SourceError(f'This project already has a source for "{recording.stem}".')
-    edit = _edit_size(project)
-    zoom = tight_zoom((recording.width, recording.height), edit)
-    data, profile = None, None
     framings = Framings.neutral(zoom)
-    if setup_file is not None and day is not None and files is not None:
-        data = load_setup(setup_file, _uid(project, "project"), create=new_shoot_day)
+    if data is not None and day is not None and files is not None:
         profile = _initial_setup(
-            data, recording, project, day, new_shoot_day, zoom, files
+            data, recording, project, day, new_shoot_day, fresh_setup, zoom, files
         )
         framings = Framings.parse(profile["framings"])
         sample = True
@@ -629,10 +662,6 @@ def build_source(
         pieces = _build(
             resolve, project, recording, names, project_name, sample, framings, profile
         )
-        if setup_file is not None and data is not None:
-            data["recordings"][recording.stem] = profile
-            save_setup(setup_file, data)
-        return Built(project_name, names, recording, edit, zoom, pieces, profile)
     except (SourceError, SetupError) as error:
         left = (
             f'Media folder "{names.folder}" and its timelines may be left unsaved '
@@ -642,6 +671,60 @@ def build_source(
             "delete it or choose another --project name."
         )
         raise SourceError(f"{error} {left}") from error
+    if (
+        setup_file is not None
+        and pending is not None
+        and data is not None
+        and profile is not None
+    ):
+        receipt = {**data, "days": {}, "recordings": {recording.stem: profile}}
+        try:
+            publish_immutable_output(pending, canonical_json(receipt))
+        except (OSError, BuildJobError) as error:
+            raise SetupError(
+                "The recording was saved, but its setup receipt could not be written: "
+                f"{pending}."
+            ) from error
+        _publish_setup(setup_file, pending, data, recording.stem, profile)
+    return Built(project_name, names, recording, edit, zoom, pieces, profile)
+
+
+def _publish_setup(
+    path: Path, pending: Path, data: Json, stem: str, profile: Json
+) -> None:
+    saved = data["recordings"].get(stem)
+    if saved is not None and saved != profile:
+        raise SetupError(
+            f"Setup already exists for {stem} and differs from the receipt."
+        )
+    try:
+        if saved is None:
+            data["recordings"][stem] = profile
+            save_setup(path, data)
+        pending.unlink(missing_ok=True)
+    except (SetupError, OSError) as error:
+        raise SetupError(
+            f"{error} The recording is saved. Retry ingest with --existing-project "
+            "and the same setup options to finish publication."
+        ) from error
+
+
+def _check_sample(
+    project: Any,
+    names: Names,
+    compound: Any,
+    pieces: Sequence[Piece],
+    framings: Framings,
+    profile: Json | None,
+) -> None:
+    reopened = _timelines(project).get(names.sample)
+    if reopened is None:
+        raise SourceError(f'Timeline "{names.sample}" is missing after reopen.')
+    if profile is not None:
+        if _uid(reopened, "sample timeline") != profile.get("sample"):
+            raise SetupError("The framing sample changed identity after reopen.")
+        _require_edit_context(reopened, profile["context"])
+    check_pieces(reopened, compound, pieces, framings)
 
 
 def _build(
@@ -672,14 +755,7 @@ def _build(
     if profile is not None:
         validate_profile(project, recording, compound, profile)
     if sample:
-        reopened = _timelines(project).get(names.sample)
-        if reopened is None:
-            raise SourceError(f'Timeline "{names.sample}" is missing after reopen.')
-        if profile is not None:
-            if _uid(reopened, "sample timeline") != profile["sample"]:
-                raise SetupError("The framing sample changed identity after reopen.")
-            _require_edit_context(reopened, profile["context"])
-        check_pieces(reopened, compound, pieces, framings)
+        _check_sample(project, names, compound, pieces, framings, profile)
     project.SetCurrentTimeline(_timelines(project)[names.grade_timeline])
     return pieces
 
@@ -762,10 +838,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--setup", type=Path, help="project's local recording setup file"
     )
     parser.add_argument("--shoot-day", help="explicit shoot date (YYYY-MM-DD)")
-    parser.add_argument(
+    setup_mode = parser.add_mutually_exclusive_group()
+    setup_mode.add_argument(
         "--new-shoot-day",
         action="store_true",
         help="start that day from neutral framing",
+    )
+    setup_mode.add_argument(
+        "--fresh-setup",
+        action="store_true",
+        help="start this recording from neutral framing on an existing shoot day",
     )
     parser.add_argument(
         "--capture",
@@ -792,12 +874,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.capture:
         if args.setup is None or not args.existing_project:
             parser.error("--capture requires --setup and --existing-project")
-        if args.shoot_day or args.new_shoot_day or args.sample:
+        if args.shoot_day or args.new_shoot_day or args.fresh_setup or args.sample:
             parser.error("--capture uses the recording's saved day and sample")
     elif args.grade_status or args.set_day_default or args.day_grade_still:
         parser.error("grade status and day default options require --capture")
     # Imported here so probing and tests need no Resolve installation.
-    from .build_jobs import BuildJobError, NeedsAction, UncertainResult
+    from .build_jobs import NeedsAction, UncertainResult
     from .build_timeline_once import _external_resolve, exclusive_resolve_build
 
     try:
@@ -830,6 +912,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 setup_file=args.setup,
                 shoot_day=args.shoot_day,
                 new_shoot_day=args.new_shoot_day,
+                fresh_setup=args.fresh_setup,
             )
     except (
         SourceError,
