@@ -725,15 +725,9 @@ def package_compiled(
     package_root = compiled.output / "package"
 
     def package_once() -> None:
-        detail = (
-            {
-                "stage_observer": lambda label, elapsed, passed: timings.record(
-                    f"package/{label}", elapsed, passed=passed
-                )
-            }
-            if timings.package_detail
-            else {}
-        )
+        def record_detail(label: str, elapsed: float, passed: bool) -> None:
+            timings.record(f"package/{label}", elapsed, passed=passed)
+
         built = build_v2_package(
             compiled.manifest,
             compiled.report,
@@ -752,7 +746,7 @@ def package_compiled(
                     else None
                 )
             ),
-            **detail,
+            stage_observer=record_detail if timings.package_detail else None,
         )
         verified = (
             timings.run(

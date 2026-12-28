@@ -975,15 +975,7 @@
           "then": {
             "required": ["lowerThird"],
             "properties": {
-              "lowerThird": {
-                "type": "object",
-                "properties": {
-                  "values": {
-                    "type": "object",
-                    "properties": { "badgeOverrideAssetId": { "type": "null" } }
-                  }
-                }
-              },
+              "lowerThird": {},
               "trackRole": { "const": "overlay" },
               "provenance": { "type": "object", "properties": { "sourceId": { "type": "null" }, "payloadId": { "type": "null" } } },
               "sourceRange": { "type": "null" },
