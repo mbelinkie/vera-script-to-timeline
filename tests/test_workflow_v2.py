@@ -2438,7 +2438,7 @@ def test_2997_write_requires_named_project_and_its_own_opt_in(
     assert result["status"] == "stopped_safely"
     assert result["nativeRateQualified"] is False
     assert result["partialTargetRetained"] is False
-    with pytest.raises(NeedsAction, match="29.97 fps builds have not been checked"):
+    with pytest.raises(NeedsAction, match=r"29\.97 fps builds have not been checked"):
         build_timeline_once._require_workflow_status(result, "verified")
 
 
