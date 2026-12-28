@@ -196,6 +196,21 @@ test("#2343 a Research still on words offers Stash and captures its exact placem
   assert.equal(stashFor(doc, basis, () => "new")?.kind, "stash_visual");
 });
 
+test("#2397 a captured page can be stashed unless it has word-bound cues", () => {
+  const doc = fixture(), slot = doc.activeDraft.blocks[0].primaryVisualSequence.slots[0];
+  slot.payload = { kind: "visual", pictureKind: "capture", payloadId: "placed-p", audioPolicy: "mute",
+    sourceUsage: null, source: { kind: "research_page_revision" }, pagePin: { cuedGroupIds: [] },
+    pageFraming: { startPercent: 30, endPercent: 90 } };
+  const stashItem = () => cardMenu(visualOf(doc, "row", "placed")).items.find(item => item.label === "Stash");
+  assert.equal(stashItem()?.action, "stash");
+  const basis = captureStashCard(doc, "row", "placed", "placed-p");
+  assert.equal(stashFor(doc, basis, () => "new")?.kind, "stash_visual");
+  slot.payload.pageCues = [{ id: "cue-on-words" }];
+  assert.equal(stashItem()?.action, null);
+  assert.match(stashItem()?.meta, /Stash the whole row/u);
+  assert.equal(stashFor(doc, basis, () => assert.fail("stale action allocated an ID")), null);
+});
+
 test("#2226 Stash captures only the exact transferable occurrence, never an entire multi-card row", () => {
   const doc = fixture(), row = doc.activeDraft.blocks[0], owner = row.primaryVisualSequence.slots[0];
   owner.payload.sourceUsage = { sourceInFrame: 12 };

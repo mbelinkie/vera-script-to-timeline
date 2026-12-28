@@ -62,7 +62,7 @@ import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
 import { resolveExtraCueRestore, matchesExtraCueRestore } from "./z68-extras-model.js";
 import { renameFor, stashFor } from "./z51-card-action-model.js";
-import { captureSelection, selectionAction, rowAddAction } from "./z51-selection-model.js";
+import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -1313,9 +1313,26 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return { ...result, ...(labelRefresh !== priorRefresh ? { refreshCatalog: true } : {}) };
   }
 
+  function savedStashTrim(script, operation) {
+    const row = script.stash?.find(bundle => bundle.id === operation.bundleId)?.rows.find(row => row.id === operation.rowId);
+    const range = row?.visualOnlyTiming?.selectedSourceRange;
+    const binding = row?.frameBinding;
+    return row?.version === operation.rowVersion + 1 && row.researchClip?.clipVersion === operation.clipVersion &&
+      row.researchClip.clipId === operation.clipId && row.researchClip.researchProjectId === operation.researchProjectId &&
+      row.payload.pictureKind === "clip" && binding?.clipId === operation.clipId && binding.clipVersion === operation.clipVersion &&
+      (!operation.binding || same(binding, operation.binding) && row.payload.source?.mediaReferenceId === binding.mediaReferenceId) &&
+      range?.startFrame === operation.startFrame && range.durationFrames === operation.endFrame - operation.startFrame;
+  }
+
   // The exact same snapshot guard protects direct group Restore and ordinary
   // saved placement. The group command is atomic, not a series of row moves.
-  function placementCommand(script, intent, refreshDraft = false) {
+  function placementCommand(script, intent, refreshDraft = false, head) {
+    if (intent?.kind === "trim_stash_clip") {
+      const { expectedRevision, ...operation } = intent;
+      if (expectedRevision !== head.revision || operation.expectedDigest !== head.digest)
+        throw Error("The saved script changed. Reopen the clip player.");
+      return operation;
+    }
     if (intent?.kind === "duplicate_within_stash") {
       if (script.projectId !== intent.projectId || script.id !== intent.documentId ||
           documentStashSnapshot(script) !== intent.stashSnapshot ||
@@ -1340,8 +1357,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     let saved;
     // The Stash and the chosen place must still be as they were. What someone else
     // types in the script meanwhile does not make this a different choice.
-    const command = script => placementCommand(script, intent, true);
-    try { saved = await live.saveExtras(command, { recordHistory: true }); }
+    const command = (script, head) => placementCommand(script, intent, true, head);
+    const verify = intent.kind === "trim_stash_clip" ? script => savedStashTrim(script, intent) : undefined;
+    try { saved = await live.saveExtras(command, { recordHistory: true }, verify); }
     catch (error) { return refuse(error.message || "Choose the Stash material again."); }
     if (!saved.ok) return refuse(saved.message);
     const { clientMutationId: originalMutationId, operation: originalOperation } = saved;
@@ -1872,6 +1890,33 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, focus };
       }).finally(() => words?.close());
     },
+    /** Selection-driven split/join/Stash is one canonical row command and Undo step. */
+    selectedRowTransform(intent) {
+      const captured = structuredClone(intent);
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (blocked() || !await acknowledged() || !read().writable)
+          return refuse("Finish saving the script before moving selected words.");
+        if (live && latest() !== document) throw scriptMoved;
+        const before = document;
+        const plan = captured?.kind === "stash" ? resolveStashSelection(before, captured, newId) : resolveRowTransform(before, captured, newId);
+        if (!plan) return refuse("These selected words or their destination changed. Choose them again.");
+        const { command, label, undoFocus, focus } = plan;
+        let next;
+        try {
+          // Same host command path as Tab / Backspace; model owns visual,
+          // comment and recorded-word preservation and all timing refusals.
+          next = await apply(before, command);
+        } catch (error) { return refuse(error.message || "The selected words could not be moved."); }
+        if (blocked() || !read().writable || next.id !== before.id || same(next, before))
+          return refuse("The script changed or the row edit made no change.");
+        commit({ document: before, label, focus: undoFocus, reverseFocus: focus }, next);
+        changed();
+        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        return { ok: true, focus, label, undoToken: undoEpoch };
+      });
+    },
     // Private staged transforms are never saved until the captured Stash
     // command is admitted through the same serialized edit/history queue.
     async stageStash(current, command, splitProof, expectedSequenceVersion) {
@@ -1948,6 +1993,18 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!Number.isSafeInteger(pin?.clipVersion) || pin.clipVersion < 1) return null;
       const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
       return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
+    },
+    async stashTrimBinding(state, row) {
+      const response = await send("/authoring/research-media", "POST", {
+        timelineProjectId: projectId, expectedRevision: state.revision, expectedDigest: state.digest,
+        expectedRowEditRevision: state.document.rowEditRevision ?? 0, stashClipRowId: row.id, action: "describe",
+      }, undefined, 125_000);
+      if (!response.ok) return null;
+      const receipt = await response.json(), binding = receipt.binding;
+      return receipt.revision === state.revision && receipt.digest === state.digest &&
+        binding?.clipId === row.researchClip.clipId && binding.clipVersion === row.researchClip.clipVersion &&
+        Number.isSafeInteger(binding.loggedStartFrame) && binding.loggedStartFrame >= 0 &&
+        Number.isSafeInteger(binding.loggedEndFrame) && binding.loggedEndFrame > binding.loggedStartFrame ? binding : null;
     },
     /**
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
@@ -2081,7 +2138,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const prior = document, basisRevision = revision, basisDigest = digest;
         let operation;
         try {
-          operation = placementCommand(prior, intent);
+          operation = placementCommand(prior, intent, false, { revision: basisRevision, digest: basisDigest });
         } catch (error) {
           return refuse(error.message || "Choose the Stash material again.");
         }
@@ -2092,19 +2149,29 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message: uncertainPlacement };
         };
         try {
-          const response = await send(path + "/extras-operations", "POST", body);
+          const trimming = operation.kind === "trim_stash_clip";
+          const matchesReceipt = receipt => receipt?.projectId === projectId && receipt.clientMutationId === body.clientMutationId &&
+            receipt.revision === basisRevision + 1 && typeof receipt.digest === "string" && savedDigest.test(receipt.digest);
+          let response, receipt;
+          for (let delivery = 0; delivery < (trimming ? 2 : 1); delivery++) {
+            response = await send(path + "/extras-operations", "POST", body, undefined, operation.binding ? 125_000 : 12_000)
+              .catch(() => null);
+            if (!response || response.status >= 500 || response.status === 408) continue;
+            if (!response.ok) break;
+            receipt = await response.json().catch(() => null);
+            if (matchesReceipt(receipt)) break;
+          }
+          if (!response) return uncertain();
           if (response.status === 409) {
             failure = "conflict";
-            return { ok: false, message: conflictSave };
+            return refuse(trimming ? "The saved clip or script changed. Reload the saved script before trimming again." : conflictSave);
           }
           if ([400, 401, 403, 404, 422].includes(response.status) && !response.ok) {
             const error = await response.json().catch(() => null);
             return refuse(error?.diagnostics?.[0]?.message || error?.message || (error?.operationCode ? "The saved Stash action was refused (" + error.operationCode + "). Choose again." : "The saved Stash action was refused. Choose again."));
           }
           if (!response.ok) return uncertain();
-          const receipt = await response.json();
-          if (receipt?.projectId !== projectId || receipt.clientMutationId !== body.clientMutationId ||
-              receipt.revision !== basisRevision + 1 || typeof receipt.digest !== "string" || !savedDigest.test(receipt.digest)) return uncertain();
+          if (!matchesReceipt(receipt)) return uncertain();
           const readback = await send(path, "GET");
           if (!readback.ok) return uncertain();
           const saved = await readback.json();
@@ -2112,7 +2179,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               saving || dirty || pending || saved?.projectId !== projectId || saved.document?.projectId !== projectId ||
               saved.document.id !== prior.id || saved.document.schemaVersion !== "script-document/v2" ||
               !Array.isArray(saved.document.activeDraft?.blocks) || !Array.isArray(saved.document.activeDraft?.supportingItems) ||
-              saved.revision !== receipt.revision || saved.digest !== receipt.digest) {
+              saved.revision !== receipt.revision || saved.digest !== receipt.digest ||
+              trimming && !savedStashTrim(saved.document, operation)) {
             return uncertain();
           }
           undo.push({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus });

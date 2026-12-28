@@ -3841,7 +3841,7 @@ export function applyRowEditV2(
       return refused(document, "WORDLESS_RESEARCH_STILL_UNSUPPORTED",
         "Stash the whole row to keep this Research picture's saved-copy provenance.");
     }
-    if (visual.pagePin || visual.pageCues?.length || visual.pageFraming) {
+    if (visual.pageCues?.length || visual.pictureKind !== "capture" && (visual.pagePin || visual.pageFraming)) {
       return refused(document, "WORDLESS_PAGE_CAPTURE_UNSUPPORTED",
         "Stash the whole row to keep this page picture’s saved pin, cues and framing.");
     }
@@ -3862,6 +3862,9 @@ export function applyRowEditV2(
         ...(visual.imageMotion !== undefined ? { imageMotion: visual.imageMotion } : {}),
         ...(visual.displayName !== undefined ? { displayName: visual.displayName } : {}),
         ...(visual.youtubePresentation ? { youtubePresentation: structuredClone(visual.youtubePresentation) } : {}),
+        ...(visual.pagePin ? { pagePin: visual.pagePin } : {}),
+        ...(visual.pageCues ? { pageCues: visual.pageCues } : {}),
+        ...(visual.pageFraming ? { pageFraming: visual.pageFraming } : {}),
       },
       visualOnlyTiming: { kind: "visual_only", ...(footage ? { selectedSourceRange: visual.selectedSourceRange! } : {}) },
       ...(visual.researchClip ? { researchClip: visual.researchClip } : {}),

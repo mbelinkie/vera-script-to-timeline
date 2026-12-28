@@ -62,6 +62,7 @@ from .resolve_studio_versions import (
     unsupported_resolve_message,
 )
 from .row_timeline_map import make_row_timeline_map, observe_item_details
+from .studio_graphics_runtime import BadgeBuildCopy
 from .studio_spike import _project_settings, _still_source_frame_duration
 from .transition_delivery_v2 import (
     TransitionRefusal,
@@ -184,6 +185,8 @@ class VerifiedPackageV2:
     prepared_motion_sources: frozenset[str] = frozenset()
     quote_project_id: str = ""
     quote_bindings: list[dict[str, Any]] = field(default_factory=list)
+    lower_third_badge_hashes: dict[str, str] = field(default_factory=dict)
+    lower_third_badges: dict[str, BadgeBuildCopy] = field(default_factory=dict)
 
 
 def _digest(payload: bytes) -> str:
@@ -580,7 +583,11 @@ def load_verified_package_v2(
         if bars_enabled
         else None
     )
-    _closed(receipt, RECEIPT_KEYS, "package receipt")
+    _closed(
+        receipt,
+        RECEIPT_KEYS | (receipt.keys() & {"lowerThirdBadgeHashes"}),
+        "package receipt",
+    )
     if (
         manifest.get("schemaVersion") != "timeline-manifest/v2"
         or report.get("schemaVersion") != "build-report/v2"
@@ -631,6 +638,13 @@ def load_verified_package_v2(
         raise WorkflowV2Error(f"ordinary PDF pictures refused: {error}") from error
     _validate_view(view, manifest, root, inventory_by_path, bar_evidence)
     _validate_receipt(receipt, manifest, view, inventory_by_path, receipt_rel)
+    badge_hashes = receipt.get("lowerThirdBadgeHashes", {})
+    try:
+        badges = lower_third_native.verify_packaged_badges(
+            root / build_relative, manifest["events"], badge_hashes
+        )
+    except lower_third_native.StudioGraphicError as error:
+        raise WorkflowV2Error(str(error)) from error
 
     outer_counts = attestation["verification"]
     expected_outer = {
@@ -675,6 +689,8 @@ def load_verified_package_v2(
         prepared_motion_sources,
         document.get("projectId", ""),
         dependencies.get("quoteBoxTemplateBindings", []),
+        badge_hashes,
+        badges,
     )
 
 
@@ -2600,6 +2616,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             tuple[str | None, str], quote_box_native.InstalledQuoteTemplate
         ] = {}
         self.lower_third_setting_path: Path | None = None
+        self.lower_third_badge_hashes: Mapping[str, str] = {}
+        self.lower_third_badges: Mapping[str, BadgeBuildCopy] = {}
         self.expected_fades: dict[str, dict[str, int]] = {}
         self.expected_source_ranges: dict[str, tuple[int, int]] = {}
         self.timeline_marker_stamps: dict[int, str] = {}
@@ -2896,12 +2914,20 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 "EV24 Lower Third is missing its verified setting or values"
             )
         try:
-            if configure:
-                lower_third_native.configure_lower_third(item, setting, snapshot)
-            else:
-                lower_third_native.verify_lower_third(
-                    item, setting, lower_third_native.lower_third_controls(snapshot)
-                )
+            asset_id = snapshot["values"]["badgeOverrideAssetId"]
+            digest = self.lower_third_badge_hashes.get(asset_id)
+            native = (
+                lower_third_native.configure_lower_third
+                if configure
+                else lower_third_native.verify_lower_third
+            )
+            native(
+                item,
+                setting,
+                snapshot,
+                badge=self.lower_third_badges.get(asset_id),
+                badge_pin=(asset_id, digest) if digest is not None else None,
+            )
         except lower_third_native.StudioGraphicError as error:
             raise WorkflowV2Error(str(error)) from error
 
@@ -4708,7 +4734,14 @@ def run_workflow_delivery_v2(
         lower_third_setting: Path | None = None
         if action == "build" and has_lower_thirds:
             try:
-                lower_third_setting = lower_third_native.verify_installed_lower_third()
+                lower_third_setting = (
+                    package.root
+                    / "Builds"
+                    / attestation["buildId"]
+                    / lower_third_native.SETTING_REL
+                    if package.lower_third_badges
+                    else lower_third_native.verify_installed_lower_third()
+                )
             except lower_third_native.StudioGraphicError as error:
                 raise WorkflowV2Error(str(error)) from error
         timeline = cast(Mapping[str, Any], manifest["timeline"])
@@ -5082,6 +5115,11 @@ def run_workflow_delivery_v2(
         }
         cast(Any, adapter).quote_templates = quote_templates
         cast(Any, adapter).lower_third_setting_path = lower_third_setting
+        if lower_third_setting is not None:
+            cast(
+                Any, adapter
+            ).lower_third_badge_hashes = package.lower_third_badge_hashes
+            cast(Any, adapter).lower_third_badges = package.lower_third_badges
         cast(Any, adapter)._v2_transition_plans = transition_plans
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:
