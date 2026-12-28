@@ -491,3 +491,133 @@ def test_table_native_refuses_wrong_saved_pin_before_mapping(
     table_event["v2Event"]["table"]["templateRevision"] = "sha256:" + "0" * 64
     with pytest.raises(workflow_v2.WorkflowV2Error, match="template revision differs"):
         workflow_v2._require_native_tables([table_event])
+
+
+def test_table_append_configures_one_exact_v4_carrier(
+    table_event: dict[str, Any],
+) -> None:
+    event = {
+        **table_event,
+        "id": "title",
+        "sourceId": "carrier",
+        "trackId": "graphics",
+        "trackKind": "video",
+        "recordRange": {"startFrame": 6, "durationFrames": 72},
+        "sourceRange": {"startFrame": 0, "durationFrames": 72},
+        "pictureTreatment": None,
+    }
+    item: Any = _TitleItem()
+    properties: dict[str, Any] = {}
+    item.SetProperties = lambda values: properties.update(values) or True
+    item.GetProperties = lambda: dict(properties)
+    stamps: list[Any] = []
+    item.AddMarker = lambda *args: stamps.append(args) or True
+    marks: list[Any] = []
+    media = SimpleNamespace(
+        GetClipProperty=lambda _: "24",
+        SetMarkInOut=lambda *args: marks.append(args) or True,
+        ClearMarkInOut=lambda *_: True,
+    )
+    appended: list[Any] = []
+    adapter: Any = object.__new__(workflow_v2.PublicResolveAdapter)
+    adapter.table_setting_path = table_native.table_setting_path()
+    adapter.resolve = SimpleNamespace(SCALE_FIT=1, COMPOSITE_NORMAL=0)
+    adapter.assert_current_target = lambda: None
+    adapter.media_by_source = {"carrier": media}
+    adapter.pool = SimpleNamespace(
+        AppendToTimeline=lambda infos: appended.extend(infos) or [item]
+    )
+    adapter._v2_sources = {"carrier": {"kind": "still"}}
+    adapter._v2_tracks = ({"id": "graphics", "kind": "video", "index": 4},)
+    adapter._v2_timeline = {
+        "width": 1920,
+        "height": 1080,
+        "frameRate": {"numerator": 24, "denominator": 1},
+    }
+    adapter.expected_events = {}
+    adapter.expected_stamps = {}
+    adapter.expected_properties = {}
+    adapter.expected_source_ranges = {}
+    adapter.place_event(event)
+    assert len(appended) == len(stamps) == len(item.imports) == 1
+    assert appended[0]["trackIndex"] == 4
+    assert appended[0]["recordFrame"] == 6
+    assert appended[0]["mediaPoolItem"] is media
+    assert marks == [(0, 72, "video")]
+    assert adapter.expected_source_ranges["title"] == (0, 71)
+    assert item.name == "EV24 Table"
+    assert {
+        key: item.graph.root.values[key] for key in EXPECTED_CONTROLS
+    } == EXPECTED_CONTROLS
+
+
+@pytest.mark.parametrize("matches", [0, 1, 2])
+def test_table_otio_requires_unique_exact_source_and_range(
+    table_event: dict[str, Any], tmp_path: Path, matches: int
+) -> None:
+    event = {
+        **table_event,
+        "id": "title",
+        "sourceId": "carrier",
+        "trackId": "graphics",
+        "trackKind": "video",
+        "recordRange": {"startFrame": 6, "durationFrames": 72},
+        "sourceRange": {"startFrame": 0, "durationFrames": 72},
+        "pictureTreatment": None,
+    }
+    item: Any = _TitleItem()
+    item.GetStart = lambda _: 6
+    item.GetDuration = lambda _: 72
+    item.GetMediaPoolItem = lambda: SimpleNamespace(GetMediaId=lambda: "verified-media")
+    item.AddMarker = lambda *_: True
+    wrong: Any = _TitleItem()
+    wrong.GetStart = lambda _: 6
+    wrong.GetDuration = lambda _: 72
+    wrong.GetMediaPoolItem = lambda: SimpleNamespace(GetMediaId=lambda: "wrong-media")
+    items = [item] * matches if matches else [wrong]
+    timeline = SimpleNamespace(
+        GetName=lambda: "Test",
+        GetUniqueId=lambda: "new-id",
+        GetItemListInTrack=lambda kind, index: (
+            items if (kind, index) == ("video", 4) else []
+        ),
+        GetMarkers=lambda: {},
+    )
+    imports: list[Any] = []
+    adapter: Any = object.__new__(workflow_v2.PublicResolveAdapter)
+    adapter.table_setting_path = table_native.table_setting_path()
+    adapter.expected_timeline_id = None
+    adapter.assert_current_target = lambda: None
+    adapter.expected_events = {}
+    adapter.expected_stamps = {}
+    adapter.expected_properties = {}
+    adapter.expected_source_ranges = {}
+    adapter._v2_transition_plans = ()
+    adapter.project = SimpleNamespace(
+        GetTimelineCount=lambda: len(imports),
+        SetCurrentTimeline=lambda candidate: candidate is timeline,
+    )
+    adapter.pool = SimpleNamespace(
+        ImportTimelineFromFile=lambda *args: imports.append(args) or timeline
+    )
+    # Stub the separately validated media binding and structural import checks;
+    # this exercises the real title dispatch and its additional source check.
+    adapter._bind_imported_media = lambda _: None
+    adapter._check_imported_items = lambda _: None
+    adapter.media_id_by_source = {"carrier": "verified-media"}
+    view = {
+        "events": [event],
+        "tracks": [{"id": "graphics", "kind": "video", "index": 4}],
+        "markers": [],
+    }
+    if matches != 1:
+        with pytest.raises(workflow_v2.WorkflowV2Error, match="unique source-bound V4"):
+            adapter.import_verified_otio(tmp_path / "timeline.otio", view, "Test")
+        assert not item.imports and not wrong.imports
+    else:
+        adapter.import_verified_otio(tmp_path / "timeline.otio", view, "Test")
+        assert len(imports) == len(item.imports) == 1
+        assert item.name == "EV24 Table"
+        assert {
+            key: item.graph.root.values[key] for key in EXPECTED_CONTROLS
+        } == EXPECTED_CONTROLS
