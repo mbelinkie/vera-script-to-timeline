@@ -51,8 +51,8 @@ const queuedJob = async (s: Studio) => {
   await expect.poll(async () => id = (await jobs(s)).find(job => job.state === "queued")?.job_id ?? "", patient).not.toBe("");
   return id;
 };
-async function addCard(page: Page, row: string) {
-  await caret(page, row, 0, 17);
+async function addCard(page: Page, row: string, end = 17) {
+  await caret(page, row, 0, end);
   await prose(page, row).dispatchEvent("mouseup");
   await page.locator('[data-cmt-selbtn="visual"]').click();
   await page.locator('[data-z51-selection-menu] [data-z51-action="select:capture"]').click();
@@ -205,3 +205,117 @@ it("a refused page offers no Retry, a page that didn’t load does, and a viewer
     expect(await viewer.locator(".z32-page-capture").count()).toBe(0);
   });
 }, 120_000);
+
+it("article presentation opens from a saved card, preserves presets and highlight framing through reload and one-step Undo", async () => {
+  const text = "The jury and the public disagreed about the evidence today";
+  await capturing([text], async (s, seed) => {
+    const page = await s.open("editor");
+    await addCard(page, s.rows[0]!, text.length);
+    await page$(page, "toggle").click();
+    await page$(page, "url").fill("https://capture.example.org/article");
+    await page$(page, "capture").click();
+    await seed.complete(await queuedJob(s));
+    await page$(page, "place").click();
+    await expect.poll(async () => (await identities(s)).length, patient).toBe(1);
+    const [pin] = await identities(s);
+    const saved = async () => {
+      const { document } = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
+      for (const row of document.activeDraft.blocks) {
+        if (row.type !== "narration") continue;
+        for (const slot of row.primaryVisualSequence?.slots ?? []) {
+          if (slot.kind === "content" && slot.payload.kind === "visual" &&
+              slot.payload.source.kind === "capture_revision" && slot.payload.source.identity?.revisionId === pin!.revisionId)
+            return slot.payload.articlePresentation;
+        }
+      }
+      return undefined;
+    };
+    const editor = page.getByRole("dialog", { name: "Page presentation editor" });
+    const camera = editor.getByLabel("Camera lane", { exact: true });
+    const frames = camera.locator("button[data-item-id]");
+    const settled = () => expect.poll(() => editor.getAttribute("aria-busy"), patient).toBe("false");
+    const action = (name: string) => editor.getByRole("button", { name, exact: true });
+    const open = async () => {
+      await page$(page, "presentation").click();
+      await editor.waitFor();
+      await settled();
+    };
+    const card = page.locator('[data-z32-kind="web-capture"]');
+    await card.press("Enter");
+    const player = page.getByRole("dialog", { name: "Article shot preview" });
+    await player.waitFor();
+    await player.getByText(/Estimated timing/).waitFor();
+    await player.getByRole("button", { name: "Close", exact: true }).click();
+    await player.waitFor({ state: "detached" });
+    await open();
+    await expect.poll(() => frames.count(), patient).toBe(2);
+    await expect.poll(() => camera.locator('[data-from][data-type="ease"]').count()).toBe(1);
+    await frames.first().click();
+    await expect.poll(() => action("Wide").getAttribute("aria-pressed"), patient).toBe("true");
+    await shot(page, "article-default");
+    await action("Top center").click();
+    await settled();
+    await expect.poll(async () => (await saved())?.frames[0]?.preset, patient).toBe("top_center");
+    await action("Wide").click();
+    await settled();
+    await expect.poll(async () => (await saved())?.frames[0]?.preset, patient).toBe("wide");
+
+    const canvas = editor.getByLabel("YouTube source page", { exact: true });
+    for (const [i, word] of ["jury", "public"].entries()) {
+      await editor.getByLabel("Words", { exact: true }).getByRole("button", { name: word, exact: true }).click();
+      await editor.getByRole("group", { name: "Word actions" }).getByRole("button", { name: "Add highlight" }).click();
+      await expect.poll(() => canvas.getAttribute("data-mode"), patient).toBe("draw");
+      await editor.getByText("Text selection is unavailable for this saved picture. You can still draw a highlight box.").waitFor();
+      const image = canvas.locator(".yt-viewport__image");
+      await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth), patient).toBeGreaterThan(0);
+      const pageBox = (await image.boundingBox())!, viewBox = (await canvas.boundingBox())!;
+      const left = Math.max(pageBox.x, viewBox.x), top = Math.max(pageBox.y, viewBox.y);
+      const width = Math.min(pageBox.x + pageBox.width, viewBox.x + viewBox.width) - left;
+      const height = Math.min(pageBox.y + pageBox.height, viewBox.y + viewBox.height) - top;
+      expect(width).toBeGreaterThan(100);
+      expect(height).toBeGreaterThan(60);
+      const x = left + width * (.2 + .25 * i), y = top + height * (.25 + .2 * i);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + width * .16, y + height * .12, { steps: 6 });
+      await page.mouse.up();
+      await settled();
+      await expect.poll(async () => (await saved())?.groups.length, patient).toBe(i + 1);
+    }
+    await frames.first().click();
+    await action("Highlight 1").click();
+    await settled();
+    const groups = (await saved())!.groups.map(group => group.id);
+    await expect.poll(async () => (await saved())?.frames[0]?.matchedGroupIds, patient).toEqual([groups[0]]);
+    const one = (await saved())!;
+    await action("All highlights").click();
+    await settled();
+    await expect.poll(async () => (await saved())?.frames[0]?.matchedGroupIds, patient).toEqual(groups);
+    const all = (await saved())!;
+    expect(all.frames[0]!.crop).not.toEqual(one.frames[0]!.crop);
+    await shot(page, "article-all-highlights");
+    await action("Undo").click();
+    await settled();
+    await expect.poll(saved, patient).toEqual(one);
+    await action("Redo").click();
+    await settled();
+    await expect.poll(saved, patient).toEqual(all);
+    await action("Done").click();
+    await editor.waitFor({ state: "detached" });
+
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await open();
+    await expect.poll(saved, patient).toEqual(all);
+    await frames.first().click();
+    await action("Top center").click();
+    await settled();
+    await expect.poll(async () => (await saved())?.frames[0]?.preset, patient).toBe("top_center");
+    await action("Undo").click();
+    await settled();
+    await expect.poll(saved, patient).toEqual(all);
+    expect(await identities(s)).toEqual([pin]);
+    await action("Done").click();
+    await editor.waitFor({ state: "detached" });
+  });
+}, 180_000);
