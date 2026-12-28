@@ -133,7 +133,9 @@ it.each(["signed in", "local"] as const)("#2239 restores the same spoken cue and
     await card.locator("[data-vmore]").click();
     await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
     await expect.poll(parked, poll).toMatchObject({ originalVisualCue: cue });
-    const id = (await parked())!.rows[0]!.id;
+    const savedRow = (await parked())?.rows[0];
+    if (!savedRow) throw new Error("Missing stashed visual after save");
+    const id = savedRow.id;
     await expect.poll(() => placement(), poll).toBeNull();
     await ready();
     const restore = page.locator(`[data-xrestore="${id}"]`);
