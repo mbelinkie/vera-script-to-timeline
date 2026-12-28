@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
+import { originalVisualCueV2 } from "../../contracts/src/authoring-v2-coverage.js";
 import { researchRangeFixture } from "./research-range-fixture.js";
 import { caret, prose, savedTexts, shows, studio, undoFocused } from "./next-live-studio.js";
 
@@ -80,6 +83,165 @@ it("#2229 edits, moves and deletes a Stash row while the other person writes, on
     await expect.poll(() => savedTexts(h)).toEqual(["alpha one peer more", "gamma three"]);
   });
 }, 90_000);
+
+it.each(["signed in", "local"] as const)("#2239 restores the same spoken cue and Research trim, or asks for new words without saving, %s", async mode => {
+  const f = await researchRangeFixture({ signedIn: mode === "signed in", singleUse: true });
+  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  try {
+    const viewport = process.env.VERA_2239_CAPTURE_VIEWPORT === "1024x768" ? { width: 1024, height: 768 } : { width: 1280, height: 800 };
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage(), errors: string[] = [];
+    page.setDefaultTimeout(15_000);
+    page.on("pageerror", error => errors.push(error.message));
+    const capture = async (name: string) => {
+      if (!process.env.VERA_2239_CAPTURE_DIR) return;
+      const folder = join(process.env.VERA_2239_CAPTURE_DIR, mode, `${viewport.width}x${viewport.height}`);
+      await mkdir(folder, { recursive: true });
+      await page.screenshot({ path: join(folder, name + ".png"), animations: "disabled" });
+    };
+    if (mode === "signed in") await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11),
+      url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+    else await f.open(page);
+    const address = `${f.host.origin}/next/?project=${f.host.projectId}&panel=stash&stash-view=script`;
+    const ready = async () => { await page.goto(address); await page.locator('#next-frame[data-state="ready"]').waitFor(); };
+    const initial = await f.head();
+    const original = initial.document.activeDraft.blocks.find(row => row.id === f.rowId);
+    if (original?.type !== "narration") throw new Error("Missing original narration");
+    const slot = original.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.payload.kind === "visual");
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing original clip");
+    const payload = slot.payload;
+    // This fixture's base clip covers the entire row. Derive the expected
+    // identity from its known spoken words, not from the cue capture helper.
+    const tokenIds = original.tokens.filter(token => token.spoken !== false).map(token => token.id);
+    const cue = { rowId: original.id, sectionId: null, startTokenId: tokenIds[0]!,
+      endTokenId: tokenIds.at(-1)!, tokenIds };
+    expect(originalVisualCueV2(original, slot.id, null)).toEqual(cue);
+    const parked = async () => (await f.head()).document.stash?.find(bundle => bundle.rows.some(row =>
+      row.type === "visual_only" && row.payload.payloadId === payload.payloadId));
+    const placement = async (rowId = f.rowId) => {
+      const row = (await f.head()).document.activeDraft.blocks.find(row => row.id === rowId);
+      if (row?.type !== "narration") return null;
+      const slot = row.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.payload.kind === "visual" &&
+        slot.payload.payloadId === payload.payloadId);
+      return slot?.kind === "content" && slot.payload.kind === "visual"
+        ? { cue: originalVisualCueV2(row, slot.id, null), payload: slot.payload } : null;
+    };
+    const poll = { timeout: 20_000 };
+    await ready();
+    const card = page.locator(`[data-z31-footage][data-z31-row="${f.rowId}"]`);
+    await card.hover();
+    await card.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    await expect.poll(parked, poll).toMatchObject({ originalVisualCue: cue });
+    const id = (await parked())!.rows[0]!.id;
+    await expect.poll(() => placement(), poll).toBeNull();
+    await ready();
+    const restore = page.locator(`[data-xrestore="${id}"]`);
+    await restore.waitFor();
+    expect(await restore.innerText()).toBe("Restore");
+    await capture("01-exact-cue");
+    const stashed = await f.head();
+    await restore.press("Enter");
+    await expect.poll(() => placement(), poll).toEqual({ cue, payload });
+    await expect.poll(parked, poll).toBeUndefined();
+    expect((await f.head()).revision).toBe(stashed.revision + 1);
+    await capture("02-restored");
+    const reader = await context.newPage();
+    try {
+      await reader.goto(address);
+      await reader.locator('#next-frame[data-state="ready"]').waitFor();
+      await reader.locator(`[data-z31-footage][data-z31-row="${f.rowId}"]`).waitFor();
+      expect(await reader.locator(`[data-xrestore="${id}"]`).count()).toBe(0);
+      expect(await placement()).toEqual({ cue, payload });
+    } finally { await reader.close(); }
+    await page.locator("[data-undo]").click();
+    await expect.poll(parked, poll).toMatchObject({ originalVisualCue: cue });
+    await expect.poll(() => placement(), poll).toBeNull();
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(() => placement(), poll).toEqual({ cue, payload });
+    await page.locator("[data-undo]").click();
+    await expect.poll(parked, poll).toMatchObject({ originalVisualCue: cue });
+    await ready();
+
+    // Changed Research is an explicit choice before this exact visual is restored.
+    f.change();
+    const beforeChoice = await f.head();
+    await restore.click();
+    await page.locator("[data-z68-research-notice]").waitFor();
+    await capture("03-changed-research");
+    await page.locator('[data-z68-research-choice="cancel"]').click();
+    expect(await f.head()).toEqual(beforeChoice);
+    await restore.click();
+    await page.locator('[data-z68-research-choice="keep"]').click();
+    await expect.poll(() => placement(), poll).toEqual({ cue, payload });
+    await page.locator("[data-undo]").click();
+    await expect.poll(parked, poll).toMatchObject({ originalVisualCue: cue });
+    await restore.click();
+    await page.locator('[data-z68-research-choice="update"]').click();
+    await expect.poll(() => placement(), poll).toMatchObject({ cue, payload: { researchClip: { clipVersion: 4 } } });
+    await page.locator("[data-undo]").click();
+    await expect.poll(parked, poll).toMatchObject({ originalVisualCue: cue });
+    await ready();
+
+    // Remove the exact original row using the fixture's authorized document
+    // store. The historic cue is retained, and the next mount must not guess.
+    const beforeLoss = await f.head(), lost = structuredClone(beforeLoss.document);
+    lost.activeDraft.blocks = lost.activeDraft.blocks.filter(row => row.id !== f.rowId);
+    await f.host.documents.putDocument(f.host.projectId, f.host.actors.owner!, {
+      expectedRevision: beforeLoss.revision, clientMutationId: randomUUID(), document: lost,
+    });
+    await ready();
+    expect(await restore.innerText()).toBe("Restore in Sorting…");
+    await capture("04-missing-cue");
+    const afterLoss = await f.head();
+    const destination = lost.activeDraft.blocks.find(row => row.type === "narration");
+    if (destination?.type !== "narration") throw new Error("Missing alternative row");
+    const dialog = page.locator("[data-z56-dialog][open]");
+    const stage = async () => {
+      await restore.click();
+      await page.locator('[data-z68-research-choice="keep"]').click();
+      await dialog.locator("[data-extra-attach-row]").filter({ hasText: destination.text }).click();
+      const selects = dialog.locator("[data-extra-word-picker] select");
+      await selects.nth(0).selectOption(destination.tokens[0]!.id);
+      await selects.nth(1).selectOption(destination.tokens[1]!.id);
+      await capture("05-choose-words");
+      await dialog.getByRole("button", { name: "Attach to these words" }).click();
+      await dialog.waitFor({ state: "detached" });
+      expect(await f.head()).toEqual(afterLoss);
+      await capture("06-private-preview");
+      await page.locator("[data-oback]").click();
+    };
+    await stage();
+    page.once("dialog", prompt => prompt.accept());
+    await page.locator("[data-odiscardall]").click();
+    await restore.waitFor();
+    expect(await f.head()).toEqual(afterLoss);
+    await stage();
+    await page.locator("[data-oaccept]").click();
+    // Keep saved is checked again before the durable Sorting acceptance.
+    await page.locator('[data-z68-research-choice="keep"]').click();
+    await expect.poll(() => placement(destination.id), poll).toMatchObject({
+      cue: { rowId: destination.id, tokenIds: destination.tokens.slice(0, 2).map(token => token.id) },
+      payload,
+    });
+    expect((await f.head()).revision).toBe(afterLoss.revision + 1);
+    await capture("07-accepted");
+    await page.locator("[data-undo]").click();
+    await expect.poll(parked, poll).toMatchObject({ originalVisualCue: cue });
+    await ready();
+    if (mode === "signed in") {
+      const viewerContext = await browser.newContext();
+      await viewerContext.addCookies([{ name: "qa_account", value: f.host.cookies.viewer!.slice(11),
+        url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+      const viewer = await viewerContext.newPage();
+      await viewer.goto(address);
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(await viewer.locator("[data-xrestore], [data-z68-menu]").count()).toBe(0);
+      await viewerContext.close();
+    }
+    expect(errors).toEqual([]);
+  } finally { await browser.close(); await f.stop(); }
+}, 120_000);
 
 it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, and creates its visual-only row in one Undo step, %s", async mode => {
   const f = await researchRangeFixture({ signedIn: mode === "signed in" });

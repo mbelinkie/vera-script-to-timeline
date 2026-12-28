@@ -807,6 +807,25 @@ describe("#578 stash one visual", () => {
     });
   });
 
+  it("#2239 preserves the same historical cue through actual split, join and move commands", () => {
+    const stashed = act(twoRows(), stash("F", 1)).document;
+    const cue = stashed.stash![0]!.originalVisualCue!;
+    const session = createRowEditSessionV2(stashed);
+    const fresh = id(60_004);
+    const split = session.apply({ kind: "split_row", rowId: rowId(1), newRowId: fresh,
+      at: { beforeTokenId: cue.tokenIds[2]! } });
+    expect(split.ok, JSON.stringify(split.diagnostics)).toBe(true);
+    expect(split.document.stash![0]!.originalVisualCue).toEqual(cue);
+    const joined = session.apply({ kind: "join_rows", rowId: fresh, direction: "previous", words: null });
+    expect(joined.ok, JSON.stringify(joined.diagnostics)).toBe(true);
+    expect(joined.document.stash![0]!.originalVisualCue).toEqual(cue);
+    const moved = session.apply({ kind: "move_rows", rowIds: [rowId(1)],
+      destination: { sectionId: null, afterRowId: rowId(2), beforeRowId: null } });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    expect(moved.document.stash![0]!.originalVisualCue).toEqual(cue);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(moved.document))).toEqual({ ok: true, document: moved.document });
+  });
+
   it("is refused for On Camera, for footage with no chosen length, and for IDs already in use", () => {
     const start = twoRows();
     expect(refusedWith(start, stash("OC1", 1), "ON_CAMERA_NOT_A_VISUAL")).toContain("On Camera");

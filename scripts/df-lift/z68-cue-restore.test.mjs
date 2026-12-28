@@ -289,6 +289,7 @@ test("a trusted choice for another occurrence cannot travel with the saved visua
   const { w, calls } = localWriter(before);
   const result = await w.restoreCue(captureExtraRestore(before, "saved"), [{
     occurrenceId: "other", researchProjectId: "rp", clipId: "clip", saved: { clipVersion: 2 },
+    changed: { clipVersion: 3 },
   }], "Restore");
   assert.equal(result.ok, false);
   assert.match(result.message, /does not belong/);
