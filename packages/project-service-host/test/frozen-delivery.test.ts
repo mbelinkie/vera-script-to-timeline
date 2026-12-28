@@ -55,6 +55,7 @@ async function fixture(buildClass: "preview" | "release" = "preview") {
   });
   const lease = await status.claim(agent, build.jobId);
   const api = createProjectBuildHttpHandler({ authorization: auth, agents, submissions, status,
+    identity: { authenticate: () => Promise.reject(new Error("agent requests have no suite identity")) },
     resolveInventory: new ProjectResolveInventoryService(auth, agents) });
   async function read(afterPrepared: () => Promise<void>) {
     const port = await unusedLoopbackPort();
