@@ -988,7 +988,9 @@ def test_dialogue_signed_word_range_and_native_refusal(
     [
         ("root-child-overlay-return", "word", (500, 12), (24, 24), (10, 24)),
         ("root-child-overlay-return", "row", (3000, 72), (0, 96), (0, 96)),
-        ("intentional-slate", "row", (3000, 75), (0, 75), (0, 75)),
+        # A fade over the whole cue: Resolve holds length - 1 frames of fades,
+        # so the 6-frame fade-in leaves 68 of 75 (#1194).
+        ("intentional-slate", "row", (3000, 68), (0, 75), (0, 75)),
     ],
 )
 def test_music_package_delivers_exact_pins_and_explicit_fades(
