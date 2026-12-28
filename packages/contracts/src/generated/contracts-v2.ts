@@ -569,6 +569,7 @@ export type TimelineEventV2 = {
     | "overlay_visual"
     | "quote_box"
     | "lower_third"
+    | "table"
     | "still_credit"
     | "wall_of_text"
     | "source_audio"
@@ -627,6 +628,7 @@ export type TimelineEventV2 = {
   };
   quoteBox?: QuoteBoxV2;
   lowerThird?: LowerThirdV2;
+  table?: TableV2;
   /**
    * Row-local ownership of one continuous Research quote still.
    *
@@ -2298,6 +2300,10 @@ export interface CompilerDependenciesV2 {
    */
   lowerThirdTemplateRevision?: string | null;
   /**
+   * Frozen hash of the installed EV24 Table .setting. Null records an unavailable installation; a different readable hash records a mismatch.
+   */
+  tableTemplateRevision?: string | null;
+  /**
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
   quoteBoxTemplateRevision?: string | null;
@@ -3374,6 +3380,7 @@ export interface EventResultV2 {
     | "overlay_visual"
     | "quote_box"
     | "lower_third"
+    | "table"
     | "still_credit"
     | "wall_of_text"
     | "source_audio"
@@ -3437,6 +3444,10 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_TOO_SHORT"
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
     | "TABLE_BUILD_UNAVAILABLE"
+    | "TABLE_TEMPLATE_MISSING"
+    | "TABLE_TEMPLATE_MISMATCH"
+    | "TABLE_TOO_SHORT"
+    | "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
     | "YOUTUBE_PAGE_UNAVAILABLE"
     | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
     | "PAGE_SPOTLIGHT_UNAVAILABLE"

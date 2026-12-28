@@ -970,6 +970,7 @@ class CompilerDependenciesV2(TypedDict):
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     wallOfTextCountdown: NotRequired[WallOfTextCountdown]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
+    tableTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
     productionNotes: NotRequired[list[FrozenProductionNoteV2]]
