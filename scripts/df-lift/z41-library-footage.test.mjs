@@ -77,6 +77,7 @@ test("import provenance is optional target display metadata, never the footage p
   }
   for (const bad of [null, {}, { ...provenance, originProjectId: a }, { ...provenance, originItemId: c },
     { ...provenance, importedAt: "2025-02-30T00:00:00Z" }, { ...provenance, originVersion: 0 },
+    { ...provenance, originVersion: 2147483648 }, { ...provenance, importedBy: "not-an-id" },
     { ...provenance, originProjectName: "bad\u202ename" }]) {
     assert.deepEqual(footageCatalogCards(a, [{ ...clip, importProvenance: bad }], uses), [native]);
   }
