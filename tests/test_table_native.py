@@ -152,8 +152,8 @@ def test_snapshot_limits() -> None:
 
 @pytest.fixture
 def table_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    # An exact *synthetic* setting pin exercises the refusal boundary without
-    # assuming that the fixture contains the accepted Fusion graph.
+    # A synthetic pin exercises hash admission; the fake graph separately
+    # models the accepted #1040 control IDs and types.
     setting = tmp_path / table_native.TABLE_SETTING
     setting.write_bytes(b"synthetic exact-pin fixture; not a native graph")
     pin = "sha256:" + hashlib.sha256(setting.read_bytes()).hexdigest()
@@ -180,7 +180,7 @@ def table_event(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, An
 
 @pytest.mark.parametrize("action", ["preflight", "build"])
 @pytest.mark.parametrize("route", ["append", "otio"])
-@pytest.mark.parametrize("pin_state", ["missing", "wrong", "exact"])
+@pytest.mark.parametrize("pin_state", ["missing", "wrong"])
 def test_table_workflow_refuses_before_adapter_creation(
     table_event: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -196,8 +196,6 @@ def test_table_workflow_refuses_before_adapter_creation(
     elif pin_state == "wrong":
         setting.write_bytes(b"changed setting")
         message = "Restore the pinned EV24 Table.setting and build again."
-    else:
-        message = table_native.TABLE_NATIVE_REFUSAL
 
     events = [table_event]
     if route == "otio":
@@ -228,25 +226,263 @@ def test_table_workflow_refuses_before_adapter_creation(
     assert str(error.value) == message
 
 
-def test_table_adapter_cannot_place_or_verify_unqualified_carrier(
-    table_event: dict[str, Any], tmp_path: Path
+class _GraphTool:
+    def __init__(self, name: str, kind: str, values: dict[str, Any] | None = None):
+        self.name, self.kind = name, kind
+        self.values = {} if values is None else values
+        self.writes: list[str] = []
+        self.refuse: str | None = None
+
+    def GetAttrs(self, key: str) -> str:
+        return {"TOOLS_Name": self.name, "TOOLS_RegID": self.kind}[key]
+
+    def GetInput(self, name: str) -> Any:
+        return self.values[name]
+
+    def SetInput(self, name: str, value: Any) -> bool:
+        self.writes.append(name)
+        if name == self.refuse:
+            return False
+        assert name in self.values
+        self.values[name] = value
+        return True
+
+
+class _MediaOut(_GraphTool):
+    def __init__(self, render: _GraphTool):
+        super().__init__("MediaOut1", "MediaOut")
+        self.render = render
+        self.source: _GraphTool | None = None
+
+    def ConnectInput(self, name: str, root: _GraphTool) -> bool:
+        assert name == "Input" and root.name == "EV24Table"
+        self.source = self.render
+        return True
+
+    def FindMainInput(self, index: int) -> Any:
+        assert index == 1
+        return self
+
+    def GetConnectedOutput(self) -> Any:
+        return SimpleNamespace(GetTool=lambda: self.source)
+
+
+class _Graph:
+    def __init__(self):
+        # Literal defaults from #1040 before-reopen and accepted builder; do
+        # not derive the test's graph IDs from the implementation constants.
+        self.root = _GraphTool(
+            "EV24Table",
+            "MacroOperator",
+            {
+                "TableTitle": "Default",
+                "TableData": "A\tB\n1\t2",
+                "LayoutMode": 0.0,
+                "HighlightRows": "",
+                "TableTextSize": 60.0,
+                "ShrinkToFit": 0.0,
+                "BoxWidth": 1600.0,
+                "PanelOpacity": 82.0,
+                "ColumnWidths": "",
+            },
+        )
+        self.controls = _GraphTool("Controls", "Background", {"Diagnostic": ""})
+        self.render = _GraphTool("DiagnosticOver", "Merge")
+        self.outputs: list[_MediaOut] = []
+        self.locked = False
+
+    def GetToolList(self, selected: bool) -> dict[int, Any]:
+        assert selected is False
+        return dict(enumerate([self.root, *self.outputs]))
+
+    def FindTool(self, name: str) -> Any:
+        return self.controls if name == "Controls" else None
+
+    def Lock(self) -> bool:
+        self.locked = True
+        return True
+
+    def Unlock(self) -> bool:
+        self.locked = False
+        return True
+
+    def AddTool(self, name: str, _x: int, _y: int) -> _MediaOut:
+        assert name == "MediaOut" and self.locked
+        out = _MediaOut(self.render)
+        self.outputs.append(out)
+        return out
+
+
+class _TitleItem:
+    def __init__(self):
+        self.graph = _Graph()
+        self.name = "Transparent carrier"
+        self.imports: list[str] = []
+
+    def GetFusionCompCount(self) -> int:
+        return 1
+
+    def GetFusionCompByIndex(self, index: int) -> _Graph:
+        assert index == 1
+        return self.graph
+
+    def ImportFusionComp(self, setting: str) -> bool:
+        self.imports.append(setting)
+        return True
+
+    def SetName(self, name: str) -> bool:
+        self.name = name
+        return True
+
+    def GetName(self) -> str:
+        return self.name
+
+
+EXPECTED_CONTROLS = {
+    "TableTitle": 'Café "Scores"',
+    "TableData": "A\tB\tC\n日本\t\t",
+    "LayoutMode": 1,
+    "TableTextSize": 56.5,
+    "ShrinkToFit": 1,
+    "ColumnWidths": "2,1.5,3",
+    "HighlightRows": "1",
+}
+
+
+def test_table_configures_only_seven_controls_and_reads_reopened_graph(
+    table_event: dict[str, Any],
 ) -> None:
-    # No SDK or target methods exist on this adapter. If either route bypasses
-    # its Table guard, the test fails before any native method can succeed.
     adapter = object.__new__(workflow_v2.PublicResolveAdapter)
-    view = {"events": [table_event]}
-    with pytest.raises(
-        workflow_v2.WorkflowV2Error, match="native placement is not qualified"
-    ):
-        adapter.place_event(table_event)
-    with pytest.raises(
-        workflow_v2.WorkflowV2Error, match="native placement is not qualified"
-    ):
-        adapter.import_verified_otio(tmp_path / "unused.otio", view, "unused")
-    adapter._reopened_row_items = [{"stale": True}]
-    assert adapter.verify(view) == ("table-native-unqualified",)
-    assert adapter._reopened_row_items == []
-    assert not workflow_v2._native_treatment_supported(table_event, {"kind": "still"})
+    adapter.table_setting_path = table_native.table_setting_path()
+    item = _TitleItem()
+    adapter._read_or_configure_table(table_event, item, configure=True)
+    assert item.imports == [str(adapter.table_setting_path)]
+    assert item.name == "EV24 Table"
+    assert {
+        name: item.graph.root.values[name] for name in EXPECTED_CONTROLS
+    } == EXPECTED_CONTROLS
+    assert set(item.graph.root.writes) == set(EXPECTED_CONTROLS)
+    assert item.graph.root.values["BoxWidth"] == 1600
+    assert item.graph.root.values["PanelOpacity"] == 82
+    assert item.graph.outputs[0].source is item.graph.render
+    assert not item.graph.locked
+    # Reopen creates distinct handles; no cached write evidence is consulted.
+    reopened = copy.deepcopy(item)
+    reopened.graph.root.writes.clear()
+    adapter._read_or_configure_table(table_event, reopened, configure=False)
+    assert reopened.graph.root.writes == []
+    assert reopened.imports == item.imports
+
+
+@pytest.mark.parametrize("field", list(EXPECTED_CONTROLS))
+def test_table_readback_refuses_each_changed_field(
+    table_event: dict[str, Any],
+    field: str,
+) -> None:
+    snapshot = table_event["v2Event"]["table"]
+    item = _TitleItem()
+    table_native.configure_table(item, table_native.table_setting_path(), snapshot)
+    reopened = copy.deepcopy(item)
+    reopened.graph.root.values[field] = (
+        "different" if isinstance(EXPECTED_CONTROLS[field], str) else -1
+    )
+    with pytest.raises(TableNativeError, match=field):
+        table_native.verify_table(reopened, snapshot)
+
+
+@pytest.mark.parametrize("field", list(EXPECTED_CONTROLS))
+def test_table_rejected_write_stops_configuration(
+    table_event: dict[str, Any], field: str
+) -> None:
+    item = _TitleItem()
+    item.graph.root.refuse = field
+    with pytest.raises(TableNativeError, match=field):
+        table_native.configure_table(
+            item, table_native.table_setting_path(), table_event["v2Event"]["table"]
+        )
+    assert not item.graph.locked
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "root",
+        "missing-output",
+        "wrong-output",
+        "duplicate-output",
+        "diagnostic",
+        "name",
+    ],
+)
+def test_table_readback_refuses_wrong_graph(
+    table_event: dict[str, Any], fault: str
+) -> None:
+    item = _TitleItem()
+    snapshot = table_event["v2Event"]["table"]
+    table_native.configure_table(item, table_native.table_setting_path(), snapshot)
+    if fault == "root":
+        item.graph.root.name = "Wrong"
+    elif fault == "missing-output":
+        item.graph.outputs.clear()
+    elif fault == "wrong-output":
+        item.graph.outputs[0].source = item.graph.root
+    elif fault == "duplicate-output":
+        item.graph.outputs.append(item.graph.outputs[0])
+    elif fault == "diagnostic":
+        item.graph.controls.values["Diagnostic"] = "Data error"
+    else:
+        item.name = "Wrong"
+    with pytest.raises(TableNativeError):
+        table_native.verify_table(item, snapshot)
+
+
+def test_table_rehashes_before_import(table_event: dict[str, Any]) -> None:
+    snapshot = table_event["v2Event"]["table"]
+    table_native.require_native_table(snapshot)
+    setting = table_native.table_setting_path()
+    setting.write_bytes(b"changed after preflight")
+    item = _TitleItem()
+    with pytest.raises(TableNativeError, match="Restore"):
+        table_native.configure_table(item, setting, snapshot)
+    assert not item.imports
+
+
+@pytest.mark.parametrize(
+    "layout,index", [("auto", 0), ("single", 1), ("two_groups", 2)]
+)
+def test_native_control_layout_automatic_width_and_highlights(
+    table_event: dict[str, Any], layout: str, index: int
+) -> None:
+    snapshot = table_event["v2Event"]["table"]
+    values = snapshot["values"]
+    values["layout"] = layout
+    values["highlightRows"] = []
+    values["shrinkToFit"] = False
+    del values["columnWidths"]
+    controls = table_native.table_controls(snapshot)
+    assert controls["LayoutMode"] == index
+    assert controls["ColumnWidths"] == controls["HighlightRows"] == ""
+    assert controls["ShrinkToFit"] == 0
+    workflow_v2._require_native_tables([table_event])
+
+
+@pytest.mark.parametrize(
+    "patch,message",
+    [
+        (
+            {"tableData": [["A", "B"], ["a\tb", "x"]], "columnWidths": [1, 1]},
+            "single-line",
+        ),
+        ({"tableData": [["A", "B", "C"], ["", " ", ""]]}, "blank final"),
+        ({"tableTextSize": 101}, "between 24 and 100"),
+    ],
+)
+def test_native_template_rejects_unrepresentable_values(
+    table_event: dict[str, Any], patch: dict[str, Any], message: str
+) -> None:
+    table_event["v2Event"]["table"]["values"].update(patch)
+    with pytest.raises(workflow_v2.WorkflowV2Error, match=message):
+        workflow_v2._require_native_tables([table_event])
 
 
 def test_table_native_refuses_wrong_saved_pin_before_mapping(

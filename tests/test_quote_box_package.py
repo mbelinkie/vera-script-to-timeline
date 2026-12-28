@@ -700,7 +700,7 @@ def test_table_packages_exact_source_free_title_and_refuses_tampering(
     transport = otio.adapters.read_from_file(str(build_root / OTIO_FILENAME))
     assert len([track for track in transport.tracks if track.kind == "Video"]) == 4
     # Offline attestation must accept the signed carrier without any installed
-    # setting or native mapping; the actual native workflow separately refuses.
+    # setting; native preflight separately rechecks the installed pin.
     attestation = attest_package_v2(
         built.project_root, tmp_path / "table-attestation.json"
     )

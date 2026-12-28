@@ -1477,7 +1477,7 @@ def _native_treatment_supported(
     event: Mapping[str, Any], source: Mapping[str, Any]
 ) -> bool:
     """Whether the current Resolve writer can realize this treatment."""
-    if source.get("kind") == PICTURES_KIND or event.get("kind") == "table":
+    if source.get("kind") == PICTURES_KIND:
         return False
     picture = event.get("pictureTreatment")
     if not isinstance(picture, Mapping):
@@ -1646,7 +1646,8 @@ def _native_otio_has_unqualified_plain_stills(view: Mapping[str, Any]) -> bool:
     source_kinds = {source["id"]: source["kind"] for source in view["sources"]}
     return any(
         _uses_still_composition(event, source_kinds[event["sourceId"]])
-        and event.get("kind") not in {"quote_box", "lower_third", "still_credit"}
+        and event.get("kind")
+        not in {"quote_box", "lower_third", "table", "still_credit"}
         and not (
             isinstance(event.get("pictureTreatment"), Mapping)
             and "imageMotion" in event["pictureTreatment"]
@@ -2581,7 +2582,7 @@ def _native_otio_single_frame_hold(
     return (
         source.get("kind") == "still"
         and (
-            event.get("kind") in {"quote_box", "lower_third", "still_credit"}
+            event.get("kind") in {"quote_box", "lower_third", "table", "still_credit"}
             or (
                 isinstance(picture, Mapping)
                 and isinstance(picture.get("imageMotion"), Mapping)
@@ -2617,6 +2618,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             tuple[str | None, str], quote_box_native.InstalledQuoteTemplate
         ] = {}
         self.lower_third_setting_path: Path | None = None
+        self.table_setting_path: Path | None = None
         self.expected_fades: dict[str, dict[str, int]] = {}
         self.expected_source_ranges: dict[str, tuple[int, int]] = {}
         self.timeline_marker_stamps: dict[int, str] = {}
@@ -2810,7 +2812,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         for event in view["events"]:
             if event["kind"] in _SOUND_KINDS:
                 self._configure_native_music(event)
-            elif event["kind"] in {"quote_box", "lower_third"}:
+            elif event["kind"] in {"quote_box", "lower_third", "table"}:
                 track = next(
                     track for track in view["tracks"] if track["id"] == event["trackId"]
                 )
@@ -2831,10 +2833,12 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     )
                 if event["kind"] == "quote_box":
                     self._configure_quote_box(event, matches[0])
-                else:
+                elif event["kind"] == "lower_third":
                     self._read_or_configure_lower_third(
                         event, matches[0], configure=True
                     )
+                else:
+                    self._read_or_configure_table(event, matches[0], configure=True)
 
         # Native OTIO can import raw timeline markers, but not VERA's custom
         # readback stamp. Replace *only* the expected marker positions on this
@@ -2921,6 +2925,24 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     item, setting, lower_third_native.lower_third_controls(snapshot)
                 )
         except lower_third_native.StudioGraphicError as error:
+            raise WorkflowV2Error(str(error)) from error
+
+    def _read_or_configure_table(
+        self, event: Mapping[str, Any], item: Any, *, configure: bool
+    ) -> None:
+        original = event.get("v2Event")
+        snapshot = original.get("table") if isinstance(original, Mapping) else None
+        if not isinstance(snapshot, Mapping):
+            raise WorkflowV2Error("EV24 Table is missing its verified values")
+        try:
+            if configure:
+                setting = self.table_setting_path
+                if setting is None:
+                    raise WorkflowV2Error("EV24 Table is missing its verified setting")
+                table_native.configure_table(item, setting, snapshot)
+            else:
+                table_native.verify_table(item, snapshot)
+        except table_native.TableNativeError as error:
             raise WorkflowV2Error(str(error)) from error
 
     def _configure_quote_box(self, event: Mapping[str, Any], item: Any) -> None:
@@ -3262,6 +3284,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             self._configure_quote_box(event, item)
         elif event["kind"] == "lower_third":
             self._read_or_configure_lower_third(event, item, configure=True)
+        elif event["kind"] == "table":
+            self._read_or_configure_table(event, item, configure=True)
         expected_properties: dict[str, Any] = {}
         bar_properties: dict[str, Any] = {}
         if event["kind"] == "source_audio":
@@ -3395,10 +3419,6 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         super().import_media(sources)
 
     def verify(self, view: Mapping[str, Any]) -> tuple[str, ...]:
-        # Never verify a transparent Table carrier as an editable title.
-        if any(event.get("kind") == "table" for event in view["events"]):
-            self._reopened_row_items = []
-            return ("table-native-unqualified",)
         discrepancies: list[str] = []
         transition_source_handles: dict[str, tuple[int, int]] = {}
         for plan in self._v2_transition_plans:
@@ -3788,6 +3808,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                 )
                             except WorkflowV2Error as error:
                                 discrepancies.append(f"lower-third: {error}")
+                        if event.get("kind") == "table":
+                            try:
+                                self._read_or_configure_table(
+                                    event, item, configure=False
+                                )
+                            except WorkflowV2Error as error:
+                                discrepancies.append(f"table: {error}")
             actual_markers = self.timeline.GetMarkers()
             expected_marker_frames = set(self.timeline_marker_stamps)
             if (
@@ -4145,8 +4172,12 @@ def _event_source_provenance_matches(
             and isinstance(manifest_event.get("provenance"), Mapping)
             and manifest_event["provenance"].get("sourceId") is None
         )
-    if event.get("kind") in {"quote_box", "lower_third"}:
-        field = "quoteBox" if event["kind"] == "quote_box" else "lowerThird"
+    if event.get("kind") in {"quote_box", "lower_third", "table"}:
+        field = {
+            "quote_box": "quoteBox",
+            "lower_third": "lowerThird",
+            "table": "table",
+        }[event["kind"]]
         return (
             source_id == event.get("id")
             and source.get("kind") == "still"
@@ -4227,6 +4258,7 @@ def _fractional_source_range_matches(
                     "placeholder",
                     "quote_box",
                     "lower_third",
+                    "table",
                     "still_credit",
                 }:
                     manifest_start = 0
@@ -4248,6 +4280,7 @@ def _fractional_source_range_matches(
                     "placeholder",
                     "quote_box",
                     "lower_third",
+                    "table",
                     "still_credit",
                 }
                 or source_start != 0
@@ -4746,6 +4779,8 @@ def run_workflow_delivery_v2(
         has_lower_thirds = any(
             event.get("kind") == "lower_third" for event in view["events"]
         )
+        has_tables = any(event.get("kind") == "table" for event in view["events"])
+        table_setting = table_native.table_setting_path() if has_tables else None
         lower_third_setting: Path | None = None
         if action == "build" and has_lower_thirds:
             try:
@@ -5018,6 +5053,7 @@ def run_workflow_delivery_v2(
                         )
                         or has_quote_boxes
                         or has_lower_thirds
+                        or has_tables
                         or not result["nativeMusicRateQualified"]
                     )
                 )
@@ -5116,6 +5152,7 @@ def run_workflow_delivery_v2(
         }
         cast(Any, adapter).quote_templates = quote_templates
         cast(Any, adapter).lower_third_setting_path = lower_third_setting
+        cast(Any, adapter).table_setting_path = table_setting
         cast(Any, adapter)._v2_transition_plans = transition_plans
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:

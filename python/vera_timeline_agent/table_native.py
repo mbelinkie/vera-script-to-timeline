@@ -1,4 +1,4 @@
-"""EV24 Table inputs and the fail-closed native qualification boundary."""
+"""Materialize and read back the pinned EV24 Table on a V2 carrier."""
 
 from __future__ import annotations
 
@@ -122,18 +122,159 @@ def validate_table_snapshot(snapshot: Mapping[str, Any]) -> None:
         raise TableNativeError("The Table has invalid display values.")
 
 
-# The accepted #1040 setting and its inspector/readback evidence are not
-# available in this checkout. The older #219 graph is for a different hash.
-# Do not infer a native control ID, enum value, width/highlight serialization
-# or output port from authored field names or from that older graph.
-TABLE_NATIVE_REFUSAL = (
-    "EV24 Table native placement is not qualified for the pinned template. "
-    "The seven control bindings and output graph need Mac verification."
-)
+# Accepted source and native receipts: belinkie-fusion PR #6 / VERA #1040.
+# Only the seven authored controls are written. Fit, geometry, Box Width,
+# Panel Opacity and other template defaults are not author-controlled here.
+TABLE_ROOT = "EV24Table"
+TABLE_RENDER_OUTPUT = "DiagnosticOver"
+_TABLE_LAYOUTS = {"auto": 0, "single": 1, "two_groups": 2}
+
+
+def table_controls(snapshot: Mapping[str, Any]) -> dict[str, str | int | float]:
+    """Translate saved values without losing rows or clamping native inputs."""
+    validate_table_snapshot(snapshot)
+    values = snapshot["values"]
+    rows = values["tableData"]
+    # The pinned Lua parser explicitly rejects embedded delimiters and drops
+    # whitespace-only trailing records, even if they are quoted. Refuse rather
+    # than deliver a different table or the template's error graphic.
+    if any(any(c in cell for c in "\t\r\n\x00") for row in rows for cell in row):
+        raise TableNativeError(
+            "EV24 Table cells must be single-line and cannot contain tabs or NUL."
+        )
+    if not "".join(rows[-1]).strip(" \t\r\n\v\f"):
+        raise TableNativeError("EV24 Table cannot retain a blank final data row.")
+    if not 24 <= values["tableTextSize"] <= 100:
+        raise TableNativeError("EV24 Table text size must be between 24 and 100.")
+    data = encode_table_tsv(rows)
+    # The template strips an initial BOM. Quoting the first cell preserves it.
+    if data.startswith("\ufeff"):
+        first = rows[0][0]
+        data = '"' + first.replace('"', '""') + '"' + data[len(first) :]
+    return {
+        "TableTitle": values["title"],
+        "TableData": data,
+        "LayoutMode": _TABLE_LAYOUTS[values["layout"]],
+        "TableTextSize": values["tableTextSize"],
+        "ShrinkToFit": int(values["shrinkToFit"]),
+        "ColumnWidths": ",".join(
+            str(width) for width in values.get("columnWidths", [])
+        ),
+        "HighlightRows": ",".join(str(row) for row in values["highlightRows"]),
+    }
 
 
 def require_native_table(snapshot: Mapping[str, Any]) -> None:
-    """Refuse before any native mutation until the exact mapping is qualified."""
-    validate_table_snapshot(snapshot)
+    """Check the frozen values and installed bytes before native mutation."""
+    table_controls(snapshot)
     verify_installed_table()
-    raise TableNativeError(TABLE_NATIVE_REFUSAL)
+
+
+def _graph(item: Any) -> tuple[Any, Any, list[Any]]:
+    if item.GetFusionCompCount() != 1:
+        raise TableNativeError("EV24 Table requires exactly one Fusion composition.")
+    comp = item.GetFusionCompByIndex(1)
+    tools = comp.GetToolList(False)
+    if not isinstance(tools, dict):
+        raise TableNativeError("EV24 Table graph is unreadable.")
+    roots = [
+        tool for tool in tools.values() if tool.GetAttrs("TOOLS_Name") == TABLE_ROOT
+    ]
+    if len(roots) != 1 or roots[0].GetAttrs("TOOLS_RegID") != "MacroOperator":
+        raise TableNativeError("Expected exactly one EV24Table MacroOperator.")
+    controls = comp.FindTool("Controls")
+    if (
+        controls is None
+        or controls.GetAttrs("TOOLS_Name") != "Controls"
+        or controls.GetAttrs("TOOLS_RegID") != "Background"
+    ):
+        raise TableNativeError("EV24 Table Controls graph differs.")
+    outputs = [
+        tool for tool in tools.values() if tool.GetAttrs("TOOLS_RegID") == "MediaOut"
+    ]
+    return comp, roots[0], outputs
+
+
+def _read_value(root: Any, name: str, expected: str | int | float) -> Any:
+    actual = root.GetInput(name)
+    if isinstance(expected, str):
+        if not isinstance(actual, str):
+            raise TableNativeError(f"EV24 Table control {name} is not text.")
+    elif type(actual) not in {int, float} or not math.isfinite(actual):
+        raise TableNativeError(f"EV24 Table control {name} is not numeric.")
+    return actual
+
+
+def verify_table(item: Any, snapshot: Mapping[str, Any]) -> None:
+    """Independently read the actual reopened item; never repair in readback."""
+    values = table_controls(snapshot)
+    try:
+        if item.GetName() != TABLE_TITLE:
+            raise TableNativeError("EV24 Table title name differs.")
+        comp, root, outputs = _graph(item)
+        if len(outputs) != 1:
+            raise TableNativeError("EV24 Table requires exactly one MediaOut.")
+        source = outputs[0].FindMainInput(1).GetConnectedOutput().GetTool()
+        if (
+            source.GetAttrs("TOOLS_Name") != TABLE_RENDER_OUTPUT
+            or source.GetAttrs("TOOLS_RegID") != "Merge"
+        ):
+            raise TableNativeError("EV24 Table output is not connected to MediaOut.")
+        for name, expected in values.items():
+            if _read_value(root, name, expected) != expected:
+                raise TableNativeError(
+                    f"EV24 Table control {name} differs after readback."
+                )
+        if comp.FindTool("Controls").GetInput("Diagnostic") != "":
+            raise TableNativeError("EV24 Table reported a data error after readback.")
+    except TableNativeError:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise TableNativeError(
+            "EV24 Table graph or controls could not be read."
+        ) from error
+
+
+def configure_table(item: Any, setting: Path, snapshot: Mapping[str, Any]) -> None:
+    """Import the exact installed setting and configure the existing carrier."""
+    values = table_controls(snapshot)
+    try:
+        # Check again at the import boundary, not just at package admission.
+        verify_installed_table(setting)
+        if item.ImportFusionComp(str(setting)) in (None, False):
+            raise TableNativeError("Resolve rejected the pinned EV24 Table setting.")
+        comp, root, outputs = _graph(item)
+        if len(outputs) > 1:
+            raise TableNativeError(
+                "EV24 Table graph contains duplicate MediaOut tools."
+            )
+        if comp.Lock() is False:
+            raise TableNativeError("Resolve rejected the EV24 Table composition lock.")
+        try:
+            output = outputs[0] if outputs else comp.AddTool("MediaOut", 0, 0)
+            if output is None or output.GetAttrs("TOOLS_RegID") != "MediaOut":
+                raise TableNativeError("Resolve did not create EV24 Table MediaOut.")
+            if output.ConnectInput("Input", root) is False:
+                raise TableNativeError(
+                    "Resolve rejected the EV24 Table output connection."
+                )
+            # Read the controls before writing; missing/mistyped IDs refuse.
+            for name, expected in values.items():
+                _read_value(root, name, expected)
+            for name, expected in values.items():
+                if root.SetInput(name, expected) is False:
+                    raise TableNativeError(
+                        f"Resolve rejected EV24 Table control {name}."
+                    )
+        finally:
+            if comp.Unlock() is False:
+                raise TableNativeError(
+                    "Resolve rejected the EV24 Table composition unlock."
+                )
+        if not item.SetName(TABLE_TITLE):
+            raise TableNativeError("Resolve could not name the EV24 Table item.")
+    except TableNativeError:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise TableNativeError("EV24 Table could not be configured.") from error
+    verify_table(item, snapshot)
