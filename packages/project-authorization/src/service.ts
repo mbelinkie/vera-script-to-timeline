@@ -139,9 +139,12 @@ function validAdmissionGeneration(value: unknown): value is string {
 /** A decision, and whether the catalog has archived the project (Research #286). */
 export type ProjectDecision = AuthorizationDecisionRef & { readonly archived?: true };
 
+type RoleChangerLookup = (projectId: string, principal: PrincipalRef, membershipVersion: number) => Promise<unknown>;
+
 export class ProjectAuthorizationService {
   constructor(private readonly pool: SqlPool, private readonly identity?: SuiteIdentityPort,
-    readonly authorityMode: "development-qa" | "shared-catalog" = "development-qa") {}
+    readonly authorityMode: "development-qa" | "shared-catalog" = "development-qa",
+    private readonly readRoleChangedBy?: RoleChangerLookup) {}
 
   get sharedCatalog(): boolean { return this.authorityMode === "shared-catalog"; }
 
@@ -559,8 +562,8 @@ export class ProjectAuthorizationService {
       await this.activeMemberProjection(db, projectId));
   }
 
-  /** Internal History projection ONLY. The caller must already have authorized
-   * view_history in this transaction and verified the displayed page's authors.
+  /** Internal attribution projection. In this transaction the caller must have
+   * authorized the underlying read and selected the authors from its saved records.
    * Never expose this as a roster route or pass IDs supplied by the browser. */
   async historyAuthorNamesInTransaction(db: SqlClient, projectId: string,
     actorIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
@@ -575,14 +578,20 @@ export class ProjectAuthorizationService {
   }
 
   /** #1184: this member's own name, and who gave them the role they have now. The caller must
-   * already have authorized the member. The shared catalog keeps no record of who changed a role
-   * that this service may read yet (mbelinkie/vera-research-video-clips#1064), so there the second
-   * name is left out and the notice says "A Producer". */
+   * already have authorized this principal and membership version for this project. */
   async memberNames(projectId: string, principal: PrincipalRef, membershipVersion: number):
     Promise<{ displayName?: string; roleChangedBy?: string }> {
     const actorId = userId(principal);
+    if (this.sharedCatalog) {
+      const names = await this.withClient(db => this.historyAuthorNamesInTransaction(db, projectId, [actorId]));
+      const displayName = names.get(actorId);
+      // Optional presentation metadata. An older Research release has no route.
+      const raw = await this.readRoleChangedBy?.(projectId, principal, membershipVersion).catch(() => undefined);
+      const roleChangedBy = normalizeTrustedDisplayName(raw);
+      return { ...(displayName !== undefined && { displayName }), ...(roleChangedBy !== undefined && { roleChangedBy }) };
+    }
     return await this.withClient(async (db) => await this.guard(async () => {
-      const changed = this.sharedCatalog ? undefined : (await db.query<{ actor_id: string }>(
+      const changed = (await db.query<{ actor_id: string }>(
         "SELECT actor_id FROM vera_project_membership_audit WHERE project_id=$1 AND target_actor_id=$2 " +
         "AND membership_version=$3 AND change_kind='change'", [projectId, actorId, membershipVersion])).rows[0]?.actor_id;
       const names = await this.historyAuthorNamesInTransaction(db, projectId, [actorId, ...(changed ? [changed] : [])]);

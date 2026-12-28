@@ -1,3 +1,4 @@
+import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -294,7 +295,7 @@ export function createAccountAuthoringHandler(
         // unlike Restore they never mutate the live document or require a write lease.
         // Contributions read, or move one person's own reviewed position (#793).
         const headers = new Headers({ authorization: session.authorization });
-        for (const key of ["content-type", "x-vera-write-session"]) {
+        for (const key of ["content-type", "x-vera-write-session", ...(history ? [HISTORY_FIRST_NAMES] : [])]) {
           const value = request.headers.get(key);
           if (value) headers.set(key, value);
         }
@@ -336,11 +337,14 @@ export function createAccountAuthoringHandler(
         } | null;
         projectId ??= body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
-        if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
+        const cardFrameWithoutLease = !writeSessionId && request.method === "POST" &&
+          url.pathname === "/authoring/research-media" && body?.action === "frame";
+        if (!projectId || (!writeSessionId && !cardFrameWithoutLease)) return reply(403, { error: "write_session_required" });
         // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
         const reads = /\/research-(?:library-media|footage-overlap|clip-prior-use|trim-timing)$/u.test(url.pathname) ||
           url.pathname.endsWith("/research-media") && body?.action !== "bind";
-        await auth.authorizeRequest(projectId, principal, reads ? "work_beside_script" : "edit_document", writeSessionId);
+        const action = cardFrameWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
+        await auth.authorizeRequest(projectId, principal, action, writeSessionId || undefined);
         if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
           if (!body?.liveHead) return reply(409, { error: "live_head_required" });
           // The committing transaction must use the lease that passed this

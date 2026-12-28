@@ -49,13 +49,20 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
     const shot = async (name: string) => { if (evidence) await page.screenshot({ path: join(evidence, name + ".png") }); };
     await page.goto(h.origin + "/#launch=" + h.host.authoringLaunchCode);
     await expect.poll(() => page.evaluate(() => localStorage.getItem("vera.authoring.sessionProof"))).toBeTruthy();
-    const open = async () => {
-      await page.goto(h.origin + "/next/?project=" + h.projectId);
+    const open = async (panel = "") => {
+      await page.goto(h.origin + "/next/?project=" + h.projectId + panel);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
     };
     await open();
     const add = page.locator("[data-z46-add]"), confirm = page.locator("[data-z46-confirm]"), message = page.locator("[data-z46-message]");
     const card = (name: string) => page.locator("[data-z46-file]", { hasText: name });
+    const placedVideo = page.locator("[data-z31-footage]").filter({ hasText: "Harbor" });
+    const expectPlacedVideo = async () => {
+      await expect.poll(() => page.locator("[data-r34rt-sub]").textContent()).toContain("0:02 visual-only");
+      await expect.poll(() => placedVideo.textContent()).toContain("2.0s selected");
+      await expect.poll(() => placedVideo.locator('[data-df-node="0.1.0"]')
+        .evaluate(node => getComputedStyle(node).backgroundImage)).toContain("data:image/png");
+    };
     await shot("empty");
 
     // Cancel closes the Mac's window and leaves nothing behind.
@@ -96,6 +103,7 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
       await page.locator("[data-placego]").click();
       await expect.poll(async () => (await saved()).activeDraft.blocks[0]).toMatchObject({ type: "visual_only", ...expected });
       await expect.poll(() => card(name).textContent()).toContain("Used once");
+      if (name === "dawn") await expectPlacedVideo();
     }
     expect((await saved()).activeDraft.blocks).toHaveLength(before.activeDraft.blocks.length + 2);
     await shot("placed");
@@ -119,6 +127,11 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
     const moved = join(temp, "moved.mov");
     await rename(video, moved);
     await page.setViewportSize({ width: 1024, height: 768 });
+    await open("&panel=closed");
+    await expectPlacedVideo();
+    expect(await page.locator("[data-r34rt-main]").textContent()).toBe("Est. 0:02");
+    await page.locator("[data-r34rt]").click();
+    await expect.poll(() => page.locator("[data-r34pace-now]").textContent()).toContain("Visual-only rows add 0:02.");
     await open();
     await expect.poll(() => card("dawn").textContent()).toContain("Original not found on this Mac");
     await shot("missing-1024");

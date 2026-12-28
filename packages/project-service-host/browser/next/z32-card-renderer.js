@@ -8,6 +8,7 @@ import * as need from "./z32-need-to-find.generated.js";
 import * as undefinedCard from "./z32-undefined.generated.js";
 import { createWallOfTextCard } from "./z32-wall-of-text.js";
 import { sameOriginImageURL } from "./z32-card-model.js";
+import { parseHoldSeconds } from "../visual-only-actions.js";
 
 const labels = new Map([
   ["still", "Still Image"], ["web-capture", "Web Capture"],
@@ -81,6 +82,42 @@ function thumbText(card) {
 
 // Saved hold seconds, written as the existing app writes them (4 → "4.0").
 const holdText = value => value === null ? "" : Number.isInteger(Number(value)) ? Number(value).toFixed(1) : value;
+
+function wireHold(input, root, card, edits) {
+  let saved = holdText(card.holdSeconds), pending = false;
+  input.setAttribute("inputmode", "decimal");
+  const commit = async () => {
+    if (pending || !root.isConnected) return;
+    if (!edits.writable) { input.value = saved; return; }
+    const seconds = parseHoldSeconds(input.value);
+    if (seconds === null) {
+      input.value = saved;
+      input.setCustomValidity("Enter a positive hold in seconds with up to three decimal places.");
+      input.reportValidity();
+      input.setCustomValidity("");
+      return;
+    }
+    if (seconds === Number(saved)) { input.value = saved; return; }
+    pending = input.readOnly = true;
+    try {
+      const { rowId, payloadId } = card;
+      const result = await edits.visual(rowId, { kind: "set_visual_only_hold", rowId, payloadId, holdSeconds: seconds },
+        "Set visual hold");
+      if (result.ok) saved = holdText(String(seconds));
+    } finally {
+      pending = input.readOnly = false;
+      input.value = saved;
+    }
+  };
+  input.addEventListener("change", commit);
+  input.addEventListener("keydown", event => {
+    if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") { if (!pending) input.value = saved; return; }
+    return commit();
+  });
+}
 
 export function z32Bindings(card, template, viewport) {
   const label = labels.get(card.kind);
@@ -170,10 +207,14 @@ export function createZ32Card(document, card, viewport, role, edits) {
   root.setAttribute("data-z32-pending", String(card.pending));
   root.setAttribute("data-z32-selected", String(card.selected));
   if (!canEdit(role)) removeEditControls(document, root, card);
-  // Not wired yet: each control keeps r36's look, semantics and focus order, says "Not
-  // available yet" on hover or keyboard focus (z32-cards.css) and changes nothing.
+  // Only the authorized Hold field is wired here. Keep all other captured
+  // controls inert until their own action owner connects them.
   for (const control of root.querySelectorAll("button, input, select")) {
     control.removeAttribute("disabled");
+    if (control.localName === "input" && template === standalone && card.canEditHold && edits?.writable) {
+      wireHold(control, root, card, edits);
+      continue;
+    }
     control.setAttribute("data-z32-unwired", "");
     if (control.localName === "input") control.setAttribute("readonly", "");
     if (control.localName === "select") {

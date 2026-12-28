@@ -580,7 +580,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 for field, change in observed.get(item_id, {})
                 .get("changes", {})
                 .items()
-                if field in {"sourceStartFrame", "sourceEndFrame"}
+                if field in {"mediaId", "sourceStartFrame", "sourceEndFrame"}
             )
         ):
             music[item["eventId"]] = owner
