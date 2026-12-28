@@ -39,7 +39,7 @@ function fixture(name: string) {
   return JSON.parse(bytes) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
 }
 
-function compilePage(scenario: "ready" | "colored background" | "several shots" | "without its own narration") {
+function compilePage(scenario: "ready" | "colored background" | "several shots" | "without its own narration", article = false) {
   const still = fixture("narrated-image-still-holds");
   const { document, dependencies } = scenario === "several shots" ? fixture("root-child-overlay-return")
     : scenario === "without its own narration" ? fixture("visual-only-capture-still-25fps-default") : still;
@@ -54,6 +54,11 @@ function compilePage(scenario: "ready" | "colored background" | "several shots" 
     tokenId: word.id, quotedWord: word.value };
   Object.assign(payload, { pictureKind: "capture", source, pageFraming: saved.pageFraming,
     pagePin: { ...saved.pagePin, placementId: payload.payloadId }, pageCues: [{ ...saved.pageCues![0], anchor }] });
+  if (article) payload.articlePresentation = {
+    captureId: source.captureId, captureVersion: source.revisionHash, rasterDigest: source.rasterDigest,
+    frames: [{ id: id(987), first: anchor, last: anchor, crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease" }],
+    groups: [],
+  };
   if ("sourceUsage" in payload) payload.sourceUsage = null;
   if (block.type === "narration") block.overlayEvents = [];
   const descriptor = { ...still.dependencies.occurrenceResolutions[0]!, owner: dependencies.occurrenceResolutions[0]!.owner,
@@ -81,6 +86,14 @@ function compilePage(scenario: "ready" | "colored background" | "several shots" 
 }
 
 describe("compiler Spotlight refusals", () => {
+  it("refuses a recorded article shot until its distinct rendered delivery is bound", () => {
+    const result = compilePage("ready", true);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("blocked");
+    expect(result.report.diagnostics.find(item => item.code === "PAGE_SPOTLIGHT_UNAVAILABLE")?.message)
+      .toMatch(/Build renderer is not available/);
+  });
+
   it("builds a single unpadded shot over its narration with the saved cues", () => {
     const result = compilePage("ready");
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
