@@ -1,3 +1,4 @@
+import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
@@ -3034,6 +3035,7 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
+    if (historyRoute && request.headers.get(HISTORY_FIRST_NAMES) === "1") headers.set(HISTORY_FIRST_NAMES, "1");
     const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : [];
     for (const key of assetHeaders) {
       const value = request.headers.get(key);
