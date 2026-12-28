@@ -53,6 +53,7 @@ import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
+import { createYouTubePresentationCapturePorts } from "./youtube-presentation-capture.js";
 
 export class QaStartupRefusal extends Error {
   override readonly name = "QaStartupRefusal";
@@ -580,10 +581,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     };
     const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) =>
       savePresentationAs(await enrolledPrincipal(), projectId, input);
-    const presentationPorts = {
+    const captureService = pageInfrastructure?.capture;
+    const presentationPortsFor = (principal: () => Promise<PrincipalRef>) => ({
+      ...(captureService && createYouTubePresentationCapturePorts(captureService, principal)),
       ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
-    };
+    });
     const accountAuthoringFor = async (principal: PrincipalRef): Promise<AccountAuthoring> => {
       const authorizeTimelineProject = async (projectId: string, action = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
@@ -595,12 +598,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
-        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
+        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input),
+          ...presentationPortsFor(() => Promise.resolve(principal)) } };
     };
     const speech = previewNarration && { narration: previewNarration, readSaved: readSavedHead };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead,
+        { save: saveYouTubePresentation, ...presentationPortsFor(enrolledPrincipal) },
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
