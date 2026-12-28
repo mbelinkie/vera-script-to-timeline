@@ -698,7 +698,20 @@ def test_table_packages_exact_source_free_title_and_refuses_tampering(
     )
     assert carrier["contentHash"] == "sha256:" + hashlib.sha256(raw).hexdigest()
     transport = otio.adapters.read_from_file(str(build_root / OTIO_FILENAME))
-    assert len([track for track in transport.tracks if track.kind == "Video"]) == 4
+    video_tracks = [track for track in transport.tracks if track.kind == "Video"]
+    # The fixture also configures an ordinary overlay at V6. Transport must
+    # preserve that lane and the empty intervening lanes, not truncate to V4.
+    assert [track.metadata["vera"]["track_index"] for track in video_tracks] == list(
+        range(1, 7)
+    )
+    graphics = video_tracks[3]
+    assert graphics.metadata["vera"]["track_id"] == "quote-graphics"
+    [clip] = [child for child in graphics if isinstance(child, otio.schema.Clip)]
+    assert clip.metadata["vera"]["event_id"] == event_id
+    assert clip.metadata["vera"]["event_kind"] == "table"
+    assert clip.metadata["vera"]["record_range"] == title["recordRange"]
+    assert clip.source_range.start_time.to_frames() == 0
+    assert clip.source_range.duration.to_frames() == 72
     # Offline attestation must accept the signed carrier without any installed
     # setting; native preflight separately rechecks the installed pin.
     attestation = attest_package_v2(

@@ -340,12 +340,14 @@ class _CompilerJSONEncoder(json.JSONEncoder):
 # Page positions sit between pixels, and saved fades last part of a second.
 _PDF_DECIMALS = frozenset({"x", "y", "width", "height"})
 _YOUTUBE_DECIMALS = _PDF_DECIMALS | {"textRight", "fadeInSeconds", "fadeOutSeconds"}
+_TABLE_DECIMALS = frozenset({"tableTextSize", "columnWidths"})
 _DECIMALS = {
     "ordinaryPdfDeliveries": _PDF_DECIMALS,
     "ordinaryPdfComposite": _PDF_DECIMALS,
     "youtubePresentation": _YOUTUBE_DECIMALS,
     "youtubePages": _YOUTUBE_DECIMALS,
     "youtubePageComposite": _YOUTUBE_DECIMALS,
+    "table": _TABLE_DECIMALS,
 }
 _NO_DECIMALS: frozenset[str] = frozenset()
 
@@ -361,7 +363,12 @@ def _compiler_json_values(
             for name, nested in value.items()
         }
     if isinstance(value, list):
-        return [_compiler_json_values(nested, decimals=decimals) for nested in value]
+        # Table widths are a numeric array, unlike the scalar page coordinates.
+        item_key = key if key == "columnWidths" and key in decimals else None
+        return [
+            _compiler_json_values(nested, key=item_key, decimals=decimals)
+            for nested in value
+        ]
     if isinstance(value, float):
         if key in {"fullGainDb", "gainDb"} and value == -0.1:
             return value
@@ -369,8 +376,8 @@ def _compiler_json_values(
             value
         )
         presenter_crop_coordinate = key in {"centerX", "centerY"} and 0 <= value <= 1
-        page_decimal = key in decimals and math.isfinite(value)
-        if image_motion_decimal or presenter_crop_coordinate or page_decimal:
+        schema_decimal = key in decimals and math.isfinite(value)
+        if image_motion_decimal or presenter_crop_coordinate or schema_decimal:
             # JS canonicalJson writes integral 1.0 as 1.
             return int(value) if value.is_integer() and abs(value) < 1e21 else value
         if not math.isfinite(value) or not value.is_integer() or abs(value) > _MAX_SAFE:
