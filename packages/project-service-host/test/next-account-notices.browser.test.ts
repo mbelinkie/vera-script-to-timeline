@@ -242,6 +242,35 @@ it("never takes the keys of someone still typing when the connection comes back"
   });
 }, 90_000);
 
+it("confirms a kept visual type change after the host saves it", async () => {
+  await people(["Camera passage"], async ({ h, open }) => {
+    const page = await open("editor");
+    const payload = async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = document.activeDraft.blocks[0];
+      const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+      return slot?.kind === "content" ? slot.payload : undefined;
+    };
+    leaves(page);
+    await cutOff(page);
+    const camera = page.locator("[data-z30-card]");
+    await camera.hover();
+    await camera.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="type"]').click();
+    await page.locator('[data-menu-pop] [data-z51-action="change:placeholder"]').click();
+    await expect.poll(() => status(page)).toBe(unsaved);
+    await expect.poll(() => held(page)).toEqual([expect.objectContaining({ items: [] })]);
+    expect(await payload()).toMatchObject({ kind: "on_camera" });
+    await closeAway(page);
+
+    await load(h, page);
+    await expect.poll(payload).toMatchObject({ kind: "visual", pictureKind: "intentional_placeholder" });
+    await expect.poll(() => kind(page)).toBe("saved");
+    await page.getByRole("dialog", { name: "Your edits were saved" }).waitFor();
+    await expect.poll(() => held(page)).toEqual([]);
+  });
+}, 60_000);
+
 it("says when a kept edit without words cannot be applied", async () => {
   await people(["one two", "three four"], async ({ h, rows, open }) => {
     const page = await open("editor");

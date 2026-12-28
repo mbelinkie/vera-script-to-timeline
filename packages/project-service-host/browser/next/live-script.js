@@ -463,7 +463,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     view.clearTimeout(keepTimer);
     keepTimer = undefined;
     const stored = binding === done.binding && live.documentsReplaced === done.documents;
-    const unverified = wordless.filter(record => !showsWordlessEdit(saved, record));
+    // Visual edits have no row deletion or emptying to check. Use the acknowledged save unless the document was replaced.
+    const unverified = wordless.filter(record => record.wordlessRows?.length === 0
+      ? !stored || !saved : !showsWordlessEdit(saved, record));
     for (const record of unverified) warnUnapplied(record, saved && record.wordlessRows?.length ? "failed" : "unconfirmed");
     const cleared = done.ids.filter(id => !unverified.includes(id));
     if (done.lost.length) for (const id of keepToCopy(done.lost, cleared)) copyIds.add(id);
