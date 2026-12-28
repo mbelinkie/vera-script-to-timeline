@@ -25,7 +25,7 @@ export async function takesFixture(crowded = false) {
   if (crowded) {
     const row = narrationRow(seed, 0);
     const extra = narrationRow(seed, 1);
-    const picture = extra.primaryVisualSequence.slots[0];
+    const picture = extra.primaryVisualSequence?.slots[0];
     if (picture?.kind !== "content") throw new Error("Expected a picture slot in the fixture");
     picture.payload = { kind: "undefined", payloadId: randomUUID(), description: "The bell" };
     for (let repeat = 0; repeat < 10; repeat++) {
