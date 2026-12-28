@@ -1,4 +1,6 @@
 import { renderTakesGrid, takesElement } from "./presenter-takes-grid.js";
+import { wordElement } from "./narration-region.js";
+import { syncPresenterTakesToolbar } from "./z11-row2.js";
 
 const BUTTON = "[data-takesbtn]";
 const ROW = '[data-rowband][data-z20-row-kind="narration"]';
@@ -41,6 +43,8 @@ export default {
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
     const controls = new Map();
     const inert = new Set();
+    const restoreProse = [];
+    const framingLabels = [];
     const script = () => {
       const state = ctx.edits?.state();
       return state ? { ...state, ready: state.settled === true && state.save === "saved" && !state.restoreLocked }
@@ -66,22 +70,18 @@ export default {
       controls.clear();
       for (const node of inert) node.inert = false;
       inert.clear();
-    }
-    function setButton(active) {
-      const opener = button();
-      opener?.setAttribute("aria-pressed", String(active));
-      if (active) opener?.setAttribute("aria-controls", bar.id);
-      else opener?.removeAttribute("aria-controls");
+      for (const label of framingLabels.splice(0)) label.remove();
+      for (const restore of restoreProse.splice(0)) restore();
+      syncPresenterTakesToolbar(frame);
     }
     function close(restoreFocus = true) {
       if (!openedAt) return;
       request?.abort();
       openedAt = result = selected = null;
       const hadRows = controls.size > 0;
-      clearRows();
       bar.remove();
+      clearRows();
       frame.style.removeProperty("--takes-width");
-      setButton(false);
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       if (restoreFocus) button()?.focus({ preventScroll: true });
     }
@@ -133,6 +133,24 @@ export default {
       renderTakesGrid(content, result, row, number);
     }
 
+    function showFraming(prose, row) {
+      let previous = null;
+      for (const { pictures } of row.sentences) {
+        for (const picture of pictures) {
+          const framing = picture.shows === "on_camera" ? picture.framing : null;
+          if (framing && framing !== previous) {
+            const word = wordElement(prose, picture.startTokenId);
+            if (word) {
+              const label = add("span", "takes-framing", framing === "tight" ? "Tight" : "Wide");
+              word.before(label);
+              framingLabels.push(label);
+            }
+          }
+          previous = framing;
+        }
+      }
+    }
+
     function showRows() {
       const rowsById = new Map(result.edit.rows.map(row => [row.rowId, row]));
       const rows = [...frame.querySelectorAll("[data-rowband]")];
@@ -143,12 +161,12 @@ export default {
         const row = rowsById.get(node.getAttribute("data-rowband"));
         if (!row || !node.matches(ROW)) continue;
         const number = index + 1;
-        const words = node.querySelector("[data-prose]")?.textContent?.trim();
+        const prose = node.querySelector("[data-prose]");
         const audio = row.sentences.every(sentence => sentence.pictures.every(picture => picture.shows !== "on_camera"));
         const selector = add("button", "takes-row-button", "Row " + number + (row.mark === "ok" ? " ✓" : row.mark === "warning" ? " !" : ""));
         selector.type = "button";
         selector.setAttribute("aria-label", "Show takes for row " + number);
-        if (words) selector.setAttribute("aria-description", words);
+        if (prose) showFraming(prose, row);
         const label = add("div", "takes-row-label");
         label.append(selector);
         if (audio) label.append(add("span", "takes-voice", "Voice-over"));
@@ -167,9 +185,18 @@ export default {
       if (!initial) { notice("No takes match this script."); return; }
       // Keep the live script, but prevent its authoring controls and the covered sidebar from receiving input.
       for (const node of frame.querySelectorAll(
-        "#z20-script :is(button, a, input, select, textarea, [contenteditable], [tabindex]):not(.takes-row-button), " +
-        "#next-side-panel, #next-footer, [data-stdiv], #next-z11-row2 button:not([data-takesbtn])",
+        "#z20-script :is(button, a, input, select, textarea, [contenteditable], [tabindex]):not(.takes-row-button, [data-prose]), " +
+        "#next-side-panel, #next-footer, [data-stdiv]",
       )) disable(node);
+      for (const prose of frame.querySelectorAll("#z20-script [data-prose][role=textbox]")) {
+        const attributes = ["contenteditable", "role", "aria-label", "aria-multiline", "aria-readonly", "tabindex"];
+        const saved = attributes.map(name => [name, prose.getAttribute(name)]);
+        for (const name of attributes) prose.removeAttribute(name);
+        restoreProse.push(() => {
+          for (const [name, value] of saved) if (value !== null) prose.setAttribute(name, value);
+        });
+      }
+      syncPresenterTakesToolbar(frame);
       body().append(panel);
       fit(!picked && initial.row.sentences.length >= 9 ? MIN_WIDTH : width);
       showRow(initial.node, initial.row, initial.number);
@@ -180,7 +207,7 @@ export default {
       openedAt = script();
       previousScroll = scroller().scrollTop;
       body().before(bar);
-      setButton(true);
+      syncPresenterTakesToolbar(frame);
       done.focus({ preventScroll: true });
       if (!openedAt.ready) { notice(STALE); return; }
       status.textContent = "Reading presenter takes…";
@@ -222,7 +249,6 @@ export default {
     }, { signal: listeners.signal });
     ctx.onResize(() => {
       if (!openedAt) return;
-      setButton(true);
       if (!result) return;
       const focus = document.activeElement;
       const focusedRow = [...controls].find(([, control]) => control === focus)?.[0];

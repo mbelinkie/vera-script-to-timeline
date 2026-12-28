@@ -16,6 +16,26 @@ const viewerPanels = ["viewer-stash", "viewer-comments", "viewer-recording", "vi
 // The live mount's template, so the region loads exactly the delta it will render.
 export function row2StyleStates(state) { return [templates.get(row2State(state))]; }
 
+export function syncPresenterTakesToolbar(frame) {
+  const toolbar = frame.querySelector("#next-z11-row2");
+  const opener = toolbar?.querySelector("[data-takesbtn]");
+  const bar = frame.querySelector("#next-presenter-takes");
+  opener?.setAttribute("aria-pressed", String(!!bar));
+  if (bar) opener?.setAttribute("aria-controls", bar.id);
+  else opener?.removeAttribute("aria-controls");
+  if (frame.hasAttribute("data-takes-rows")) {
+    for (const button of toolbar?.querySelectorAll("button:not([data-takesbtn], [inert])") ?? []) {
+      button.inert = true;
+      button.dataset.takesInert = "";
+    }
+  } else {
+    for (const button of toolbar?.querySelectorAll("[data-takes-inert]") ?? []) {
+      button.inert = false;
+      delete button.dataset.takesInert;
+    }
+  }
+}
+
 // Opening History or another sidebar tab is wired; other controls look as designed
 // and say "Not available yet" on hover or focus (z11-row2.css), doing nothing.
 export function renderRow2(document, viewport, state, counts) {

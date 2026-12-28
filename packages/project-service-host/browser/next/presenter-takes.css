@@ -136,6 +136,16 @@
   background: #eff0f2;
   color: #3f4650;
 }
+.takes-framing {
+  display: inline-block;
+  margin-right: .4em;
+  padding: 0 .45em;
+  border: 1px solid #c9cdd3;
+  border-radius: 999px;
+  background: #fff;
+  color: #3f4650;
+  font: 600 11px/1.5 var(--font-ui, Inter, sans-serif);
+}
 .takes-grid .takes-group {
   height: 30px;
   padding: 0;
@@ -202,6 +212,7 @@
 
 #next-frame[data-takes-rows] #next-side-panel,
 #next-frame[data-takes-rows] [data-stdiv],
+#next-frame[data-takes-rows] [data-cmt-selbar],
 #next-frame[data-takes-rows] :is(#next-sort-toolbar, #next-sort-body, #next-sort-status) { display: none; }
 #next-frame[data-takes-rows]:has(#next-sort-body) #next-script-panel { display: block !important; }
 #next-frame[data-takes-rows] #next-body-row { position: relative; }

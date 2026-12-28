@@ -107,16 +107,19 @@ export function renderTakesGrid(panel, view, row, number) {
     line.append(cell);
     return caption;
   }
-  function takeLine(group, take, suggested) {
+  function takeLine(group, take, hasRecordingHeading = false) {
     const line = group.insertRow();
     const label = add("th", "takes-grid-label", nameOfTake(take.number));
     label.scope = "row";
     const source = recordings.get(take.recordingId);
     if (days.size > 1 && source?.shotOn) label.append(add("small", "takes-date", shootDate(source.shotOn)));
+    if (!audioOnly && !hasRecordingHeading && source && !source.hasPicture) {
+      label.append(add("small", "takes-date", "audio only"));
+    }
     label.append(add("span", "takes-length", length(view.takeLengthsMs[take.takeId])));
     line.append(label);
     for (const { sentence } of row.sentences) {
-      const chosen = !suggested && take.inUse.includes(sentence);
+      const chosen = take.inUse.includes(sentence);
       const reads = take.reads.includes(sentence);
       const kind = chosen ? "chosen" : reads ? "reads" : "empty";
       const box = add("span", "takes-box " + kind);
@@ -126,19 +129,21 @@ export function renderTakesGrid(panel, view, row, number) {
     }
   }
 
-  const suggestedIds = new Set(view.edit.suggestions.find(suggestion => suggestion.rowId === row.rowId)?.uses.map(use => use.takeId));
+  const suggestion = row.sentences.some(sentence => sentence.choices.length) ? undefined :
+    view.edit.suggestions.find(suggestion => suggestion.rowId === row.rowId);
+  const suggestedIds = new Set(suggestion?.uses.map(use => use.takeId));
   const shortlisted = row.takes.filter(take => take.shortlisted || take.inUse.length)
     .sort((a, b) => (a.inUse[0] ?? Infinity) - (b.inUse[0] ?? Infinity) || (a.number ?? 0) - (b.number ?? 0));
   const suggested = row.takes.filter(take => suggestedIds.has(take.takeId));
   if (suggested.length) {
     const group = table.createTBody();
     heading(group, "Suggested", "by VERA · not chosen");
-    for (const take of suggested) takeLine(group, take, true);
+    for (const take of suggested) takeLine(group, take);
   }
   if (shortlisted.length) {
     const group = table.createTBody();
     heading(group, "Shortlist");
-    for (const take of shortlisted) takeLine(group, take, false);
+    for (const take of shortlisted) takeLine(group, take);
   }
   const other = row.takes.filter(take => !shortlisted.includes(take) && !suggestedIds.has(take.takeId));
   if (other.length) {
@@ -149,7 +154,7 @@ export function renderTakesGrid(panel, view, row, number) {
       const caption = heading(group, source ? shortName(source.name) : "Recording", source && recordingHeading(source));
       if (source) caption.title = source.name;
       caption.classList.add("takes-recording");
-      for (const take of takes) takeLine(group, take, false);
+      for (const take of takes) takeLine(group, take, !!source);
     }
   }
   scroll.append(table);
