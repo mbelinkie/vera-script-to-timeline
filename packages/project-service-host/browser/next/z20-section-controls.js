@@ -7,7 +7,7 @@ import { captureGap, resolveGap } from "./z20-gap-model.js";
 import { createZ20Block } from "./z20-row-frame.js";
 import { instantiate as plainHeading } from "./z20-section-viewer.generated.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
-import { cssZoom } from "./z34-connectors.js";
+import { cssZoom } from "./css-zoom.js";
 
 const addMenuWidth = 236;
 const attr = (name, value) => `[${name}=${JSON.stringify(value)}]`;

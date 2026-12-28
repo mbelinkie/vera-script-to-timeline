@@ -32,10 +32,18 @@ const defaultColor = "#2f353e";
 export function createImageBackgroundSettings(options) {
   const controller = createSettingController(kind, options);
   let color = defaultColor;
+  let resetFromRevision = null;
   controller.subscribe(state => {
+    if (state.phase === "saving") {
+      resetFromRevision = state.intended === null ? state.current.revision : null;
+    }
     const value = displayedValue(state);
     if (value?.mode === "solid") color = value.color;
-    else if (state.phase === "saving" && state.intended === null) color = defaultColor;
+    if (state.phase === "ready" && resetFromRevision !== null) {
+      // Read current settings can confirm a Reset even after its response was lost.
+      if (state.current?.stored === null && state.current.revision > resetFromRevision) color = defaultColor;
+      resetFromRevision = null;
+    }
   });
   return { ...controller, solidColor: () => color };
 }

@@ -21,6 +21,7 @@ import {
 import type { ProjectCommentService } from "./comments.js";
 import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
+import { parseResearchFollowUp } from "./research-follow-up.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
@@ -396,7 +397,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           queryFields(url, []);
           const data = fields(await jsonBody(request),
             ["choice", "occurrenceId", "researchProjectId", "clipId", "expectedRevision",
-              "expectedClipVersion", "expectedLatestVersion", "clientMutationId", "writeSessionId"],
+              "expectedClipVersion", "expectedLatestVersion", "clientMutationId", "writeSessionId", "followUp"],
             ["choice", "occurrenceId", "researchProjectId", "clipId", "expectedRevision",
               "expectedClipVersion", "expectedLatestVersion"]);
           return response(200, await deps.researchChoices.choose(projectId, principal, {
@@ -411,6 +412,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
               { clientMutationId: data.clientMutationId as string } : {}),
             ...(Object.hasOwn(data, "writeSessionId") ?
               { writeSessionId: data.writeSessionId as string } : {}),
+            ...(Object.hasOwn(data, "followUp") ? { followUp: parseResearchFollowUp(data.followUp) } : {}),
           }));
         }
         if (researchChoices[2] === "compare") {
@@ -526,7 +528,10 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      if (url.search) throw new ProjectDocumentInputError("Query parameters are not supported.");
+      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
+      if (url.search && (request.method !== "GET" || project?.[2] !== "settings")) {
+        throw new ProjectDocumentInputError("Query parameters are not supported.");
+      }
       if (path === "/v1/projects" && request.method === "POST") {
         const body = fields(await jsonBody(request),
           ["clientRequestId", "projectId", "title", "document", "settings"],
@@ -611,14 +616,20 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
       const id = project[1]!;
       const resource = project[2];
       if (request.method === "GET") {
         if (resource === "document") return response(200, await deps.documents.getDocument(id, principal));
         if (resource === "settings") {
-          queryFields(url, []);
+          if (url.search) {
+            const keys = ["setting", "baseSettingsRevision"];
+            const params = queryFields(url, keys, keys);
+            return response(200, await deps.documents.getSettings(id, principal, {
+              setting: requireSettingKey(params.setting),
+              baseSettingsRevision: numericParam(params.baseSettingsRevision!),
+            }));
+          }
           return response(200, await deps.documents.getSettings(id, principal));
         }
         if (resource === "quote-template-options") {

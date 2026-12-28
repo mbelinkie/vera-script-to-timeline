@@ -209,6 +209,16 @@ describe("outbound review structural and row-local cards", () => {
     }
   });
 
+  it("marks a changed page highlight as a row edit", () => {
+    const before = { ...event("a", "r1", 0), pageSpotlight: { cues: [{ frame: 1 }] } };
+    const after = { ...before, pageSpotlight: { cues: [{ frame: 2 }] } };
+    const compare = (current: typeof before) => buildOutboundReviewCards(
+      synthetic(["r1"], ["r1"], [before], [current]),
+    ).cards;
+    expect(compare(structuredClone(before))).toEqual([]);
+    expect(compare(after)).toEqual([card(["r1"], "row-edited")]);
+  });
+
   it("chooses the passage moved later on an equal-length swap", () => {
     expect(buildOutboundReviewCards(synthetic(["a", "b", "c", "d"], ["c", "d", "a", "b"], [], [])).cards)
       .toEqual([card(["a", "b"], "rows-moved")]);

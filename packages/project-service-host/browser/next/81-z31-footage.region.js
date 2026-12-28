@@ -1,9 +1,10 @@
 import { scriptPageRole } from "./authoring-role.js";
 import { footageCommentAnchorId, footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
-import { footageTemplate, jumpToFootage, mountFootage } from "./z31-footage.js";
+import { footageTemplate, jumpToFootage, jumpToFootageUse, mountFootage } from "./z31-footage.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { cardCommentCount } from "../comment-model.js";
 import { cardCommentEvidence } from "./z45-comments-model.js";
+import { localFileStore } from "./z46-local-files-store.js";
 
 // The shared read validates the entire receipt, but its Z22 projection retains
 // text anchors only. Keep just counts for exact supported saved card anchors.
@@ -42,18 +43,22 @@ export default {
   },
   mount(ctx) {
     const { head, project, pictures } = ctx.savedProject;
-    // The first selected source frame through the existing research-media route.
-    const picture = pictures && (card => {
+    const localFiles = localFileStore(ctx.savedProject);
+    const picture = (pictures || localFiles) && (card => {
+      if (card.localVideoId) return card.hasLocalPicture ? localFiles.picture(card.localVideoId) : null;
       const body = footageFrameRequest(card, project?.projectId, head);
-      return body ? pictures.load("/authoring/research-media", body) : null;
+      return body ? pictures?.load("/authoring/research-media", body) : null;
     });
     const root = ctx.requireSlot("z20Root");
-    const mounted = mountFootage(root, head.document, ctx.viewport(), scriptPageRole(ctx.savedProject), commentCounts(ctx.savedProject), picture, !!ctx.edits?.writable);
+    const mounted = mountFootage(root, head.document, ctx.viewport(), scriptPageRole(ctx.savedProject),
+      commentCounts(ctx.savedProject), picture, !!ctx.edits?.writable, localFiles);
     ctx.defer(mounted.dispose);
     // The footage jump's landing (r36 r12Goto). A Library "Used N times" or previous/next use
     // control (DF-41) asks for it with { clipId, index }; index counts uses in script order.
     const document = root.ownerDocument;
-    const jump = event => jumpToFootage(root, event.detail?.clipId, event.detail?.index);
+    const jump = event => event.detail?.use
+      ? jumpToFootageUse(root, ctx.edits?.state()?.document ?? head.document, event.detail.use)
+      : jumpToFootage(root, event.detail?.clipId, event.detail?.index);
     if (!ctx.isolated) {
       document.addEventListener("vera:footage-jump", jump);
       ctx.defer(() => document.removeEventListener("vera:footage-jump", jump));

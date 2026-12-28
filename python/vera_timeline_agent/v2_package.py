@@ -4931,7 +4931,11 @@ def _native_motion_for_event(
             binding,
             proof,
             framing=framing,
-            version=proof.version if proof is not None else "21.1.1.10",
+            version=(
+                proof.version
+                if proof is not None
+                else native_image_motion.IMAGE_MOTION_PROOF_VERSION
+            ),
         )
         return native_image_motion.native_effect_records(
             motion, qualified

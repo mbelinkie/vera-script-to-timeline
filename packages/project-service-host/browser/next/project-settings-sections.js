@@ -1,8 +1,10 @@
+import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
 // project-settings.js; a control with no data behind it goes through unwired().
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
+import { mountSpellcheckSettings } from "./spellcheck-settings.js";
 import { catalogNameLimit, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
@@ -10,6 +12,7 @@ import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
+import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
 import { mountClosureButton } from "./project-closure.js";
 import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
@@ -22,7 +25,7 @@ export const sections = [
       ["limit", "Monthly limit"], ["transcripts", "Transcripts"]] },
   { id: "script", label: "Research & script", access: "Timing on each setting",
     subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["jumpcuts", "Allow jump cuts"],
-      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
+      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true], ["spellcheck", "Spell check"]] },
   { id: "video", label: "Video & audio", access: "Applies from the next build",
     subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
       ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
@@ -87,16 +90,7 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
   void settings.title.open();
 
   const releaseDescription = mountCatalogDescription({ h, add, settings, readOnly, drafts });
-  const basis = (label, about) => h("label", "ps-option", null,
-    unwired(h("input", "", { type: "radio", name: "ps-rights" })), h("span", "ps-option-text", null,
-      h("span", "ps-option-name", null, label), note(h, about)));
-  add(card(h, "rights", cardHead(h, "Rights basis"),
-    note(h, "The project’s one confirmation of the basis for using its footage. A Producer confirms it once, for the whole project."),
-    readOnly ? note(h, "Only a Producer can change it.") : h("div", "ps-stack", { role: "radiogroup", "aria-label": "Rights basis" },
-      basis("Fair use (research and commentary)", "Short excerpts used to research, comment on or criticize."),
-      basis("Licensed or public domain", "The footage is licensed for this use, or is in the public domain."),
-      basis("Permission on file", "The rights holder gave permission, and it’s kept on file."),
-      h("div", "ps-actions", null, unwired(button(h, "Confirm for this project", " ps-btn-gold"))))));
+  const releaseRightsBasis = mountCatalogRightsBasis({ h, add, settings, readOnly, drafts });
   // Only the VERA catalog can archive or delete a project (Research #286).
   const closure = settings.closure;
   const archive = add(card(h, "archive", cardTitle(h, "Archive"),
@@ -107,7 +101,7 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
     !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
-  return () => { setting.release(); releaseDescription?.(); };
+  return () => { setting.release(); releaseDescription?.(); releaseRightsBasis?.(); };
 }
 
 const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];
@@ -154,9 +148,9 @@ function paid(context) {
 }
 
 const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
-export function paceNow(document, pace) {
+export function paceNow(document, pace, localFiles) {
   if (!document || !pace) return "";
-  const { words, seconds, untimed } = runtimeParts(document);
+  const { words, seconds, untimed } = runtimeParts(document, localFiles);
   return words + (words === 1 ? " spoken word ÷ " : " spoken words ÷ ") + pace.wpm + " wpm = " + minutes(words * 60 / pace.wpm) + " of narration. Visual-only rows add " +
     minutes(seconds) + "." + (untimed ? " " + (untimed === 1 ? "1 visual-only row has no set length and adds" :
       untimed + " visual-only rows have no set length and add") + " nothing until timed." : "") +
@@ -169,7 +163,7 @@ const silhouettes = {
   Tight: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2229%22%20r%3D%2224%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M26%2090c0-23%2024-35%2054-35s54%2012%2054%2035z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E",
 };
 
-function script({ h, add, settings, readOnly, drafts }) {
+function script({ h, add, settings, readOnly, drafts, parent }) {
   add(heading(h, "Research & script", "What people see while they research and write. Each setting says when a change shows up."));
   add(card(h, "keywords", cardHead(h, "Keywords"),
     note(h, "VERA marks these words in transcripts in Research, so the team can focus on what matters. They aren’t Labels: Labels are what people put on Library items. Matching ignores capitals and finds whole words and phrases; a phrase set to one language only matches transcripts in that language."),
@@ -182,20 +176,14 @@ function script({ h, add, settings, readOnly, drafts }) {
     picture.style.backgroundImage = 'url("' + silhouettes[name] + '")';
     return h("div", "ps-crop", null, h("span", "ps-label", null, name), picture);
   };
-  let live = true;
   const crops = h("div", "ps-crops", null, frame("Wide"), frame("Tight"));
-  const photo = note(h, "Until there’s a photo, On Camera cards and the built video show these silhouettes.");
+  const photo = note(h, "The previews show neutral silhouettes until you add a photo.");
   crops.style.visibility = photo.style.visibility = "hidden";
-  settings.inUse().then(({ presenterPhoto }) => {
-    if (!live) return;
-    if (presenterPhoto) { crops.remove(); photo.textContent = "This project has a saved photo. It can’t be shown here yet."; }
-    crops.style.visibility = photo.style.visibility = "";
-  }).catch(() => { /* Unread: do not claim there is no photo. */ });
-  add(card(h, "presenter", cardTitle(h, "Presenter image"),
-    note(h, "One photo of the presenter, used for On Camera rows until real presenter footage exists."),
-    when(h, "Updates On Camera cards when it’s saved. Appears in the video from the next build."),
-    crops, photo,
-    !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
+  const presenter = add(card(h, "presenter", cardTitle(h, "Presenter image"),
+    note(h, "One photo of the presenter."),
+    when(h, "Updates the Wide and Tight previews when saved."),
+    crops, photo));
+  const releasePresenter = mountPresenterImage({ h, row: presenter, settings, readOnly, crops, emptyNote: photo });
 
   // Not in r7. Presenter takes (#90) will read it.
   const jumpCuts = h("input", "", { type: "checkbox", "data-ps-jump-cuts": "1" });
@@ -240,7 +228,7 @@ function script({ h, add, settings, readOnly, drafts }) {
       const pace = paceInUse(s.current?.value ?? null);
       inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
       inUse.hidden = !pace;
-      now.textContent = paceNow(settings.script?.(), pace);
+      now.textContent = paceNow(settings.script?.(), pace, settings.localFiles?.());
       manual.checked = value?.source === "manual"; footage.checked = value?.source === "measured";
       typed.draw(value ? String(value.manualWordsPerMinute) : "", s.writable);
       manual.disabled = wpm.disabled = !enabled;
@@ -253,7 +241,8 @@ function script({ h, add, settings, readOnly, drafts }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return keep => { live = false; typed.release(keep); setting.release(); jumpCutsSetting.release(); };
+  const releaseSpellcheck = mountSpellcheckSettings(parent, settings.dictionary);
+  return keep => { releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); releaseSpellcheck(); };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };

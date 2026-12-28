@@ -12,8 +12,10 @@ export function graphicTemplate(receipt) {
   return isAuthoringReadOnly(scriptPageRole(receipt)) ? viewerTemplate : defaultTemplate;
 }
 
-// The card (r36 opens its details) and its ⋯ look exactly as designed but are not wired yet.
-// Each says "Not available yet" on hover or keyboard focus (z33-graphics.css) and does nothing.
+// The lifted card and its ⋯ start inert. The Lower Third controller and visual
+// menu region take over their own controls; other graphic roots (including
+// Quote Box, which has no rebuilt per-use editor yet) remain unavailable.
+// The separately designed Table card is wired by its own panel controller.
 export function createGraphicCard(document, graphic, viewport, template = defaultTemplate) {
   if (graphic.table) return createTableCard(document, graphic, viewport, template === defaultTemplate);
   const values = {

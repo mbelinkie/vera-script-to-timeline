@@ -5,7 +5,7 @@ import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/author
 import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
-import { applyExtrasStorageOperation, parseExtrasStorageCommand } from "../src/extras-operations.js";
+import { applyExtrasStorageOperation, parseExtrasStorageCommand, parseExtrasOperationCommand, parseExtrasHistoryCommand } from "../src/extras-operations.js";
 import { documentFor } from "./helpers.js";
 
 const id = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
@@ -39,9 +39,10 @@ describe("Extras whole-row command allowlist", () => {
     { kind: "restore_stash", bundleId: id(12), destination },
     { kind: "restore_stash_rows", rowIds: [id(11)], destination },
     { kind: "place_stash_rows", rowIds: [id(11)], destination, includeDescendants: false },
+    { kind: "place_stash_group", groupId: id(12), destination },
   ];
 
-  it("accepts only the four exact, bounded v2 Stash-backed command shapes", () => {
+  it("accepts only the exact, bounded v2 Stash-backed command shapes", () => {
     for (const command of accepted) expect(parseExtrasStorageCommand(command)).toEqual(command);
     const rejected: unknown[] = [
       null, [], "stash_rows", {},
@@ -59,6 +60,10 @@ describe("Extras whole-row command allowlist", () => {
       { kind: "restore_stash", bundleId: id(12), destination: { ...destination, afterRowId: id(11), beforeRowId: id(11) } },
       { kind: "restore_stash_rows", rowIds: [id(11)], destination: { ...destination, sectionId: 12 } },
       { kind: "place_stash_rows", rowIds: [id(11)], destination, includeDescendants: "false" },
+      { kind: "place_stash_group", groupId: "not-uuid", destination },
+      { kind: "place_stash_group", groupId: id(12), destination, rowIds: [id(11)] },
+      { kind: "place_stash_group", groupId: id(12) },
+      { kind: "place_stash_group", groupId: id(12), destination: { ...destination, parentRowId: null } },
       { ...accepted[0], __proto__: null }, // a null-prototype command is not a JSON object
       Object.assign(Object.create(null) as Record<string, unknown>, accepted[0]),
       Object.assign([], accepted[0]),
@@ -187,5 +192,32 @@ describe("Extras pure storage and explicit restoration", () => {
     expect(result.diagnostics[0]?.code).toBe("ROW_REFERENCE_REVIEW_REQUIRED");
     expect(document.activeDraft.blocks[0]).toEqual(first);
     expect(JSON.stringify(document)).toBe(before);
+  });
+});
+
+it("allows only exact within-Stash duplication requests with distinct UUIDs", () => {
+  const command = { kind: "duplicate_within_stash", rowIds: [id(11), id(12)] };
+  expect(parseExtrasOperationCommand(command)).toEqual(command);
+  expect(parseExtrasStorageCommand(command)).toBeNull();
+  for (const invalid of [{ ...command, destination: null }, { ...command, rowIds: [id(11), id(11)] },
+    { ...command, rowIds: [] }, { ...command, rowIds: ["wrong"] }]) {
+    expect(parseExtrasOperationCommand(invalid)).toBeNull();
+  }
+});
+
+describe("Extras history admission", () => {
+  it("only accepts an exact own-data wrapper around an admitted operation", () => {
+    const originalOperation = { kind: "duplicate_within_stash", rowIds: [id(11)] };
+    const replay = { kind: "extras_history", direction: "undo", originalMutationId: id(12), originalOperation };
+    expect(parseExtrasHistoryCommand(replay)).toEqual({ direction: "undo", originalMutationId: id(12), originalOperation });
+    let reads = 0;
+    const getter = Object.defineProperty({ ...replay }, "originalOperation", { enumerable: true, get() { reads++; return originalOperation; } });
+    for (const bad of [getter, { ...replay, role: "producer" }, { ...replay, originalMutationId: "invalid" },
+      { ...replay, originalOperation: { ...originalOperation, actorId: id(1) } },
+      { ...replay, direction: "restore" }, { ...replay, originalOperation: { kind: "delete_rows", rowIds: [id(11)] } },
+      Object.assign(Object.create(null) as Record<string, unknown>, replay)]) {
+      expect(parseExtrasHistoryCommand(bad)).toBeNull();
+    }
+    expect(reads).toBe(0);
   });
 });

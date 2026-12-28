@@ -17,6 +17,8 @@ import { type ProjectBuildStatusService, type StageProgress } from "./status.js"
 const HEADERS = { "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8",
   "X-Content-Type-Options": "nosniff" };
 const MAX_BODY = 64 * 1024;
+// The Research revision may be up to 4 MiB. This also leaves room for the handoff.
+const MAX_FROZEN_PAGE_RESPONSE = 5 * 1024 * 1024;
 
 function reply(status: number, value: unknown): Response {
   return new Response(JSON.stringify(value), { status, headers: HEADERS });
@@ -95,7 +97,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review|edit))?)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
-      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|countdown\/(0|[1-9]\d*))$/u.exec(path);
+      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|countdown\/(0|[1-9]\d*)|page-inputs\/([^/]+))$/u.exec(path);
       const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       if (requests && deps.requests) {
@@ -195,6 +197,14 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         }
         if (agentLease[4] === "frozen" && request.method === "GET" && request.body === null) {
           return machineReply(credential, 200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
+        }
+        if (agentLease[6] !== undefined && request.method === "GET" && request.body === null) {
+          const result = await deps.status.frozenPageForAgent(credential, agentLease[2]!, epoch, agentLease[6], request.signal);
+          const json = JSON.stringify(result);
+          if (Buffer.byteLength(json) > MAX_FROZEN_PAGE_RESPONSE)
+            return machineReply(credential, 413, { error: "page_inputs_too_large" });
+          const response = new Response(json, { headers: HEADERS });
+          return deps.authorization.sharedCatalog ? guardedAgentResponse(response, deps.agents!, credential) : response;
         }
         if (agentLease[4] === "progress" && request.method === "POST") {
           const fields = object(await body(request), ["status", "stageKey", "receiptDigest", "reasonCode"]);

@@ -10,7 +10,8 @@ import { AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgent
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectCommentService, ProjectDocumentService,
+  type CommentView } from "@vera/project-documents";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -1088,8 +1089,18 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const edit = { kind: "edit", threadId, messageId, body: "Better words", mentionActorIds: [ids.owner] };
     await expect(apply("owner", edit)).rejects.toMatchObject({ status: 403 });
     await apply("researcher", edit);
-    expect((await comments.getComments(projectId, by("viewer"))).threads.find(thread => thread.id === threadId)!.messages)
-      .toMatchObject([{ body: "Better words", versions: [{ body: "First words" }] }]);
+    await apply("editor", { kind: "resolve", threadId });
+    const response = await call("viewer", `/projects/${projectId}/comments`);
+    expect(response.status).toBe(200);
+    const view = await response.json() as CommentView;
+    const discussion = view.threads.find(thread => thread.id === threadId);
+    expect(discussion).toMatchObject({
+      messages: [{ body: "Better words", authorLabel: "Synthetic researcher", versions: [{ body: "First words" }] }],
+      history: [{ kind: "create" }, { kind: "resolve", authorLabel: "Synthetic editor" }],
+    });
+    expect(discussion?.history[1]?.actedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
+    expect(JSON.stringify(discussion)).not.toContain("Synthetic owner");
+    await apply("editor", { kind: "reopen", threadId });
     const remove = { kind: "delete", threadId, messageId };
     await expect(apply("owner", remove)).rejects.toMatchObject({ status: 403 });
     await apply("researcher", remove);
