@@ -3376,6 +3376,13 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
+    // Until article presentation has a qualified Build delivery path, never
+    // substitute an older Page zoom or cue setup for the newly saved intent.
+    for (const [payloadId, payload] of authoredVisualPayloads(document)) {
+      if (payload.articlePresentation && resolved.events.some(event => event.provenance.payloadId === payloadId &&
+          (event.kind === "primary_visual" || event.kind === "overlay_visual")))
+        resolved.diagnostics.push(spotlightUnavailable(payloadId, "Article presentation is saved but its Build renderer is not available."));
+    }
     const standaloneCueErrors = new Set(documentDiagnostics.filter(standalonePageCueError).map(item => item.entityId));
     attachPageSpotlights(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics, standaloneCueErrors);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
