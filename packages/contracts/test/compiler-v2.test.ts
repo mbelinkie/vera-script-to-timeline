@@ -5757,6 +5757,28 @@ describe("#1035 saved audio compatibility", () => {
   });
 
   const treatment = { defaultFadeMs: { music: 1000, ambience: 500, effects: 0, dialogue: 0 }, speechOverNarration: "warn" as const };
+  it("#646 only adds level points with the frozen ducking input", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const before = compileTimelineV2(doc, deps);
+    const after = compileTimelineV2(doc, { ...deps, rowAudioDucking: "speech-v1" });
+    if (!before.ok || !after.ok) throw new Error(JSON.stringify({ before, after }));
+    expect(after.report.status).toBe("ready");
+    expect(before.manifest.events.every((event) => event.music?.levelPoints === undefined)).toBe(true);
+    expect(after.manifest.events.find((event) => event.trackRole === "music")?.music?.levelPoints).toEqual([
+      { frameOffset: 0, gainMilliDb: -18_000 }, { frameOffset: 192, gainMilliDb: -18_000 },
+    ]);
+    expect(after.manifest.events.find((event) => event.trackRole === "ambience")?.music?.levelPoints).toEqual([
+      { frameOffset: 0, gainMilliDb: -24_000 }, { frameOffset: 138, gainMilliDb: -24_000 },
+    ]);
+    expect(after.manifest.events.filter((event) => event.trackRole !== "music" && event.trackRole !== "ambience"))
+      .toEqual(before.manifest.events.filter((event) => event.trackRole !== "music" && event.trackRole !== "ambience"));
+
+    spans[0]!.settings.level = "low";
+    const low = audioEvents(compileTimelineV2(doc, { ...deps, rowAudioDucking: "speech-v1" })).find((event) => event.trackRole === "music")?.music;
+    expect(low).toMatchObject({ gainDb: -27 });
+    expect(low).not.toHaveProperty("levelPoints");
+  });
+
   const fades = (result: ReturnType<typeof compileTimelineV2>, role: string) => {
     const music = audioEvents(result).find((event) => event.trackRole === role)?.music;
     return music && [music.fadeInFrames, music.fadeOutFrames];

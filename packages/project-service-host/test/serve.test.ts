@@ -4635,8 +4635,10 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       f.head.revision++;
       return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
     };
+    const readMeasurements = vi.fn<NonNullable<YouTubePresentationHostPort["readMeasurements"]>>()
+      .mockResolvedValue({ measuredPlayer: measured, measuredComment });
     const h = await researchBrowserRequests(cut.config, undefined, false, false,
-      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured, measuredComment }) });
+      { save, selectedPins: () => Promise.resolve(pins), readMeasurements });
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     h.fake.state.clipExtras = { version: OLD_VERSION };
     confirmTranscript(h);
@@ -4673,13 +4675,30 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "work_beside_script");
     expect(h.authorizeTimelineProject).not.toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    expect(readMeasurements).toHaveBeenCalledExactlyOnceWith(initial.document, row.payload.payloadId, pins.capture);
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     const enabled = await readPresentation();
     expect(enabled.status).toBe(200);
-    expect(await enabled.json()).toMatchObject({
+    const projection = await enabled.json() as import("../src/youtube-presentation-projection.js").YouTubePresentationProjection;
+    expect(projection).toMatchObject({
       saved: { enabled: true, ...pins, player: { measured }, topComment: measuredComment, frames: [], groups: [] }, canDisable: true, canEnable: false,
       captureStatus: "unavailable", resolution: { status: "ready" },
+      framings: [
+        { key: "whole_player" },
+        { key: "video" },
+        { key: "details", crop: { x: 0, y: 890, width: 1280 } },
+        { key: "top_comment" },
+      ],
+      videoCenterY: 592,
     });
+    const video = projection.framings[1]?.crop;
+    expect(video?.x).toBeCloseTo(-213.333);
+    expect(video?.y).toBeCloseTo(112);
+    expect(video?.width).toBeCloseTo(1706.667);
+    const comment = projection.framings[3]?.crop;
+    expect(comment?.x).toBeCloseTo(-102.857);
+    expect(comment?.y).toBeCloseTo(1654.857);
+    expect(comment?.width).toBeCloseTo(1118.857);
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
       trackVersion: clock.trackVersion, tokenId }, text: "Again", ordinal: 0 };
     const frame = { id: researchId(990003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" };
@@ -4687,11 +4706,17 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
       payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
     });
-    // A page saved before its comment was measured gets it by being turned off and on, and loses nothing else.
+    // An older save without measurements keeps the default until the exact capture supplies them.
     const older = (f.head.document.activeDraft.blocks[0] as typeof row).payload.youtubePresentation!;
+    delete older.player;
     delete older.topComment;
     f.head.digest = checkedDocument(f.head.document, TIMELINE_PROJECT).digest;
+    expect(await (await readPresentation()).json()).toMatchObject({ framings: [
+      { key: "whole_player" }, { key: "video", crop: { x: 0, y: 112, width: 1280 } },
+      { key: "details", crop: { x: 0, y: 650, width: 1280 } }, { key: "top_comment", crop: null },
+    ] });
     expect((await post({ kind: "set_enabled", enabled: false })).status).toBe(200);
+    expect(readMeasurements).toHaveBeenCalledTimes(1);
     expect(f.head.document.activeDraft.blocks[0]).not.toHaveProperty("payload.youtubePresentation.topComment");
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {

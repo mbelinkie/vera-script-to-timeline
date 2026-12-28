@@ -2,7 +2,7 @@ export type SettingPhase = "idle" | "loading" | "ready" | "saving" | "unavailabl
 export type SettingCurrent<T> = { revision: number; digest: string | null; value: T; stored: T | null };
 export type SettingState<T> = {
   phase: SettingPhase; current: SettingCurrent<T> | null; draft: T | null; intended: T | null;
-  open: boolean; message: string; writable: boolean;
+  open: boolean; message: string; writable: boolean; conflictName?: string;
 };
 export type SettingPatch<T> = { baseSettingsRevision: number; setting: string; value: T | null; clientMutationId: string };
 export type SettingKind<T, P = SettingPatch<T>> = {

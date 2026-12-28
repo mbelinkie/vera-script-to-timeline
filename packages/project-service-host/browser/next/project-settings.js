@@ -93,11 +93,20 @@ export function catalogRename(actorId, request = fetch) {
     const shared = { credentials, cache, redirect, signal };
     const session = await request("/api/session", { ...shared, method: "GET" });
     const identity = session.ok ? await session.json() : null;
-    if (!actorId || identity?.user?.id !== actorId || typeof identity.csrfToken !== "string") return new Response(null, { status: 403 });
+    if (!actorId || identity?.authenticated !== true || identity.user?.id !== actorId || typeof identity.csrfToken !== "string") {
+      return new Response(null, { status: 403 });
+    }
     const projectId = path.slice(path.lastIndexOf("/") + 1);
     const response = await request("/api/projects/" + projectId, { ...shared, method: "PATCH",
       headers: { "Content-Type": "application/json", "X-VERA-CSRF": identity.csrfToken },
       body: JSON.stringify({ name: title, expectedVersion: expectedProjectVersion, idempotencyKey: clientMutationId }) });
+    if (response.status === 409) {
+      const { error } = await response.clone().json().catch(() => ({})) ?? {};
+      if (error?.code !== "stale_change" || !record(error.current)) return response;
+      const { name, version, changedBy, changedAt } = error.current;
+      return Response.json({ currentValue: name, currentProjectVersion: version,
+        currentChangedBy: changedBy, currentChangedAt: changedAt }, { status: 409 });
+    }
     if (!response.ok) return response;
     const saved = await response.json();
     return Response.json({ clientMutationId, project: { projectId: saved?.id, title: saved?.name, projectVersion: saved?.version } });

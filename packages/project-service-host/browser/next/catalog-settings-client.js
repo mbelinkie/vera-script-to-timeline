@@ -27,8 +27,8 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
     const response = await request(url, { ...shared, method, headers: { "X-VERA-CSRF": identity.csrfToken,
       ...(body && { "Content-Type": "application/json" }) }, ...(body && { body: JSON.stringify(body) }) });
     if (!response.ok) {
-      const payload = await response.json().catch(() => null);
-      throw Object.assign(new Error("Catalog request refused"), { status: response.status, code: payload?.error?.code });
+      const refusal = (await response.json().catch(() => null))?.error;
+      throw Object.assign(new Error("Catalog request refused"), { status: response.status, code: refusal?.code, refusal });
     }
     return response.status === 204 ? null : response.json();
   }
@@ -38,6 +38,12 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
       throw new Error("Invalid catalog project");
     }
     return project;
+  }
+  function validKeyword(keyword) {
+    return keyword?.projectId === projectId && uuid(keyword.id) && typeof keyword.label === "string" &&
+      typeof keyword.enabled === "boolean" && (keyword.description === undefined || typeof keyword.description === "string") &&
+      Array.isArray(keyword.aliases) && keyword.aliases.every(alias => typeof alias?.phrase === "string" &&
+        typeof alias.language === "string" && typeof alias.normalizedPhrase === "string" && typeof alias.enabled === "boolean");
   }
   function checkRights(value) {
     const confirmed = value?.state === "confirmed";
@@ -70,6 +76,18 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
     async project(signal, archived) {
       const projects = await ask("/api/projects" + (archived ? "?state=archived" : ""), signal);
       return checkProject(projects.find(project => project?.id === projectId));
+    },
+    async keywords(signal) {
+      const result = await ask(path + "/keywords", signal);
+      if (result?.projectId !== projectId || result.currentUserId !== actorId ||
+          !Array.isArray(result.keywords) || !result.keywords.every(validKeyword)) throw new Error("Invalid keyword catalog");
+      return result.keywords;
+    },
+    async createKeyword(body) {
+      // Research creates the keyword and its optional phrases in one transaction.
+      const result = await ask(path + "/keywords", undefined, "POST", body);
+      if (result?.projectId !== projectId || !validKeyword(result.keyword)) throw new Error("Invalid keyword receipt");
+      return result.keyword;
     },
     async members(signal) {
       const members = await ask(path + "/members", signal);

@@ -716,7 +716,15 @@ describe("authenticated and bounded project-document API", () => {
     const conflict = await api(request(path, "PATCH", "owner", { ...voice, clientMutationId: randomUUID(), value: null }));
     expect(conflict.status).toBe(409);
     expect(await body(conflict)).toEqual({ error: "setting_conflict", setting: voice.setting,
-      currentValue: voice.value, currentSettingsRevision: 2 });
+      currentValue: voice.value, currentSettingsRevision: 2, currentChangedBy: null,
+      currentChangedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u) as unknown });
+    const readback = (base: number) => path + `?setting=${voice.setting}&baseSettingsRevision=${base}`;
+    expect(await body(await api(request(readback(0), "GET", "viewer")))).toEqual({
+      ...read, settingChange: { setting: voice.setting, currentValue: voice.value, currentSettingsRevision: 2,
+        currentChangedBy: null, currentChangedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u) as unknown },
+    });
+    expect(await body(await api(request(readback(1), "GET", "viewer")))).toEqual(read);
+    expect((await api(request(path + "?setting=narratorVoice", "GET", "viewer"))).status).toBe(400);
     const replay = await api(request(path, "PATCH", "editor", voice));
     expect(replay.status).toBe(200);
     expect(await body(replay)).toEqual({ ...receipt, duplicateDelivery: true });
