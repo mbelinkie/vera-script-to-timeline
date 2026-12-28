@@ -58,7 +58,7 @@ function keywordItem(h, keyword) {
     keyword.description && note(h, keyword.description, " ps-light"));
 }
 
-function createDetails(h, initialLabel, submit, cancel) {
+function createDetails(h, initialLabel, submit, cancel, invalidateDraft) {
   const label = h("input", "ps-text", { type: "text", maxlength: "120" });
   label.value = initialLabel;
   const description = h("textarea", "ps-textarea", { rows: "2", maxlength: "1000" });
@@ -86,23 +86,25 @@ function createDetails(h, initialLabel, submit, cancel) {
     addPhrase.disabled = phraseRows.children.length >= 20;
   }
 
+  function changed() { invalidateDraft(); say(error, ""); }
+
   addPhrase.addEventListener("click", () => {
     const phrase = h("input", "ps-text ps-grow", { type: "text", maxlength: "160" });
     const language = h("select", "ps-select", null, [...languages].map(([value, name]) => h("option", "", { value }, name)));
     language.value = "en";
     const remove = button(h, "Remove");
     const row = h("div", "ps-keyword-add ps-kw-phrase", null, phrase, language, remove);
-    remove.addEventListener("click", () => { row.remove(); say(error, ""); namePhrases(); addPhrase.focus(); });
+    remove.addEventListener("click", () => { row.remove(); changed(); namePhrases(); addPhrase.focus(); });
     phrase.addEventListener("input", namePhrases);
     phraseRows.append(row);
-    say(error, ""); namePhrases(); phrase.focus();
+    changed(); namePhrases(); phrase.focus();
   });
   cancelButton.addEventListener("click", cancel);
   form.addEventListener("keydown", event => {
     if (event.key !== "Escape" || cancelButton.disabled) return;
     event.preventDefault(); event.stopPropagation(); cancel();
   });
-  form.addEventListener("input", () => say(error, ""));
+  form.addEventListener("input", changed);
   form.addEventListener("submit", event => {
     event.preventDefault();
     const name = label.value.trim();
@@ -164,7 +166,12 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
       "A Producer can add the words and phrases the team should watch for."));
   }
 
-  function closeDetails() { editor?.form.remove(); editor = undefined; controls(); }
+  function invalidateDraft() {
+    const pending = pendingWrites.get(client);
+    if (pending) pending.draft = undefined;
+  }
+
+  function closeDetails() { invalidateDraft(); editor?.form.remove(); editor = undefined; controls(); }
 
   async function refreshKeywords() {
     const current = await client.keywords(read.signal);
@@ -201,12 +208,9 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
     say(errorLine, ""); say(status, ""); controls();
     try {
       if (previous && previous.draft !== draft) {
-        try {
-          showKeyword(await post(previous));
-        } catch (error) {
-          if (pendingWrites.has(client) || lostPermission(error) || read.signal.aborted) throw error;
-          await refreshKeywords();
-        }
+        // The old request may have committed. Read its result without sending it again.
+        invalidateDraft();
+        await refreshKeywords();
         if (read.signal.aborted) return;
       }
       const saved = await post(previous?.draft === draft ? previous :
@@ -237,7 +241,7 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
     }
   }
 
-  quick.addEventListener("input", () => say(quickError, ""));
+  quick.addEventListener("input", () => { invalidateDraft(); say(quickError, ""); });
   quick.addEventListener("submit", event => {
     event.preventDefault();
     if (!editable || busy || editor) return;
@@ -248,7 +252,7 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
   details.addEventListener("click", () => {
     if (!editable || busy || editor) return;
     say(quickError, "");
-    editor = createDetails(h, input.value.trim(), save, () => { closeDetails(); details.focus(); });
+    editor = createDetails(h, input.value.trim(), save, () => { closeDetails(); details.focus(); }, invalidateDraft);
     list.before(editor.form); controls(); editor.label.focus();
   });
 
@@ -268,5 +272,5 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
     }
   }
   void open();
-  return () => read.abort();
+  return () => { invalidateDraft(); read.abort(); };
 }

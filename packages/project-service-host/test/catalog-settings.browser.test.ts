@@ -143,7 +143,7 @@ function keywordCatalog() {
   const rows: { id: string; label: string; enabled: boolean; projectId: string; description?: string;
     aliases: (KeywordPhrase & { normalizedPhrase: string; enabled: boolean })[] }[] = [];
   const writes: CreateKeyword[] = [];
-  let available = true, allowed = true, dropReply = false;
+  let available = true, allowed = true, dropReply = false, dropWrite = false;
   const receipts = new Map<string, object>();
   const fake = catalog("shared", async (page, root, role) => {
     await page.route(origin + root + "/keywords", async route => {
@@ -158,6 +158,7 @@ function keywordCatalog() {
       writes.push(body);
       expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
       if (!allowed || !isProducer(role)) return reject(route, 403);
+      if (dropWrite) { dropWrite = false; return route.abort(); }
       const replay = receipts.get(body.idempotencyKey);
       if (replay) return route.fulfill({ status: 201, json: replay });
       if (rows.length >= 200) return route.fulfill({ status: 409, json: {
@@ -189,7 +190,8 @@ function keywordCatalog() {
         aliases: [{ phrase: label, language: "mul" }, ...aliases]
           .map(alias => ({ ...alias, normalizedPhrase: normalize(alias.phrase), enabled: true })) });
     },
-    setAvailable(value: boolean) { available = value; }, refuse() { allowed = false; }, dropReply() { dropReply = true; } };
+    setAvailable(value: boolean) { available = value; }, refuse() { allowed = false; },
+    dropReply() { dropReply = true; }, dropWrite() { dropWrite = true; } };
 }
 
 const keywords = (page: Page) => page.locator('[data-sub="keywords"]');
@@ -257,7 +259,7 @@ it("#2254 adds shared keywords, refuses duplicates and reloads descriptions and 
   } finally { await page.context().close(); }
 }, 30_000);
 
-it("#2254 replays an unconfirmed save before submitting a changed draft", async () => {
+it("#2254 reads back a committed keyword after losing its receipt and submits only the changed draft", async () => {
   const fake = keywordCatalog(), page = await fake.open("owner");
   try {
     await section(page, "script");
@@ -276,11 +278,70 @@ it("#2254 replays an unconfirmed save before submitting a changed draft", async 
     fake.setAvailable(true);
     await field.press("Enter");
     await expect.poll(() => row.getByRole("listitem").allInnerTexts()).toEqual(["Breakwater", "Harbor entrance"]);
-    const [first, replay, second] = fake.writes;
-    expect(fake.writes.map(write => write.label)).toEqual(["Breakwater", "Breakwater", "Harbor entrance"]);
-    expect(replay).toEqual(first);
+    const [first, second] = fake.writes;
+    expect(fake.writes.map(write => write.label)).toEqual(["Breakwater", "Harbor entrance"]);
     expect(second?.idempotencyKey).not.toBe(first?.idempotencyKey);
     expect(fake.rows.map(keyword => keyword.label)).toEqual(["Breakwater", "Harbor entrance"]);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#2254 saves only the corrected quick add after a write fails before committing", async () => {
+  const fake = keywordCatalog(), page = await fake.open("owner");
+  try {
+    await section(page, "script");
+    const row = keywords(page), field = newKeyword(page);
+    await field.fill("Brekwater");
+    fake.dropWrite();
+    await field.press("Enter");
+    await expect.poll(() => row.getByRole("alert").textContent()).toContain("catalog is unavailable");
+    expect(fake.rows).toHaveLength(0);
+
+    await field.fill("Breakwater");
+    await field.press("Enter");
+    await expect.poll(() => row.getByRole("status").textContent()).toContain("Added “Breakwater”");
+    expect(fake.rows.map(keyword => keyword.label)).toEqual(["Breakwater"]);
+    expect(fake.writes.map(write => write.label)).toEqual(["Brekwater", "Breakwater"]);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it.each(["phrase", "description", "cancel"] as const)("#2254 discards a failed details write after %s", async change => {
+  const fake = keywordCatalog(), page = await fake.open("owner");
+  try {
+    await section(page, "script");
+    const row = keywords(page), quick = newKeyword(page);
+    await quick.fill("Storm surge");
+    await row.getByRole("button", { name: "Add with details…" }).click();
+    const form = row.getByRole("group", { name: "New keyword" });
+    const description = form.getByRole("textbox", { name: "Description · optional" });
+    const phrase = form.getByRole("textbox", { name: "Phrase 1" });
+    await description.fill("Water pushed ashore.");
+    await form.getByRole("button", { name: "+ Add phrase" }).click();
+    await phrase.fill("Coastal flood");
+    const submit = form.getByRole("button", { name: "Add keyword" });
+    fake.dropWrite();
+    await submit.click();
+    await expect.poll(() => form.getByRole("alert").textContent()).toContain("catalog is unavailable");
+    expect(fake.rows).toHaveLength(0);
+
+    if (change === "cancel") {
+      await form.getByRole("button", { name: "Cancel" }).click();
+      await quick.fill("Breakwater");
+      await quick.press("Enter");
+      await expect.poll(() => row.getByRole("status").textContent()).toContain("Added “Breakwater”");
+      expect(fake.rows.map(keyword => keyword.label)).toEqual(["Breakwater"]);
+    } else {
+      const expectedDescription = change === "description" ? "Water pushed ashore by a storm." : "Water pushed ashore.";
+      const expectedPhrase = change === "phrase" ? "Storm tide" : "Coastal flood";
+      if (change === "description") await description.fill(expectedDescription);
+      if (change === "phrase") await phrase.fill(expectedPhrase);
+      await submit.click();
+      await expect.poll(() => row.getByRole("status").textContent()).toContain("Added “Storm surge”");
+      expect(fake.rows).toHaveLength(1);
+      expect(fake.rows[0]).toMatchObject({ description: expectedDescription,
+        aliases: [{ phrase: "Storm surge" }, { phrase: expectedPhrase, language: "en" }] });
+    }
+    expect(fake.writes).toHaveLength(2);
+    expect(fake.writes[1]?.idempotencyKey).not.toBe(fake.writes[0]?.idempotencyKey);
   } finally { await page.context().close(); }
 }, 30_000);
 
