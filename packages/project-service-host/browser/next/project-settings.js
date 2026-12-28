@@ -1,5 +1,6 @@
 import { createPresenterImageAccess } from "./presenter-image-settings.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
+import { createSpellcheckSettings } from "./spellcheck-settings-model.js";
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
@@ -107,7 +108,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, signedIn = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, signedIn = false, actorId, onClosed, onDictionaryChanged, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   let quoteChoices = new Map();
@@ -132,6 +133,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     return Response.json(view);
   };
   const settings = {
+    dictionary: createSpellcheckSettings(access, onDictionaryChanged),
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),
     background: createImageBackgroundSettings(access),
@@ -197,6 +199,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   function setAccess({ role, headers, archived = false }) {
     const moved = role !== access.role || archived !== !!access.archived;
     Object.assign(access, { role, headers, archived });
+    void settings.dictionary.setAccess({ role, headers, archived });
     if (moved) emit({});
   }
   async function recheckMemberAccess() {

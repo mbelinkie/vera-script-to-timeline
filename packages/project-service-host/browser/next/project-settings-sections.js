@@ -4,6 +4,7 @@ import { mountPresenterImage } from "./presenter-image-settings.js";
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
+import { mountSpellcheckSettings } from "./spellcheck-settings.js";
 import { catalogNameLimit, defaultQuoteTemplate, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits,
   stillLabel, titleLabel, unavailableQuoteTemplate } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
@@ -25,7 +26,7 @@ export const sections = [
       ["limit", "Monthly limit"], ["transcripts", "Transcripts"]] },
   { id: "script", label: "Research & script", access: "Timing on each setting",
     subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["jumpcuts", "Allow jump cuts"],
-      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
+      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true], ["spellcheck", "Spell check"]] },
   { id: "video", label: "Video & audio", access: "Applies from the next build",
     subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
       ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
@@ -163,7 +164,7 @@ const silhouettes = {
   Tight: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22%20height%3D%2290%22%20fill%3D%22%232b3038%22%2F%3E%3Ccircle%20cx%3D%2280%22%20cy%3D%2229%22%20r%3D%2224%22%20fill%3D%22%23626b78%22%2F%3E%3Cpath%20d%3D%22M26%2090c0-23%2024-35%2054-35s54%2012%2054%2035z%22%20fill%3D%22%23626b78%22%2F%3E%3C%2Fsvg%3E",
 };
 
-function script({ h, add, settings, readOnly, drafts }) {
+function script({ h, add, settings, readOnly, drafts, parent }) {
   let live = true;
   add(heading(h, "Research & script", "What people see while they research and write. Each setting says when a change shows up."));
   add(card(h, "keywords", cardHead(h, "Keywords"),
@@ -358,7 +359,15 @@ function script({ h, add, settings, readOnly, drafts }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return keep => { live = false; releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); };
+  const releaseSpellcheck = mountSpellcheckSettings(parent, settings.dictionary);
+  return keep => {
+    live = false;
+    releasePresenter();
+    typed.release(keep);
+    setting.release();
+    jumpCutsSetting.release();
+    releaseSpellcheck();
+  };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
