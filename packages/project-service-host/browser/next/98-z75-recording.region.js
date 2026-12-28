@@ -1,7 +1,7 @@
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { keepRecordingRead, recordingRead, startRecordingRead } from "./recording-read.js";
-import { closeExtrasAddress, openRecordingPrompter, rememberArrival, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { closeExtrasAddress, openRecordingPrompter, rememberArrival, row2Selected, row2Tab, showsPrompter, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { cssZoom } from "./css-zoom.js";
 import { createRecordingList, entryRange, lineBoxes } from "./z75-recording.js";
@@ -48,17 +48,18 @@ export default {
     const visible = () => { if (!document.hidden) void read.refresh(request); };
     document.addEventListener("visibilitychange", visible);
     ctx.defer(() => { clearTimeout(timer); document.removeEventListener("visibilitychange", visible); });
-    // Exports leave the script revision alone. Check the latest sequence before
-    // doing another full recording-status read on an open page.
+    // A new export at the same revision can clear a visible count or update
+    // the open Prompter. In other views the usual status reads are sufficient.
     let exportTimer, stopped = false;
     const checkExports = async () => {
-      if (!document.hidden && read.status && read.wait !== null) {
+      const status = read.status;
+      if (!document.hidden && status && read.wait !== null && (status.lastPrompter?.count || showsPrompter(ctx.params))) {
         try {
           const response = await request(`/authoring/projects/${saved.project.projectId}/presenter-recordings/export-sequence`);
           if (response.ok) {
             const { sequence } = await response.json();
             if (!stopped && (sequence === null || typeof sequence === "string") &&
-                sequence !== (read.status.prompterExportSequence ?? null)) await read.refresh(request);
+                sequence !== (read.status?.prompterExportSequence ?? null)) await read.refresh(request);
           }
         } catch { /* The next check can pick up the shared export. */ }
       }
