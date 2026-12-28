@@ -38,7 +38,7 @@ export default {
   styleOrder: 156,
   styles: ["z56-sort-head-base.generated.css", "z56-sort-row-base.generated.css", "z56-sort-word-base.generated.css",
     "z56-sort-tile-base.generated.css", "z56-sort-tabpanel.generated.css", "z56-sort-page.generated.css",
-    "z56-sort-body.generated.css", ...sortBarStyles, "z56-sorting.css"],
+    "z56-sort-body.generated.css", ...sortBarStyles, "z56-sorting.css", "z56-pending-stash.css"],
   styleStates: ctx => active(ctx) ? z56Templates : [],
   mount(ctx) {
     if (!active(ctx)) return undefined;
@@ -53,6 +53,7 @@ export default {
     const interaction = createSortInteraction(saved, document, () => render());
     const actions = trial ? {
       "data-omoveto": () => interaction.openRows(),
+      "data-ostashsel": () => interaction.stashRows(),
       "data-oundo": interaction.undo,
       "data-ostatusundo": interaction.undo,
       "data-odiscard": interaction.discard,

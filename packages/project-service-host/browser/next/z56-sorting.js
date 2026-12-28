@@ -25,6 +25,7 @@ import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-
 import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
 import { laterReserve, rowCount, rowExcerpt, rowName, sortTiles, sortingView } from "./z56-sort-model.js";
 
+import { beginStashDrag, clearStashDrag } from "./z56-pending-stash.js";
 import { toggleSelection, extendSelection, selectionRun, rowIdsForHandle, moveRowGaps,
   moveRowsCommand, moveSectionGaps, moveSectionCommand } from "./z56-sort-actions.js";
 
@@ -35,8 +36,9 @@ export const z56Templates = [headOpen, headCollapsed, rowSplit, rowLater, rowFoo
 export const sortingRequested = params => params.get("z56-state") === "sorting";
 export function sortingAddress(href) {
   const url = new URL(href);
-  // Entering Sorting opens Stash if the author explicitly closed the sidebar.
-  if (url.searchParams.get("panel") === "closed") url.searchParams.set("panel", "stash");
+  // Library/default already selects Stash in Sorting. Explicitly replace
+  // any other open or closed sidebar so the drop target is available.
+  if (["comments", "recording", "closed"].includes(url.searchParams.get("panel"))) url.searchParams.set("panel", "stash");
   url.searchParams.set("z56-state", "sorting");
   return url.href;
 }
@@ -577,10 +579,20 @@ export function createSortInteraction(saved, document, changed) {
     changed();
   };
   const clear = () => {
+    clearStashDrag(trial);
     navigationAnchor = null;
     if (selection.ids.length) set({ ids: [], anchorId: null });
   };
   const source = rowId => rowIdsForHandle(sections(), selection.ids, rowId);
+  const stash = async ids => {
+    if (!enabled() || !selectionRun(sections(), ids)) return;
+    const result = await trial.stageStash(ids);
+    if (result.ok) {
+      clear();
+      document.getElementById?.("next-sort-toolbar")?.querySelector("[data-ostashsel]")?.focus();
+    } else if (result.message && current()?.message !== result.message) document.defaultView?.alert?.(result.message);
+    return result;
+  };
   const dispatch = (kind, value, gap) => {
     if (!enabled()) return;
     const currentSections = sections();
@@ -618,6 +630,12 @@ export function createSortInteraction(saved, document, changed) {
   const undo = () => { if (enabled() && current().undoDepth) void trial.undo(); };
   return {
     document: doc, enabled, supported: Boolean(trial), selected: () => [...selection.ids], source, dispatch,
+    stashRows(id) { return stash(id ? source(id) : selection.ids); },
+    beginDrag(ids) {
+      if (!enabled() || !selectionRun(sections(), ids)) return;
+      beginStashDrag(trial, ids, () => enabled() && Boolean(selectionRun(sections(), ids)), () => stash(ids));
+    },
+    endDrag() { clearStashDrag(trial); },
     reconcile() {
       if (!selection.ids.length && !navigationAnchor) return;
       const list = sections();
@@ -651,7 +669,7 @@ export function createSortInteraction(saved, document, changed) {
   };
 }
 
-function bindSortList(body, sections, interaction) {
+export function bindSortList(body, sections, interaction) {
   const controller = new AbortController();
   const on = (name, handler) => body.addEventListener(name, handler, { signal: controller.signal });
   const rows = () => [...body.querySelectorAll("[data-orow]")];
@@ -664,6 +682,8 @@ function bindSortList(body, sections, interaction) {
       event.preventDefault(); interaction.toggle(id);
     } else if (event.key.toLowerCase() === "m") {
       event.preventDefault(); interaction.openRows(id);
+    } else if (event.key.toLowerCase() === "s" && !event.shiftKey && event.target === row) {
+      event.preventDefault(); void interaction.stashRows(id);
     } else if (event.key === "Escape") {
       event.preventDefault(); interaction.clear();
     } else if (["ArrowUp", "ArrowDown"].includes(event.key)) {
@@ -690,6 +710,8 @@ function bindSortList(body, sections, interaction) {
     if (!row && !section) return;
     drag = row ? { kind: "row", value: interaction.source(row.getAttribute("data-ohandle")) } :
       { kind: "section", value: section.getAttribute("data-osechandle") };
+    if (drag.kind === "row") interaction.beginDrag(drag.value);
+    else interaction.endDrag();
     event.dataTransfer.setData("text/plain", "Sorting");
     event.dataTransfer.effectAllowed = "move";
   });
@@ -729,10 +751,10 @@ function bindSortList(body, sections, interaction) {
     const found = destination(event);
     reset();
     if (found) { event.preventDefault(); interaction.dispatch(drag.kind, drag.value, found.gap); }
-    drag = null;
+    drag = null; interaction.endDrag();
   });
-  on("dragend", () => { drag = null; reset(); });
-  return () => { reset(); controller.abort(); };
+  on("dragend", () => { drag = null; interaction.endDrag(); reset(); });
+  return () => { interaction.endDrag(); reset(); controller.abort(); };
 }
 
 // An explicit destination picker in the private trial. A held item is still

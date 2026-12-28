@@ -1,3 +1,4 @@
+import { renderPendingStash, renderStashDrop, sortingStashWritable } from "./z56-pending-stash.js";
 import { wireStashSize } from "./view-preferences.js";
 import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
@@ -335,13 +336,13 @@ export function paintZ44Picture(document, viewport, root, rowId, picture) {
   thumb.style.backgroundImage = 'url("' + picture + '")';
 }
 
-export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), preferences, folding = null) {
+export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), preferences, folding = null, trial, putBack) {
   const projection = projectZ44(savedProject.head.document);
   if (!projection) throw Error("Invalid saved Stash projection");
   const breakdown = stashBreakdown(projection);
   const root = z44ChromePart(document, template, viewport, "data-cmt-stash", breakdown, true);
   root.append(z44ChromePart(document, template, viewport, "data-stashctl", breakdown));
-  if (!projection.count) root.append(z44ChromePart(document, template, viewport, "data-empty", breakdown));
+  if (!projection.count && !trial?.pendingOut?.length) root.append(z44ChromePart(document, template, viewport, "data-empty", breakdown));
   const tree = z44ChromePart(document, template, viewport, "data-tree", breakdown, true);
   tree.setAttribute("role", "tree");
   tree.setAttribute("aria-label", "Stash items");
@@ -408,6 +409,10 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     }
   }
   z44Inert(root, writable);
+  const drop = renderStashDrop(document, savedProject, trial);
+  if (drop) tree.before(drop);
+  const pending = renderPendingStash(document, trial, sortingStashWritable(savedProject, trial), putBack);
+  if (pending) tree.prepend(pending);
   wireStashSize(root, preferences);
   return root;
 }

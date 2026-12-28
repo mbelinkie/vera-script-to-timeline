@@ -148,6 +148,20 @@ async function assertChromeInert(page, requests, frames, saved, pending = false)
     const count = [requests.length, frames.length];
     const chrome = [await toolbar.innerHTML(), await status.innerHTML()];
     await control.hover();
+    if (!pending) {
+      assert.equal(await control.getAttribute("aria-disabled"), "true");
+      assert.equal(await control.getAttribute("data-z56-unwired"), null);
+      await control.click({ force: true });
+      await control.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await settle();
+      assert.deepEqual([requests.length, frames.length], count);
+      assert.deepEqual(await receipt(), before);
+      await control.evaluate(node => node.blur());
+      assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], chrome);
+      continue;
+    }
     assert.equal(await note(control), '"Not available yet"');
     assert.equal(await control.getAttribute("aria-description"), "Not available yet");
     const described = [await toolbar.innerHTML(), await status.innerHTML()];

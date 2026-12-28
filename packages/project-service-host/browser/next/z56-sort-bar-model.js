@@ -22,6 +22,7 @@ export function trialBarDelta(state, selectedIds = []) {
     live: true, changedIds: state?.movedRowIds ?? [], selectedIds,
     undoDepth: state?.undoDepth ?? 0, hasOtherChanges: state?.pending === true,
     canMove: enabled && selectedIds.length > 0,
+    canStash: enabled && selectedIds.length > 0,
     canUndo: enabled && state.undoDepth > 0,
     canDiscard: enabled && state.pending,
     statusUndo: enabled && state.undoDepth > 0,
@@ -49,7 +50,7 @@ export function sortingBarModel(delta = {}) {
     status: typeof delta.status === "string" && delta.status.length ? delta.status : INITIAL_STATUS,
     statusUndo: canUndo && delta.statusUndo === true,
     warn: delta.warn === true,
-    hint: delta.live ? "Space select · Shift+↑↓ extend · M move · Esc" : SORTING_HINT,
+    hint: SORTING_HINT,
   };
 }
 

@@ -177,3 +177,73 @@ it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, a
     expect(errors).toEqual([]);
   } finally { await browser.close(); await f.stop(); }
 }, 90_000);
+
+// #2241: exercise the two private Stash surfaces and the real signed-in save boundary.
+it("#2241 stashes Sorting rows by drag and keyboard, puts one back, discards, then accepts in one Undo with peer text", async () => {
+  await studio(["alpha one", "beta two", "gamma three", "delta four"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const parked = async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows).map(row => row.id) ?? [];
+    const initial = await saved();
+    const a = await open("owner", "&panel=stash&z56-state=sorting");
+    const b = await open("editor");
+    const row = (id: string) => a.locator(`[data-orow="${id}"]`);
+    const pending = (id: string) => a.locator(`[data-z56-pending-out="${id}"]`);
+    const order = () => a.locator("[data-orow]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-orow")));
+    const selectFirstTwo = async () => {
+      await row(rows[0]!).focus();
+      await a.keyboard.press("Space");
+      await a.keyboard.press("Shift+ArrowDown");
+      await expect.poll(() => a.locator("[data-ostashsel]").getAttribute("aria-disabled")).toBe("false");
+    };
+    const back = async (action: "data-oaccept" | "data-odiscardall") => {
+      await a.locator("[data-oback]").click();
+      await a.locator(`[${action}]`).click();
+      await a.locator("[data-oback]").waitFor({ state: "detached" });
+    };
+    await selectFirstTwo();
+    await row(rows[0]!).locator("[data-ohandle]").dragTo(a.locator("[data-ostashdrop]"));
+    await expect.poll(order).toEqual(rows.slice(2));
+    await pending(rows[0]!).waitFor();
+    await pending(rows[1]!).waitFor();
+    expect(await saved()).toEqual(initial);
+    await shows(b, ["alpha one", "beta two", "gamma three", "delta four"]);
+
+    // Changing the Stash view does not accept or discard the trial.
+    await a.getByRole("button", { name: "From the script", exact: true }).click();
+    await a.waitForURL(/stash-view=script/u);
+    await pending(rows[0]!).locator("[data-more]").click();
+    const menu = a.locator("[data-z56-pending-menu]");
+    expect(await menu.getByRole("menuitem").allTextContents()).toEqual(["Put back in the list"]);
+    await menu.getByRole("menuitem", { name: "Put back in the list" }).press("Enter");
+    await expect.poll(order).toEqual([rows[0], ...rows.slice(2)]);
+    await expect.poll(() => a.evaluate(() => document.activeElement?.getAttribute("data-orow"))).toBe(rows[0]);
+    await pending(rows[1]!).waitFor();
+    expect(await saved()).toEqual(initial);
+    await back("data-odiscardall");
+    expect(await saved()).toEqual(initial);
+    await shows(a, ["alpha one", "beta two", "gamma three", "delta four"]);
+
+    await a.locator("[data-otosort]").click();
+    await selectFirstTwo();
+    await a.keyboard.press("s");
+    await expect.poll(order).toEqual(rows.slice(2));
+    await pending(rows[0]!).waitFor();
+    await pending(rows[1]!).waitFor();
+    expect(await saved()).toEqual(initial);
+    // Another collaborator edits a row outside the selected run.
+    await caret(b, rows[3]!, "delta four".length);
+    await b.keyboard.type(" peer");
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one", "beta two", "gamma three", "delta four peer"]);
+    expect(await parked()).toEqual([]);
+    await back("data-oaccept");
+    await expect.poll(() => savedTexts(h)).toEqual(["gamma three", "delta four peer"]);
+    await expect.poll(parked).toEqual(rows.slice(0, 2));
+    await a.locator("[data-undo]").click();
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one", "beta two", "gamma three", "delta four peer"]);
+    await expect.poll(parked).toEqual([]);
+    await shows(b, ["alpha one", "beta two", "gamma three", "delta four peer"]);
+
+    const viewer = await open("viewer", "&panel=stash&stash-view=script&z56-state=sorting");
+    expect(await viewer.locator("[data-oback], [data-ostashdrop], [data-z56-pending-out], [data-ostashsel]").count()).toBe(0);
+  });
+}, 90_000);
