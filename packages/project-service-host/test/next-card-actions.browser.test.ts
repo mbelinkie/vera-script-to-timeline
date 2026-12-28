@@ -385,6 +385,7 @@ it("#2248 edits only the chosen visual-only hold, refuses invalid values, saves,
     };
     const expected = (ms: number) => [[firstId, 4000], [secondId, ms]];
     expect(await target.inputValue()).toBe("2.5");
+    await target.click();
     expect(await target.getAttribute("data-z32-unwired")).toBeNull();
     expect(await target.isEditable()).toBe(true);
     await target.hover();
