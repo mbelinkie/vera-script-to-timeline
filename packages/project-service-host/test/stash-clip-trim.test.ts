@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import { validateScriptDocumentV2, type RowStashBundleV2 } from "@vera/contracts/v2";
+import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import type { RowStashBundleV2 } from "@vera/contracts/v2";
 import { expect, it } from "vitest";
 
 import { researchRangeFixture } from "./research-range-fixture.js";
