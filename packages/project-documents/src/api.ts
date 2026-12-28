@@ -21,6 +21,7 @@ import {
 import type { ProjectCommentService } from "./comments.js";
 import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
+import { parseResearchFollowUp } from "./research-follow-up.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
@@ -399,7 +400,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           queryFields(url, []);
           const data = fields(await jsonBody(request),
             ["choice", "occurrenceId", "researchProjectId", "clipId", "expectedRevision",
-              "expectedClipVersion", "expectedLatestVersion", "clientMutationId", "writeSessionId"],
+              "expectedClipVersion", "expectedLatestVersion", "clientMutationId", "writeSessionId", "followUp"],
             ["choice", "occurrenceId", "researchProjectId", "clipId", "expectedRevision",
               "expectedClipVersion", "expectedLatestVersion"]);
           return response(200, await deps.researchChoices.choose(projectId, principal, {
@@ -414,6 +415,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
               { clientMutationId: data.clientMutationId as string } : {}),
             ...(Object.hasOwn(data, "writeSessionId") ?
               { writeSessionId: data.writeSessionId as string } : {}),
+            ...(Object.hasOwn(data, "followUp") ? { followUp: parseResearchFollowUp(data.followUp) } : {}),
           }));
         }
         if (researchChoices[2] === "compare") {

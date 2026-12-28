@@ -85,6 +85,10 @@ export function z32Rows(document) {
       cards.push({
         ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal, cutaway,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
+        // The captured Hold input belongs to the standalone Still Image shape.
+        // A default hold may be set, but a source range or music match owns its timing.
+        canEditHold: model.kind === "still" && placement === "standalone" &&
+          timing?.kind === "visual_only" && !timing.matchAudioDuration && !timing.selectedSourceRange,
         canReselect: model.kind === "still" && placement === "content" && spokenTokens,
         canStash: !!captureStashCard(document, block.id, id, model.payloadId),
       });

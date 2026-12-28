@@ -58,6 +58,19 @@ const keepEveryMs = 200;
 const neverStored = new Set(["update_refused", "update_too_large", "client_identity_conflict"]);
 const editors = new Set(["editor", "producer"]);
 
+/** The receipt names the exact mutation and its next durable revision. */
+export function matchesExtrasReceipt(receipt, projectId, mutationId, revision) {
+  return receipt?.projectId === projectId && receipt.clientMutationId === mutationId &&
+    receipt.revision === revision + 1 && typeof receipt.digest === "string" &&
+    /^sha256:[0-9a-f]{64}$/u.test(receipt.digest);
+}
+
+/** A later acknowledged head includes the change; at the exact revision verify its digest. */
+export function extrasReceiptArrived(head, receipt) {
+  return !!head && (head.revision > receipt.revision ||
+    head.revision === receipt.revision && head.digest === receipt.digest);
+}
+
 // ---- what changed between two documents ---------------------------------------
 
 const bookkeeping = new Set(["rowEditRevision", "liveHeadSequence", "liveStateVector", "liveContentHash"]);
@@ -793,9 +806,12 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (!response || response.status >= 500) return { ok: false, message: unknownOutcome };
       const reply = await response.json().catch(() => null), sent = JSON.parse(body);
       if (response.ok) {
-        if (reply?.projectId !== access.projectId || reply.clientMutationId !== sent.clientMutationId ||
-            reply.revision !== at.revision + 1) return { ok: false, message: unknownOutcome };
-        await arrived(reply.revision);
+        if (!matchesExtrasReceipt(reply, access.projectId, sent.clientMutationId, at.revision))
+          return { ok: false, message: unknownOutcome };
+        // The durable receipt alone does not prove this editor has incorporated
+        // the edit. Never enroll an Undo step against an unobserved revision.
+        if (!await until(() => extrasReceiptArrived(savedHead(), reply), savedHeadMs))
+          return { ok: false, committed: true, message: "The Stash action was saved, but this editor has not caught up. Reload before editing again." };
         return { ok: true, clientMutationId: sent.clientMutationId, operation: sent.operation, warnings: reply.warnings };
       }
       if (response.status === 409 && reply?.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE") {
@@ -1364,6 +1380,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           const { head } = mounted();
           if (head.revision === capture.documentRevision) return capture;
           if (capture.anchor.kind === "card") return await account.recaptureCard(head, capture);
+          if (capture.anchor.kind === "block") return await account.capture(head, capture.anchor);
           const row = rowOf(head.document, blockId);
           const [from, to] = [startTokenId, endTokenId].map(id => row?.tokens?.find(token => token.id === id));
           if (!from || !to || row.text.slice(from.startOffset, to.endOffset) !== capture.liveText.quote) return null;
@@ -1371,7 +1388,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           if (fresh) return fresh.liveText?.quote === capture.liveText.quote ? fresh : null;
         }
       } catch { /* Not known here: the service checks the words it was given. */ }
-      return capture.anchor.kind === "card" ? null : capture;
+      return capture.anchor.kind === "card" || capture.anchor.kind === "block" ? null : capture;
     },
     /** The page as saved, drawn and with its comments: what a new comment is captured against. */
     async current() {

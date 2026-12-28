@@ -250,6 +250,8 @@ export function stashOutlineMoveCommand(documentModel, rowId, destination) {
 export function captureStashGroupPlacement(documentModel, groupId, destination) {
   const group = documentModel?.stashGroups?.find((item) => item.id === groupId);
   if (!group || !validRowIds(group.rowIds) || !rowGaps(draftBlocks(documentModel)).some((gap) => sameGap(gap, destination))) return null;
+  const saved = new Set((documentModel.stash ?? []).flatMap(bundle => bundle.rows.map(row => row.id)));
+  if (!group.rowIds.every(id => saved.has(id))) return null;
   return Object.freeze({ projectId: documentModel.projectId, documentId: documentModel.id, groupId,
     rowIds: Object.freeze([...group.rowIds]), destination: copyGap(destination),
     stashSnapshot: stashSnapshot(documentModel), draftSnapshot: JSON.stringify(documentModel.activeDraft) });
@@ -463,9 +465,9 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
       }, completed ? "Complete Stash note" : "Reopen Stash note"),
     editNote: (rowId, text) => queueStashCommand(queueCommand, queueExtras, getDocument, makeId,
       (current, idFactory) => editedNoteCommand(current, rowId, text, idFactory), "Edit Stash note"),
-    moveOutline: (rowId, destination) => queueStashCommand(queueCommand, queueExtras, getDocument, makeId,
-      (current) => stashOutlineMoveCommand(current, rowId, destination), "Organize Stash"),
-    deleteSaved: (rowId) => queueStashCommand(queueCommand, queueExtras, getDocument, makeId,
+    moveOutline: (rowId, destination, expectedModel) => queueStashCommand(queueCommand, queueExtras, getDocument, makeId,
+      (current) => stashOutlineMoveCommand(current, rowId, destination), "Organize Stash", false, expectedModel),
+    deleteSaved: (rowId, expectedModel) => queueStashCommand(queueCommand, queueExtras, getDocument, makeId,
       (current) => {
         const outline = outlineFor(current);
         if (!outline.some((entry) => entry.rowId === rowId)) throw new Error("Choose a current saved item.");
@@ -475,7 +477,7 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
         const attachedClipIds = (current.stash ?? []).flatMap((bundle) => bundle.rows).flatMap((row) =>
           selected.has(row.id) && row.type === "narration" && row.attachedFootage ? [row.attachedFootage.clip.id] : []);
         return { kind: "delete_rows", rowIds, stashBranch: { attachedClipIds } };
-      }, "Delete saved Stash material"),
+      }, "Delete saved Stash material", false, expectedModel),
     stashRows: (rowIds, destination, expectedModel) => queueStashCommand(queueCommand, queueExtras, getDocument, makeId,
       (current, idFactory) => {
         if (!Array.isArray(rowIds) || !rowIds.length || !rowIds.every((id) => typeof id === "string") ||
@@ -516,7 +518,7 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
         return { kind: "insert_stash_visual", stashRowId, destinationRowId, destinationSlotId };
       }, "Add Stash visual", { structural: true, ...(selectedDrop ? { selectedStashDrop: selectedDrop } : {}) });
     },
-    attachFootage: (noteRowId, clipRowId, replace = false) => queueStashCommand(queueCommand, queueExtras,
+    attachFootage: (noteRowId, clipRowId, replace = false, expectedModel) => queueStashCommand(queueCommand, queueExtras,
       getDocument, makeId, (current, idFactory) => {
         const note = projectStash(current).flatMap((section) => section.entries)
           .find((entry) => entry.rowId === noteRowId && entry.kind === "note");
@@ -527,7 +529,7 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
         }
         return { kind: replace ? "replace_stash_footage" : "attach_stash_footage",
           noteRowId, clipRowId, ...(replace ? { releasedBundleId: idFactory() } : {}) };
-      }, replace ? "Replace Stash footage" : "Attach Stash footage"),
+      }, replace ? "Replace Stash footage" : "Attach Stash footage", false, expectedModel),
     detachFootage: (noteRowId, destination, expectedModel) => queueStashCommand(queueCommand, queueExtras, getDocument, makeId,
       (current, idFactory) => {
         const note = projectStash(current).flatMap((section) => section.entries)
@@ -562,7 +564,9 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
     saveMembers: (members, metadata) => {
       const model = getDocument();
       if (!model || !Array.isArray(members) || !metadata ||
-        metadata.expectedRevision !== (model.rowEditRevision ?? 0) || !Array.isArray(metadata.expectedRowIds)) {
+        !Array.isArray(metadata.expectedRowIds) || (metadata.stashSnapshot === undefined
+          ? metadata.expectedRevision !== (model.rowEditRevision ?? 0)
+          : metadata.stashSnapshot !== documentStashSnapshot(model))) {
         return Promise.resolve(false);
       }
       const snapshot = documentStashSnapshot(model);
@@ -570,7 +574,8 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
       const documentId = model.id;
       return queueCommand((current) => {
         if (current.projectId !== projectId || current.id !== documentId ||
-          documentStashSnapshot(current) !== snapshot || (current.rowEditRevision ?? 0) !== metadata.expectedRevision) {
+          documentStashSnapshot(current) !== snapshot || metadata.stashSnapshot === undefined &&
+          (current.rowEditRevision ?? 0) !== metadata.expectedRevision) {
           throw new Error("The Stash group changed. Reopen the editor and review it again.");
         }
         if (metadata.groupId === null) {
@@ -582,7 +587,7 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
           throw new Error("Review the saved group members and try again.");
         }
         return { kind: "save_stash_group", groupId: metadata.groupId,
-          expectedRevision: metadata.expectedRevision, expectedRowIds: [...metadata.expectedRowIds],
+          expectedRevision: current.rowEditRevision ?? 0, expectedRowIds: [...metadata.expectedRowIds],
           members: structuredClone(members) };
       }, metadata.groupId === null ? "Edit saved row" : "Save Stash group", { structural: true });
     },

@@ -23,8 +23,7 @@ function byAttribute(element, name) {
 
 const HINT = "⌘↵ posts · Esc closes and keeps your draft";
 
-// A message is r36's message with its body (`cmMsgs`) and only the display
-// labels supplied by the saved message. Omit the metadata row when absent.
+// A saved message or status change uses r36's author and time slots (`cmMsgs`).
 function message(document, viewport, entry, own = {}) {
   const template = entry.system ? system : person;
   const root = template.instantiate(document, viewport, {}, {shallow: true});
@@ -33,7 +32,7 @@ function message(document, viewport, entry, own = {}) {
     root.append(element(document, "p", {"data-cmt-deleted": entry.message?.id ?? "", tabindex: "-1"}, "Comment deleted"));
     return root;
   }
-  if (!entry.system && (entry.authorLabel || entry.timeLabel)) {
+  if (entry.authorLabel || entry.timeLabel) {
     const meta = template.instantiate(document, viewport, {}, {path: "0.0", shallow: true});
     if (entry.authorLabel) meta.append(template.instantiate(document, viewport,
       {"0.0.0.0.0:text": entry.authorLabel}, {path: "0.0.0"}));
@@ -286,7 +285,8 @@ export function renderDiscussion(document, viewport, view, draft = "", actions =
     "0.0.0:data-cmt-close": "1", "0.0.0:aria-label": "Back to all comments. Your draft is kept.", "0.0.0.0:text": "‹ All comments",
     "0.1.0.0.0:text": view.kindLabel, "0.2:data-cmt-echo": "1", "0.2.0.0.0.0:text": view.context,
     "0.3:data-cmt-msgs": "1"};
-  if (view.resolved) Object.assign(values, {"0.1.1:data-cmt-status": "res", "0.1.1.0.0:text": view.statusLabel});
+  if (view.resolved) Object.assign(values, {"0.1.1:data-cmt-status": "res",
+    "0.1.1.0.0:text": [view.statusLabel, view.statusTimeLabel].filter(Boolean).join(" · ")});
   const root = template.instantiate(document, viewport, values, {shallow: true});
   root.append(template.instantiate(document, viewport, values, {path: "0.0"}));
   const header = template.instantiate(document, viewport, values, {path: "0.1"});

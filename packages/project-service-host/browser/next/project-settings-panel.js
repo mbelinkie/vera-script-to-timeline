@@ -33,7 +33,7 @@ function createPanel(doc, settings) {
     about.textContent = (readOnly ?
       "Decisions for this project. Only a Producer can change project settings." :
       "Decisions for this project. Only Producers change them and manage members.") +
-      " Your own preferences and this computer are in Your settings, under your name.";
+      " Spell check here affects only you. Other personal preferences and this computer are in Your settings, under your name.";
   }
   function build() {
     title = h("span", "ps-dialog-title"); about = h("span", "ps-about"); role = h("span", "ps-role");

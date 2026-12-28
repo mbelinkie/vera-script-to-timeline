@@ -126,6 +126,8 @@ function beginView(project) {
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
   projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
+    onDictionaryChanged: projectId => document.dispatchEvent(
+      new CustomEvent("vera-project-dictionary-changed", { detail: { projectId } })),
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
@@ -191,6 +193,17 @@ function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, recordingWarnings, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
     observeBuild: buildHandoff?.observe,
+    // The page supplies current writer and navigation capabilities; regions own their choices.
+    scriptActions: {
+      state: () => edits.state(),
+      captureCurrent() {
+        const address = location.href, projectId = project.project.projectId, actor = actorId;
+        return () => location.href === address && savedProject?.project.projectId === projectId && actorId === actor;
+      },
+      request: (path, options) => (edits.request ?? fetch)(path, options),
+      headers: () => requestHeaders,
+      sortingTrial: () => sortTrial,
+    },
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     accessEnded() {
       // Leave the comment in place so any unposted text can still be copied.
@@ -352,8 +365,11 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   if (anchor?.kind === "card" && !payloadId) return false;
   // Close goes back to the card that opened the panel; its ⋯ stands in until it has a comment marker.
   const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
-  if (!showingComments()) rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
-    "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+  if (!showingComments()) {
+    if (anchor?.kind === "block") rememberOpener("comments", "#z20-script [data-cmt-addrow=" + JSON.stringify(anchor.blockId) + "]");
+    else rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
+      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+  }
   openingComment = true;
   let project = savedProject;
   void (async () => {
@@ -368,6 +384,7 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
     } catch {
       status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
         anchor?.kind === "card" ? "Couldn’t capture this visual. Reload the project and try again." :
+        anchor?.kind === "block" ? "Couldn’t capture this row. Reload the project and try again." :
         "Couldn’t capture these words. Reload the project and select them again.";
       status.setAttribute("role", "alert");
     } finally { openingComment = false; }
