@@ -886,7 +886,7 @@ it("keeps graphic overlay discussions on exact occurrences through removal, Undo
     id: id(n), version: 1,
     payload: { kind: "visual", pictureKind: "graphic", payloadId: id(n + 10),
       source: { kind: "graphic_revision", graphicId: id(900), revisionId: id(901) },
-      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain", displayName: "Lower third" },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
     timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {
       blockId: first.id, tokenId: first.tokens[0]!.id, affinity: "before",
       quotedWord: first.tokens[0]!.value, anchorVersion: first.version } } },

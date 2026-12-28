@@ -249,6 +249,7 @@ it("the lower third menu deletes only its saved occurrence, and Undo restores it
       if (row?.type !== "narration") throw new Error("Expected narration");
       return row;
     };
+    await expect.poll(async () => (await current()).overlayEvents.length).toBe(1);
     const before = await current();
     const event = before.overlayEvents[0]!;
     const card = page.locator(`[data-z33-card="${event.id}"]`);
@@ -279,6 +280,7 @@ it("opens a lower third discussion from its menu and persists the exact card mar
   await studio(["Nemo sang The Code"], async (s) => {
     const page = await s.open("editor");
     await placed(page, s.rows[0]!);
+    await expect.poll(async () => (await saved(s)).length).toBe(1);
     const { document } = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
     const row = document.activeDraft.blocks.find(block => block.id === s.rows[0]);
     if (row?.type !== "narration") throw new Error("Expected narration");

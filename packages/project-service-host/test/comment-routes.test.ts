@@ -302,7 +302,7 @@ it.each(["primary", "graphic overlay"] as const)("card discussion uses the ackno
   const eventId = randomUUID(), payloadId = randomUUID();
   if (kind === "graphic overlay") seedRow.overlayEvents.push({
     id: eventId, version: 1,
-    payload: { kind: "visual", pictureKind: "graphic", payloadId, displayName: "Synthetic title",
+    payload: { kind: "visual", pictureKind: "graphic", payloadId,
       source: { kind: "graphic_revision", graphicId: randomUUID(), revisionId: randomUUID() },
       sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
     timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {

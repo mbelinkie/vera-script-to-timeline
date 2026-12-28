@@ -850,7 +850,7 @@ it("persists a graphic event comment and reattachment label without granting Vie
   const row = document.activeDraft.blocks[0] as NarrationBlockV2;
   const event: NarrationBlockV2["overlayEvents"][number] = {
     id: id(), version: 1,
-    payload: { kind: "visual", payloadId: id(), pictureKind: "graphic", displayName: "Synthetic lower third",
+    payload: { kind: "visual", payloadId: id(), pictureKind: "graphic",
       source: { kind: "graphic_revision", graphicId: id(), revisionId: id() },
       sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
     timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {
@@ -885,6 +885,6 @@ it("persists a graphic event comment and reattachment label without granting Vie
   await operation(h, h.editor, before.commentRevision, reattach);
   const after = await read();
   expect(after.threads[0]!.attachment).toMatchObject({ anchor, status: "attached" });
-  expect(after.threads[0]!.history.at(-1)).toMatchObject({ targetLabel: "“Synthetic lower third”" });
+  expect(after.threads[0]!.history.at(-1)).toMatchObject({ targetLabel: "“Graphic”" });
   expect(after.threads[0]!.messages).toEqual(before.threads[0]!.messages);
 });
