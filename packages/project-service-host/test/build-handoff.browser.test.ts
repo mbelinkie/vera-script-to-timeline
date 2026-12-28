@@ -427,7 +427,7 @@ async function finishedVideo(h: Fixture, frameBytes: Buffer, frame: string) {
     await says(alex.locator("#next-script-lock"), "You can edit this script.");
     await caret(dana, rows[0]!, 11);
     await dana.keyboard.type(" Changed.");
-    await expect.poll(() => savedTexts(h)).toEqual(["First line. Changed.", "visual_only"]);
+    await expect.poll(() => savedTexts(h), { timeout: 5_000 }).toEqual(["First line. Changed.", "visual_only"]);
     expect(await readRequest(h)).toMatchObject({
       jobId: blocked!.jobId, sourceRevision: blocked!.sourceRevision, sourceDigest: blocked!.sourceDigest,
       status: "building", jobStatus: "running",
