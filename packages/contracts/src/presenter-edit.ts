@@ -304,10 +304,43 @@ interface Take {
   readings: Reading[];
 }
 
+function readingTime(reading: Reading): { start: number; end: number } {
+  let start = Infinity, end = -Infinity;
+  for (const word of reading.evidence.words) {
+    if (word.startMs === null || word.endMs === null) continue;
+    start = Math.min(start, word.startMs);
+    end = Math.max(end, word.endMs);
+  }
+  return { start, end };
+}
+
+function isSameSoundTake(sound: Take, clip: Take, offsetMs: number): boolean {
+  const available = new Set(clip.readings);
+  return sound.readings.length > 0 && sound.readings.every((reading) => {
+    const time = readingTime(reading);
+    const ids = new Set(reading.words.map(({ wordId }) => wordId));
+    for (const other of available) {
+      // A surviving script token links the two versions of the sentence.
+      if (!other.words.some(({ wordId }) => ids.has(wordId))) continue;
+      const paired = readingTime(other);
+      const shorter = Math.min(time.end - time.start, paired.end - paired.start);
+      const overlap = Math.min(time.end, paired.end + offsetMs) - Math.max(time.start, paired.start + offsetMs);
+      if (shorter > 0 && overlap >= shorter / 2) {
+        available.delete(other);
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
 interface Catalogue {
   readings: ReadonlyMap<string, Reading>;
-  /** Takes that can be suggested, earliest first. */
   takes: Take[];
+  /** Takes that can be suggested, earliest first. */
+  candidates: Take[];
+  /** A sound-only take and the clip take that represents it in the row. */
+  pairedTakeIds: ReadonlyMap<string, string>;
   anyTakes: boolean;
   anyUnsettled: boolean;
 }
@@ -353,7 +386,7 @@ function inShootOrder(recordings: readonly CatalogueRecording[]): CatalogueRecor
   return imported.map((item) => item.shotOn === null ? item : dated.shift()!);
 }
 
-function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): Catalogue {
+function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes, pairedOnly = false): Catalogue {
   const facts = new Map(recordings.map((recording) => [recording.recordingId, recording]));
   const byId = new Map(analyses.map((analysis) => [analysis.analysisId, analysis]));
   const readings = new Map<string, Reading>();
@@ -383,7 +416,10 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
   let anyTakes = false;
   for (const recording of inShootOrder(recordings)) {
     const analysis = byId.get(recording.latestAnalysisId);
-    if (!analysis) throw new RangeError(`The latest analysis of recording ${recording.recordingId} was not passed in.`);
+    if (!analysis) {
+      if (pairedOnly) continue; // The shortlist command loads analyses only for recordings that can be paired.
+      throw new RangeError(`The latest analysis of recording ${recording.recordingId} was not passed in.`);
+    }
     const found = analysis.takes.filter((take) => take.recordingId === recording.recordingId).sort((left, right) => left.order - right.order);
     anyTakes ||= found.length > 0;
     // Its takes wait until someone has settled how the sound lines up.
@@ -393,7 +429,29 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
       readings: take.readings.map((reading) => readings.get(reading.readingId)!),
     })));
   }
-  return { readings, takes, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+  const paired = new Map<string, { take: Take; offsetMs: number }[]>();
+  for (const take of takes) {
+    const recording = facts.get(take.recordingId)!;
+    if (!recording.hasPicture || !recording.separateSound || recording.sync.state !== "paired" || recording.sync.offsetMs === null) continue;
+    const hash = recording.separateSound.sha256;
+    const clips = paired.get(hash) ?? [];
+    clips.push({ take, offsetMs: recording.sync.offsetMs });
+    paired.set(hash, clips);
+  }
+  const pairedTakeIds = new Map<string, string>();
+  for (const take of takes) {
+    if (take.hasPicture) continue;
+    const clip = paired.get(facts.get(take.recordingId)!.file.sha256)
+      ?.find((clip) => isSameSoundTake(take, clip.take, clip.offsetMs));
+    if (clip) pairedTakeIds.set(take.takeId, clip.take.takeId);
+  }
+  const candidates = takes.filter((take) => !pairedTakeIds.has(take.takeId));
+  return { readings, takes, candidates, pairedTakeIds, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+}
+
+/** The displayed take ID for each sound-only take represented by a paired clip. */
+export function presenterPairedTakeIds(takes: PresenterTakes): ReadonlyMap<string, string> {
+  return readCatalogue(takes, true).pairedTakeIds;
 }
 
 // ---- where a reading can be cut --------------------------------------------
@@ -634,7 +692,7 @@ function readScript(document: ScriptDocumentV2, catalogue: Catalogue, before?: P
   const pictures = wordPictures(document);
   const notFound = new Set<string>();
   const takesOf = new Map<PresenterSentence, Set<Take>>();
-  for (const take of catalogue.takes) {
+  for (const take of catalogue.candidates) {
     for (const word of take.readings.flatMap((reading) => reading.words)) {
       const sentence = script.wordPlaces.get(word.wordId)?.sentence;
       if (sentence) takesOf.set(sentence, (takesOf.get(sentence) ?? new Set()).add(take));
@@ -1042,14 +1100,15 @@ function stripOf(lines: readonly Line[], gaps: ReadonlyMap<Line, Gap>, cuts: rea
 
 function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Catalogue): PresenterRowResult["takes"] {
   const words = new Set(row.tokens.map((token) => token.id));
-  const shortlist = new Set((row.presenterShortlist ?? []).map((take) => take.id));
-  const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => piece.reading.takeId === takeId) ? [line.number] : []);
-  const found = catalogue.takes.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
+  const listedId = (takeId: string) => catalogue.pairedTakeIds.get(takeId) ?? takeId;
+  const shortlist = new Set((row.presenterShortlist ?? []).map((take) => listedId(take.id)));
+  const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => listedId(piece.reading.takeId) === takeId) ? [line.number] : []);
+  const found = catalogue.candidates.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
   const known = new Set(found.map((take) => take.takeId));
   // A take in use is listed even when it can't be suggested, such as one from an older analysis.
   const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [reading.takeId, reading]));
   return [
-    ...[...older].filter(([takeId]) => !known.has(takeId)).map(([takeId, reading]) => ({
+    ...[...older].filter(([takeId]) => !known.has(listedId(takeId))).map(([takeId, reading]) => ({
       takeId, number: reading.takeNumber, recordingId: reading.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
     })),
     ...found.map((take) => ({
