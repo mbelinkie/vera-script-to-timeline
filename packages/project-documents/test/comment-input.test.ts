@@ -153,3 +153,14 @@ describe("trusted client comment operations", () => {
     }
   });
 });
+
+it("admits only a directional original-event reference, never an attachment preimage", () => {
+  const { actor, mutation, thread } = ids();
+  const input = { kind: "reattach_history", threadId: thread, originalOperationId: randomUUID(), direction: "undo" };
+  expect(trustedCommentOperation(actor, mutation, input)).toEqual({ ...input, id: mutation, actorId: actor });
+  for (const forged of [{ ...input, direction: "replace" }, { ...input, originalOperationId: "not-uuid" },
+    { ...input, actorId: randomUUID() }, { ...input, anchor: anchors()[0] }, { ...input, reattachHistory: {} },
+    { kind: "reattach", threadId: thread, anchor: anchors()[0], reattachHistory: {} }]) {
+    expect(() => trustedCommentOperation(actor, mutation, forged)).toThrow(ProjectDocumentInputError);
+  }
+});

@@ -1,7 +1,7 @@
 // A chooser lives with the page's writer, not a transient region or native
 // text selection. Navigation, searching and dismissal do not edit the script.
 import { capturePickerTarget, resolvePickerTarget, captureLibraryCard, captureStillCard } from "./z53-card-drag-model.js";
-import { tabAddress, openAddress } from "./sidebar-navigation.js";
+import { tabAddress, openAddress, rememberOpener } from "./sidebar-navigation.js";
 import { matchesQuery } from "./z40-library-filter.js";
 import { loggedDate } from "./z41-library-data.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
@@ -31,7 +31,10 @@ export function beginVisualPicker(ctx, media, rowId, snapshot, basis) {
     point: rect ? { x: rect.left, y: rect.top } : null }));
   const view = document.defaultView;
   const address = tabAddress(view.location.href, "library");
-  if (address !== view.location.href) openAddress(savedProject, view, address);
+  if (address !== view.location.href) {
+    rememberOpener("library", '#z20-script [data-addvisual="' + CSS.escape(rowId) + '"]');
+    void openAddress(savedProject, view, address);
+  }
   change(document);
   return true;
 }
@@ -147,7 +150,7 @@ export function mountVisualPicker(ctx, interior, footageList) {
       if (catalog?.status !== "available") { message("The authorized footage catalog is unavailable."); return; }
       const items = catalog.cards.filter(item => (used.checked || !item.scriptCount) && matchesQuery([item.title, item.transcript], q));
       for (const item of items) {
-        const logger = catalog.pickerLoggerNames?.[item.clipId];
+        const logger = item.loggerName;
         const date = item.loggedAt && loggedDate(item.loggedAt);
         const meta = [logger ? "Logged by " + logger : date ? "Logged" : null, date, item.scriptCount ? "Used " + item.scriptCount + (item.scriptCount === 1 ? " time" : " times") : null].filter(Boolean).join(" · ");
         row(item, item.title, meta, item.transcript, () => {

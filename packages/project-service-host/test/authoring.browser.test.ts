@@ -5208,14 +5208,48 @@ describe("browser authoring over the local project service", () => {
         await page.getByRole("button", { name: /^Library/u }).first().click();
         const clip = page.getByRole("button", { name: "Place audio only", exact: true }).first();
         await clip.waitFor();
+        // #963: exercise the actual rebuilt Library action, including its
+        // status and the persisted document, before the ordinary success path.
+        page.removeAllListeners("dialog");
+        const preparePath = "**/authoring/research-clip-audio-prepare";
+        const unchanged = await read();
+        let insertRequests = 0;
+        await page.route("**/authoring/research-clip-audio-insert", async route => {
+          insertRequests++;
+          await route.continue();
+        });
+        const refusals = [
+          { status: 403, body: { error: "raw forbidden" }, message: "Permission to acquire logged clip audio was denied." },
+          { status: 409, body: { error: "raw stale", code: "stale-selection" }, message: "The selected words changed. Choose the words again." },
+          { status: 503, body: {}, message: "Logged clip audio is unavailable." },
+        ];
+        for (const refusal of refusals) {
+          let prepares = 0;
+          await page.route(preparePath, async route => {
+            prepares++;
+            await route.fulfill({ status: refusal.status, json: refusal.body });
+          });
+          try {
+            await selectText(editor, 11, 22);
+            page.once("dialog", dialog => void dialog.accept());
+            await clip.click();
+            await expect.poll(() => page.locator("[data-z71-placement-status]").textContent()).toBe(refusal.message);
+            expect(prepares).toBe(1);
+            expect(insertRequests).toBe(0);
+            expect(await read()).toEqual(unchanged);
+          } finally {
+            await page.unroute(preparePath);
+          }
+        }
         await selectText(editor, 11, 22);
         // Only the right to use a logged clip is asked about.
-        page.removeAllListeners("dialog");
         let asked = "";
         page.once("dialog", dialog => { asked = dialog.message(); void dialog.accept(); });
         await clip.click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
         expect(asked).toContain("rights");
+        await expect.poll(() => page.locator("[data-cmt-toast]").textContent()).toContain("Audio placed.");
+        expect(insertRequests).toBe(1);
         const cue = (await read()).document.rowAudioSpans?.at(-1);
         expect(cue?.role).toBe("dialogue");
         expect(cue?.settings.overlapPolicy).toBe("allow_overlap");

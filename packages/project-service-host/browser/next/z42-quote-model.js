@@ -1,3 +1,4 @@
+import { libraryLogger, libraryLabels } from "./z41-library-data.js";
 // Project and quote identity, never source identity, determine a saved use.
 import { activeResearchProjects, quoteReferences, validId } from "./saved-research-uses.js";
 export { activeResearchProjects, validId } from "./saved-research-uses.js";
@@ -15,16 +16,32 @@ export function selectQuoteProject(projects, document) {
   return null;
 }
 
-export function quoteUses(document, projectId, itemId, allowLegacy = false) {
+function matchingQuoteReferences(document, projectId, itemId, allowLegacy) {
   if (!validId(projectId) || !validId(itemId)) return [];
+  return quoteReferences(document).filter(ref =>
+    norm(ref.project ?? (allowLegacy ? projectId : "")) === norm(projectId) &&
+    norm(ref.item) === norm(itemId) && ref.row);
+}
+
+export function quoteUses(document, projectId, itemId, allowLegacy = false) {
   const seen = new Map();
-  for (const ref of quoteReferences(document)) {
-    if (norm(ref.project ?? (allowLegacy ? projectId : "")) !== norm(projectId) ||
-        norm(ref.item) !== norm(itemId) || !ref.row) continue;
+  for (const ref of matchingQuoteReferences(document, projectId, itemId, allowLegacy)) {
     const useId = norm(ref.use || ref.row);
     if (!seen.has(useId)) seen.set(useId, { rowId: ref.row, useId });
   }
   return [...seen.values()];
+}
+
+// Re-resolve the exact logical use in its original active row. Prefer its box,
+// then its first surviving word; a box and its words count as one use.
+export function quoteUseTarget(document, card, use) {
+  const allowLegacy = card.allowLegacyUses === true;
+  if (!quoteUses(document, card.projectId, card.itemId, allowLegacy)
+    .some(entry => entry.rowId === use.rowId && entry.useId === use.useId)) return null;
+  const refs = matchingQuoteReferences(document, card.projectId, card.itemId, allowLegacy)
+    .filter(ref => ref.row === use.rowId && norm(ref.use || ref.row) === use.useId);
+  return { rowId: use.rowId, eventId: refs.find(ref => ref.eventId)?.eventId,
+    tokenId: refs.find(ref => ref.tokenId)?.tokenId };
 }
 
 // Citation spans use Unicode code points, not JavaScript UTF-16 offsets.
@@ -78,8 +95,9 @@ export function projectQuoteCards(quotes, document, projectId, allowLegacy = fal
       text: text(quote.displayText) || quote.text,
       speaker: [text(quote.speakerName), text(quote.speakerTitle)].filter(Boolean).join(presentationKind(quote) === "interview" ? ", " : " · "),
       citation: text(quote.citationText), citationParts: citationParts(quote.citationText, quote.italicSpan),
-      presentationKind: presentationKind(quote), loggerName: loggerName(quote.loggerName),
-      useCount: uses.length, uses,
+      presentationKind: presentationKind(quote), ...libraryLogger(quote.logger, quote.loggerName),
+      loggerName: loggerName(quote.loggerName), labels: libraryLabels(quote.topics, 100, 200),
+      useCount: uses.length, uses, allowLegacyUses: allowLegacy,
       loggedAt: typeof quote.createdAt === "string" && Number.isFinite(Date.parse(quote.createdAt))
         ? new Date(quote.createdAt).toISOString() : null,
     });
