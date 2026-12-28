@@ -2,7 +2,7 @@
 // of the authorized saved document. An extra is a saved Stash row whose bundle
 // left the script and kept its original gap (section and anchor row). No sample
 // content from the design is a source of anything here.
-import { projectZ44, clipPresentation } from "./z44-stash-model.js";
+import { projectZ44, clipPresentation, stashedStill } from "./z44-stash-model.js";
 import { rowGaps } from "../row-model.js";
 import { captureSavedPlacement, captureStashGroupPlacement } from "../stash-actions.js";
 import { captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
@@ -92,7 +92,9 @@ const rowLabel = row => hasWords(row) ? OPEN(row.text, 5) : "Visual only";
 // A visual-only row's line: its clip's title and length (TL1107 voClip.t · FMT).
 function visualLine(row) {
   const range = row?.researchClip?.loggedSelection;
+  const still = stashedStill(row);
   const { title } = clipPresentation(row);
+  if (still) return { title: still.displayName || still.researchStill.title || title, text: still.displayName || still.researchStill.title || title };
   const length = Number.isFinite(range?.exportStartMs) && Number.isFinite(range?.exportEndMs) && range.exportEndMs >= range.exportStartMs
     ? " · " + clock(range.exportEndMs - range.exportStartMs) : "";
   return { title, text: row?.researchClip || row?.payload?.displayName ? title + length : "Visual only" };
@@ -314,7 +316,7 @@ export function extraTransferOperations(document, source, choice, makeId) {
   if (!sameExtraSource(document, source)) return null;
   const row = document.stash.flatMap(bundle => bundle.rows).find(row => row.id === source.id);
   if (choice?.cue) {
-    if (source.groupId || row.type !== "visual_only" || row.clearedNarration || row.additionalVisuals?.length) return null;
+    if (source.groupId || !(row.type === "visual_only" && !row.clearedNarration && !row.additionalVisuals?.length || stashedStill(row))) return null;
     const cue = selectedDropPlacement(document, choice.cue);
     if (!cue) return null;
     const slotId = makeId();
@@ -365,12 +367,13 @@ export function matchesExtraCueRestore(before, batch, result) {
       rows.some((other, i) => other.id !== row.id && !same(other, priorRows[i]))) return false;
   const slot = row.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === insert.destinationSlotId);
   const range = source?.visualOnlyTiming?.selectedSourceRange;
-  if (!slot || !source?.payload || !same(slot.payload, {
+  const expectedPayload = stashedStill(source) ?? (source?.payload && {
     ...source.payload, sourceUsage: range ? { sourceInFrame: range.startFrame } : null,
     ...(range ? { selectedSourceRange: range } : {}),
     ...(source.researchClip ? { researchClip: source.researchClip } : {}),
     ...(source.frameBinding ? { frameBinding: source.frameBinding } : {}),
-  }) || row.unattachedVisuals?.some(item => item.slotId === slot.id)) return false;
+  });
+  if (!slot || !expectedPayload || !same(slot.payload, expectedPayload) || row.unattachedVisuals?.some(item => item.slotId === slot.id)) return false;
   const spoken = row.tokens.filter(token => token.spoken !== false);
   const start = spoken.findIndex(token => token.id === attach.startTokenId);
   const end = spoken.findIndex(token => token.id === attach.endTokenId);

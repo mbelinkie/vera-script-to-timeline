@@ -36,6 +36,7 @@ import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { youtubePresentationStaticProblemsV2 } from "./authoring-v2-youtube-presentation.js";
 import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
 
+import { stashedResearchStillV2 } from "./authoring-v2-wordless.js";
 import { pagePlacementProblem } from "./authoring-v2-page.js";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -413,8 +414,9 @@ function validateDocumentV2(
     const cue = bundle.originalVisualCue;
     if (cue) {
       const row = bundle.rows[0];
-      if (bundle.rows.length !== 1 || row?.type !== "visual_only" ||
-          row.additionalVisuals?.length || row.clearedNarration || bundle.supportingItems.length ||
+      if (bundle.rows.length !== 1 ||
+          !(row?.type === "visual_only" && !row.additionalVisuals?.length && !row.clearedNarration || stashedResearchStillV2(row)) ||
+          bundle.supportingItems.length ||
           bundle.originalGap || bundle.originalFollowingSection ||
           cue.tokenIds[0] !== cue.startTokenId || cue.tokenIds.at(-1) !== cue.endTokenId ||
           new Set(cue.tokenIds.map(id => id.toLowerCase())).size !== cue.tokenIds.length) {

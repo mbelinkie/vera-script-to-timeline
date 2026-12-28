@@ -49,6 +49,22 @@ test("a cue-bearing item is From the script, not Notes, and follows its exact ro
   assert.equal(item(doc).restorePlan.kind, "restore_visual_cue");
 });
 
+test("a #2343 saved Research still retains its exact cue and verifies the complete returned payload", () => {
+  const doc = fixture();
+  const payload = { ...footage, pictureKind: "image", sourceUsage: null,
+    researchStill: { title: "Kept still", credit: "Synthetic credit" } };
+  doc.stash[0].rows[0] = { id: "saved", type: "narration", text: "", tokens: [], plainDirection: true,
+    primaryVisualSequence: { slots: [slot("old-slot", payload)] } };
+  doc.stashOutline[0].kind = "row";
+  const intent = captureExtraRestore(doc, "saved");
+  const { batch } = resolveExtraCueRestore(doc, intent, () => "restored-slot");
+  const result = accepted(doc, batch);
+  target(result.document).primaryVisualSequence.slots[0].payload = payload;
+  assert.equal(matchesExtraCueRestore(doc, batch, result), true);
+  target(result.document).primaryVisualSequence.slots[0].payload = { ...payload, researchStill: { title: "Wrong still" } };
+  assert.equal(matchesExtraCueRestore(doc, batch, result), false);
+});
+
 test("a missing/replaced/interposed spoken word or row requires an explicit chooser; old items stay manual", () => {
   for (const edit of [
     doc => target(doc).tokens.splice(1, 1),
