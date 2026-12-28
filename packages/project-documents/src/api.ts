@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { parsePageCompare, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { PrincipalRef } from "@vera/contracts";
 import {
   ProjectAuthError,
@@ -140,6 +142,8 @@ export interface ProjectApiDependencies {
   };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  resolveStashTrimBinding?: (projectId: string, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
+    signal: AbortSignal) => Promise<ResearchFrameBindingV2 | undefined>;
   pageAuthoring?: PageAuthoringService;
   /** Unmounted unless host injects a verified artifact/time-evidence reader. */
   secondaryTiming?: SecondaryTimingReadService;
@@ -528,7 +532,10 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      if (url.search) throw new ProjectDocumentInputError("Query parameters are not supported.");
+      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
+      if (url.search && (request.method !== "GET" || project?.[2] !== "settings")) {
+        throw new ProjectDocumentInputError("Query parameters are not supported.");
+      }
       if (path === "/v1/projects" && request.method === "POST") {
         const body = fields(await jsonBody(request),
           ["clientRequestId", "projectId", "title", "document", "settings"],
@@ -591,7 +598,16 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           operation: data.operation,
           recordHistory: data.recordHistory,
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
+        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead),
+        deps.researchChoices && (async (pin, row, binding) => {
+          await deps.researchChoices!.verifyCurrentTrimPin(principal, pin);
+          if (!binding) return;
+          const verified = await deps.resolveStashTrimBinding?.(extras[1]!, pin, row.id, row.payload.payloadId, request.signal);
+          if (!verified || !isDeepStrictEqual(verified, binding)) {
+            throw new ProjectDocumentError("invalid_request", 400, { operationCode: "STASH_CLIP_BINDING_UNVERIFIED" });
+          }
+          await deps.researchChoices!.verifyCurrentTrimPin(principal, pin);
+        })));
       }
       const dictionary = PROJECT_DICTIONARY_PATH.exec(path);
       if (dictionary) {
@@ -613,14 +629,20 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
       const id = project[1]!;
       const resource = project[2];
       if (request.method === "GET") {
         if (resource === "document") return response(200, await deps.documents.getDocument(id, principal));
         if (resource === "settings") {
-          queryFields(url, []);
+          if (url.search) {
+            const keys = ["setting", "baseSettingsRevision"];
+            const params = queryFields(url, keys, keys);
+            return response(200, await deps.documents.getSettings(id, principal, {
+              setting: requireSettingKey(params.setting),
+              baseSettingsRevision: numericParam(params.baseSettingsRevision!),
+            }));
+          }
           return response(200, await deps.documents.getSettings(id, principal));
         }
         if (resource === "quote-template-options") {

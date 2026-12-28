@@ -16,19 +16,27 @@ from typing import Any, cast
 
 import pytest
 from issue177_package_fixture import _refresh_document_closure, make_package_case
+from PIL import Image
 from test_prep_media_research import _generated_audio_cut, _snapshot
+from test_quote_box_package import _compile_case
+from test_studio_graphics_adapter import Item as LowerThirdItem
 from test_v2_package import _music_package_case, _overlapping_music_case
 from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
+    lower_third_native,
     prep_media_inputs,
+    quote_box_inputs,
     workflow_v2,
 )
 from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.local_media_import import FFmpegDecoder, import_local_media
+from vera_timeline_agent.local_media_import_model import LocalImportApproval
 from vera_timeline_agent.media_preparation import MediaTools, _prepare_media
 from vera_timeline_agent.narration.models import canonical_json_bytes
 from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.research_cut_binding import bind_research_cut
+from vera_timeline_agent.studio_graphics import StudioBadgeImports
 from vera_timeline_agent.studio_spike import (
     StudioSpikeError,
     _still_source_frame_duration,
@@ -43,6 +51,7 @@ from vera_timeline_agent.transition_delivery_v2 import (
 from vera_timeline_agent.v2_package import (
     _build_otio,
     _compiler_hash,
+    build_v2_package,
     verify_v2_package,
 )
 from vera_timeline_agent.workflow_package import SOURCE_PINS, sha256
@@ -702,6 +711,147 @@ class _FakeAdapter:
                 for index, event in enumerate(self.verified_view["events"])
             ],
         }
+
+
+@pytest.mark.slow
+def test_verified_v2_badge_reaches_native_configuration_and_reopen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        quote_box_inputs,
+        "verify_installed_quote_box_setting",
+        lambda path=None: tmp_path / "EV24 Quote Box.setting",
+    )
+    case = make_package_case(tmp_path / "fixture", scenario="quote-background")
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    row = document["activeDraft"]["blocks"][0]
+    overlay = row["overlayEvents"][0]
+    row["overlayEvents"] = [overlay]
+    overlay.pop("quoteBox")
+    overlay["timing"]["durationMs"] = 3000
+    values = {
+        "country": "otis",
+        "topLineOverride": "Synthetic title",
+        "bottomLineOverride": None,
+        "badgeOverrideAssetId": None,
+    }
+    overlay["lowerThird"] = {
+        "values": values,
+        "templateRevision": lower_third_native.LOWER_THIRD_TEMPLATE_REVISION,
+    }
+    dependencies.pop("quoteBoxTemplateRevision", None)
+    dependencies["lowerThirdTemplateRevision"] = (
+        lower_third_native.LOWER_THIRD_TEMPLATE_REVISION
+    )
+    case.document_path.write_bytes(canonical_json_bytes(document))
+    case.dependencies_path.write_bytes(canonical_json_bytes(dependencies))
+    compiled = _compile_case(case)
+    manifest, report = compiled["manifest"], compiled["report"]
+    (title,) = [event for event in manifest["events"] if event["kind"] == "lower_third"]
+
+    source, project, state = (
+        tmp_path / name for name in ("source", "project", "state")
+    )
+    for directory in (source, project, state):
+        directory.mkdir(mode=0o700)
+    image = source / "badge.jpg"
+    Image.new("RGB", (4, 4), "blue").save(image, format="PNG")
+    badge_bytes = image.read_bytes()
+    digest = "sha256:" + hashlib.sha256(badge_bytes).hexdigest()
+    approval = LocalImportApproval(
+        project_id=document["projectId"],
+        import_id=str(uuid.uuid4()),
+        asset_id=str(uuid.uuid4()),
+        media_reference_id=str(uuid.uuid4()),
+        source_root_id="synthetic",
+        source_root=source,
+        project_root=project,
+        source_segments=(image.name,),
+        expected_content_hash=digest,
+        expected_size_bytes=len(badge_bytes),
+        max_size_bytes=len(badge_bytes),
+        minimum_free_bytes=0,
+        kind="image",
+    )
+    imports = StudioBadgeImports(
+        {approval.asset_id: approval},
+        state,
+        lambda grant: grant == approval,
+        FFmpegDecoder(),
+    )
+    import_local_media(
+        approval, state_root=state, authorize=imports.authorize, decoder=imports.decoder
+    )
+    image.unlink()
+    asset_id = "asset_" + approval.asset_id
+    # Model a future compiled custom badge while the compiler gate is active.
+    values["badgeOverrideAssetId"] = asset_id
+    title["lowerThird"]["values"]["badgeOverrideAssetId"] = asset_id
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+    built = build_v2_package(
+        case.manifest_path,
+        case.report_path,
+        case.document_path,
+        case.dependencies_path,
+        case.project_root,
+        media_paths=case.media_paths,
+        preparation_paths=case.preparation_paths,
+        badge_imports=imports,
+    )
+    build_root = built.project_root / "Builds" / built.build_id
+    receipt = json.loads((build_root / "package-verification.json").read_text())
+    assert receipt["lowerThirdBadgeHashes"] == {asset_id: digest}
+    reference = f"BadgeOverrides/{asset_id}/{digest.removeprefix('sha256:')}/badge.png"
+    assert (
+        receipt["fileHashes"][f"Builds/{built.build_id}/Templates/{reference}"]
+        == digest
+    )
+    assert (build_root / "Templates" / reference).read_bytes() == badge_bytes
+    attestation = attest_package_v2(built.project_root, tmp_path / "attestation.json")
+
+    class Adapter(_FakeAdapter):
+        def lower_third(self, event: dict[str, Any], *, configure: bool) -> None:
+            workflow_v2.PublicResolveAdapter._read_or_configure_lower_third(
+                cast(workflow_v2.PublicResolveAdapter, self),
+                event,
+                self.item,
+                configure=configure,
+            )
+
+        def place_event(self, event: Any) -> None:
+            super().place_event(event)
+            if event["kind"] == "lower_third":
+                self.item = LowerThirdItem(event)
+                self.lower_third(event, configure=True)
+
+        def verify(self, view: Any) -> tuple[str, ...]:
+            assert "save_close_reopen" in self.calls
+            (event,) = [
+                entry for entry in view["events"] if entry["kind"] == "lower_third"
+            ]
+            self.lower_third(event, configure=False)
+            return super().verify(view)
+
+    adapter = Adapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        sha256(attestation),
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _: adapter,
+    )
+    assert result["status"] == "verified", result
+    assert adapter.item.comp.badge.GetInput("Clip") == f"Templates:/{reference}"
 
 
 def _existing_project_fixture() -> tuple[Any, Any, Any]:
@@ -4559,10 +4709,12 @@ def test_preflight_never_includes_row_map(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("version", "build", "allowed"),
     [
+        ("21.1.0", "14", True),
         ("21.1.1", "10", True),
         ("21.2.0", "6", True),
         ("21.2.0", "7", False),
         ("21.2.1", "6", False),
+        ("21.2.1", "7", False),
     ],
 )
 def test_resolve_212_general_build_admission_is_exact_and_prewrite(
@@ -5274,12 +5426,18 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
         (
             ("21.2.0", "7"),
             [_issue769_opening()],
-            "unsupported connected Resolve edition or build",
+            "unsupported connected Resolve edition or build. "
+            "Found Resolve Studio 21.2.0 build 7. "
+            "VERA accepts Resolve Studio 21.1.0 build 14, "
+            "21.1.1 build 10, 21.2.0 build 6.",
         ),
         (
             ("21.2.0", "7"),
             [_issue769_two_sided()],
-            "unsupported connected Resolve edition or build",
+            "unsupported connected Resolve edition or build. "
+            "Found Resolve Studio 21.2.0 build 7. "
+            "VERA accepts Resolve Studio 21.1.0 build 14, "
+            "21.1.1 build 10, 21.2.0 build 6.",
         ),
     ],
 )
@@ -5321,7 +5479,7 @@ def test_issue769_otio_incompatibility_text_reaches_the_cli(
 
 @pytest.mark.parametrize(
     ("identity", "qualified_route"),
-    [(("21.1.1", "10"), True), (("21.2.0", "6"), False), (("21.2.0", "7"), True)],
+    [(("21.1.1", "10"), True), (("21.2.0", "6"), False)],
 )
 def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
     tmp_path: Path,
@@ -5341,6 +5499,28 @@ def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
     assert "create_project" not in adapter.calls
     assert "import_verified_otio" not in adapter.calls
     assert "apply_v2_transition" not in adapter.calls
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize("version", ["21.2.0", "21.2.1"])
+def test_edge_wipe_reports_unsupported_studio_before_transition_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, version: str
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, (version, "7"), [_issue1034_wipe()], action=action
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert adapter.calls == ["connected_facts"]
+    with pytest.raises(NeedsAction) as refused:
+        build_timeline_once._require_workflow_status(
+            result, "verified" if action == "build" else "preflight_passed"
+        )
+    assert str(refused.value) == (
+        "unsupported connected Resolve edition or build. "
+        f"Found Resolve Studio {version} build 7. "
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+    )
 
 
 def _issue1034_wipe() -> dict[str, Any]:
@@ -5721,7 +5901,11 @@ def test_issue1076_named_cut_still_refuses_unsupported_identity(
     )
     assert result["status"] == "stopped_safely"
     assert result["partialTargetRetained"] is False
-    assert result["refusal"] == "unsupported connected Resolve edition or build"
+    assert result["refusal"] == (
+        "unsupported connected Resolve edition or build. "
+        "Found Resolve Studio 21.2.0 build 7. "
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+    )
     assert adapter.calls == ["connected_facts"]
 
 

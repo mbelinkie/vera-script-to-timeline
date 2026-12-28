@@ -471,6 +471,12 @@ def test_plan_puts_each_take_on_its_row_and_replaces_only_its_stand_ins() -> Non
     with pytest.raises(pc.ConformError, match="row-1: the built row is not the length"):
         pc.plan_takes(SNAPSHOT, longer)
 
+    # On Camera in the middle of a picture (#2330): the take would stay hidden.
+    middle = copy.deepcopy(MANIFEST)
+    middle["events"][1]["trackRole"] = "child"
+    with pytest.raises(pc.ConformError, match="row-1: On Camera is in the middle"):
+        pc.plan_takes(SNAPSHOT, middle)
+
 
 def test_takes_replace_the_stand_ins_and_survive_reopen() -> None:
     resolve, project, edit, row_map, recording = _built()

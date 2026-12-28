@@ -320,14 +320,23 @@ def plan_takes(snapshot: Json, manifest: Json) -> Plan:
                 ),
             )
         )
-        replaced.append(event["eventId"])
-        replaced.extend(
-            other["eventId"]
+        stand_ins = [
+            other
             for other in manifest["events"]
             if other["kind"] == "placeholder"
             and other["provenance"]["blockId"] == row["blockId"]
             and (other.get("pictureTreatment") or {}).get("kind") == "still"
-        )
+        ]
+        # The take goes under the pictures, so taking this stand-in away would
+        # show the picture it sits on instead of the presenter (#2330).
+        if any(other.get("trackRole") == "child" for other in stand_ins):
+            raise ConformError(
+                f"{row['rowId']}: On Camera is in the middle of a picture, which "
+                "would cover the take there. End that picture where On Camera "
+                "starts, add it again after, then freeze the takes again."
+            )
+        replaced.append(event["eventId"])
+        replaced.extend(other["eventId"] for other in stand_ins)
     if not takes:
         raise ConformError("No row has an approved take, so there is nothing to cut.")
     return Plan(tuple(takes), tuple(replaced))

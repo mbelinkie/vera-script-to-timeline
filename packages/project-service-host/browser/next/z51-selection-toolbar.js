@@ -1,6 +1,6 @@
 // DF-51: the selection toolbar has no persistence authority. The owner may
 // hand the immutable text/offset intent to the queued writer (phase 3).
-import { resolveSelection } from "./z51-selection-model.js";
+import { captureRowTransform, resolveSelection, rowTransformRange } from "./z51-selection-model.js";
 import { selectedSpokenWords } from "../visual-selection.js";
 import * as shell from "./z51-selection-shell.generated.js";
 import * as strip from "./z51-selection-strip.generated.js";
@@ -15,18 +15,24 @@ const action = (key, label, sectionBreak = false) => ({ key, label, sectionBreak
 
 // r36 group boundaries depend on the range, not on its sampled text. A whole
 // row can join but cannot split; a section break leaves the join visible.
-export function selectionActions(blocks, rowId, words, { viewer = false, writable = false, commentable = false, reattaching = false } = {}) {
+export function selectionActions(blocks, rowId, words, { viewer = false, writable = false, commentable = false, reattaching = false, rowTransform, structuralRange } = {}) {
   const index = blocks.findIndex(block => block.id === rowId);
   const row = blocks[index];
   const spoken = row?.tokens?.filter(token => token.spoken !== false) ?? [];
   if (!words || row?.type !== "narration" || row.state !== "active" || row.plainDirection || !spoken.length) return [];
   if (reattaching) return [{...action("comment", "Attach discussion here"), available: commentable, border: "next"}];
   if (viewer || !writable) return [{ ...action("comment", "Add comment"), available: commentable, border: "next" }];
-  const atStart = words.startOffset === spoken[0].startOffset;
-  const atEnd = words.endOffset === spoken.at(-1).endOffset;
+  const atStart = structuralRange ? structuralRange.first : words.startOffset === spoken[0].startOffset;
+  const atEnd = structuralRange ? structuralRange.last : words.endOffset === spoken.at(-1).endOffset;
+  const structural = (key, label, sectionBreak = false) => {
+    const item = action(key, label, sectionBreak);
+    if (!rowTransform) return item;
+    const intent = sectionBreak ? null : rowTransform(key);
+    return { ...item, available: !!intent, disabled: !intent, intent };
+  };
   const groups = [[action("visual", "Add visual"), {...action("comment", "Add comment"), available: commentable}], [], [action("stash", "Stash words")]];
   if (atStart || atEnd) {
-    if (!(atStart && atEnd)) groups[1].push(action("split", "Split into new row"));
+    if (!(atStart && atEnd)) groups[1].push(structural("split", "Split into new row"));
     for (const [edge, delta, key, label] of [
       [atStart, -1, "joinprev", "Join to previous row"],
       [atEnd, 1, "joinnext", "Join to next row"],
@@ -34,7 +40,7 @@ export function selectionActions(blocks, rowId, words, { viewer = false, writabl
       if (!edge) continue;
       let neighbor = index + delta, sectionBreak = false;
       while (blocks[neighbor]?.type === "section") { sectionBreak = true; neighbor += delta; }
-      if (blocks[neighbor]) groups[1].push(action(key, label + (sectionBreak ? " · section break" : ""), sectionBreak));
+      if (blocks[neighbor]) groups[1].push(structural(key, label + (sectionBreak ? " · section break" : ""), sectionBreak));
     }
   }
   return groups.filter(items => items.length).flatMap((items, i) => items.map((item, j) =>
@@ -96,7 +102,8 @@ export function renderSelectionToolbar(document, viewport, { actions, bad }) {
   for (const item of actions) {
     const template = { first, next, group }[item.border];
     const button = instance(template, document, viewport, { "data-cmt-selbtn": item.key, text: item.label });
-    if (!item.available) button.setAttribute("data-z51-unwired", "");
+    if (item.disabled) button.setAttribute("aria-disabled", "true");
+    else if (!item.available) button.setAttribute("data-z51-unwired", "");
     if (item.sectionBreak) button.setAttribute("data-z51-section-break", "");
     buttons.append(button);
   }
@@ -144,7 +151,7 @@ export function snapSelection(prose, selection, words) {
 }
 
 export function mountSelectionToolbar({ root, scroller, viewport, model, viewer, writable,
-  capture, onAdd, commentable = () => false, onComment, onReattachPreview, reattaching = () => false, onSelection, onLeave, menuOpen = () => false, placementOwns = () => false, reselectOwns = () => false }) {
+  capture, onAdd, onTransform, transformable = () => true, commentable = () => false, onComment, onReattachPreview, reattaching = () => false, onSelection, onLeave, menuOpen = () => false, placementOwns = () => false, reselectOwns = () => false }) {
   const document = root.ownerDocument;
   let bar, current, generation = 0, composing = false, disposed = false;
   const close = () => {
@@ -179,9 +186,14 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     const words = writable && !viewer ? resolveSelection(model(), snapshot) :
       eligible && row.text === selected.target.text ? selectedSpokenWords(row, selected.target.selection) : null;
     const bad = selected.bad ?? (!words ? "Select narration words only" : undefined);
-    const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable, reattaching: !!reattachIntent, commentable: commentable() && !!words?.startTokenId && !!words?.endTokenId });
+    const structuralRange = onTransform && snapshot && !reattachIntent && transformable()
+      ? rowTransformRange(row, snapshot.selection) : null;
+    const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable, reattaching: !!reattachIntent,
+      commentable: commentable() && !!words?.startTokenId && !!words?.endTokenId,
+      structuralRange, rowTransform: onTransform && (kind => transformable() ? captureRowTransform(model(), snapshot, kind) : null) });
     if (!bad && !actions.length) return;
-    if (words && snap) snapSelection(selected.prose, document.getSelection(), words);
+    if (words && snap) snapSelection(selected.prose, document.getSelection(),
+      actions.some(item => item.intent) ? structuralRange : words);
     if (reattachIntent?.mode === "text" && commentable() && !bad && words) {
       onReattachPreview?.({kind:"text", blockId:row.id, startTokenId:words.startTokenId, endTokenId:words.endTokenId});
       reattachIntent = reattaching();
@@ -196,7 +208,20 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
       if (!button) return;
       event.stopPropagation();
       if (reattachIntent !== reattaching()) { close(); return; }
-      if (button.getAttribute("data-cmt-selbtn") === "comment" && commentable() && current?.target && current.words) {
+      const chosen = actions.find(item => item.key === button.getAttribute("data-cmt-selbtn"));
+      if (chosen?.disabled) return;
+      if (chosen?.intent && writable && !viewer && !reattachIntent && transformable() && current?.snapshot === snapshot) {
+        // The rendered intent owns the original words and neighbour. Never
+        // replace it with a different range merely because the DOM changed.
+        const live = readSelection(root, document.getSelection());
+        const row = model().activeDraft.blocks.find(r => r.id === snapshot.rowId);
+        const selected = row && live?.target?.rowId === row.id && live.target.text === row.text &&
+          rowTransformRange(row, live.target.selection);
+        if (!selected || JSON.stringify(selected) !== JSON.stringify(chosen.intent.range)) return;
+        if (!onTransform(chosen.intent)) return;
+        close();
+        document.getSelection()?.removeAllRanges();
+      } else if (button.getAttribute("data-cmt-selbtn") === "comment" && commentable() && current?.target && current.words) {
         const live = readSelection(root, document.getSelection());
         const row = model().activeDraft.blocks.find(r => r.id === current.target.rowId);
         const words = !!row && !!live?.target && row.state === "active" && row.type === "narration" &&

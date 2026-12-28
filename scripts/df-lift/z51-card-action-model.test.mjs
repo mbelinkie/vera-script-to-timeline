@@ -186,6 +186,16 @@ test("the renamed label is occurrence-local and separate from the source transcr
   assert.equal(z32CardData(still).detail, "Still source");
 });
 
+test("#2343 a Research still on words offers Stash and captures its exact placement", () => {
+  const doc = fixture(), slot = doc.activeDraft.blocks[0].primaryVisualSequence.slots[0];
+  slot.payload = { kind: "visual", payloadId: "placed-p", pictureKind: "image", audioPolicy: "mute", sourceUsage: null,
+    source: { kind: "media_reference", mediaReferenceId: "still-media" }, researchStill: { itemId: "item", itemVersion: 3, title: "Harbor", credit: "Archive" } };
+  assert.equal(cardMenu(visualOf(doc, "row", "placed")).items.find(item => item.label === "Stash")?.action, "stash");
+  const basis = captureStashCard(doc, "row", "placed", "placed-p");
+  assert.deepEqual(JSON.parse(basis.placementSnapshot).payload, slot.payload);
+  assert.equal(stashFor(doc, basis, () => "new")?.kind, "stash_visual");
+});
+
 test("#2226 Stash captures only the exact transferable occurrence, never an entire multi-card row", () => {
   const doc = fixture(), row = doc.activeDraft.blocks[0], owner = row.primaryVisualSequence.slots[0];
   owner.payload.sourceUsage = { sourceInFrame: 12 };
@@ -207,7 +217,7 @@ test("#2226 Stash captures only the exact transferable occurrence, never an enti
   // Test initial admission as well as a previously captured intent. A changed
   // snapshot alone would reject stale pinned cards even if the pin guard were
   // removed; a newly opened menu must also refuse to discard provenance.
-  for (const field of ["researchStill", "researchQuotePicture", "pagePin", "pageFraming"]) {
+  for (const field of ["researchQuotePicture", "pagePin", "pageFraming"]) {
     const pinned = structuredClone(doc);
     pinned.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload[field] = {};
     assert.equal(captureStashCard(pinned, "row", "placed", "placed-p"), null, field);
