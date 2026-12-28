@@ -856,6 +856,10 @@
           "items": {
             "$ref": "#/$defs/ReadingEvidence"
           }
+        },
+        "said": {
+          "$ref": "#/$defs/SaidWords",
+          "description": "Words heard across the whole take, including words outside its sentence readings. Absent in earlier analyses."
         }
       }
     },
@@ -900,6 +904,10 @@
           "items": {
             "$ref": "#/$defs/PublishedReading"
           }
+        },
+        "said": {
+          "$ref": "#/$defs/SaidWords",
+          "description": "Words heard across the whole take, including words outside its sentence readings. Absent in earlier analyses."
         }
       }
     },

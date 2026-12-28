@@ -44,10 +44,10 @@ export function sameJson(a, b) {
  * A key of the project settings document.
  * effective: the server also returns this key with its default filled in, and must agree with ours.
  */
-export function settingKind({ key, defaultValue, valid, label, same = sameJson, effective = false, note = "" }) {
+export function settingKind({ key, defaultValue, valid, label, same = sameJson, effective = false, note = "", readFailure }) {
   const nullable = (a, b) => a === null || b === null ? a === b : same(a, b);
   return {
-    defaultValue, valid, label, note, same: nullable,
+    defaultValue, valid, label, note, readFailure, same: nullable,
     path: projectId => "/authoring/projects/" + projectId + "/settings",
     read(view, projectId) {
       if (!uuid(projectId) || !record(view) || view.projectId !== projectId || !revision(view.settingsRevision) ||
@@ -146,7 +146,7 @@ export function createSettingController(kind, access, { request = access.request
       const current = await read();
       emit({ phase: "ready", current, draft: structuredClone(current.value), message: "" });
     } catch {
-      emit({ phase: "unavailable", message: "Could not read project settings. Retry before saving." });
+      emit({ phase: "unavailable", message: kind.readFailure ?? "Could not read project settings. Retry before saving." });
     }
   }
   async function deliver(patch) {
