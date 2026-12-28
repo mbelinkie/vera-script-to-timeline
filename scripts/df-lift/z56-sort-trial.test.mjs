@@ -403,3 +403,101 @@ test("held Extra does not write; stage/cancel/discard replay, Accept alone publi
   assert.equal(calls.filter(call => call.method === "PUT").length, 1);
   assert.deepEqual(writer.read().document, restored);
 });
+
+
+function outgoingPreview(command, source = baseline) {
+  const selected = new Set(command.rowIds);
+  source = structuredClone(source);
+  const rows = source.activeDraft.blocks.filter(row => selected.has(row.id));
+  return { ...source, rowEditRevision: 5,
+    activeDraft: { blocks: source.activeDraft.blocks.filter(row => !selected.has(row.id)), supportingItems: [] },
+    stash: [{ id: command.bundleId, rows, supportingItems: source.activeDraft.supportingItems,
+      originalGap: { sectionId: null, afterRowId: null, beforeRowId: null } }],
+    stashOutline: rows.map(row => ({ rowId: row.id, kind: "row", sectionId: null, parentRowId: null })) };
+}
+
+test("two outgoing rows appear only after verified private replay; Undo and Discard clear provenance", async () => {
+  const { trial, writer, calls } = setup({ intercept(c, fallback) {
+    const op = c.body?.operations?.[0]?.command;
+    if (op?.kind === "stash_rows" && c.body.action !== "discard") {
+      return response({ ok: true, document: outgoingPreview(op), movedRowIds: ["a", "b"], undoDepth: 1, changed: true });
+    }
+    return fallback();
+  } });
+  for (const ids of [[], ["b", "a"], ["a", "a"], ["a", "missing"]]) {
+    assert.equal((await trial.stageStash(ids)).ok, false);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await trial.move({ kind: "stash_rows", rowIds: ["a", "b"] })).ok, false);
+  const ids = ["a", "b"];
+  assert.equal((await trial.stageStash(ids)).ok, true);
+  ids.reverse();
+  assert.deepEqual(calls[0].body.operations, [{ kind: "command", command: {
+    kind: "stash_rows", rowIds: ["a", "b"], bundleId: "mutation-1",
+    destination: { sectionId: null, parentRowId: null, afterRowId: null, beforeRowId: null },
+  } }]);
+  const snapshot = trial.read();
+  assert.deepEqual(snapshot.pendingOut, [{ bundleId: "mutation-1", sectionId: null, rowIds: ["a", "b"], before: [], after: [] }]);
+  assert.deepEqual(snapshot.movedRowIds, ["a", "b"]);
+  assert.deepEqual(snapshot.document.activeDraft.blocks, []);
+  assert.deepEqual(snapshot.document.stash[0].rows, baseline.activeDraft.blocks);
+  snapshot.pendingOut[0].rowIds.reverse();
+  assert.deepEqual(trial.read().pendingOut[0].rowIds, ["a", "b"]);
+  assert.equal(trial.holdExtra({ id: "a" }), false);
+  assert.equal((await trial.undo()).ok, true);
+  assert.deepEqual(trial.read().pendingOut, []);
+  assert.equal((await trial.stageStash(["a", "b"])).ok, true);
+  assert.equal((await trial.discard()).ok, true);
+  assert.deepEqual(trial.read().pendingOut, []);
+  assert.deepEqual(writer.read().document, baseline);
+  assert.equal(writer.read().revision, 7);
+  assert.ok(calls.every(call => call.method === "POST"));
+});
+
+test("outgoing acceptance alone publishes the verified bundle in one write", async () => {
+  const { trial, writer, calls } = setup({ intercept(c, fallback) {
+    const op = c.body?.operations?.[0]?.command;
+    return op?.kind === "stash_rows" ? response({ ok: true, document: outgoingPreview(op),
+      movedRowIds: ["a", "b"], undoDepth: 1, changed: true }) : fallback();
+  } });
+  assert.equal((await trial.stageStash(["a", "b"])).ok, true);
+  assert.equal(calls.filter(call => call.method === "PUT").length, 0);
+  assert.equal((await trial.accept()).ok, true);
+  assert.deepEqual(trial.read().pendingOut, []);
+  assert.deepEqual(calls.map(call => call.method), ["POST", "POST", "PUT", "GET"]);
+  assert.deepEqual(writer.read().document.stash[0].rows, baseline.activeDraft.blocks);
+});
+
+test("corrupt outgoing replies never expose pending items or write", async () => {
+  const corruptions = [
+    result => { result.document.stash[0].rows.reverse(); },
+    result => { result.document.stash[0].rows[1].id = "foreign"; },
+    result => { result.document.stash[0].rows[1].id = "a"; },
+    result => { result.document.stash[0].rows[1].type = "section"; },
+    result => { result.document.stash[0].rows[1].type = "direction"; },
+    result => { result.document.stash[0].id = "wrong-bundle"; },
+    result => { result.document.stash.push(structuredClone(result.document.stash[0])); },
+    result => { result.document.activeDraft.blocks.push({ id: "a", type: "narration" }); },
+    result => { result.document.stashOutline[0].sectionId = "wrong"; },
+    result => { result.document.stashOutline.push(structuredClone(result.document.stashOutline[0])); },
+    result => { result.document.stash[0].originalGap.beforeRowId = "wrong"; },
+    result => { result.movedRowIds = ["a"]; },
+    result => { result.movedRowIds = ["a", "b", "foreign"]; },
+    result => { result.movedRowIds = ["a", "a", "b"]; },
+    result => { result.undoDepth = 0; },
+  ];
+  for (const corrupt of corruptions) {
+    const { trial, writer, calls } = setup({ intercept(c, fallback) {
+      if (c.body?.action !== "preview") return fallback();
+      const result = { ok: true, document: outgoingPreview(c.body.operations[0].command), movedRowIds: ["a", "b"], undoDepth: 1 };
+      corrupt(result);
+      return response(result);
+    } });
+    assert.equal((await trial.stageStash(["a", "b"])).ok, false, corrupt.toString());
+    assert.deepEqual(trial.read().pendingOut, []);
+    assert.deepEqual(trial.read().document, baseline);
+    assert.equal(trial.read().pending, false);
+    assert.equal(writer.read().revision, 7);
+    assert.ok(calls.every(call => call.method === "POST"));
+  }
+});

@@ -6,6 +6,8 @@
 // #1979: in a signed-in session the saved head belongs to everyone. The trial then
 // follows it: other people's saves are merged under the pending moves by the old
 // editor's rules (sorting-rebase.js), and Accept is one edit of the shared script.
+import { rowSections } from "../row-model.js";
+import { rootStashGap, stashRowsCommand, stashRunOrigin } from "./z56-sort-actions.js";
 import { sortingConflict } from "../sorting-rebase.js";
 import { sameExtraSource, extraTransferOperations } from "./z68-extras-model.js";
 
@@ -52,12 +54,12 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
   if (!lease) return null;
   const proof = { ...headers };
   const path = `/authoring/projects/${projectId}`;
-  let operations = [], held = new Map(), transfers = new Map(), document = copy(basis.document), movedRowIds = [], undoDepth = 0;
+  let operations = [], held = new Map(), transfers = new Map(), outgoing = new Map(), document = copy(basis.document), movedRowIds = [], undoDepth = 0;
   let busy = false, disposed = false, accepted = false, abandoned = false, acceptance = null, message = "", stale = false;
   const listeners = new Set();
   const current = () => !disposed && !accepted && !abandoned && lease.current();
   const pending = () => held.size > 0 || undoDepth > 0 || !!acceptance || !same(content(document), content(basis.document));
-  const read = () => ({ document: copy(document), held: copy([...held.values()]), placed: [...transfers.keys()], placedSources: copy([...transfers.values()].map(entry => entry.source)), movedRowIds: [...movedRowIds], undoDepth, busy,
+  const read = () => ({ document: copy(document), held: copy([...held.values()]), placed: [...transfers.keys()], placedSources: copy([...transfers.values()].map(entry => entry.source)), pendingOut: copy([...outgoing.values()].map(({ origin, op }) => ({ ...origin, bundleId: op.command.bundleId }))), movedRowIds: [...movedRowIds], undoDepth, busy,
     pending: pending() && !accepted && !abandoned, uncertain: !!acceptance, accepted, abandoned, stale, message,
     writable: current() && !stale && !acceptance });
   const notify = () => { for (const listener of listeners) listener(read()); };
@@ -65,30 +67,124 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
   const requireCurrent = () => { if (!current()) throw new Error("This Sorting session is no longer current."); };
   const typesOf = script => new Map(script.activeDraft.blocks.map(block => [block.id, block.type]));
   let blockTypes = typesOf(basis.document);
+  const flatten = history => history.flatMap(item => item.kind === "batch" ? item.operations : [item]);
+  const savedIdentities = script => {
+    const rows = new Map(), bundles = new Map();
+    if (script.stash !== undefined && !Array.isArray(script.stash)) return null;
+    for (const bundle of script.stash ?? []) {
+      if (!bundle || typeof bundle.id !== "string" || bundles.has(bundle.id) || !Array.isArray(bundle.rows) || !bundle.rows.length) return null;
+      const ids = [];
+      for (const row of bundle.rows) {
+        if (!row || typeof row.id !== "string" || row.type === "section" || rows.has(row.id)) return null;
+        rows.set(row.id, row.type);
+        ids.push(row.id);
+      }
+      bundles.set(bundle.id, ids);
+    }
+    return { rows, bundles };
+  };
+  // Account for identity transfers in replay order, not just the final count.
+  // The host remains authoritative for the actual row/visual edit semantics.
+  const expectedIdentities = history => {
+    const draft = new Map(blockTypes), saved = savedIdentities(basis.document);
+    if (!saved || draft.size !== basis.document.activeDraft.blocks.length ||
+        [...saved.rows.keys()].some(id => draft.has(id))) return null;
+    const outgoingBundles = new Map();
+    for (const item of flatten(history)) {
+      const command = item.command;
+      if (command?.kind === "stash_rows") {
+        if (saved.bundles.has(command.bundleId) || !Array.isArray(command.rowIds) || !command.rowIds.length) return null;
+        for (const id of command.rowIds) {
+          if (!draft.has(id) || draft.get(id) === "section" || saved.rows.has(id)) return null;
+          saved.rows.set(id, draft.get(id));
+          draft.delete(id);
+        }
+        saved.bundles.set(command.bundleId, [...command.rowIds]);
+        outgoingBundles.set(command.bundleId, [...command.rowIds]);
+        continue;
+      }
+      const ids = command?.kind === "place_stash_group"
+        ? basis.document.stashGroups?.find(group => group.id === command.groupId)?.rowIds
+        : command?.kind === "restore_stash" ? saved.bundles.get(command.bundleId)
+        : ["restore_stash_rows", "place_stash_rows"].includes(command?.kind) ? command.rowIds
+        : command?.kind === "insert_stash_visual" ? [command.stashRowId] : null;
+      if (!ids) continue;
+      for (const id of [...ids]) {
+        if (!saved.rows.has(id) || draft.has(id)) return null;
+        if (command.kind !== "insert_stash_visual") draft.set(id, saved.rows.get(id));
+        saved.rows.delete(id);
+        for (const [bundleId, members] of saved.bundles) {
+          if (!members.includes(id)) continue;
+          const remaining = members.filter(member => member !== id);
+          if (remaining.length) saved.bundles.set(bundleId, remaining);
+          else saved.bundles.delete(bundleId);
+          if (outgoingBundles.has(bundleId)) outgoingBundles.set(bundleId, remaining);
+          break;
+        }
+      }
+    }
+    return { draft, saved, outgoingBundles };
+  };
   const validDocument = (next, history = operations) => {
     if (next?.id !== basis.document.id || next.projectId !== projectId ||
         next.schemaVersion !== basis.document.schemaVersion || !Array.isArray(next.activeDraft?.blocks) ||
         !Array.isArray(next.activeDraft?.supportingItems)) return false;
-    const expected = new Map(blockTypes);
-    const saved = new Map((basis.document.stash ?? []).flatMap(bundle => bundle.rows).map(row => [row.id, row]));
-    const actualSaved = new Map((next.stash ?? []).flatMap(bundle => bundle.rows).map(row => [row.id, row]));
-    for (const item of history.flatMap(item => item.kind === "batch" ? item.operations : [item])) {
-      const command = item.command;
-      const ids = command?.kind === "place_stash_group"
-        ? basis.document.stashGroups?.find(group => group.id === command.groupId)?.rowIds
-        : ["restore_stash_rows", "place_stash_rows"].includes(command?.kind) ? command.rowIds
-        : command?.kind === "insert_stash_visual" ? [command.stashRowId] : null;
-      if (!ids) continue;
-      for (const id of ids) {
-        if (!saved.has(id) || actualSaved.has(id)) return false;
-        if (command.kind !== "insert_stash_visual") expected.set(id, saved.get(id).type);
-        saved.delete(id);
+    const expected = expectedIdentities(history), actualSaved = savedIdentities(next);
+    if (!expected || !actualSaved) return false;
+    const { draft, saved, outgoingBundles } = expected;
+    if (next.activeDraft.blocks.length !== draft.size ||
+        new Set(next.activeDraft.blocks.map(block => block?.id)).size !== draft.size ||
+        !next.activeDraft.blocks.every(block => block && draft.has(block.id) && draft.get(block.id) === block.type) ||
+        actualSaved.rows.size !== saved.rows.size ||
+        ![...saved.rows].every(([id, type]) => actualSaved.rows.get(id) === type) ||
+        ![...saved.bundles].every(([id, members]) => same(actualSaved.bundles.get(id), members)) ||
+        actualSaved.bundles.size !== saved.bundles.size) return false;
+    for (const [bundleId, ids] of outgoingBundles) {
+      if (!ids.length) continue;
+      if (!same(actualSaved.bundles.get(bundleId), ids) || !Array.isArray(next.stashOutline)) return false;
+      const entries = next.stashOutline.filter(entry => ids.includes(entry?.rowId));
+      if (!same(entries.map(entry => entry.rowId), ids) ||
+          entries.some(entry => entry.kind !== "row" || entry.sectionId !== null || entry.parentRowId !== null)) return false;
+    }
+    return true;
+  };
+  const supportIds = script => {
+    const lists = [script.activeDraft.supportingItems, ...(script.stash ?? []).map(bundle => bundle.supportingItems)];
+    if (!lists.every(Array.isArray)) return null;
+    const ids = lists.flat().map(item => item?.id);
+    return ids.every(id => typeof id === "string") && new Set(ids).size === ids.length ? ids.sort() : null;
+  };
+  const operationCount = history => history.reduce((count, item) => count + (item.kind === "batch" ? item.operations.length : 1), 0);
+  const validPreview = (result, history) => {
+    const expected = expectedIdentities(history);
+    if (!expected || !Array.isArray(result.movedRowIds) ||
+        new Set(result.movedRowIds).size !== result.movedRowIds.length ||
+        result.undoDepth !== operationCount(history)) return false;
+    const marks = new Set(result.movedRowIds);
+    // Only deliberately selected rows can be marked, and a draft row still
+    // pending in Stash has necessarily changed container.
+    const selected = new Set();
+    for (const item of flatten(history)) {
+      const c = item.command;
+      if (c?.kind === "move_section") {
+        // A prior row move can change section membership: use the final and
+        // original members, as well as explicitly moved rows.
+        for (const script of [basis.document, result.document]) {
+          const section = rowSections(script.activeDraft.blocks).find(part => part.sectionId === c.sectionId);
+          for (const row of section?.rows ?? []) selected.add(row.id);
+        }
+      } else if (["move_rows", "stash_rows", "restore_stash_rows", "place_stash_rows"].includes(c?.kind)) {
+        for (const id of c.rowIds) selected.add(id);
+      } else if (c?.kind === "place_stash_group") {
+        for (const id of basis.document.stashGroups?.find(group => group.id === c.groupId)?.rowIds ?? []) selected.add(id);
+      } else if (c?.kind === "restore_stash") {
+        for (const id of expected.outgoingBundles.get(c.bundleId) ?? []) selected.add(id);
       }
     }
-    return next.activeDraft.blocks.length === expected.size &&
-      new Set(next.activeDraft.blocks.map(block => block?.id)).size === expected.size &&
-      next.activeDraft.blocks.every(block => expected.get(block?.id) === block.type) &&
-      actualSaved.size === saved.size && [...saved.keys()].every(id => actualSaved.has(id));
+    if (result.movedRowIds.some(id => !selected.has(id) ||
+        !(expected.draft.has(id) && expected.draft.get(id) !== "section" || expected.saved.rows.has(id)))) return false;
+    for (const ids of expected.outgoingBundles.values()) if (ids.some(id => !marks.has(id))) return false;
+    return history.length !== 0 || sameScript(result.document, basis.document);
   };
   const send = async (suffix, method, body) => {
     requireCurrent();
@@ -110,7 +206,8 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       expectedRevision: basis.revision, expectedDigest: basis.digest, operations: history, action,
       ...(action === "accept" ? { outcome: "all" } : {}),
     });
-    if (result?.ok !== true || !validDocument(result.document, action === "discard" ? [] : history)) throw new Error("The Sorting reply could not be verified.");
+    if (result?.ok !== true || !validDocument(result.document, action === "discard" ? [] : history) ||
+        (action === "preview" && !validPreview(result, history))) throw new Error("The Sorting reply could not be verified.");
     return result;
   };
   // Single flight: callers must compute intents against the latest successful
@@ -193,15 +290,10 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       }
     }
   }
-  const operationCount = history => history.reduce((count, item) => count + (item.kind === "batch" ? item.operations.length : 1), 0);
-  const preview = (history, after, validate) => run(async () => {
+  const preview = (history, after, validate, verify) => run(async () => {
     if (validate && !validate()) throw Error("The saved item or destination changed. Choose again.");
     const result = await replayCurrent("preview", history);
-    const depth = operationCount(history);
-    const rowIds = new Set(result.document.activeDraft.blocks.filter(block => block.type !== "section").map(block => block.id));
-    if (!Array.isArray(result.movedRowIds) || new Set(result.movedRowIds).size !== result.movedRowIds.length ||
-        result.movedRowIds.some(id => !rowIds.has(id)) || result.undoDepth !== depth ||
-        (depth === 0 && !sameScript(result.document, basis.document))) throw new Error("The Sorting preview could not be verified.");
+    if (verify && !verify(result.document)) throw Error("The Sorting preview could not be verified.");
     operations = history;
     document = copy(result.document);
     movedRowIds = [...result.movedRowIds];
@@ -233,7 +325,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       document = copy(saved.document);
     } else document = sorted ?? copy(basis.document);
     operations = [];
-    held.clear(); transfers.clear();
+    held.clear(); transfers.clear(); outgoing.clear();
     movedRowIds = [];
     undoDepth = 0;
     acceptance = null;
@@ -263,8 +355,39 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       if (!["move_rows", "move_section"].includes(command?.kind) || operationCount(operations) >= 1000) return Promise.resolve(refusal("Invalid Sorting move."));
       return preview([...operations, { kind: "command", command: copy(command) }]);
     },
+    stageStash(rowIds) {
+      if (!current() || busy || stale || acceptance || operationCount(operations) >= 1000)
+        return Promise.resolve(refusal("Sorting is not available for this action."));
+      const sections = rowSections(document.activeDraft.blocks).map(({ sectionId, rows }) => ({ id: sectionId, rows }));
+      const origin = stashRunOrigin(sections, rowIds);
+      // Incoming placements have their own cancellation path. Do not turn
+      // them into a newly created outgoing bundle or lose their provenance.
+      if (!origin || origin.rowIds.some(id => !blockTypes.has(id) || blockTypes.get(id) === "section"))
+        return Promise.resolve(refusal("Select rows from the script, or cancel their pending placement."));
+      const destination = rootStashGap(document);
+      const command = stashRowsCommand(sections, origin.rowIds, newId(), destination);
+      if (!command || (document.stash ?? []).some(bundle => bundle.id === command.bundleId))
+        return Promise.resolve(refusal("Choose a valid Stash destination."));
+      const op = { kind: "command", command };
+      const originalGap = { sectionId: origin.sectionId, afterRowId: origin.before.at(-1) ?? null,
+        beforeRowId: origin.after[0] ?? null };
+      const snapshot = copy(document);
+      return preview([...operations, op], () => outgoing.set(command.bundleId, { origin, op }),
+        () => sameScript(document, snapshot),
+        next => {
+          const bundle = next.stash.find(bundle => bundle.id === command.bundleId);
+          const selected = new Set(origin.rowIds);
+          const originalSupport = supportIds(snapshot);
+          return same(bundle?.originalGap, originalGap) &&
+            same(next.activeDraft.blocks.map(block => block.id),
+              snapshot.activeDraft.blocks.filter(block => !selected.has(block.id)).map(block => block.id)) &&
+            rootStashGap(next).afterRowId === origin.rowIds.at(-1) &&
+            originalSupport !== null && same(supportIds(next), originalSupport);
+        });
+    },
     holdExtra(source) {
       if (!current() || busy || stale || acceptance || transfers.has(source?.id) ||
+          [...outgoing.values()].some(({ origin }) => origin.rowIds.includes(source?.id)) ||
           !sameExtraSource(document, source)) return false;
       held.set(source.id, copy(source));
       notify();
@@ -301,6 +424,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       const last = operations.at(-1);
       return preview(operations.slice(0, -1), () => {
         for (const [id, transfer] of transfers) if (transfer.op === last) transfers.delete(id);
+        for (const [id, entry] of outgoing) if (entry.op === last) outgoing.delete(id);
       });
     },
     discard() {
@@ -308,7 +432,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
         const result = await replayCurrent("discard", operations);
         if (result.changed !== false || !sameScript(result.document, basis.document)) throw new Error("The discarded Sorting basis could not be verified.");
         operations = [];
-        held.clear(); transfers.clear();
+        held.clear(); transfers.clear(); outgoing.clear();
         document = copy(basis.document);
         movedRowIds = [];
         undoDepth = 0;
@@ -322,7 +446,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       if (!current() || busy || acceptance || !stale) return false;
       abandoned = true;
       operations = [];
-      held.clear(); transfers.clear();
+      held.clear(); transfers.clear(); outgoing.clear();
       undoDepth = 0;
       movedRowIds = [];
       notify();

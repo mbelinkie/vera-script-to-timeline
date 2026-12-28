@@ -81,6 +81,41 @@ function copiedNote(doc: ScriptDocumentV2, sourceId: string): NarrationBlockV2 {
 const activeIds = (doc: ScriptDocumentV2) => doc.activeDraft.blocks.map((item) => item.id);
 
 describe("content-editable Sorting", () => {
+  it("stages an ordinary two-row outgoing run at an exact occupied Stash root gap", () => {
+    const baseline = seed();
+    const original = structuredClone(baseline);
+    const trial = createSortingTrialV2(baseline);
+    const rowIds = [id(100), id(200)];
+    const bundleId = id(8920);
+    const command = { kind: "stash_rows", rowIds, bundleId,
+      destination: { sectionId: null, parentRowId: null, afterRowId: id(500), beforeRowId: null } } as const;
+    const stale = trial.apply({ ...command, destination: { ...command.destination, afterRowId: null } });
+    expect(stale.ok).toBe(false);
+    expect(trial.document).toEqual(baseline);
+    apply(trial, command);
+    expect(activeIds(trial.document)).toEqual([id(300)]);
+    expect(trial.document.stash?.find(bundle => bundle.id === bundleId)?.rows.map(row => row.id)).toEqual(rowIds);
+    expect(trial.document.stash?.find(bundle => bundle.id === bundleId)?.originalGap).toEqual(gap(null, id(300)));
+    expect(trial.document.stashOutline?.filter(entry => entry.sectionId === null && entry.parentRowId === null).map(entry => entry.rowId))
+      .toEqual([id(400), id(500), ...rowIds]);
+    expect(trial.movedRowIds).toEqual(rowIds);
+    expect(trial.undoDepth).toBe(1);
+    const pending = trial.preview();
+    expect(baseline).toEqual(original);
+    const snapshot = trial.serialize();
+    const discard = resumeSortingTrialV2(snapshot).discard(baseline);
+    expect(discard.ok).toBe(true);
+    expect(discard.document).toEqual(baseline);
+    const accept = resumeSortingTrialV2(snapshot).accept(baseline, "all");
+    expect(accept.ok, JSON.stringify(accept.diagnostics)).toBe(true);
+    expect(accept.document).toEqual({ ...pending, rowEditRevision: (baseline.rowEditRevision ?? 0) + 1 });
+    expect(validateScriptDocumentV2(accept.document).valid).toBe(true);
+    const undo = resumeSortingTrialV2(snapshot);
+    expect(undo.returnToSorting()).toBe(true);
+    expect(undo.undo().ok).toBe(true);
+    expect({ ...undo.document, rowEditRevision: 0 }).toEqual({ ...baseline, rowEditRevision: 0 });
+  });
+
   it.each(["all", "edits_only", "sorting_only", "discard"] as const)("composes mixed edited-parent return as %s with exact replay, original history and no orphan", (outcome) => {
     const baseline = seed();
     const original = structuredClone(baseline);
