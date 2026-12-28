@@ -1122,12 +1122,16 @@ describe("#2343 a Research still on words can be stashed and placed again", () =
 
   it("keeps its Research identity, version, credit and name through Stash, reload, Place and Undo", () => {
     const start = withStill(), session = createRowEditSessionV2(start);
+    expect(cards(start, 1)).toEqual(["F 0-4", "OC wide 4-10"]);
     const result = session.apply(stash);
     expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
     const stashed = session.document;
     expect(cards(stashed, 1)).toEqual(["OC wide 0-10"]);
     expect(stashed.stashOutline).toEqual([{ rowId: id(60_002), kind: "row", parentRowId: null, sectionId: null }]);
-    expect(stashed.stash![0]!.originalVisualCue).toMatchObject({ rowId: rowId(1), startTokenId: word(start, 1, 0), endTokenId: word(start, 1, 9) });
+    expect(stashed.stash![0]!.originalVisualCue).toEqual({
+      rowId: rowId(1), sectionId: null, startTokenId: word(start, 1, 0), endTokenId: word(start, 1, 3),
+      tokenIds: [0, 1, 2, 3].map((index) => word(start, 1, index)),
+    });
     expect(session.undo().document).toEqual({ ...start, rowEditRevision: 2 });
 
     const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(stashed));
