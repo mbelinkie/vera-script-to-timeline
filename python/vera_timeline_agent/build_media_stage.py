@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from .article_frame_stage import has_article_intent, stage_article_frames
 from .build_compiler_bridge import invoke_bridge
 from .build_composition import (
     EffectState,
@@ -394,6 +395,21 @@ class MediaStagePort:
                 raise BuildJobError(
                     "compiled media bindings differ from qualified receipts"
                 )
+        # Article frame inventories are separate from CFR receipts. Do not
+        # advertise them as compiler deliveries until the downstream contract exists.
+        if (
+            has_article_intent(snapshot.build_document)
+            or (paths["dependencies"].parent / "article-frames").exists()
+        ):
+            inventory = stage_article_frames(
+                snapshot,
+                paths["dependencies"],
+                paths["dependencies"].parent / "article-frames",
+                renew=context.renew_lease,
+                verify_only=True,
+            )
+            if inventory is not None:
+                outputs["articleFrames"] = inventory
         return Inspection(
             EffectState.VERIFIED,
             StageEvidence(
@@ -511,4 +527,13 @@ class MediaStagePort:
             bindings.append(result.binding)
         output["preparedMedia"] = bindings
         publish_immutable_output(paths["dependencies"], canonical_json(output))
+        if has_article_intent(snapshot.build_document):
+            stage_article_frames(
+                snapshot,
+                paths["dependencies"],
+                paths["dependencies"].parent / "article-frames",
+                renew=context.renew_lease,
+                verify_only=False,
+                minimum_free_bytes=authorization.minimum_free_bytes,
+            )
         publish_immutable_output(paths["preparations"], canonical_json(prepared))
