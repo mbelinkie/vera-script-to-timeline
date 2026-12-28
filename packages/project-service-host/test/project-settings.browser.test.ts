@@ -846,12 +846,29 @@ it.each([true, false])("checks a committed member grant with a lost response (ro
       await route.abort("failed");
     }, { times: 1 });
     await page.getByLabel("Member code", { exact: true }).fill(id);
-    await page.getByRole("button", { name: "Add member", exact: true }).click();
-    await expect.poll(() => grantStatus).toBe(200);
+    // The upstream 200 is recorded before the browser loses the reply. It is
+    // not a signal that the browser has even started its reconciliation read.
+    const [failedGrant, roster] = await Promise.all([
+      page.waitForEvent("requestfailed", { predicate: request => request.method() === "PATCH" &&
+        request.url() === h.origin + memberPath("outsider"), timeout: 15_000 }),
+      page.waitForResponse(response => grantStatus !== undefined && response.request().method() === "GET" &&
+        response.url() === h.origin + `/authoring/projects/${h.projectId}/members`, { timeout: 15_000 }),
+      page.getByRole("button", { name: "Add member", exact: true }).click(),
+      expect.poll(() => grantStatus).toBe(200),
+    ]);
+    expect(failedGrant.failure()?.errorText).toBe("net::ERR_FAILED");
+    expect(roster.status()).toBe(available ? 200 : 503);
+    if (available) {
+      expect(await roster.json()).toMatchObject({ projectId: h.projectId,
+        members: expect.arrayContaining([expect.objectContaining({ actorId: id, role: "viewer" })]) as unknown });
+    }
+    // The controller rejects a 503 from its headers; it never consumes that
+    // response's body. Do not wait for a body-completion event on that path.
     await page.getByText(available ? "Member added." : "Couldn’t confirm the access change. Reopen Members to check.",
       { exact: true }).waitFor({ timeout: 5000 });
     expect((await h.request(accessPath(), "outsider")).status).toBe(200);
     if (!available) {
+      await page.getByText("Could not read the members.", { exact: true }).waitFor({ timeout: 5000 });
       expect(await member.count()).toBe(0);
       await section(page, "general");
       await section(page, "members");

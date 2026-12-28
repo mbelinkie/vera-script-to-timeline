@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   hasPresenterChoicesV2, serializeAuthoringDocumentV2, validateScriptDocumentV2, withoutPresenterChoicesV2, type RowEditResultV2,
+  stashedResearchStillV2,
 } from "@vera/contracts/authoring-v2";
 import type { RowGapV2, ScriptDocumentV2, SupportingItemV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 
@@ -285,6 +286,9 @@ export function duplicateExtrasRows(
   const originals = entries.filter((entry) => selected.has(entry.rowId)).map((entry) => savedById.get(entry.rowId));
   if (originals.length !== selected.size || originals.some((row) => !row)) {
     return refusal(document, "ROW_SELECTION_INVALID", "The saved branch has missing rows.");
+  }
+  if (originals.some((row) => stashedResearchStillV2(row))) {
+    return refusal(document, "STASH_STILL_NEEDS_WORDS", "Place this Research still in a row with spoken words instead of copying it.");
   }
   if (originals.some((row) => !safeAttachedMirror(row!))) {
     return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "Attached footage must have one exact muted or quiet visual mirror before duplication.");

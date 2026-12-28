@@ -20,6 +20,7 @@ import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from 
 import { createSortingTrial } from "./sorting-trial.js";
 import { holdWallActionPlace, holdWallReaders, openLiveScript } from "./live-script.js";
 import { mountBuildHandoff } from "./build-handoff.js";
+import { mountBuildMessages } from "./build-messages.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { veraLogo } from "./vera-logo.js";
@@ -369,8 +370,10 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
   if (!showingComments()) {
     if (anchor?.kind === "block") rememberOpener("comments", "#z20-script [data-cmt-addrow=" + JSON.stringify(anchor.blockId) + "]");
-    else rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
-      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+    else rememberOpener(card ? "comments" : null, ...[["data-cmt-marker", card?.cardId], ["data-vmore", card?.cardId],
+      // The first card of a row without words has the row's own ID on its ⋯.
+      ["data-vmore", card?.blockId]].map(([name, id]) =>
+      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(id) + "]"));
   }
   openingComment = true;
   let project = savedProject;
@@ -608,4 +611,8 @@ function failProject(reason, memberCode) {
     status.append("\n", code);
   }
 }
-void start();
+void start().then(() => {
+  if (savedProject?.headerContext?.mode !== "local") {
+    mountBuildMessages(frame, () => buildHandoff && savedProject?.project.projectId);
+  }
+});

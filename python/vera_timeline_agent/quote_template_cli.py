@@ -17,6 +17,7 @@ from .quote_template_registry import (
     local_quote_template_registry,
     profile_digest,
 )
+from .resolve_studio_versions import BUILD_IDENTITIES, unsupported_resolve_message
 
 
 def _probe(
@@ -27,7 +28,6 @@ def _probe(
     from .quote_box_native import configure_quote_box
     from .resolve_native_owner import require_idle_render_queue
     from .workflow_delivery import PublicResolveAdapter
-    from .workflow_v2 import SUPPORTED_V2_IDENTITIES
 
     with exclusive_resolve_build(), TemporaryDirectory(prefix="quote-probe-") as temp:
         resolve = _external_resolve(resolve_app)
@@ -36,10 +36,12 @@ def _probe(
         if (
             studio.edition != "studio"
             or studio.suffix
-            or (studio.version, studio.build) not in SUPPORTED_V2_IDENTITIES
+            or (studio.version, studio.build) not in BUILD_IDENTITIES
         ):
             raise QuoteRegistryError(
-                "Install requires an admitted Resolve Studio version"
+                unsupported_resolve_message(
+                    studio.edition, studio.version, studio.build, BUILD_IDENTITIES
+                )
             )
         if resolve.GetCurrentPage() not in {"edit", "cut", "fusion"}:
             raise QuoteRegistryError(
