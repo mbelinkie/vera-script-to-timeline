@@ -24,6 +24,7 @@ import {
   type CommentStateV2,
   type CommentThreadV2,
 } from "@vera/contracts/authoring-v2";
+import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
 import type { FrozenProductionNoteV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
@@ -454,17 +455,19 @@ function savedCardLabel(document: ScriptDocumentV2, { blockId, cardId }: Extract
   const matches = row?.type === "narration" ? [
     ...(row.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.id === cardId ? [slot.payload] : []),
     ...(row.unattachedVisuals ?? []).filter(item => item.slotId === cardId).map(item => item.payload),
-  ].map(payload => ({ payload, title: payload.kind === "visual" ? payload.researchClip?.video?.title ?? payload.researchStill?.title : undefined }))
+  ].map(payload => ({ payload, clip: payload.kind === "visual" ? payload.researchClip : undefined,
+    stillTitle: payload.kind === "visual" ? payload.researchStill?.title : undefined }))
     : row?.type === "visual_only" ? [row, ...(row.additionalVisuals ?? [])].filter(item => item.payload.payloadId === cardId)
-      .map(item => ({ payload: item.payload, title: item.researchClip?.video?.title })) : [];
+      .map(item => ({ payload: item.payload, clip: item.researchClip, stillTitle: undefined })) : [];
   const match = matches[0];
   if (rows.length !== 1 || matches.length !== 1 || !match) throw anchorConflict();
-  const { payload: card, title } = match;
+  const { payload: card, clip, stillTitle } = match;
   if (card.kind === "on_camera") return "On Camera";
   if (card.kind === "undefined") return card.description.trim() || "Visual";
   const labels: Record<string, string> = { clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic" };
   const description = card.source.kind === "unresolved_visual" ? card.source.description : undefined;
-  return [card.displayName, title, description, labels[card.pictureKind]].map(value => value?.trim()).find(Boolean) || "Visual";
+  return [card.displayName, clip && researchClipTitleV2(clip), stillTitle, description, labels[card.pictureKind]]
+    .map(value => value?.trim()).find(Boolean) || "Visual";
 }
 
 function savedReattachmentLabel(document: ScriptDocumentV2, { anchor, quotedText }: CommentAttachmentV2, cardLabel: string): string {
