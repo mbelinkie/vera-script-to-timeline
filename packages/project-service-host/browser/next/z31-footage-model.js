@@ -109,6 +109,7 @@ export function footageOccurrences(document, commentCounts = new Map()) {
       selectedSeconds: selectedSeconds(selected, pin, binding),
       needSeconds: kind === "primary" ? needSeconds(row, id, blocks) : null,
       clipId: clipKey(pin) ? pin.clipId : null, clipVersion: clipKey(pin) ? pin.clipVersion : null,
+      transcriptEvidence: pin?.transcriptEvidence ?? null,
       audioPolicy: ["mute", "quiet", "full"].includes(payload.audioPolicy) ? payload.audioPolicy : null,
       waiting: kind === "unattached", mediaUnavailable: true,
       approximateTimes: hasApproximateTimes(pin?.loggedSelection),

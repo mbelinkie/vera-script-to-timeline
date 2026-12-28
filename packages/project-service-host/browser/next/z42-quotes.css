@@ -11,7 +11,7 @@
   background-size: auto;
 }
 /* The lift captures the focus outline; do not paint it on unfocused controls. */
-[data-z42-card][data-df-family="z42-quote"] :is([data-z42-unwired], [data-q30place]):not(:focus-visible) {
+[data-z42-card][data-df-family="z42-quote"] :is([data-z42-unwired], [data-q30place], [data-q30used]):not(:focus-visible) {
   outline: none;
 }
 /* Inert placement/navigation remain focusable; only hover/focus reveals why. */
@@ -33,3 +33,21 @@
   white-space: nowrap;
   pointer-events: none;
 }
+
+/* r36 r27 uses menu: the same compact white list, positioned above the pill
+   outside the independently scrolling Library so no use is clipped. */
+[data-q30uselist] {
+  position: fixed; z-index: 90; min-width: 220px; max-width: 280px;
+  max-height: min(420px, 70vh); overflow: auto; display: grid; padding: 4px;
+  border: 1px solid #c9cdd3; border-radius: 7px; background: #fff;
+  box-shadow: 0 10px 26px rgb(0 0 0 / 18%);
+}
+[data-q30uselist] button {
+  display: grid; gap: 2px; padding: 6px 8px; border: none; border-radius: 5px;
+  background: transparent; text-align: left; cursor: pointer;
+}
+[data-q30uselist] button:hover { background: #f1f2f4; }
+[data-q30uselist] button:focus { outline: 2px solid #c49b50; outline-offset: -2px; }
+[data-q30uselist] button span:first-child { font: 600 12px/1.3 Inter, sans-serif; color: #16181c; }
+[data-q30uselist] button span:last-child { font: 400 11px/1.3 Inter, sans-serif; color: #5b636e; overflow-wrap: anywhere; }
+[data-z42-use-status] { font: 400 12px/1.3 Inter, sans-serif; color: #5b636e; }
