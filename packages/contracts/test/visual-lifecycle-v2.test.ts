@@ -836,6 +836,25 @@ describe("#578 stash one visual", () => {
     }
   });
 
+  it("#2239 restores a cutaway that sat beside On Camera inside the same visual", () => {
+    const row = rowOf(1, TEN, [
+      { at: 0, visual: "F" }, { at: 1, visual: "S3", in: "F" }, { at: 3, visual: "S1", in: "F" },
+      { at: 4, visual: "S2", in: "F" },
+      { at: 6, resume: "R1", of: "F" },
+    ]);
+    const original = documentOf([row]);
+    placed(original, 1, "S2")!.payload = { kind: "on_camera", presenterChoiceId: null };
+    expect(cards(original, 1)).toEqual(["F 0-1", "S3 1-3", "S1 3-4", "OC wide 4-6", "F resumes 6-10"]);
+    const saved = act(original, stash("S1", 1)).document;
+    expect(cards(saved, 1)).toEqual(["F 0-1", "S3 1-3", "OC wide 3-6", "F resumes 6-10"]);
+    const cue = saved.stash![0]!.originalVisualCue!;
+    const inserted = act(saved, { kind: "insert_stash_visual", stashRowId: id(60_002),
+      destinationRowId: rowId(1), destinationSlotId: slotId(1, "S1") }).document;
+    const attached = act(inserted, { kind: "attach_visual_to_words", blockId: rowId(1), slotId: slotId(1, "S1"),
+      startTokenId: cue.startTokenId, endTokenId: cue.endTokenId, restoreCutaways: [] }).document;
+    expect(cards(attached, 1)).toEqual(cards(original, 1));
+  });
+
   it("keeps missing historical references readable, rejects malformed cues, and preserves old JSON", () => {
     const stashed = act(twoRows(), stash("F", 1)).document;
     const cue = stashed.stash![0]!.originalVisualCue!;

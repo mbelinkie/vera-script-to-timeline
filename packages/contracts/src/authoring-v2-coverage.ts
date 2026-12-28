@@ -198,7 +198,9 @@ export function attachVisualV2(
   // Camera cutaways need historical boundaries because lifting their parent
   // coalesces them with the camera words freed by the lift.
   if (restoreCutaways !== undefined && container &&
-      (restoreCutaways.length || layout.visuals.some(visual => visual !== container && visual.start < end && start < visual.end))) {
+      (restoreCutaways.length || layout.visuals.some(visual => visual !== container && visual.start < end && start < visual.end &&
+        // On Camera beside these words grew over them when they were stashed. It only gives them back.
+        !(isCamera(visual) && (visual.start < start || end < visual.end))))) {
     return refusal("RESTORE_CUTAWAY_CHANGED", "The pictures on these words have changed. Choose a destination in Sorting.", slotId);
   }
   if (restoreCutaways !== undefined && !container) {

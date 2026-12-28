@@ -1642,8 +1642,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             views: others, build: script => build(script).operations,
           });
           if (!result.ok) {
-            const denied = refuse(result.message ?? rangeRefusal(result.failure));
-            return invalid?.chooseDestination ? { ...denied, chooseDestination: true } : denied;
+            const message = result.message ?? rangeRefusal(result.failure);
+            // Nothing was saved, and Sorting asks for the words instead.
+            if (invalid?.chooseDestination || result.failure === "destination") return { ok: false, chooseDestination: true, message };
+            return refuse(message);
           }
           recordRange(label, result.range, undoFocus, redoFocus);
           changed();
@@ -1666,6 +1668,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           const result = await response.json();
           if (live && latest() !== prior) throw scriptMoved;
           if (!read().writable || blocked()) return refuse("The script is no longer editable.");
+          if (result?.diagnostics?.[0]?.code === "RESTORE_CUTAWAY_CHANGED")
+            return { ok: false, chooseDestination: true, message: result.diagnostics[0].message };
           if (!response.ok || !matchesExtraCueRestore(prior, batch, result))
             return refuse(result?.diagnostics?.[0]?.message || "The visual restore was refused or could not be verified.");
           commit({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus },

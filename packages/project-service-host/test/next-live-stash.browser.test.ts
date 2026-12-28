@@ -3,6 +3,8 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
+import { applyVisualSequenceEditV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { originalVisualCueV2 } from "../../contracts/src/authoring-v2-coverage.js";
 import { researchRangeFixture } from "./research-range-fixture.js";
 import { caret, prose, savedTexts, shows, studio, undoFocused } from "./next-live-studio.js";
@@ -240,6 +242,87 @@ it.each(["signed in", "local"] as const)("#2239 restores the same spoken cue and
       await viewer.locator('#next-frame[data-state="ready"]').waitFor();
       expect(await viewer.locator("[data-xrestore], [data-z68-menu]").count()).toBe(0);
       await viewerContext.close();
+    }
+    expect(errors).toEqual([]);
+  } finally { await browser.close(); await f.stop(); }
+}, 120_000);
+
+it.each([["another picture", "signed in"], ["On Camera", "local"]] as const)("#2239 restores a visual under its %s cutaway, and asks when the pictures there changed, %s", async (kind, mode) => {
+  const f = await researchRangeFixture({ signedIn: mode === "signed in", singleUse: true });
+  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  try {
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(), errors: string[] = [];
+    page.setDefaultTimeout(15_000);
+    page.on("pageerror", error => errors.push(error.message));
+    if (mode === "signed in") await page.context().addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11),
+      url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+    else await f.open(page);
+    const poll = { timeout: 20_000 };
+    const put = async (change: (document: ScriptDocumentV2) => ScriptDocumentV2) => {
+      const head = await f.head();
+      await f.host.documents.putDocument(f.host.projectId, f.host.actors.owner!, {
+        expectedRevision: head.revision, clientMutationId: randomUUID(), document: change(structuredClone(head.document)) });
+    };
+    const rowOf = (document: ScriptDocumentV2) => {
+      const row = document.activeDraft.blocks.find(row => row.id === f.rowId);
+      if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("Missing original narration");
+      return { ...row, primaryVisualSequence: row.primaryVisualSequence };
+    };
+    const cover = (from: number, to: number, visualType: "onscreen_placeholder" | "on_camera") => put(document => {
+      const row = rowOf(document), words = row.tokens.filter(token => token.spoken !== false);
+      const result = applyVisualSequenceEditV2(document, row.primaryVisualSequence.version, { kind: "add_visual_on_selection",
+        blockId: row.id, slotId: randomUUID(), payloadId: randomUUID(), visualType,
+        startTokenId: words[from]!.id, endTokenId: words[to]!.id });
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      return result.document;
+    });
+    // What shows on which words. A restored visual keeps its payload, not its slot.
+    const cards = async () => projectPrimarySequenceV2((await f.head()).document).rows.find(row => row.blockId === f.rowId)!.cards
+      .map(card => [card.kind, card.payloadId, card.framing, card.startTokenIndex, card.endTokenIndexExclusive]);
+
+    await cover(3, 5, kind === "On Camera" ? "on_camera" : "onscreen_placeholder");
+    const before = await cards(), clipId = before[0]![1] as string;
+    expect(before.map(card => card.slice(3))).toEqual([[0, 3], [3, 6], [6, expect.any(Number)]]);
+    expect(before[2]![1]).toBe(clipId);
+    const address = `${f.host.origin}/next/?project=${f.host.projectId}&panel=stash&stash-view=script`;
+    const ready = async () => { await page.goto(address); await page.locator('#next-frame[data-state="ready"]').waitFor(); };
+    await ready();
+    const card = page.locator(`[data-z31-footage][data-z31-row="${f.rowId}"]`).first();
+    await card.hover();
+    await card.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    const restore = page.locator("[data-xrestore]");
+    await expect.poll(async () => (await cards()).some(card => card[1] === clipId), poll).toBe(false);
+    await ready();
+    const stashed = await f.head();
+    expect(await restore.innerText()).toBe("Restore");
+    await restore.click();
+    await expect.poll(cards, poll).toEqual(before);
+    expect(rowOf((await f.head()).document).unattachedVisuals ?? []).toEqual([]);
+    expect((await f.head()).revision).toBe(stashed.revision + 1);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await cards()).some(card => card[1] === clipId), poll).toBe(false);
+
+    // With Use current, the cutaway is kept in the same saved step.
+    await ready();
+    f.change();
+    const changed = await f.head();
+    await restore.click();
+    await page.locator('[data-z68-research-choice="update"]').click();
+    await expect.poll(cards, poll).toEqual(before);
+    expect((await f.head()).revision).toBe(changed.revision + 1);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await cards()).some(card => card[1] === clipId), poll).toBe(false);
+
+    // A picture has since taken the first words: Restore asks in Sorting and saves nothing.
+    await cover(0, 1, "onscreen_placeholder");
+    const taken = await f.head(), dialog = page.locator("[data-z56-dialog][open]");
+    for (const choice of ["keep", "update"]) {
+      await ready();
+      await restore.click();
+      await page.locator(`[data-z68-research-choice="${choice}"]`).click();
+      await dialog.locator("[data-extra-attach-row]").first().waitFor();
+      expect(await f.head()).toEqual(taken);
     }
     expect(errors).toEqual([]);
   } finally { await browser.close(); await f.stop(); }
