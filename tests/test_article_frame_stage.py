@@ -375,3 +375,108 @@ def test_article_still_key_equivalence_requires_exact_verified_source(
     )
     with pytest.raises(BuildJobError, match="temporal plan differs"):
         port._checked_compile(context, snapshot)
+
+
+def test_package_uses_exact_derived_article_inputs_and_rechecks_inventory(staging):
+    from vera_timeline_agent.build_package_stage import PackageStagePort, package_inputs
+
+    snapshot, base, directory, _ = staging
+    context = StageContext(
+        "project",
+        "job",
+        "snap",
+        "writing_interchange",
+        "key",
+        snapshot.write_root,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    port = build_compile_stage.CompileStagePort()
+    inputs = package_inputs(context, snapshot)
+    assert inputs["baseDependencies"] == base
+    assert inputs["dependencies"] == port.paths(context, snapshot)[
+        "manifest"
+    ].with_name("article-compiler-dependencies.json")
+    assert inputs["articleFrameInventory"] == directory / "inventory.json"
+    with pytest.raises(BuildJobError, match="missing regular artifact"):
+        PackageStagePort._verify_article_inputs(context, snapshot)
+    index = stage.stage_article_frames(
+        snapshot, base, directory, renew=lambda: None, verify_only=False
+    )
+    _, delivery, paths = port.verified_inputs(context, snapshot, verify_only=False)
+    assert paths["articleDependencies"] == inputs["dependencies"]
+    assert paths["articleFrameInventory"] == inputs["articleFrameInventory"]
+    assert delivery["inventoryHash"] == "sha256:" + hash_file(index)
+    PackageStagePort._verify_article_inputs(context, snapshot)
+    derived = inputs["dependencies"]
+    original = derived.read_bytes()
+    derived.write_bytes(original + b" ")
+    with pytest.raises(BuildJobError, match="compiler dependency binding changed"):
+        PackageStagePort._verify_article_inputs(context, snapshot)
+    derived.write_bytes(original)
+    shot = json.loads(index.read_bytes())["shots"][0]
+    frame = directory / shot["directory"] / "frame-000000.png"
+    frame.write_bytes(frame.read_bytes() + b"changed")
+    with pytest.raises(BuildJobError, match="bytes or clock"):
+        PackageStagePort._verify_article_inputs(context, snapshot)
+
+
+def test_package_rejects_orphan_article_delivery_on_legacy_document(staging):
+    from vera_timeline_agent.build_package_stage import package_inputs
+
+    snapshot, base, directory, _ = staging
+    snapshot.build_document.write_text('{"activeDraft":{"blocks":[]}}')
+    context = StageContext(
+        "project",
+        "job",
+        "snap",
+        "writing_interchange",
+        "key",
+        snapshot.write_root,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    inputs = package_inputs(context, snapshot)
+    assert inputs["dependencies"] == base
+    assert "articleFrameInventory" not in inputs
+    directory.mkdir()
+    with pytest.raises(BuildJobError, match="unexpected article delivery"):
+        package_inputs(context, snapshot)
+
+
+def test_verified_article_inputs_reject_base_change_during_replan(staging, monkeypatch):
+    snapshot, base, directory, _ = staging
+    context = StageContext(
+        "project",
+        "job",
+        "snap",
+        "compiling",
+        "key",
+        snapshot.write_root,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    stage.stage_article_frames(
+        snapshot, base, directory, renew=lambda: None, verify_only=False
+    )
+    original = build_compile_stage.verify_article_delivery
+
+    def changed(*args, **kwargs):
+        verified = original(*args, **kwargs)
+        base.write_bytes(base.read_bytes() + b" ")
+        return verified
+
+    monkeypatch.setattr(build_compile_stage, "verify_article_delivery", changed)
+    with pytest.raises(BuildJobError, match="base dependencies changed"):
+        build_compile_stage.CompileStagePort.verified_inputs(
+            context, snapshot, verify_only=False
+        )
+    assert not build_compile_stage.CompileStagePort.article_input_paths(
+        context, snapshot
+    )["articleDependencies"].exists()
