@@ -95,14 +95,12 @@ describe("#382 private build transport boundary", () => {
       );
       expect(h.countdownBytes).toHaveBeenLastCalledWith(projectId, descriptor, ordinal);
       const deliver = agentResponseDelivery(response);
-      if (shared) {
-        const enqueue = vi.fn();
-        await deliver!(enqueue);
-        expect(h.deliverFrozenToAgent).toHaveBeenLastCalledWith(
-          { projectId, agentToken: machineToken, credentialVersion: 3 }, jobId, 2, enqueue,
-        );
-        expect(enqueue).toHaveBeenCalledOnce();
-      } else expect(deliver).toBeUndefined();
+      const enqueue = vi.fn();
+      await deliver!(enqueue);
+      expect(h.deliverFrozenToAgent).toHaveBeenLastCalledWith(
+        { projectId, agentToken: machineToken, credentialVersion: 3 }, jobId, 2, enqueue,
+      );
+      expect(enqueue).toHaveBeenCalledOnce();
     }
     expect((await send(2)).status).toBe(404);
     h.frozenForAgent.mockResolvedValue(frozen([]));

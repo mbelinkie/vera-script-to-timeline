@@ -178,8 +178,8 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         if (!Number.isSafeInteger(epoch)) return invalid();
         const credential = machine(request, agentLease[1]!);
         const jobId = agentLease[2]!;
-        const frozenReply = (response: Response) => deps.authorization.sharedCatalog ?
-          guardResponseDelivery(response, enqueue => deps.status.deliverFrozenToAgent(credential, jobId, epoch, enqueue)) : response;
+        const frozenReply = (response: Response) =>
+          guardResponseDelivery(response, enqueue => deps.status.deliverFrozenToAgent(credential, jobId, epoch, enqueue));
         if (agentLease[5] !== undefined && request.method === "GET" && request.body === null) {
           const ordinal = Number(agentLease[5]);
           if (!Number.isSafeInteger(ordinal)) return invalid();

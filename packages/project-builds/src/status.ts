@@ -193,12 +193,16 @@ async function dispatchForUpdate(db: SqlClient, projectId: string, jobId: string
 async function checkLease(db: SqlClient, projectId: string, jobId: string,
   agentId: string, epoch: number, now: string): Promise<DispatchRow> {
   const row = await dispatchForUpdate(db, projectId, jobId);
+  assertLease(row, agentId, epoch, now);
+  return row;
+}
+
+function assertLease(row: DispatchRow, agentId: string, epoch: number, now: string): void {
   if (row.assigned_agent_id !== agentId || safeNumber(row.lease_epoch) !== epoch ||
       !["leased", "running"].includes(row.status) || row.lease_expires_at === null ||
       new Date(row.lease_expires_at).getTime() <= new Date(now).getTime()) {
     throw new BuildServiceError("lease_conflict", 409);
   }
-  return row;
 }
 
 export class ProjectBuildStatusService {
@@ -485,8 +489,7 @@ export class ProjectBuildStatusService {
       const frozen = await loadFrozen(db, projectId, jobId);
       await assertSubmitter(db, this.auth, frozen.row);
       // Recheck mutable head + selected accepted pins immediately before worker materialization.
-      if (!await stillCurrent(db, frozen.row) ||
-          !await verifiedPins(db, projectId, frozen.pins, this.sources)) {
+      if (!await this.frozenInputIsCurrent(db, frozen)) {
         await db.query(
           "UPDATE stt_build_dispatches SET status='stale_snapshot',reason_code='stale_snapshot'," +
             "lease_expires_at=NULL,updated_at=$3 WHERE project_id=$1 AND job_id=$2",
@@ -526,13 +529,20 @@ export class ProjectBuildStatusService {
     return outcome;
   }
 
-  /** Keep the submitter's catalog membership and the active lease locked through HTTP enqueue. */
+  private async frozenInputIsCurrent(db: SqlClient, frozen: Awaited<ReturnType<typeof loadFrozen>>, lock = false) {
+    return await stillCurrent(db, frozen.row, lock) &&
+      await verifiedPins(db, frozen.row.project_id, frozen.pins, this.sources);
+  }
+
+  /** Keep the submitter's membership, frozen-input authority and lease locked through HTTP enqueue. */
   async deliverFrozenToAgent(input: AgentCredentialInput, jobId: string, epoch: number, enqueue: () => void): Promise<void> {
     await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
-      await checkLease(db, projectId, jobId, agentId, epoch, now);
+      const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
       await assertSubmitter(db, this.auth, frozen.row);
+      if (!await this.frozenInputIsCurrent(db, frozen, true)) throw new BuildServiceError("stale_snapshot", 409);
+      assertLease(dispatch, agentId, epoch, checkedNow(this.clock));
       enqueue();
     }, { jobId, delivery: true });
   }
