@@ -375,6 +375,16 @@ it("#2429 folds only a note's descendants with click, Enter and Space, independe
     const counts = await root(editor).locator("[data-breakdown]").innerText();
     for (const page of [editor, viewer]) {
       await visible(page, all);
+      // Exercise the pre-existing chevron first: the pinned baseline must fail
+      // because clicking it leaves descendants visible, not because a new
+      // data-z44-note-fold test selector is absent.
+      const existingArrow = item(page, parent.id).locator(`button[data-chev="${parent.id}"]`);
+      expect(await existingArrow.count()).toBe(1);
+      await existingArrow.click();
+      await visible(page, [parent.id, other.id, otherLeaf.id]);
+      await state(page, parent.id, parent.text, false);
+      await existingArrow.click();
+      await visible(page, all);
       await state(page, parent.id, parent.text, true);
       expect(await fold(page, leaf.id).count()).toBe(0);
     }
