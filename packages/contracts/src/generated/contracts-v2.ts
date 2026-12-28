@@ -2267,6 +2267,10 @@ export interface CompilerDependenciesV2 {
   rowAudioLowAttenuationDb?: number;
   rowAudioTreatment?: RowAudioTreatmentV2;
   /**
+   * Opt in to the offline music and ambience level curve under narration and speech. Prep Media does not set this input.
+   */
+  rowAudioDucking?: "speech-v1";
+  /**
    * Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.
    */
   musicBindings?: (ReadyMusicBindingV2 | MissingMusicBindingV2)[];
@@ -3148,7 +3152,7 @@ export interface YouTubePageCompositeV1 {
   framing: YouTubePresentationCropV2;
 }
 /**
- * Verified music bed treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.
+ * Verified row audio treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.
  */
 export interface MusicEventV2 {
   spanId: string;
@@ -3156,9 +3160,22 @@ export interface MusicEventV2 {
   endRowId: string;
   audioHash: string;
   gainDb: number;
+  /**
+   * Music and ambience only. Strictly ordered by frame offset from the cue's record start, including its end boundary when needed. Interpolate linearly in dB and use gainDb outside the points.
+   *
+   * @minItems 2
+   */
+  levelPoints?: [RowAudioLevelPointV2, RowAudioLevelPointV2, ...RowAudioLevelPointV2[]];
   fadeInFrames: number;
   fadeOutFrames: number;
   requestedEndFrame: number;
+}
+export interface RowAudioLevelPointV2 {
+  frameOffset: number;
+  /**
+   * Gain in thousandths of a decibel, rounded to the nearest integer with ties toward the higher gain.
+   */
+  gainMilliDb: number;
 }
 export interface StillPictureTreatmentV2 {
   kind: "still";
@@ -3615,6 +3632,7 @@ export interface AuthoringProjectSettingsV2 {
     featherPageUnits: number;
   };
   transitions?: ProjectTransitionsV2;
+  renderPresets?: ProjectRenderPresetsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
 export interface PresenterStillReference2 {
@@ -3686,6 +3704,21 @@ export interface ProjectTransitionsV2 {
     brollToPresenter: string | null;
     brollToBroll: string | null;
   };
+}
+/**
+ * Project list of tested Resolve MP4 presets. Absent means an empty list.
+ */
+export interface ProjectRenderPresetsV2 {
+  entries: ProjectRenderPresetV2[];
+  /**
+   * ID of one of the saved entries, or null when no default is set.
+   */
+  defaultId: string | null;
+}
+export interface ProjectRenderPresetV2 {
+  id: string;
+  name: string;
+  fingerprint: string;
 }
 /**
  * Immutable project-owned PNG sequence; absent means no countdown.

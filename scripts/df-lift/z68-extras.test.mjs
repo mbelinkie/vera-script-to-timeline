@@ -9,7 +9,7 @@ import * as few from "../../packages/project-service-host/browser/next/z68-extra
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";
 import { projectZ68, extrasBreakdown, extrasCountLine, OPEN } from "../../packages/project-service-host/browser/next/z68-extras-model.js";
 import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
-import { renderZ68, viewAddress, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
+import { renderZ68, viewAddress, z68Template, z68View, renderExtraMenu } from "../../packages/project-service-host/browser/next/z68-extras.js";
 import region from "../../packages/project-service-host/browser/next/98-z68-extras.region.js";
 
 class Element {
@@ -135,9 +135,12 @@ test("Extras owns one shared Stash header, native close, arrival focus and resiz
     assert.equal(slot.nodes.length, 0);
     params.set("panel", "stash");
     ctx.savedProject = { ...savedProject, headerContext: { role: "viewer" } };
-    assert.equal(region.shouldLoadStyles(ctx), false);
+    assert.equal(region.shouldLoadStyles(ctx), true);
     region.mount(ctx);
-    assert.equal(slot.nodes.length, 0);
+    assert.equal(slot.nodes.length, 2);
+    assert.equal(slot.querySelectorAll("[data-xrestore]").length, 0);
+    assert.equal(slot.querySelectorAll("[data-more]").length, 0);
+    dispose();
   }
 });
 
@@ -243,13 +246,13 @@ test("nothing from the script: TL1107's empty view", () => {
   }
 });
 
-test("only Producers and Editors on the Stash tab with the From the script view get it", () => {
+test("verified roles on Stash with the From the script view get it", () => {
   const params = query => new URLSearchParams(query);
   assert.equal(z68View(params("panel=stash&stash-view=script")), "script");
   assert.equal(z68View(params("panel=stash")), null);
   assert.equal(z68Template(sample(), params("panel=stash&stash-view=script")), few);
   assert.equal(z68Template(blank("producer"), params("panel=stash&stash-view=script")), empty);
-  assert.equal(z68Template(blank("viewer"), params("panel=stash&stash-view=script")), null);
+  assert.equal(z68Template(blank("viewer"), params("panel=stash&stash-view=script")), empty);
   assert.equal(z68Template(sample(), params("stash-view=script")), null);
   assert.equal(z68Template(sample(), params("panel=stash")), null);
 });
@@ -270,10 +273,10 @@ test("Extras uses the real Stash address and preserves project, sorting and frag
   assert.equal(z68View(scriptParams), "script");
   assert.equal(z68Template(sample(), scriptParams), few);
   scriptParams.set("role", "producer");
-  assert.equal(z68Template(blank("viewer"), scriptParams), null, "address cannot grant editing authority");
+  assert.equal(z68Template(blank("viewer"), scriptParams), empty, "read-only view is based on the receipt, not the address");
 });
 
-test("Restore and ⋯ stay inert; the shared size, picker and filter are live", () => {
+test("Without a writable owner Restore and ⋯ are inert; the shared size, picker and filter are live", () => {
   const picks = [], filters = [], preferences = createViewPreferences();
   preferences.set("stash", 160);
   const saved = sample(), before = structuredClone(saved);
@@ -361,7 +364,7 @@ test("isolated TL1107 few fixture projects real saved rows, group and nested not
   const params = new URLSearchParams("panel=stash&stash-view=script");
   for (const role of ["producer", "editor", "viewer", "researcher", undefined]) {
     const saved = { headerContext: { role }, head: { document } };
-    assert.equal(z68Template(saved, params), ["producer", "editor"].includes(role) ? few : null);
+    assert.equal(z68Template(saved, params), ["producer", "editor", "viewer", "researcher"].includes(role) ? few : null);
   }
   const saved = { headerContext: { role: "producer" }, head: { document } };
   for (const viewport of sizes) {
@@ -511,6 +514,237 @@ test("Extras visual-only summaries prefer a saved placement label over the sourc
   assert.equal(visual.text, "Wake close-up · 0:06");
   assert.equal(visual.sum, "Visual-only row “Wake close-up”");
   assert.equal(visual.aria, "From Arrival. Visual-only row “Wake close-up”. After “The ferry comes round the…”");
+});
+
+test("direct Restore captures the displayed exact gap, complete group and no unproven cue", async () => {
+  const { captureExtraRestore, originalExtraGap } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const document = sample().head.document;
+  const gap = (sectionId, afterRowId, beforeRowId) => ({ sectionId, afterRowId, beforeRowId });
+  assert.deepEqual(originalExtraGap(document, gap("h2", "a2", null)), gap("h1", "a2", null));
+  assert.deepEqual(originalExtraGap(document, gap("h1", null, "a2")), gap("h1", "a1", "a2"));
+  assert.deepEqual(originalExtraGap(document, gap("h3", "lost", null)), gap("h3", null, null));
+  assert.equal(originalExtraGap(document, gap("gone", "a2", null)), null);
+  assert.equal(originalExtraGap(document, gap("h2", "lost", "g1")), null);
+  assert.equal(originalExtraGap(document, {}), null);
+  const group = captureExtraRestore(document, "m1");
+  assert.deepEqual(group.rowIds, ["m1", "m2"]);
+  assert.equal(group.groupId, "g");
+  assert.equal(group.kind, "place_stash_group");
+  assert.equal(captureExtraRestore(document, "m2"), null, "not a second independent item");
+  assert.equal(captureExtraRestore(document, "r1").kind, "place_stash_rows");
+  assert.deepEqual(captureExtraRestore(document, "r1").destination, gap("h1", "a2", null));
+  assert.equal(captureExtraRestore(document, "v1").kind, "restore_stash_rows");
+  assert.equal(captureExtraRestore(document, "l1"), null);
+  assert.equal(captureExtraRestore(document, "d1"), null);
+  const changed = structuredClone(document);
+  changed.stash.find(bundle => bundle.id === "b-grp").rows.pop();
+  changed.stash.push({ id: "other", rows: [row("m2", "Second of the pair.")], originalGap: gap("h2", "g1", null) });
+  assert.equal(captureExtraRestore(changed, "m1"), null, "mixed origins cannot prove one group destination");
+});
+
+test("writable Restore sends the captured intent, not a recaptured source; read-only cannot dispatch", () => {
+  const saved = sample(), calls = [];
+  const root = renderZ68(dom, sizes[0], saved, { writable: true, restore: (intent, item) => calls.push([intent, item.id]) });
+  const controls = root.querySelectorAll("[data-xrestore]");
+  assert.equal(controls[0].hasAttribute("data-z68-unwired"), false);
+  saved.head.document.stash[1].originalGap.afterRowId = "changed-after-render";
+  controls[0].fire("click");
+  assert.equal(calls[0][1], "v1");
+  assert.deepEqual(calls[0][0].rowIds, ["v1"]);
+  assert.deepEqual(calls[0][0].destination, { sectionId: "h1", afterRowId: "a1", beforeRowId: "a2" });
+  controls[1].fire("click");
+  assert.deepEqual(calls[1][0].rowIds, ["m1", "m2"]);
+  controls[3].fire("click");
+  assert.equal(calls.length, 2, "Sorting fallback cannot mutate directly");
+  const locked = renderZ68(dom, sizes[0], saved, { writable: false, restore: () => assert.fail("read-only dispatch") });
+  assert.equal(locked.querySelectorAll("[data-xrestore]").length, 0);
+  assert.equal(locked.querySelectorAll("[data-more]").length, 0);
+  const viewer = renderZ68(dom, sizes[0], { ...saved, headerContext: { role: "viewer" } }, { writable: true, restore: () => assert.fail("Viewer dispatch") });
+  assert.equal(viewer.querySelectorAll("[data-xrestore]").length, 0);
+});
+
+test("live Extras Restore tolerates peer prose but refuses changed source or original gap", async () => {
+  for (const scenario of ["peer", "classic", "gap", "source"]) {
+    const savedProject = sample(), slot = new Element("div"), calls = [], alerts = [];
+    Object.assign(savedProject.head.document.stash[1].rows[0].researchClip,
+      { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
+    const head = structuredClone(savedProject.head.document);
+    savedProject.project = { projectId: "p" };
+    savedProject.scriptActions = { state: () => ({ document: head }), captureCurrent: () => () => true,
+      headers: () => ({ "X-VERA-Authoring": "1", "X-VERA-CSRF": "synthetic" }),
+      request: async (path, options) => {
+        assert.equal(path, "/authoring/projects/p/research-choices/v1");
+        assert.equal(options.method, "GET");
+        assert.equal(options.headers["X-VERA-CSRF"], "synthetic");
+        return Response.json({ kind: "current", occurrenceId: "v1", researchProjectId: "rp", clipId: "c",
+          saved: { clipVersion: 2 } });
+      } };
+    const href = "https://example.test/next/?panel=stash&stash-view=script";
+    const document = { ...dom, defaultView: { location: { href }, alert: message => alerts.push(message) } };
+    const edits = { writable: true, live: scenario !== "classic", state: () => ({ document: head }),
+      placement: async intent => { calls.push(intent); return { ok: true }; } };
+    region.mount({ document, params: new URL(href).searchParams, savedProject, edits, viewport: () => sizes[0],
+      requireSlot: () => slot, defer() {}, onResize() {} });
+    head.activeDraft.blocks.find(block => block.id === "a1").text += " peer";
+    if (scenario === "gap") head.activeDraft.blocks.splice(head.activeDraft.blocks.findIndex(block => block.id === "a2"), 0, row("new", "New row"));
+    if (scenario === "source") head.stash.find(bundle => bundle.rows.some(row => row.id === "v1")).rows[0].text = "changed";
+    slot.nodes[1].querySelectorAll("[data-xrestore]")[0].fire("click");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, scenario === "peer" ? 1 : 0, scenario + ": " + alerts.join("; "));
+    if (scenario === "peer") assert.deepEqual(calls[0].destination, { sectionId: "h1", afterRowId: "a1", beforeRowId: "a2" });
+  }
+});
+
+test("Extras menu separates idle, held and placed commands; group identity is exact", async () => {
+  const { captureExtraSource, sameExtraSource, extraMenuItems, extraTransferOperations } =
+    await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const doc = sample().head.document;
+  const group = captureExtraSource(doc, "m1");
+  assert.deepEqual(group.ids, ["m1", "m2"]);
+  const menuActions = extraMenuItems(doc, "m1", null, true);
+  assert.match(menuActions[0].sub, /^(Back|Its place)/);
+  assert.equal(menuActions[1].sub, "Choose a different row");
+  const trigger = dom.createElementNS("", "button");
+  trigger.setAttribute("data-more", "m1");
+  trigger.setAttribute("aria-label", "Actions");
+  const menu = renderExtraMenu(dom, trigger, menuActions);
+  assert.equal(menu.getAttribute("role"), "menu");
+  assert.equal(menu.querySelectorAll("[data-sact]").length, 4);
+  assert.deepEqual(menu.querySelectorAll("[data-z68-action-sub]").map(node => node.textContent), menuActions.slice(0, 2).map(item => item.sub));
+  assert.deepEqual(menuActions.map(item => item.key),
+    ["restore-extra", "elsewhere", "duplicate-extra", "delete"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", {}, true).map(item => item.key), ["add-extra"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", { held: [group] }, true).map(item => item.key), ["choose", "cancel-extra"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", { placed: ["m1"] }, true).map(item => item.key), ["cancel-extra"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", null, false), []);
+  const gap = { sectionId: "h3", afterRowId: null, beforeRowId: null };
+  assert.deepEqual(extraTransferOperations(doc, group, { gap }, () => "unused"),
+    { kind: "command", command: { kind: "place_stash_group", groupId: "g", destination: gap } });
+  // Keep the representative and order resolvable: a change inside the second
+  // member must independently invalidate the captured group's saved snapshot.
+  const edited = structuredClone(doc);
+  edited.stash.flatMap(bundle => bundle.rows).find(row => row.id === "m2").text += " Peer edit.";
+  const currentGroup = captureExtraSource(edited, "m1");
+  assert.deepEqual(currentGroup.ids, group.ids);
+  assert.equal(currentGroup.groupId, group.groupId);
+  assert.notEqual(currentGroup.snapshot, group.snapshot);
+  assert.equal(sameExtraSource(edited, group), false, "changed member invalidates a still-resolvable group");
+  assert.equal(extraTransferOperations(edited, group, { gap }, () => "unused"), null);
+  doc.stashGroups[0].rowIds.reverse();
+  assert.equal(sameExtraSource(doc, group), false);
+  assert.equal(extraTransferOperations(doc, group, { gap }, () => "unused"), null);
+});
+
+test("visual choice captures exact spoken IDs and refuses a changed row or missing duration", async () => {
+  const { captureExtraSource, extraCueSelection, extraTransferOperations } =
+    await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const doc = sample().head.document;
+  doc.id = "doc"; doc.projectId = "project";
+  const target = doc.activeDraft.blocks[1];
+  Object.assign(target, { text: "One two", state: "active", version: 1,
+    tokens: [{ id: "one", startOffset: 0, endOffset: 3 }, { id: "two", startOffset: 4, endOffset: 7 }],
+    primaryVisualSequence: { version: 1 } });
+  doc.stashOutline.find(entry => entry.rowId === "v1").kind = "clip";
+  const source = captureExtraSource(doc, "v1");
+  const cue = extraCueSelection(doc, target.id, "one", "two");
+  assert.ok(cue);
+  const batch = extraTransferOperations(doc, source, { cue }, () => "slot");
+  assert.deepEqual(batch.operations.map(item => item.command.kind), ["insert_stash_visual", "attach_visual_to_words"]);
+  assert.equal(batch.operations[1].expectedSequenceVersion, 2);
+  assert.equal(batch.operations[1].command.endTokenId, "two");
+  const gap = { sectionId: "h3", afterRowId: null, beforeRowId: null };
+  assert.equal(extraTransferOperations(doc, source, { gap }, () => "slot"), null);
+  const row = doc.stash.flatMap(bundle => bundle.rows).find(row => row.id === "v1");
+  row.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 2, durationFrames: 12 } };
+  const bounded = captureExtraSource(doc, "v1");
+  assert.equal(extraTransferOperations(doc, bounded, { gap }, () => "slot")?.command.kind, "place_stash_rows");
+  row.visualOnlyTiming.selectedSourceRange.durationFrames = 0;
+  assert.equal(extraTransferOperations(doc, captureExtraSource(doc, "v1"), { gap }, () => "slot"), null);
+  delete row.visualOnlyTiming;
+  target.version++;
+  assert.equal(extraTransferOperations(doc, source, { cue }, () => "slot"), null);
+  target.tokens[1].spoken = false;
+  assert.equal(extraCueSelection(doc, target.id, "one", "two"), null);
+});
+
+test("TL1107 asks per saved occurrence, not per Research source; Cancel writes nothing", async () => {
+  const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const { extraResearchUses, resolveExtraResearch } = await import("../../packages/project-service-host/browser/next/z68-research.js");
+  const doc = sample().head.document;
+  const row = doc.stash[1].rows[0];
+  Object.assign(row.researchClip, { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
+  row.additionalVisuals = [{ payload: { payloadId: "child" }, researchClip: { ...row.researchClip } }];
+  const source = captureExtraSource(doc, "v1"), requests = [], notices = [], before = structuredClone(doc);
+  assert.deepEqual(extraResearchUses(doc, source).map(use => use.id), ["v1", "child"]);
+  const compare = async id => {
+    requests.push(id);
+    return { kind: "update_available", occurrenceId: id, researchProjectId: "rp", clipId: "c",
+      saved: { clipVersion: 2, startMs: 2000, endMs: 8000 }, changed: { clipVersion: 3, startMs: 3000, endMs: 9000 } };
+  };
+  const result = await resolveExtraResearch({ source, state: () => ({ document: doc, revision: 1 }), compare,
+    decide: async notice => { notices.push(notice.use.id); return notices.length === 1 ? "update" : "cancel"; } });
+  assert.deepEqual(requests, ["v1", "child"]);
+  assert.deepEqual(notices, requests);
+  assert.equal(result.ok, false);
+  assert.deepEqual(doc, before);
+});
+
+test("Use is remembered with the item and writes nothing; Keep and an unknown source never offer it", async () => {
+  const { captureExtraSource, sameExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const { resolveExtraResearch, confirmSortingSources } = await import("../../packages/project-service-host/browser/next/z68-research.js");
+  const doc = sample().head.document;
+  Object.assign(doc.stash[1].rows[0].researchClip, { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
+  const source = captureExtraSource(doc, "v1"), before = structuredClone(doc);
+  const view = { kind: "update_available", occurrenceId: "v1", researchProjectId: "rp", clipId: "c",
+    saved: { clipVersion: 2, startMs: 2000, endMs: 8000 }, changed: { clipVersion: 3, startMs: 3000, endMs: 9000 } };
+  const args = { source, state: () => ({ document: doc, revision: 5 }), compare: async () => view };
+  assert.deepEqual((await resolveExtraResearch({ ...args, decide: async () => "keep" })).updates, []);
+  const unknown = await resolveExtraResearch({ ...args, compare: async () => null, decide: async notice => {
+    assert.equal(notice.view, null); return "keep";
+  } });
+  assert.deepEqual([unknown.ok, unknown.updates], [true, []]);
+  assert.equal((await resolveExtraResearch({ ...args, compare: async () => ({ ...view, clipId: "wrong" }),
+    decide: async notice => { assert.equal(notice.view, null); return "update"; } })).ok, false);
+  const result = await resolveExtraResearch({ ...args, decide: async () => "update" });
+  assert.deepEqual([result.ok, result.updates], [true, [view]]);
+  assert.deepEqual(doc, before);
+  assert.ok(sameExtraSource(doc, result.source), "the item with its choice is still the saved item");
+
+  // Before Accept it is read again: the same offer is not asked twice, a newer one is.
+  const again = decide => resolveExtraResearch({ ...args, source: result.source, decide });
+  assert.deepEqual((await again(() => assert.fail("already chosen"))).updates, [view]);
+  const newer = { ...view, changed: { clipVersion: 4, startMs: 4000, endMs: 9000 } };
+  let asked = 0;
+  const keep = await resolveExtraResearch({ ...args, source: result.source, compare: async () => newer,
+    decide: async () => { asked++; return "keep"; } });
+  assert.deepEqual([asked, keep.updates], [1, []]);
+  const saved = sample(), used = [];
+  saved.project = { projectId: "p" };
+  saved.scriptActions = { state: () => ({ document: doc }), captureCurrent: () => () => true, headers: () => ({}),
+    request: async () => Response.json(view) };
+  assert.equal(await confirmSortingSources({ alert: assert.fail }, saved, [result.source], (...choice) => used.push(choice)), true);
+  assert.deepEqual(used, [["v1", [view]]]);
+});
+
+test("region Research wiring refuses missing capabilities and stale page ownership before Sorting acceptance", async () => {
+  const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const { confirmSortingSources } = await import("../../packages/project-service-host/browser/next/z68-research.js");
+  const saved = sample(), doc = saved.head.document, alerts = [];
+  Object.assign(doc.stash[1].rows[0].researchClip, { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
+  const source = captureExtraSource(doc, "v1");
+  const view = { alert: text => alerts.push(text) };
+  saved.project = { projectId: "p" };
+  assert.equal(await confirmSortingSources(view, saved, [source]), false);
+  let current = true;
+  saved.scriptActions = { state: () => ({ document: doc }), captureCurrent: () => () => current,
+    headers: () => ({ "X-VERA-Authoring": "1" }), request: async () => {
+      current = false;
+      return Response.json({ kind: "current", occurrenceId: "v1", researchProjectId: "rp", clipId: "c",
+        saved: { clipVersion: 2 } });
+    } };
+  assert.equal(await confirmSortingSources(view, saved, [source]), false);
+  assert.match(alerts[0], /could not be verified/u);
+  assert.match(alerts[1], /saved item changed/u);
 });
 
 test("mounted Extras shares the relative size and updates without rebuilding the filtered tree", () => {

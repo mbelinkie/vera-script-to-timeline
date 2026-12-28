@@ -9,3 +9,4 @@ export * from "./http-builds.js";
 export * from "./agent-delivery.js";
 export * from "./resolve-inventory.js";
 export * from "./requests.js";
+export { BuildRequestEmailDelivery, type BuildRequestEmail, type BuildRequestEmailOptions, type BuildRequestEmailSender } from "./request-email.js";

@@ -31,7 +31,9 @@ function footageText(card) {
   const duration = standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";
-  const note = standalone
+  const note = card.localVideoId
+    ? "Local video in a visual-only row." + (card.audioPolicy === "mute" ? " No sound." : "")
+    : standalone
     ? "Visual-only footage row timed by its media. Program sound plays at full level; there are no narration anchors."
     : card.waiting ? "Waiting for words."
       : card.cutaway ? "Full-frame footage cutaway. Narration is VO until On Camera resumes."
@@ -177,10 +179,10 @@ export function paintFootageFrame(element, card, url) {
 export function jumpToFootage(root, clipId, index, timers = globalThis) {
   const card = [...root.querySelectorAll("[data-z31-footage]")]
     .filter(node => node.getAttribute("data-z31-clip") === clipId)[index];
-  return flashFootage(card, timers);
+  return flashScriptLocation(card, timers);
 }
 
-function flashFootage(card, timers) {
+export function flashScriptLocation(card, timers) {
   const scroller = card?.closest("[data-scroller]");
   if (!card || !scroller) return null;
   scroller.scrollTop += card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 90;
@@ -201,11 +203,11 @@ export function jumpToFootageUse(root, savedDocument, snapshot, timers = globalT
     node.getAttribute("data-z31-placement") === use.placementId &&
     node.getAttribute("data-z31-clip") === use.clipId &&
     node.getAttribute("data-z31-clip-version") === String(use.version));
-  return flashFootage(card ?? row, timers);
+  return flashScriptLocation(card ?? row, timers);
 }
 
-export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor") {
-  const cards = footageOccurrences(savedDocument, commentCounts);
+export function mountFootage(root, savedDocument, viewport, role, commentCounts, picture, writable = role === "producer" || role === "editor", localFiles) {
+  const cards = footageOccurrences(savedDocument, commentCounts, localFiles);
   if (root.id !== "z20-script" || root.querySelector("[data-z31-footage]")) {
     throw new Error("Invalid or already populated footage root");
   }

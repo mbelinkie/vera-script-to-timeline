@@ -19,6 +19,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from .resolve_studio_versions import STUDIO_21_1_1, STUDIO_21_2_0
+
 
 class MotionRefusal(ValueError):
     """The requested native image effect has no exact verified output proof."""
@@ -29,6 +31,8 @@ _SOURCE_ID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\Z")
 MAX_STILL_EDGE = 8192
 MAX_STILL_PIXELS = 16_777_216  # Same decoded pixel budget as Local Media Import.
 MAX_STILL_PNG_BYTES = 56 * 1024 * 1024  # RGB8 plus PNG container overhead.
+IMAGE_MOTION_PROOF_VERSION = ".".join(STUDIO_21_1_1)
+_PREPARED_MOTION_PROOF_VERSION = ".".join(STUDIO_21_2_0)
 
 # Start slightly inside the fill crop so the centered move has margin at
 # both ends. The native effect interpolates over the authored clip length.
@@ -167,7 +171,9 @@ def production_qualification(
     if dimensions is None:
         return None
     width, height = dimensions
-    version = "21.2.0.6" if prepared_image else "21.1.1.10"
+    version = (
+        _PREPARED_MOTION_PROOF_VERSION if prepared_image else IMAGE_MOTION_PROOF_VERSION
+    )
     if not prepared_image and dimensions not in {
         (1000, 1000),
         (1600, 900),
@@ -472,7 +478,7 @@ def admit_motion(
     framing: str,
     background: str = "#000000",
     edition: str = "studio",
-    version: str = "21.1.1.10",
+    version: str = IMAGE_MOTION_PROOF_VERSION,
     route: str = "native_otio",
 ) -> Qualification:
     """Check all pinned source/profile/duration/effect inputs before any write."""

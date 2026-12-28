@@ -56,7 +56,7 @@ export default {
         assert.equal(await state.locator('[data-z77-cue="unresolved"]').count(), Number(missing));
         const simplify = state.getByRole("checkbox", { name: "Simplify brief camera changes" });
         assert.equal(await simplify.getAttribute("aria-checked"), "false");
-        assert.equal(await simplify.getAttribute("aria-disabled"), "true");
+        assert.equal(await simplify.isEnabled(), true);
         const create = state.getByRole("button", { name: "Create prompter script" });
         assert.equal(await create.isEnabled(), true);
         assert.equal(await state.getByText("1 passage has no OC or VO yet", { exact: true }).count(), Number(missing));

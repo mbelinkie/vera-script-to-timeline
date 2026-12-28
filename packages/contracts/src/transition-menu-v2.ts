@@ -6,6 +6,13 @@ import type { V2Rate, V2TransitionAlignment } from "./transition-boundary-v2.js"
 export const CROSS_DISSOLVE_MENU_ID = "resolve/native/simple/cross-dissolve";
 export const EDGE_WIPE_MENU_ID = "resolve/native/simple/13";
 
+export const TRANSITION_MENU_BUILDS_V2 = {
+  crossDissolve: ["21.1.1.10", "21.2.0.6"],
+  openingFade: ["21.1.1.10", "21.2.0.6"],
+  edgeWipe: ["21.2.0.6"],
+  restrictedCrossDissolve: ["21.2.0.6"],
+} as const;
+
 export interface TransitionMenuDescriptorV2 {
   readonly id: string;
   readonly effect: "Cross Dissolve" | "Edge Wipe";
@@ -138,6 +145,12 @@ const unavailable = (reason: string): TransitionAvailabilityV2 => ({ available: 
 export function transitionMenuAvailabilityV2(
   id: string, target?: TransitionBuildTargetV2,
 ): TransitionAvailabilityV2 {
+  return availabilityForPlacement(id, target);
+}
+
+function availabilityForPlacement(
+  id: string, target?: TransitionBuildTargetV2, placement?: TransitionMenuRequestV2["placement"],
+): TransitionAvailabilityV2 {
   const descriptor = transitionMenuDescriptorV2(id);
   if (!descriptor) return unavailable("Unknown or ambiguous verified transition identity.");
   if (!target) return unavailable("Qualified Resolve Build target is not known.");
@@ -147,12 +160,16 @@ export function transitionMenuAvailabilityV2(
     return unavailable("Requires a verified Studio target, fresh 24 fps Build and qualified Local CLI scripting.");
   }
   if (id === EDGE_WIPE_MENU_ID) {
-    if (target.build !== "21.2.0.6" || target.edgeWipeCompositionQualified !== true) {
+    if (!TRANSITION_MENU_BUILDS_V2.edgeWipe.some(build => build === target.build) || target.edgeWipeCompositionQualified !== true) {
       return unavailable("Edge Wipe requires Studio 21.2.0 build 6 and a qualified picture-and-narration OTIO Build without black-bar removal.");
     }
-  } else if ((target.build !== "21.1.1.10" && target.build !== "21.2.0.6") ||
-      target.directCompositionQualified !== true) {
-    return unavailable("Cross Dissolve requires a qualified Studio 21.1.1 build 10 or 21.2.0 build 6 direct Build.");
+  } else {
+    const qualified =
+      (placement !== "opening" && TRANSITION_MENU_BUILDS_V2.crossDissolve.some(build => build === target.build)) ||
+      (placement !== "adjacent" && TRANSITION_MENU_BUILDS_V2.openingFade.some(build => build === target.build));
+    if (!qualified || target.directCompositionQualified !== true) {
+      return unavailable("Cross Dissolve requires a qualified Studio 21.1.1 build 10 or 21.2.0 build 6 direct Build.");
+    }
   }
   return available();
 }
@@ -191,7 +208,7 @@ export function transitionMenuRequestAvailabilityV2(
   otherAppliedEffects: readonly string[],
   retainedNativeAngle = false,
 ): TransitionAvailabilityV2 {
-  const support = transitionMenuAvailabilityV2(id, target);
+  const support = availabilityForPlacement(id, target, request.placement);
   if (!support.available) return support;
   const descriptor = transitionMenuDescriptorV2(id)!;
   if (otherAppliedEffects.some((effect) => effect !== descriptor.effect && effect !== "cut")) {
@@ -211,7 +228,8 @@ export function transitionMenuRequestAvailabilityV2(
     return durationFrames === 24 && alignment === "right"
       ? available() : unavailable("Opening fade requires 24 frames aligned right from frame zero.");
   }
-  if (target?.build === "21.2.0.6" && (durationFrames !== 24 || alignment !== "center")) {
+  if (target && TRANSITION_MENU_BUILDS_V2.restrictedCrossDissolve.some(build => build === target.build) &&
+      (durationFrames !== 24 || alignment !== "center")) {
     return unavailable("Studio 21.2.0 build 6 requires an explicit centered 24-frame Cross Dissolve; the logical default is not qualified.");
   }
   return available();
