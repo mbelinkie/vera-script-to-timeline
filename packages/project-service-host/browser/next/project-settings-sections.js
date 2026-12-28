@@ -11,7 +11,8 @@ import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
-import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
+import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy,
+  mountCatalogSourceCaptions } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountCatalogKeywords } from "./catalog-keywords.js";
 import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
@@ -142,10 +143,12 @@ function paid(context) {
       h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
     summary));
   if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
-  add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
+  const captions = h("input", "ps-flush", { type: "checkbox", checked: !settings.catalogSettings });
+  const transcripts = add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
     h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
-    h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly), "Prefer captions that come with the source"),
+    h("label", "ps-choice", null, settings.catalogSettings ? captions : unwired(captions, readOnly), "Prefer captions that come with the source"),
     note(h, "When a source comes with captions, VERA reads them first.")));
+  if (settings.catalogSettings) release.push(mountCatalogSourceCaptions(context, transcripts, captions));
   return keep => { for (const dispose of release) dispose(keep); };
 }
 

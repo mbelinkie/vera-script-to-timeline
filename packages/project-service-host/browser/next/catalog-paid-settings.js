@@ -1,17 +1,22 @@
 import { keepFocus, show, button } from "./settings-dom.js";
+import { catalogProducer } from "./catalog-settings-client.js";
 
 const paidServicesPath = "/paid-services";
 const paidVersion = value => Number.isInteger(value) && value >= 0 && value <= 2147483647;
 const validMicros = value => value === null || Number.isSafeInteger(value) && value >= 0;
 const pendingSaves = new WeakMap();
 
+async function waitForSaves(client) {
+  const saves = pendingSaves.get(client);
+  if (saves?.size) await Promise.allSettled(saves);
+}
+
 // The three cards share a response. A reopened panel reads it after any saves
 // submitted by the previous mount have settled.
 export function catalogPaidServicesReader(client) {
   let pending;
   return request => pending ??= (async () => {
-    const saves = pendingSaves.get(client);
-    if (saves?.size) await Promise.allSettled(saves);
+    await waitForSaves(client);
     return request(paidServicesPath);
   })().finally(() => { pending = undefined; });
 }
@@ -36,7 +41,7 @@ function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valu
   }
   async function load(message) {
     try {
-      current = await read(request);
+      current = await read(request, signal);
       status.textContent = message;
     } catch {
       current = undefined;
@@ -205,5 +210,48 @@ export function mountCatalogServicePolicy(context, row, { service, field, meanin
   field.addEventListener("change", () => {
     if (Object.hasOwn(servicePolicies, field.value)) void control.save(field.value);
   });
+  return control.release;
+}
+
+const sourceCaptionsPath = "/settings/source-captions";
+
+function sourceCaptions(value) {
+  if (typeof value?.preferred !== "boolean" || !Number.isSafeInteger(value.version) || value.version < 1) {
+    throw new Error("Invalid source captions preference");
+  }
+  return { preferred: value.preferred, version: value.version };
+}
+
+export function mountCatalogSourceCaptions(context, row, field) {
+  const { settings, readOnly } = context;
+  const client = settings.catalogSettings;
+  const control = mountCatalogControl(context, row, {
+    valueKey: "preferred",
+    async read(request, signal) {
+      await waitForSaves(client);
+      const [value, project] = await Promise.all([
+        request(sourceCaptionsPath),
+        readOnly ? null : client.project(signal, settings.archived),
+      ]);
+      return { ...sourceCaptions(value), canEdit: catalogProducer(project?.currentUserRole) };
+    },
+    async write(request, expectedVersion, preferred) {
+      const receipt = sourceCaptions(await request(sourceCaptionsPath, "PATCH", {
+        preferred, expectedVersion, idempotencyKey: crypto.randomUUID(),
+      }));
+      if (receipt.version !== expectedVersion + 1 || receipt.preferred !== preferred) {
+        throw new Error("Unconfirmed source captions preference");
+      }
+      // Research can return a receipt for an earlier commit. Read today's value.
+      const current = sourceCaptions(await request(sourceCaptionsPath));
+      if (current.version > receipt.version) throw Object.assign(new Error("Newer captions preference"), { status: 409 });
+      return { ...current, canEdit: true };
+    },
+    draw(current, editable) {
+      field.checked = current?.preferred === true;
+      field.disabled = !editable;
+    },
+  });
+  field.addEventListener("change", () => { void control.save(field.checked); });
   return control.release;
 }
