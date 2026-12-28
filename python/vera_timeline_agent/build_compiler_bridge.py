@@ -86,13 +86,20 @@ def invoke_bridge(
     *,
     timeout: float = 60.0,
     article_sample: tuple[str, int, int] | None = None,
+    article_base_dependencies: Path | None = None,
 ) -> BridgeOutput:
     if kind not in _SCRIPTS:
         raise BuildJobError("unrecognized local compiler operation")
     if article_sample is not None and kind != "article-plan":
         raise BuildJobError("frame sampling requires the article planner")
+    if article_base_dependencies is not None and kind != "compile":
+        raise BuildJobError("article base dependencies require compilation")
     extra = [str(value) for value in article_sample] if article_sample else []
     raw_doc, raw_deps = hash_file(document), hash_file(dependencies)
+    input_pins = [f"sha256:{raw_doc}", f"sha256:{raw_deps}"]
+    if article_base_dependencies is not None:
+        extra.append(str(article_base_dependencies))
+        input_pins.append("sha256:" + hash_file(article_base_dependencies))
     script = _SCRIPTS[kind]
     hash_file(script)
     try:
@@ -136,9 +143,16 @@ def invoke_bridge(
         or data.get("runtime") != "v24.19.0"
     ):
         raise BuildJobError("wrong compiler bridge schema/runtime")
-    if data.get("inputs") != [f"sha256:{raw_doc}", f"sha256:{raw_deps}"]:
+    if data.get("inputs") != input_pins:
         raise BuildJobError("compiler bridge input digest differs from frozen bytes")
-    if hash_file(document) != raw_doc or hash_file(dependencies) != raw_deps:
+    if (
+        hash_file(document) != raw_doc
+        or hash_file(dependencies) != raw_deps
+        or (
+            article_base_dependencies is not None
+            and "sha256:" + hash_file(article_base_dependencies) != input_pins[2]
+        )
+    ):
         raise BuildJobError("compiler input changed during compilation")
     if kind == "article-plan":
         plan = data.get("result")

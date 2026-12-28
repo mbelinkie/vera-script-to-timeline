@@ -117,6 +117,40 @@ describe("compiler Spotlight refusals", () => {
       .toMatch(/Build renderer is not available/);
   });
 
+  it("binds an exact article inventory to its event, but does not admit a package", () => {
+    const { document, dependencies } = pageInputs("ready", true);
+    const planned = planArticleShotsV2(document, dependencies);
+    if (!planned.ok) throw new Error(JSON.stringify(planned.diagnostics));
+    const { payloadId, eventId, mediaReferenceId, plan } = planned.entries[0]!;
+    const shot = { payloadId, eventId, mediaReferenceId, ...plan.pin,
+      recordRange: plan.recordRange, frameRate: plan.frameRate,
+      frameCount: plan.recordRange.endFrame - plan.recordRange.startFrame };
+    const hash = "sha256:" + "a".repeat(64);
+    dependencies.articleFrameDelivery = {
+      inventoryHash: hash, baseDependenciesHash: hash, documentBytesHash: hash,
+      width: dependencies.timeline.width, height: dependencies.timeline.height, shots: [shot],
+    };
+    const bound = compileTimelineV2(document, dependencies);
+    if (!bound.ok) throw new Error(JSON.stringify(bound.diagnostics));
+    expect(bound.report.status).toBe("blocked");
+    expect(bound.manifest.events.find(event => event.eventId === eventId)?.articleFrameComposite)
+      .toEqual({ inventoryHash: hash, shot });
+    expect(bound.report.diagnostics.some(item => /package delivery is not available/u.test(item.message))).toBe(true);
+    for (const bad of [{ ...shot, eventId: id(998) }, { ...shot, frameCount: shot.frameCount + 1 },
+      { ...shot, captureVersion: "other" }, { ...shot, recordRange: { ...shot.recordRange, startFrame: shot.recordRange.startFrame + 1 } }]) {
+      dependencies.articleFrameDelivery.shots = [bad];
+      const refused = compileTimelineV2(document, dependencies);
+      if (!refused.ok) throw new Error(JSON.stringify(refused.diagnostics));
+      expect(refused.report.status).toBe("blocked");
+      expect(refused.manifest.events.some(event => event.articleFrameComposite)).toBe(false);
+      expect(refused.report.diagnostics.some(item => /differs from its exact capture or recorded shot/u.test(item.message))).toBe(true);
+    }
+    dependencies.articleFrameDelivery.shots = [shot, shot];
+    const duplicate = compileTimelineV2(document, dependencies);
+    if (!duplicate.ok) throw new Error(JSON.stringify(duplicate.diagnostics));
+    expect(duplicate.manifest.events.some(event => event.articleFrameComposite)).toBe(false);
+  });
+
   it("builds a single unpadded shot over its narration with the saved cues", () => {
     const result = compilePage("ready");
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));

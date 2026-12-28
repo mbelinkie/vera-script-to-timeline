@@ -6,9 +6,10 @@ from dataclasses import replace
 import pytest
 from PIL import Image
 from vera_timeline_agent import article_frame_stage as stage
+from vera_timeline_agent import build_compile_stage
 from vera_timeline_agent.build_compiler_bridge import BridgeOutput
 from vera_timeline_agent.build_composition import FrozenBuildSnapshot
-from vera_timeline_agent.build_jobs import BuildJobError, NeedsAction
+from vera_timeline_agent.build_jobs import BuildJobError, NeedsAction, StageContext
 from vera_timeline_agent.build_stage_receipt import canonical_json, hash_file
 
 
@@ -17,15 +18,19 @@ def staging(tmp_path, monkeypatch):
     source = tmp_path / "capture.png"
     Image.new("RGB", (128, 192), (200, 200, 200)).save(source)
     source_digest = hash_file(source)
-    document, dependencies = tmp_path / "document.json", tmp_path / "deps.json"
+    root = tmp_path / "build"
+    base_dir = root / "job" / "resolving_media"
+    base_dir.mkdir(parents=True)
+    document, dependencies = (
+        tmp_path / "document.json",
+        base_dir / "compiler-dependencies.json",
+    )
     # Deliberately escaped key: intent detection must parse JSON.
     document.write_text(
         '{"activeDraft":{"blocks":[{"type":"visual_only","payload":'
         '{"articlePresentati\\u006fn":{"captureId":"capture"}}}]}}'
     )
     dependencies.write_bytes(canonical_json({"timeline": {"width": 32, "height": 18}}))
-    root = tmp_path / "build"
-    root.mkdir()
     snapshot = FrozenBuildSnapshot(
         "snap",
         b"",
@@ -89,7 +94,7 @@ def staging(tmp_path, monkeypatch):
         return BridgeOutput(kind, hash_file(doc), hash_file(deps), {"result": result})
 
     monkeypatch.setattr(stage, "invoke_bridge", bridge)
-    return snapshot, dependencies, root / "article-frames", batches
+    return snapshot, dependencies, base_dir / "article-frames", batches
 
 
 def test_stage_and_inspect_contiguous_frames(staging):
@@ -110,6 +115,32 @@ def test_stage_and_inspect_contiguous_frames(staging):
         )
         == index
     )
+    delivery = stage.verify_article_delivery(
+        snapshot, dependencies, directory, renew=lambda: None
+    )
+    assert delivery == {
+        "inventoryHash": "sha256:" + hash_file(index),
+        "baseDependenciesHash": "sha256:" + hash_file(dependencies),
+        "documentBytesHash": "sha256:" + hash_file(snapshot.build_document),
+        "width": 32,
+        "height": 18,
+        "shots": [
+            {
+                **{
+                    key: shot[key]
+                    for key in (
+                        "payloadId",
+                        "eventId",
+                        "mediaReferenceId",
+                        "frameRate",
+                        "recordRange",
+                    )
+                },
+                **shot["pin"],
+                "frameCount": 121,
+            }
+        ],
+    }
     assert batches == [(17, 137), (137, 138)]  # inspection never samples/renders again
     frame = directory / shot["directory"] / "frame-000000.png"
     original = frame.read_bytes()
@@ -156,3 +187,63 @@ def test_stage_refuses_stale_original_and_shared_budget(staging, monkeypatch):
             snapshot, dependencies, directory, renew=lambda: None, verify_only=False
         )
     assert not directory.exists()
+
+
+def test_compile_port_rechecks_frames_before_binding(staging, monkeypatch):
+    snapshot, dependencies, directory, _ = staging
+    context = StageContext(
+        "project",
+        "job",
+        "snap",
+        "compiling",
+        "key",
+        snapshot.write_root,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    calls = []
+
+    def compiler(kind, document, derived, *, article_base_dependencies):
+        assert kind == "compile"
+        assert document == snapshot.build_document
+        assert article_base_dependencies == dependencies
+        value = json.loads(derived.read_bytes())
+        binding = value.pop("articleFrameDelivery")
+        assert value == json.loads(dependencies.read_bytes())
+        assert binding["inventoryHash"] == "sha256:" + hash_file(
+            directory / "inventory.json"
+        )
+        assert binding["baseDependenciesHash"] == "sha256:" + hash_file(dependencies)
+        assert binding["documentBytesHash"] == "sha256:" + hash_file(document)
+        calls.append(derived)
+        raise BuildJobError("package delivery is not available")
+
+    monkeypatch.setattr(build_compile_stage, "invoke_bridge", compiler)
+    port = build_compile_stage.CompileStagePort()
+    with pytest.raises(BuildJobError, match="missing regular artifact"):
+        port.execute(context, snapshot)
+    assert not calls
+    index = stage.stage_article_frames(
+        snapshot, dependencies, directory, renew=lambda: None, verify_only=False
+    )
+    with pytest.raises(BuildJobError, match="package delivery is not available"):
+        port.execute(context, snapshot)
+    assert len(calls) == 1
+    assert not any(path.exists() for path in port.paths(context, snapshot).values())
+    shot = json.loads(index.read_bytes())["shots"][0]
+    frame = directory / shot["directory"] / "frame-000000.png"
+    frame.write_bytes(frame.read_bytes() + b"tampered")
+    with pytest.raises(BuildJobError, match="bytes or clock"):
+        port.execute(context, snapshot)
+    assert len(calls) == 1
+
+
+def test_package_does_not_admit_a_staging_only_article_binding():
+    from vera_timeline_agent.v2_package import V2PackageError, _validate_inputs
+
+    with pytest.raises(V2PackageError, match="article frame sequence package delivery"):
+        _validate_inputs({}, {"articleFrameDelivery": {}}, {"events": []}, {})
+    with pytest.raises(V2PackageError, match="article frame sequence package delivery"):
+        _validate_inputs({}, {}, {"events": [{"articleFrameComposite": {}}]}, {})

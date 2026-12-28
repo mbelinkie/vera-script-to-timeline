@@ -654,6 +654,14 @@ def _validate_inputs(
     manifest: JsonObject,
     report: JsonObject,
 ) -> None:
+    # An inspected staging sequence is not yet a qualified package/native route.
+    # Both direct package creation and package readback must refuse it, even if
+    # handed an otherwise self-consistent ready report.
+    if "articleFrameDelivery" in dependencies or any(
+        isinstance(event, dict) and "articleFrameComposite" in event
+        for event in manifest.get("events", [])
+    ):
+        raise _error("article frame sequence package delivery is not available")
     # The pure provenance resolver does not grant evidence-export permission.
     if (
         dependencies.get("graphicProvenanceSnapshots")
@@ -1010,6 +1018,14 @@ def _validate_manifest_semantics(
                 collect_visuals(nested)
 
     collect_visuals(cast(JsonObject, document["activeDraft"])["blocks"])
+    if any(
+        event["kind"] in ("primary_visual", "overlay_visual")
+        and authored_visuals.get(event["provenance"].get("payloadId"), {}).get(
+            "articlePresentation"
+        )
+        for event in manifest["events"]
+    ):
+        raise _error("article presentation needs its qualified frame sequence")
     # A shot with frozen PDF pictures shows exactly those, or nothing ships.
     try:
         check_pdf_events(manifest, dependencies)

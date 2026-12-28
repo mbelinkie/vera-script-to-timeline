@@ -616,6 +616,13 @@ export type TimelineEventV2 = {
           | "motion_route_unproven"
           | "unsupported_picture_kind";
       };
+  /**
+   * An exact article sequence binding, separate from PDF, YouTube and legacy native motion.
+   */
+  articleFrameComposite?: {
+    inventoryHash: string;
+    shot: ArticleFrameShotV1;
+  };
   ordinaryPdfComposite?: OrdinaryPdfCompositeV1;
   pageSpotlight?: PageSpotlightV1;
   youtubePageComposite?: YouTubePageCompositeV1;
@@ -2332,6 +2339,7 @@ export interface CompilerDependenciesV2 {
   musicBindings?: (ReadyMusicBindingV2 | MissingMusicBindingV2)[];
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
+  articleFrameDelivery?: ArticleFrameDeliveryV1;
   /**
    * Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.
    */
@@ -2661,6 +2669,32 @@ export interface PreparedBlurredCopyStillBackgroundV1 {
   mode: "blurred_copy";
   width: number;
   height: number;
+}
+/**
+ * Derived only after independent inspection of the immutable article raster sequence. The base dependency digest excludes this binding.
+ */
+export interface ArticleFrameDeliveryV1 {
+  inventoryHash: string;
+  baseDependenciesHash: string;
+  documentBytesHash: string;
+  width: number;
+  height: number;
+  /**
+   * @minItems 1
+   * @maxItems 18000
+   */
+  shots: [ArticleFrameShotV1, ...ArticleFrameShotV1[]];
+}
+export interface ArticleFrameShotV1 {
+  payloadId: string;
+  eventId: string;
+  mediaReferenceId: string;
+  captureId: string;
+  captureVersion: string;
+  rasterDigest: string;
+  recordRange: FrameRangeV2;
+  frameRate: RationalRate;
+  frameCount: number;
 }
 export interface OrdinaryPdfDeliveryV1 {
   payloadId: string;

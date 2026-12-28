@@ -142,6 +142,8 @@ class MediaStagePort:
             or original.get("schemaVersion") != "compiler-dependencies/v2"
         ):
             raise BuildJobError("frozen compiler dependencies have unknown schema")
+        if "articleFrameDelivery" in original:
+            raise BuildJobError("article delivery must be derived from staged frames")
         return original
 
     def _input_deps(

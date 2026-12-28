@@ -6,6 +6,7 @@ import copy
 import json
 from pathlib import Path
 
+from .article_frame_stage import has_article_intent, verify_article_delivery
 from .build_compiler_bridge import BridgeOutput, invoke_bridge
 from .build_composition import (
     EffectState,
@@ -14,6 +15,7 @@ from .build_composition import (
     StageEvidence,
 )
 from .build_jobs import BuildJobError, StageContext, publish_immutable_output
+from .build_stage_receipt import canonical_json, hash_file
 from .local_media_import import IMAGE_SUFFIXES
 from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 
@@ -37,11 +39,53 @@ class CompileStagePort:
         )
 
     def _checked_compile(
-        self, context: StageContext, snapshot: FrozenBuildSnapshot
+        self,
+        context: StageContext,
+        snapshot: FrozenBuildSnapshot,
+        *,
+        verify_only: bool = False,
     ) -> BridgeOutput:
-        result = invoke_bridge(
-            "compile", snapshot.build_document, self.dependencies(context, snapshot)
-        )
+        base = self.dependencies(context, snapshot)
+        prepared = json.loads(base.read_bytes())
+        if "articleFrameDelivery" in prepared:
+            raise BuildJobError("unexpected article binding in base dependencies")
+        inventory_dir = base.parent / "article-frames"
+        if has_article_intent(snapshot.build_document) or inventory_dir.exists():
+            delivery = verify_article_delivery(
+                snapshot,
+                base,
+                inventory_dir,
+                renew=context.renew_lease,
+            )
+        else:
+            delivery = None
+        if delivery is not None:
+            if delivery["baseDependenciesHash"] != "sha256:" + hash_file(base):
+                raise BuildJobError(
+                    "article base dependencies changed after verification"
+                )
+            derived = self.paths(context, snapshot)["manifest"].with_name(
+                "article-compiler-dependencies.json"
+            )
+            if any(part.is_symlink() for part in (derived, *derived.parents)):
+                raise BuildJobError("untrusted article compiler dependency path")
+            derived_bytes = canonical_json(
+                {**prepared, "articleFrameDelivery": delivery}
+            )
+            if verify_only:
+                hash_file(derived)
+                if derived.read_bytes() != derived_bytes:
+                    raise BuildJobError("article compiler dependency binding changed")
+            else:
+                publish_immutable_output(derived, derived_bytes)
+            result = invoke_bridge(
+                "compile",
+                snapshot.build_document,
+                derived,
+                article_base_dependencies=base,
+            )
+        else:
+            result = invoke_bridge("compile", snapshot.build_document, base)
         previous = (
             snapshot.write_root
             / context.job_id
@@ -53,7 +97,6 @@ class CompileStagePort:
         needs = json.loads(previous.read_bytes())
         expected = copy.deepcopy(needs)
         original = json.loads(snapshot.file("dependencies").read_bytes())
-        prepared = json.loads(self.dependencies(context, snapshot).read_bytes())
         if original.get("ordinaryPdfDeliveries") != prepared.get(
             "ordinaryPdfDeliveries"
         ):
@@ -117,7 +160,7 @@ class CompileStagePort:
             return Inspection(EffectState.ABSENT)
         if any(not path.is_file() for path in paths.values()):
             return Inspection(EffectState.UNCERTAIN, reason="partial compiler output")
-        result = self._checked_compile(context, snapshot)
+        result = self._checked_compile(context, snapshot, verify_only=True)
         for key, field in (("manifest", "manifestJson"), ("report", "reportJson")):
             if (
                 paths[key].is_symlink()

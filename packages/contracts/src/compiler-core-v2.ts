@@ -773,6 +773,38 @@ function articleShotPlans(document: ScriptDocumentV2, dependencies: CompilerDepe
   return { entries, diagnostics };
 }
 
+/** Check the derived sequence against the same frozen event clock, never by
+ * array position. The trusted host independently verifies the actual files. */
+function bindArticleFrames(dependencies: CompilerDependenciesV2, articles: ReturnType<typeof articleShotPlans>,
+  events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
+  const delivery = dependencies.articleFrameDelivery;
+  if (!delivery) {
+    for (const { payloadId } of articles.entries)
+      diagnostics.push(spotlightUnavailable(payloadId, "Article presentation is saved but its Build renderer is not available."));
+    return;
+  }
+  const expected = articles.entries.map(({ payloadId, eventId, mediaReferenceId, plan }) => ({
+    payloadId, eventId, mediaReferenceId, ...plan.pin, recordRange: plan.recordRange,
+    frameRate: plan.frameRate, frameCount: plan.recordRange.endFrame - plan.recordRange.startFrame,
+  }));
+  const matches = delivery.shots.length === expected.length &&
+    delivery.width === dependencies.timeline.width && delivery.height === dependencies.timeline.height &&
+    delivery.shots.reduce((sum, shot) => sum + shot.frameCount, 0) <= 18000 &&
+    expected.every(shot => delivery.shots.filter(candidate => sameJson(candidate, shot)).length === 1);
+  if (!matches || articles.diagnostics.length) {
+    diagnostics.push(spotlightUnavailable(expected[0]?.payloadId ?? delivery.shots[0]!.payloadId,
+      "Article frame delivery differs from its exact capture or recorded shot."));
+    return;
+  }
+  for (const shot of expected) {
+    const event = events.find(item => item.eventId === shot.eventId)!;
+    event.articleFrameComposite = { inventoryHash: delivery.inventoryHash, shot };
+    // A verified staging inventory is not an admitted package/native delivery.
+    // Keep the report blocked until the package consumes this distinct route.
+    diagnostics.push(spotlightUnavailable(shot.payloadId, "Article frames are verified but the Build package delivery is not available."));
+  }
+}
+
 /** Give a page with saved cues its timed highlights; it never quietly builds without them. */
 const SPOTLIGHT_NEEDS_UNINTERRUPTED_NARRATION = "A page with highlight cues must be one uninterrupted shot over its own narration.";
 
@@ -3446,8 +3478,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     // visual event. Never substitute older motion/cues for new article intent.
     const articles = articleShotPlans(document, dependencies, resolved.timedRows, resolved.events);
     resolved.diagnostics.push(...articles.diagnostics);
-    for (const { payloadId } of articles.entries)
-      resolved.diagnostics.push(spotlightUnavailable(payloadId, "Article presentation is saved but its Build renderer is not available."));
+    bindArticleFrames(dependencies, articles, resolved.events, resolved.diagnostics);
     const standaloneCueErrors = new Set(documentDiagnostics.filter(standalonePageCueError).map(item => item.entityId));
     attachPageSpotlights(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics, standaloneCueErrors);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");

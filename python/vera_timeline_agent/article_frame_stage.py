@@ -50,7 +50,7 @@ def has_article_intent(document: Path) -> bool:
     return False
 
 
-def stage_article_frames(
+def _stage_article_inventory(
     snapshot: FrozenBuildSnapshot,
     dependencies: Path,
     directory: Path,
@@ -58,7 +58,7 @@ def stage_article_frames(
     renew: Callable[[], None],
     verify_only: bool,
     minimum_free_bytes: int = 0,
-) -> Path | None:
+) -> tuple[Path, dict[str, Any]] | None:
     """Bind one immutable frame inventory to the actual post-preparation plan.
 
     Inspection re-plans from frozen inputs, rechecks each original raster and
@@ -248,4 +248,72 @@ def stage_article_frames(
             raise BuildJobError("published article inventory changed")
     if {path.name for path in directory.iterdir()} != expected_dirs:
         raise BuildJobError("unexpected article staging artifact")
-    return index
+    return index, expected
+
+
+def stage_article_frames(
+    snapshot: FrozenBuildSnapshot,
+    dependencies: Path,
+    directory: Path,
+    *,
+    renew: Callable[[], None],
+    verify_only: bool,
+    minimum_free_bytes: int = 0,
+) -> Path | None:
+    result = _stage_article_inventory(
+        snapshot,
+        dependencies,
+        directory,
+        renew=renew,
+        verify_only=verify_only,
+        minimum_free_bytes=minimum_free_bytes,
+    )
+    return result[0] if result is not None else None
+
+
+def verify_article_delivery(
+    snapshot: FrozenBuildSnapshot,
+    dependencies: Path,
+    directory: Path,
+    *,
+    renew: Callable[[], None],
+) -> dict[str, Any] | None:
+    """Derive a compiler binding from independently checked bytes, not from
+    a supplied delivery claim or a second, unverified read of the inventory."""
+    result = _stage_article_inventory(
+        snapshot,
+        dependencies,
+        directory,
+        renew=renew,
+        verify_only=True,
+    )
+    if result is None:
+        return None
+    index, expected = result
+    digest = _digest(canonical_json(expected))
+    if hash_file(index) != digest:
+        raise BuildJobError("article inventory changed after inspection")
+    return {
+        "inventoryHash": "sha256:" + digest,
+        "baseDependenciesHash": "sha256:" + expected["dependenciesSha256"],
+        "documentBytesHash": "sha256:" + expected["documentSha256"],
+        "width": expected["width"],
+        "height": expected["height"],
+        "shots": [
+            {
+                **{
+                    key: shot[key]
+                    for key in (
+                        "payloadId",
+                        "eventId",
+                        "mediaReferenceId",
+                        "recordRange",
+                        "frameRate",
+                    )
+                },
+                **shot["pin"],
+                "frameCount": len(shot["frames"]),
+            }
+            for shot in expected["shots"]
+        ],
+    }
