@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderSelectionToolbar, selectionActions, selectionPosition, readSelection, snapSelection, mountSelectionToolbar } from "../../packages/project-service-host/browser/next/z51-selection-toolbar.js";
 
-import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { captureRowTransform, captureSelection, resolveRowTransform } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 
 const row = { id: "r", type: "narration", state: "active", text: "one two one",
   tokens: [{ value: "one", startOffset: 0, endOffset: 3 }, { value: "two", startOffset: 4, endOffset: 7 },
@@ -137,7 +137,7 @@ test("verified account comment action is independent of local visual writer", ()
 
 // A mounted toolbar with native-like focus transfer, including synchronous
 // focusout while removing a focused descendant (the lifecycle under test).
-function mountedToolbar({ pendingCapture, reselectOwns } = {}) {
+function mountedToolbar({ pendingCapture, reselectOwns, onTransform } = {}) {
   const listeners = new Map();
   const dispatch = (name, event) => listeners.get(name)?.(event);
   let removals = 0, leaves = 0, selections = 0;
@@ -231,7 +231,7 @@ function mountedToolbar({ pendingCapture, reselectOwns } = {}) {
     writable: true, viewer: false, capture: async target => {
       if (pendingCapture) await pendingCapture;
       return captureSelection(model, target);
-    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; }, reselectOwns });
+    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; }, reselectOwns, onTransform });
   const key = value => {
     const event = { key: value, target: doc.activeElement, preventDefault() { this.prevented = true; },
       stopPropagation() { this.stopped = true; } };
@@ -239,7 +239,7 @@ function mountedToolbar({ pendingCapture, reselectOwns } = {}) {
     return event;
   };
   const bar = () => scroller.querySelector("[data-cmt-selbar]");
-  return { doc, owner, prose, outside, selection, scroller, bar, key, dispatch,
+  return { doc, owner, prose, outside, selection, scroller, bar, key, dispatch, range, model,
     counts: () => ({ removals, leaves }), selectionCount: () => selections, menu, menuItem };
 }
 
@@ -375,4 +375,76 @@ test("explicit reattachment selection never advertises Add comment or Add visual
   assert.deepEqual(picks.map(({key,label,available})=>({key,label,available})),
     [{key:"comment",label:"Attach discussion here",available:true}]);
   assert.equal(actions(4,7,{writable:true,reattaching:true,commentable:false})[0].available,false);
+});
+
+test("#2251 a leading selection invokes the exact split intent, not a caret split", async () => {
+  const calls = [];
+  const f = mountedToolbar({ onTransform: intent => { calls.push(intent); return true; } });
+  try {
+    f.range.startOffset = 0;
+    await f.owner.refresh(false);
+    const bar = f.bar(), button = bar.nodes[0].nodes.find(item => item.attrs["data-cmt-selbtn"] === "split");
+    assert.equal(button.attrs["data-z51-unwired"], undefined);
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].kind, "split");
+    assert.equal(calls[0].selection.startTokenId, "t0");
+    assert.equal(calls[0].selection.endTokenId, "t1");
+    assert.equal(f.bar(), null);
+  } finally { f.owner.dispose(); }
+});
+
+test("#2251 split and join use exact edge IDs and pin the adjacent destination", () => {
+  const make = id => ({ ...row, id, version: 1, primaryVisualSequence: { id: id + "-seq", version: 1, slots: [] },
+    tokens: row.tokens.map((token, i) => ({ ...token, id: id + i })) });
+  const model = { projectId: "p", id: "doc", activeDraft: { id: "draft", blocks: [make("prev"), make("r"), make("next")] } };
+  const snapshot = (start, end) => captureSelection(model, { rowId: "r", text: row.text, selection: { start, end } });
+  const intent = (key, start, end) => captureRowTransform(model, snapshot(start, end), key);
+  const plan = i => resolveRowTransform(model, i, () => "new");
+  assert.deepEqual(plan(intent("split", 0, 7)).command, { kind: "split_row", rowId: "r", newRowId: "new",
+    at: { startTokenId: "r0", endTokenId: "r1" } });
+  assert.deepEqual(plan(intent("split", 8, 11)).command.at, { startTokenId: "r2", endTokenId: "r2" });
+  assert.equal(intent("split", 0, 11), null);
+  assert.equal(intent("split", 4, 7), null);
+  assert.equal(intent("joinprev", 8, 11), null);
+  assert.equal(intent("joinnext", 0, 7), null);
+  const previous = intent("joinprev", 0, 3), next = intent("joinnext", 8, 11);
+  assert.deepEqual(plan(previous).command, { kind: "join_rows", rowId: "r", direction: "previous",
+    destinationRowId: "prev", words: { startTokenId: "r0", endTokenId: "r0" } });
+  assert.deepEqual(plan(next).command, { kind: "join_rows", rowId: "r", direction: "next",
+    destinationRowId: "next", words: { startTokenId: "r2", endTokenId: "r2" } });
+  assert.deepEqual(plan(intent("joinnext", 0, 11)).command.words, { startTokenId: "r0", endTokenId: "r2" },
+    "whole selection is not the paragraph-inserting Backspace command");
+  model.activeDraft.blocks.splice(1, 0, { id: "s", type: "section" });
+  assert.equal(plan(previous), null);
+  assert.equal(intent("joinprev", 0, 3), null);
+  const section = selectionActions(model.activeDraft.blocks, "r", { startOffset: 0, endOffset: 3 },
+    { writable: true, rowTransform: key => intent(key, 0, 3) }).find(item => item.key === "joinprev");
+  assert.equal(section.disabled, true);
+  assert.equal(section.available, false);
+  assert.equal(section.label, "Join to previous row · section break");
+  model.activeDraft.blocks.at(-1).version++;
+  assert.equal(plan(next), null, "a changed neighbour is not silently retargeted");
+  model.activeDraft.blocks.at(-1).version--;
+  model.activeDraft.id = "replacement-draft";
+  assert.equal(plan(next), null);
+  model.activeDraft.id = "draft";
+  model.activeDraft.blocks.find(item => item.id === "r").version++;
+  assert.equal(plan(next), null, "even identical text cannot reuse a stale selection");
+});
+
+test("#2251 changed selection cannot trigger the original mounted transform", async () => {
+  const calls = [];
+  const f = mountedToolbar({ onTransform: intent => { calls.push(intent); return true; } });
+  try {
+    f.range.startOffset = 0;
+    await f.owner.refresh(false);
+    const bar = f.bar(), button = bar.nodes[0].nodes.find(item => item.attrs["data-cmt-selbtn"] === "split");
+    f.range.startOffset = 4;
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.deepEqual(calls, []);
+    f.model.activeDraft.blocks.length = 0;
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.deepEqual(calls, []);
+  } finally { f.owner.dispose(); }
 });

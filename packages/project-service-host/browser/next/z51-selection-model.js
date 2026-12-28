@@ -65,3 +65,52 @@ export function rowAddAction(kind, model, basis, newId) {
     : { kind: "add_waiting_visual", blockId: row.id, slotId: newId(), payloadId: newId(), visualType },
     label: "Add " + short };
 }
+
+// A row transformation uses the same selected-token identity as a visual pick,
+// plus the exact draft and adjacent destination. The writer resolves it again
+// after pending typing/saves, never from the current DOM or a new neighbour.
+export function captureRowTransform(model, snapshot, kind) {
+  if (!["split", "joinprev", "joinnext"].includes(kind)) return null;
+  const words = resolveSelection(model, snapshot);
+  if (!words) return null;
+  const blocks = model.activeDraft.blocks;
+  const index = blocks.findIndex(block => block.id === snapshot.rowId);
+  const row = blocks[index];
+  if (row.attachedFootage) return null;
+  const first = row.tokens[0]?.id === words.startTokenId;
+  const last = row.tokens.at(-1)?.id === words.endTokenId;
+  let destination = null;
+  if (kind === "split") {
+    if (first === last) return null;
+  } else {
+    const previous = kind === "joinprev";
+    if (previous ? !first : !last) return null;
+    const neighbor = blocks[index + (previous ? -1 : 1)];
+    if (neighbor?.type !== "narration" || neighbor.attachedFootage) return null;
+    destination = captureMoveRow(model, neighbor.id);
+    if (!destination) return null;
+  }
+  return Object.freeze({ kind, draftId: model.activeDraft.id ?? null,
+    sourceSequenceId: row.primaryVisualSequence?.id ?? null, selection: snapshot, destination });
+}
+
+export function resolveRowTransform(model, intent, newId) {
+  if (!intent || intent.draftId !== (model?.activeDraft?.id ?? null)) return null;
+  const current = captureRowTransform(model, intent.selection, intent.kind);
+  if (!current || current.sourceSequenceId !== intent.sourceSequenceId) return null;
+  const { rowId, startTokenId, endTokenId, startOffset } = current.selection;
+  const words = { startTokenId, endTokenId };
+  const undoFocus = { rowId, offset: startOffset };
+  if (current.kind === "split") {
+    if (intent.destination !== null) return null;
+    const newRowId = newId();
+    return { command: { kind: "split_row", rowId, newRowId, at: words },
+      label: "Split into new row", undoFocus, focus: { rowId: newRowId, offset: 0 } };
+  }
+  const target = resolveMoveRow(model, intent.destination);
+  if (!target || target.id !== current.destination?.rowId) return null;
+  const previous = current.kind === "joinprev";
+  return { command: { kind: "join_rows", rowId, direction: previous ? "previous" : "next",
+    destinationRowId: target.id, words }, label: previous ? "Join to previous row" : "Join to next row",
+    undoFocus, focus: { rowId: target.id, offset: previous ? target.text.length : 0 } };
+}

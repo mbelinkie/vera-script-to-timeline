@@ -60,7 +60,7 @@ import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDest
 import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
 import { renameFor, stashFor } from "./z51-card-action-model.js";
-import { captureSelection, selectionAction, rowAddAction } from "./z51-selection-model.js";
+import { captureSelection, selectionAction, rowAddAction, resolveRowTransform } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -1668,6 +1668,33 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         changed();
         return { ok: true, focus };
       }).finally(() => words?.close());
+    },
+    /** Selection-driven split/join is one canonical row command and Undo step. */
+    selectedRowTransform(intent) {
+      const captured = structuredClone(intent);
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (blocked() || !await acknowledged() || !read().writable)
+          return refuse("Finish saving the script before moving selected words.");
+        if (live && latest() !== document) throw scriptMoved;
+        const before = document;
+        const plan = resolveRowTransform(before, captured, newId);
+        if (!plan) return refuse("These selected words or their destination changed. Choose them again.");
+        const { command, label, undoFocus, focus } = plan;
+        let next;
+        try {
+          // Same host command path as Tab / Backspace; model owns visual,
+          // comment and recorded-word preservation and all timing refusals.
+          next = await apply(before, command);
+        } catch (error) { return refuse(error.message || "The selected words could not be moved."); }
+        if (blocked() || !read().writable || next.id !== before.id || same(next, before))
+          return refuse("The script changed or the row edit made no change.");
+        commit({ document: before, label, focus: undoFocus, reverseFocus: focus }, next);
+        changed();
+        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        return { ok: true, focus, label, undoToken: undoEpoch };
+      });
     },
     /**
      * One whole-row action from a menu (DF-57's Stash): the model's own command,

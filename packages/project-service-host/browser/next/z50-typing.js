@@ -664,6 +664,16 @@ export function createEdits({ document, status, remount }) {
         return result;
       });
     },
+    async selectedRowTransform(intent) {
+      if (!edits.writable) return { ok: false };
+      pendingBlur = null;
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.selectedRowTransform(intent);
+      if (owner !== writer) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, (result.label ?? "Move selected words") + " completed.");
+      return result;
+    },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. `message`
      * words the receipt. `beforeRedraw` (#1854) lets a press that began elsewhere finish on the old
      * page; false means the writer is now in a row's text, so the redraw waits until they leave it. */
