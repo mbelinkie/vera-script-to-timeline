@@ -562,8 +562,8 @@ export class ProjectAuthorizationService {
       await this.activeMemberProjection(db, projectId));
   }
 
-  /** Internal History projection ONLY. The caller must already have authorized
-   * view_history in this transaction and verified the displayed page's authors.
+  /** Internal attribution projection. In this transaction the caller must have
+   * authorized the underlying read and selected the authors from its saved records.
    * Never expose this as a roster route or pass IDs supplied by the browser. */
   async historyAuthorNamesInTransaction(db: SqlClient, projectId: string,
     actorIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
