@@ -105,13 +105,13 @@ from vera_timeline_agent.still_credit import (
     credit_text,
     render_credit,
 )
+from vera_timeline_agent.studio_graphics_runtime import ATLAS
 from vera_timeline_agent.table_native import (
     TABLE_MINIMUM_FRAMES,
     TABLE_TEMPLATE_REVISION,
     TableNativeError,
     validate_table_snapshot,
 )
-from vera_timeline_agent.studio_graphics_runtime import ATLAS
 from vera_timeline_agent.text_plus_template import (
     TemplateValidationError,
     validate_text_plus_template,
