@@ -47,6 +47,7 @@ import type {
   YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
 import { pageSpotlight } from "./page-spotlight.js";
+import { planArticleShot, type ArticleShotPlan } from "./article-presentation-timing.js";
 import { ordinaryPdfComposite, savedPageEnlargement, savedPageSoftMessage } from "./ordinary-pdf-composite.js";
 import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
@@ -730,6 +731,46 @@ function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: Compil
   if (events.some(({ kind, provenance }) => (kind === "primary_visual" || kind === "overlay_visual") &&
       payloads.get(provenance.payloadId ?? "")?.source.kind === "research_saved_page" && !seen.has(provenance.payloadId ?? "")))
     throw new Error("A saved page needs its prepared pictures before it can be built.");
+}
+
+/** Resolve the article's exact compiled occurrence, including root/child
+ * interruptions. A plan is not a delivery receipt. */
+function articleShotPlans(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2,
+  rows: ProgramRow[], events: TimelineEventV2[]): {
+    entries: { payloadId: string; eventId: string; plan: ArticleShotPlan }[];
+    diagnostics: BuildDiagnosticV2[];
+  } {
+  const entries: { payloadId: string; eventId: string; plan: ArticleShotPlan }[] = [];
+  const diagnostics: BuildDiagnosticV2[] = [];
+  for (const [payloadId, payload] of authoredVisualPayloads(document)) {
+    if (!payload.articlePresentation) continue;
+    const matches = events.filter(event => event.provenance.payloadId === payloadId &&
+      (event.kind === "primary_visual" || event.kind === "overlay_visual"));
+    if (!matches.length) continue; // Existing compiler diagnostics own missing visual events.
+    const event = matches[0]!;
+    const row = rows.find(candidate => candidate.block.id === event.provenance.blockId);
+    const narration = row?.kind === "narration" ? row : undefined;
+    const selected = selectedPageIdentity(payload);
+    const descriptors = dependencies.occurrenceResolutions.filter(item => item.payloadId === payloadId);
+    if (!selected || descriptors.length !== 1 || !sameJson(descriptors[0]!.selectedPage, selected)) {
+      diagnostics.push(spotlightUnavailable(payloadId, "Article presentation needs its exact prepared capture."));
+      continue;
+    }
+    if (!narration || matches.length !== 1) {
+      diagnostics.push(spotlightUnavailable(payloadId, "An article presentation needs one uninterrupted shot over its own narration."));
+      continue;
+    }
+    const interrupted = event.trackRole === "primary_root" && events.some(child => child.trackRole === "child" &&
+      child.provenance.sequenceId === event.provenance.sequenceId &&
+      child.recordRange.startFrame < event.recordRange.endFrame && child.recordRange.endFrame > event.recordRange.startFrame);
+    const plan = planArticleShot({ payload, row: narration.block,
+      wordFrames: new Map([...narration.tokenFrames].map(([id, frame]) => [id, narration.startFrame + frame])),
+      rowRange: { startFrame: narration.startFrame, endFrame: narration.startFrame + narration.durationFrames },
+      picture: event.recordRange, frameRate: dependencies.timeline.frameRate, interrupted });
+    if (typeof plan === "string") diagnostics.push(spotlightUnavailable(payloadId, plan));
+    else entries.push({ payloadId, eventId: event.eventId, plan });
+  }
+  return { entries, diagnostics };
 }
 
 /** Give a page with saved cues its timed highlights; it never quietly builds without them. */
@@ -3376,13 +3417,12 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
-    // Until article presentation has a qualified Build delivery path, never
-    // substitute an older Page zoom or cue setup for the newly saved intent.
-    for (const [payloadId, payload] of authoredVisualPayloads(document)) {
-      if (payload.articlePresentation && resolved.events.some(event => event.provenance.payloadId === payloadId &&
-          (event.kind === "primary_visual" || event.kind === "overlay_visual")))
-        resolved.diagnostics.push(spotlightUnavailable(payloadId, "Article presentation is saved but its Build renderer is not available."));
-    }
+    // Resolve authored anchors against the same recorded clock that owns the
+    // visual event. Never substitute older motion/cues for new article intent.
+    const articles = articleShotPlans(document, dependencies, resolved.timedRows, resolved.events);
+    resolved.diagnostics.push(...articles.diagnostics);
+    for (const { payloadId } of articles.entries)
+      resolved.diagnostics.push(spotlightUnavailable(payloadId, "Article presentation is saved but its Build renderer is not available."));
     const standaloneCueErrors = new Set(documentDiagnostics.filter(standalonePageCueError).map(item => item.entityId));
     attachPageSpotlights(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics, standaloneCueErrors);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");

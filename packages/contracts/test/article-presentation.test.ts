@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { articleAnchorProblem, articlePin, articlePresentationProblem } from "../src/article-presentation.js";
+import { planArticleShot, sampleArticleShot } from "../src/article-presentation-timing.js";
 import { validateArticlePresentationStructure } from "../src/authoring-v2-structure.js";
 import type { ArticlePresentationV2, NarratedVisualPayloadV2, NarrationBlockV2, WordInpointAnchor } from "../src/generated/contracts-v2.js";
 
@@ -54,5 +55,52 @@ describe("article presentation saved intent", () => {
     state.groups[0]!.on.quotedWord = "different";
     expect(articleAnchorProblem(state, row, 0, 4)).toMatch(/current cue words/);
     expect(validateArticlePresentationStructure({ ...state, untrusted: true })).toBe(false);
+  });
+});
+
+describe("recorded article timing", () => {
+  const setup = () => {
+    const { payload, row, state, anchor } = fixture();
+    state.frames[0]!.last = anchor(0);
+    state.frames[1]!.first = anchor(3);
+    state.groups[0]!.off = anchor(2);
+    const picture = { startFrame: 100, endFrame: 160 };
+    const wordFrames = new Map(row.tokens.map((token, i) => [token.id, [100, 108, 112, 148][i]!]));
+    return { payload, row, state, anchor, picture, wordFrames, rowRange: picture,
+      frameRate: { numerator: 24, denominator: 1 }, interrupted: false };
+  };
+  it("samples holds, eased motion, and early fade on the actual program-frame clock", () => {
+    const input = setup();
+    const plan = planArticleShot(input);
+    if (typeof plan === "string") throw new Error(plan);
+    expect(plan.pin).toEqual(articlePin(input.payload));
+    expect(plan.input.frames[0]!.hold.endSeconds).toBe(8 / 24);
+    expect(sampleArticleShot(plan, 107).crop.width).toBe(1480);
+    expect(sampleArticleShot(plan, 128).crop.width).toBe(1220);
+    expect(sampleArticleShot(plan, 148).crop.width).toBe(960);
+    expect(sampleArticleShot(plan, 112).groups[0]!.opacity).toBeCloseTo(4 / 24 / .3);
+    expect(sampleArticleShot(plan, 115).groups[0]!.opacity).toBeGreaterThan(0);
+    expect(sampleArticleShot(plan, 120).groups[0]!.opacity).toBe(0);
+    expect(() => sampleArticleShot(plan, 160)).toThrow(/outside/);
+    input.state.frames[0]!.outgoing = "cut";
+    const cut = planArticleShot(input);
+    if (typeof cut === "string") throw new Error(cut);
+    expect(sampleArticleShot(cut, 147).crop.width).toBe(1480);
+    expect(sampleArticleShot(cut, 148).crop.width).toBe(960);
+  });
+  it("refuses interruption, missing timing, stale capture, and off-shot cues", () => {
+    const input = setup();
+    expect(planArticleShot({ ...input, interrupted: true })).toMatch(/uninterrupted/);
+    expect(planArticleShot({ ...input, picture: { startFrame: 101, endFrame: 160 } })).toMatch(/not on screen/);
+    const missing = new Map(input.wordFrames);
+    missing.delete(input.row.tokens[1]!.id);
+    expect(planArticleShot({ ...input, wordFrames: missing })).toMatch(/verified recorded word/);
+    input.state.captureVersion = "stale";
+    expect(planArticleShot(input)).toMatch(/exact saved capture/);
+  });
+  it("refuses a hold whose next verified onset collapses to the same output frame", () => {
+    const input = setup();
+    input.wordFrames.set(input.row.tokens[1]!.id, 100);
+    expect(planArticleShot(input)).toMatch(/collapses/);
   });
 });
