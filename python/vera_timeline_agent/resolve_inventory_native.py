@@ -1,14 +1,14 @@
 """The only part of the Resolve check that touches Resolve (#1317).
 
-It fetches raw answers and makes no decision about them. It was written without
-access to Resolve and has not run there. Calls marked ASSUMED have no earlier
-result in the Resolve knowledge guide; the #1317 verification note lists
-them with the steps that check each one.
+It fetches raw answers and makes no decision about them. It first ran on Studio
+21.2.1 build 7 (2026-12-27); the #1317 verification note says what was seen
+there and what is still assumed.
 """
 
 from __future__ import annotations
 
 import subprocess
+import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -52,15 +52,18 @@ class _Session:
     def render_preset_names(self) -> object:
         manager = self._resolve.GetProjectManager()
         project = manager.GetCurrentProject() if manager else None
-        # ASSUMED: every entry is a plain name. Anything else is refused later.
+        # Seen on 21.2.1: plain names. Anything else is refused later.
         return project.GetRenderPresetList() if project else None
 
     def export_render_preset(self, name: str) -> bytes | None:
-        target = self._scratch / f"{uuid4().hex}.xml"
-        # ASSUMED: exporting an unchanged preset twice writes identical bytes.
-        if self._resolve.ExportRenderPreset(name, str(target)) is not True:
+        # Seen on 21.2.1: the path is a folder that gets "<name>.xml", and
+        # Resolve's own presets are refused. Exports of an unchanged preset match.
+        folder = self._scratch / uuid4().hex
+        folder.mkdir()
+        if self._resolve.ExportRenderPreset(name, str(folder)) is not True:
             return None
-        return target.read_bytes() if target.is_file() else None
+        written = [path for path in folder.iterdir() if path.is_file()]
+        return written[0].read_bytes() if len(written) == 1 else None
 
 
 class NativeResolve:
@@ -74,7 +77,7 @@ class NativeResolve:
         return self._app.is_dir()
 
     def running(self) -> bool:
-        # ASSUMED: the app's process is named exactly "Resolve".
+        # Seen on 21.2.1: the app's process is named exactly "Resolve".
         found = subprocess.run(
             ["/usr/bin/pgrep", "-x", "Resolve"],
             capture_output=True,
@@ -87,10 +90,10 @@ class NativeResolve:
         return (
             # Seen on a Mac in #292 and #647.
             TemplateRoot(Path.home() / _SUPPORT / "Fusion/Templates"),
-            # ASSUMED: the all-users folder.
+            # The all-users folder. It held no templates on the Mac checked.
             TemplateRoot(Path("/") / _SUPPORT / "Fusion/Templates"),
-            # ASSUMED: the bundled Templates.drfx is under this folder. If it
-            # isn't, the template lists stay partial and nothing goes missing.
+            # Seen on 21.2.1: the bundled Templates.drfx is here. If it isn't,
+            # the template lists stay partial and nothing goes missing.
             TemplateRoot(
                 self._app / "Contents/Resources/Fusion/Templates", bundled=True
             ),
@@ -131,7 +134,8 @@ class NativeResolve:
 
         with self._connected() as resolve, TemporaryDirectory() as scratch:
             adapter = PublicResolveAdapter(resolve)
-            if resolve.GetCurrentPage() not in {"edit", "cut", "fusion"}:
+            page = resolve.GetCurrentPage()
+            if page not in {"edit", "cut", "fusion"}:
                 raise TestNotRun("open the Edit, Cut or Fusion page in Resolve")
             adapter.manager = resolve.GetProjectManager()
             current = adapter.manager.GetCurrentProject() if adapter.manager else None
@@ -152,6 +156,15 @@ class NativeResolve:
                     adapter.assert_current_target()
                     if not adapter.manager.CloseProject(adapter.project):
                         raise TestNotRun(f"close the project {name} in Resolve")
+                    # Seen on 21.2.1: a render test leaves Resolve on Deliver,
+                    # where the next test would refuse to start.
+                    if resolve.OpenPage(page) is not True:
+                        # The test itself is over, so its result still counts.
+                        print(
+                            f"Resolve didn't go back to the {page.title()} page. "
+                            "Open it before the next test.",
+                            file=sys.stderr,
+                        )
                 elif adapter.project is not None:
                     raise TestNotRun(f"inspect the project {name} in Resolve")
 

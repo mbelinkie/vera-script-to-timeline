@@ -68,6 +68,20 @@ function pinFor(captured: Awaited<ReturnType<typeof captureWatch>>): PdfPagePinV
     pdfArtifactId: manifest.pdf.artifactId, pdfDigest: manifest.pdf.digest };
 }
 
+it("keeps framing measurements on the exact saved PNG without a PDF", async () => {
+  const { captureId, revision, reference, saved } = await captureWatch(
+    watchPage({ css: "#player { left: 72px; width: 480px; height: 360px; }" }), { qualified: false });
+  const pin = { captureId, revisionId: revision.revisionId, rasterDigest: revision.artifact.digest };
+  expect(saved.manifest.outcome).toBe("raster_only");
+  const measurements = await shared.service.readYouTubeWatchMeasurements(pin, reference, PRINCIPAL);
+  expect(measurements).toMatchObject({
+    measuredPlayer: { revisionId: pin.revisionId, x: 144, y: 200, width: 960, height: 720 },
+    measuredComment: { revisionId: pin.revisionId, x: 32, y: 2400 },
+  });
+  expect(measurements?.measuredComment?.textRight).toBeGreaterThan(32);
+  expect(measurements?.measuredComment?.textRight).toBeLessThan(400);
+}, 60_000);
+
 const paragraph = "Comment text that runs on for long enough to wrap onto another line of the page. ";
 const layouts = [
   { name: "one-line title", html: watchPage(), player: { x: 40, y: 100, width: 560, height: 315 },
