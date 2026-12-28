@@ -1,3 +1,4 @@
+import { createResolveCheckHandler, isResolveCheckApiPath } from "./resolve-check-handler.js";
 import { presentHistoryAuthors } from "./history-author-labels.js";
 import { createPresenterImageHandler } from "./presenter-image-authoring.js";
 import { CountdownStore } from "./countdown-store.js";
@@ -168,7 +169,7 @@ export function createProjectApiWiring(
     const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
     // Comments use the accepted live head inside their own transaction. A
     // discussion request does not materialize or revalidate the script.
-    if (!projectId || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
+    if (!projectId || isResolveCheckApiPath(pathname) || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
         isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method)) return await route(request);
     // Guarded writes must observe pending state inside their transaction.
     // Document consumers retain flush-before-read. A route with no saved
@@ -524,8 +525,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
+    const resolveCheck = createResolveCheckHandler(auth, identity, infrastructure.resolveCheck);
     const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
+      if (isResolveCheckApiPath(path)) return await resolveCheck(request);
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
       const imageResponse = await presenterImage(request);

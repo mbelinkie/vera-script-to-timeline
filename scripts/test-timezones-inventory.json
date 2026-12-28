@@ -345,6 +345,7 @@
       "test/research-stash-audio.test.ts",
       "test/research-still-panel.browser.test.ts",
       "test/resolve-check-port.test.ts",
+      "test/resolve-check.test.ts",
       "test/resolve-inventory-transitions.test.ts",
       "test/role-write-denial.test.ts",
       "test/script-lock-routes.test.ts",
