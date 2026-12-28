@@ -130,11 +130,15 @@ it("recovers measurements on re-enable after a script edit changes the selection
   const f = await savedWatchCapture();
   const { timing } = await f.projection();
   const trusted = f.gesture(f.initial, true);
+  const researchClip = f.row.researchClip;
+  if (!researchClip || !("loggedSelection" in researchClip)) {
+    throw new Error("The synthetic capture needs a transcript-backed Research clip.");
+  }
   // Save the way the older host did, with timing and the exact pin but no measurements.
   await f.h.documents.saveYouTubePresentation(f.h.projectId, f.principal, { ...trusted, evidence: {
     rowId: f.row.id, payloadId: f.row.payload.payloadId,
     documentId: f.initial.document.id, rowEditRevision: trusted.expectedRowEditRevision,
-    rowVersion: f.row.version, sequenceVersion: null, slotVersion: null, researchClip: f.row.researchClip!,
+    rowVersion: f.row.version, sequenceVersion: null, slotVersion: null, researchClip,
     frameBinding: f.row.frameBinding!, selectedSourceRange: f.row.visualOnlyTiming.selectedSourceRange!,
     capture: f.capture, template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: sha256("old template") }, timing,
   } });
