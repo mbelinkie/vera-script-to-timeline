@@ -10,7 +10,6 @@ import { createPlacementChooser, filterChoices, placementIntent, placementFocus,
 
 import { createStashActions, documentStashSnapshot } from "../stash-actions.js";
 import { sameExtraSource } from "./z68-extras-model.js";
-import { mountStashRowEditor } from "../stash-row-editor.js";
 import { mountStashClipPlayer } from "./z55-library-player.js";
 
 // Direct Restore is a captured choice just like a placement dialog. Never
@@ -410,8 +409,19 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       return () => { closed = true; generation++; };
     });
   }
-  function editSaved(basis, actions) {
+  // The classic row editor's modules load on first use: no other visitor needs them.
+  async function editSaved(basis, actions) {
     const id = basis.entry.rowId;
+    const waiting = auxiliary = { id, destroy() {} };
+    let mountStashRowEditor;
+    try { ({ mountStashRowEditor } = await import("../stash-row-editor.js")); }
+    catch {
+      if (auxiliary !== waiting) return;
+      closeAuxiliary();
+      document.defaultView.alert?.("The row editor could not be loaded. Check your connection and try again.");
+      return;
+    }
+    if (auxiliary !== waiting || disposed || !edits.writable) return;
     const styles = ["/rows-editor.css", "/narration-editor.css", "/stash-row-editor.css"].map(href => {
       const css = html(document, "link");
       css.rel = "stylesheet";
@@ -450,7 +460,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!basis || !stashMenuItems(basis.model, id).some(item => item.key === action.key && item.wired)) return;
     const actions = actionsFor(basis);
     switch (action.key) {
-      case "edit": editSaved(basis, actions); break;
+      case "edit": void editSaved(basis, actions); break;
       case "open": openClip(basis); break;
       case "move":
         showChoices(basis, "Move to section", basis.sections.map(section => ({ label: section.title, value: section.id })),
