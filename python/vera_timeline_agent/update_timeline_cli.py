@@ -234,8 +234,8 @@ def update_once(
     current_document = _read_json(options.script)
     current = prepare(options, StageTimings(emit=lambda _: None))
     if any(
-        _frame_rate(manifest["timeline"]) == _UNVERIFIED_2997_RATE
-        for manifest in (baseline.manifest, current.manifest)
+        _frame_rate(view["timeline"]) == _UNVERIFIED_2997_RATE
+        for view in (baseline.view, current.view)
     ):
         raise NeedsAction("29.97 fps in-place Update has not been checked in Resolve.")
     if any(

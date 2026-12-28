@@ -624,11 +624,6 @@ def _build(
             "revision": 1,
             "contentHash": f"sha256:{build}",
         },
-        "timeline": {
-            "frameRate": {"numerator": 24, "denominator": 1},
-            "startFrame": 0,
-            "durationFrames": start,
-        },
         "tracks": [
             {"id": "v"},
             *([{"id": "a"}] if voices else []),
@@ -638,6 +633,11 @@ def _build(
         "transitions": transitions or [],
     }
     if bed:  # The file is long, unless the bed is short because the file is.
+        manifest["timeline"] = {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "startFrame": 0,
+            "durationFrames": start,
+        }
         manifest["sources"] = [
             {
                 "id": f"src-{bed}",
@@ -649,7 +649,11 @@ def _build(
             }
         ]
     view = {
-        "timeline": {"startFrame": 0, "durationFrames": start},
+        "timeline": {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "startFrame": 0,
+            "durationFrames": start,
+        },
         "tracks": [
             {"id": "v", "kind": "video", "index": 1, "name": "Video"},
             *(
@@ -862,9 +866,9 @@ def test_update_refuses_unverified_2997_before_connecting(
     case = Case(tmp_path, monkeypatch, SWAP)
     rate = {"numerator": 30000, "denominator": 1001}
     if side in {"baseline", "both"}:
-        case.package.manifest["timeline"]["frameRate"] = rate
+        case.package.view["timeline"]["frameRate"] = rate
     if side in {"current", "both"}:
-        case.manifest["timeline"]["frameRate"] = rate
+        case.view["timeline"]["frameRate"] = rate
 
     with pytest.raises(
         NeedsAction, match=r"29\.97 fps in-place Update has not been checked in Resolve"
