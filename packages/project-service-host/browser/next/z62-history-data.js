@@ -4,10 +4,12 @@ const pageSize = 20;
 const maxPages = 5;
 const openingLimit = pageSize * maxPages; // Bound the opening read; expose any remaining cursor.
 const quickPageMs = 500;
+const authorsChanged = "History author labels changed";
 const unavailable = reason => ({ status: "unavailable", reason, revisions: [], checkpoints: [] });
 const revisionNumber = value => Number.isSafeInteger(value) && value >= 0;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
+const labelsVersion = body => matches(digest, body?.authorLabelsVersion) ? body.authorLabelsVersion : undefined;
 
 // Presentation values never replace the immutable actor/receipt fields.
 const presentationText = (value, max) => typeof value === "string" && value.trim() &&
@@ -167,9 +169,11 @@ export function historyTransport(saved, request, headers, signal, current = () =
     const active = () => current() && !signal.aborted;
     if (!active()) throw Error("Session changed");
     const writing = body !== undefined;
+    const list = /^\/(?:history|checkpoints)\?/u.test(suffix);
     const response = await request("/authoring/projects/" + projectId + suffix, {
       method: writing ? "POST" : "GET",
-      headers: { ...headers, ...(writing ? { "Content-Type": "application/json" } : {}) },
+      headers: { ...headers, ...(writing ? { "Content-Type": "application/json" } : {}),
+        ...(!writing && list ? { "x-vera-history-first-names": "1" } : {}) },
       ...(writing ? { body: JSON.stringify(body) } : {}),
       credentials: "same-origin", cache: "no-store", redirect: "error",
       signal: writing ? AbortSignal.timeout(12_000) : AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
@@ -200,14 +204,19 @@ export async function readHistory(saved, request, headers, signal, current = () 
   const nextLimit = rows => quick && rows.length ? openingLimit - rows.length : pageSize;
   try {
     const revisions = [], checkpoints = [];
+    let authorLabelsVersion;
     let nextBeforeRevision = null, nextBeforeCheckpointId = null;
     const openedAt = performance.now();
     do {
       const limit = nextLimit(revisions);
       const suffix = "/history?limit=" + limit + (nextBeforeRevision === null ? "" : "&beforeRevision=" + nextBeforeRevision);
-      const page = projectHistoryPage(await get(suffix), saved, nextBeforeRevision, limit);
+      const body = await get(suffix);
+      const page = projectHistoryPage(body, saved, nextBeforeRevision, limit);
       if (page.status !== "available") return page;
-      if (!revisions.length) quick = performance.now() - openedAt < quickPageMs;
+      if (nextBeforeRevision === null) {
+        authorLabelsVersion = labelsVersion(body);
+        quick = performance.now() - openedAt < quickPageMs;
+      } else if (authorLabelsVersion !== labelsVersion(body)) return unavailable(authorsChanged);
       revisions.push(...page.revisions);
       nextBeforeRevision = page.nextBeforeRevision;
     } while (nextBeforeRevision !== null && revisions.length < openingLimit);
@@ -215,20 +224,34 @@ export async function readHistory(saved, request, headers, signal, current = () 
       const limit = nextLimit(checkpoints);
       const suffix = "/checkpoints?limit=" + limit +
         (nextBeforeCheckpointId === null ? "" : "&beforeCheckpointId=" + nextBeforeCheckpointId);
-      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints, limit);
+      const body = await get(suffix);
+      const page = projectCheckpointPage(body, saved, revisions, nextBeforeCheckpointId, checkpoints, limit);
       if (page.status !== "available") return page;
+      if (authorLabelsVersion !== labelsVersion(body)) return unavailable(authorsChanged);
       checkpoints.push(...page.checkpoints);
       nextBeforeCheckpointId = page.nextBeforeCheckpointId;
     } while (nextBeforeCheckpointId !== null && checkpoints.length < openingLimit);
     if (!active()) return unavailable("Session changed");
-    return { status: "available", revisions, checkpoints, nextBeforeRevision, nextBeforeCheckpointId };
+    return { status: "available", revisions, checkpoints, nextBeforeRevision, nextBeforeCheckpointId,
+      ...(authorLabelsVersion ? { authorLabelsVersion } : {}) };
   } catch {
     return unavailable("History read failed");
   }
 }
 
-// One explicit continuation, using only the last verified cursor and basis.
+// A collision can also appear between opening History and clicking Load more.
 export async function readHistoryContinuation(saved, result, kind, request, headers, signal, current = () => true) {
+  const page = await continueHistory(saved, result, kind, request, headers, signal, current);
+  if (page.reason !== authorsChanged) return page;
+  const fresh = await readHistory(saved, request, headers, signal, current);
+  const refreshed = await refreshVerifiedHistory(saved, fresh, result, request, headers, signal, current);
+  const cursor = kind === "revisions" ? "nextBeforeRevision" : "nextBeforeCheckpointId";
+  if (refreshed.status !== "available" || refreshed[cursor] === null) return refreshed;
+  return continueHistory(saved, refreshed, kind, request, headers, signal, current);
+}
+
+// One explicit continuation, using only the last verified cursor and basis.
+async function continueHistory(saved, result, kind, request, headers, signal, current) {
   const active = () => current() && !signal.aborted;
   const get = historyTransport(saved, request, headers, signal, current);
   if (!get || !active() || result?.status !== "available") return unavailable("History session unavailable");
@@ -236,8 +259,10 @@ export async function readHistoryContinuation(saved, result, kind, request, head
     if (kind === "revisions") {
       const cursor = result.nextBeforeRevision;
       if (!revisionNumber(cursor) || cursor === 0 || result.revisions.at(-1)?.revision !== cursor) return unavailable("Invalid history cursor");
-      const page = projectHistoryPage(await get("/history?limit=" + pageSize + "&beforeRevision=" + cursor), saved, cursor);
+      const body = await get("/history?limit=" + pageSize + "&beforeRevision=" + cursor);
+      const page = projectHistoryPage(body, saved, cursor);
       if (page.status !== "available") return page;
+      if (result.authorLabelsVersion !== labelsVersion(body)) return unavailable(authorsChanged);
       if (page.nextBeforeRevision === null && page.revisions.at(-1)?.revision !== 0) return unavailable("Incomplete history continuation");
       const known = new Map(page.revisions.map(row => [row.revision, row.digest]));
       if (result.checkpoints.some(row => known.has(row.sourceRevision) && known.get(row.sourceRevision) !== row.sourceDigest)) {
@@ -249,9 +274,11 @@ export async function readHistoryContinuation(saved, result, kind, request, head
     if (kind === "checkpoints") {
       const cursor = result.nextBeforeCheckpointId;
       if (!matches(id, cursor) || result.checkpoints.at(-1)?.checkpointId !== cursor) return unavailable("Invalid checkpoint cursor");
-      const page = projectCheckpointPage(await get("/checkpoints?limit=" + pageSize + "&beforeCheckpointId=" + cursor),
+      const body = await get("/checkpoints?limit=" + pageSize + "&beforeCheckpointId=" + cursor);
+      const page = projectCheckpointPage(body,
         saved, result.revisions, cursor, result.checkpoints);
       if (page.status !== "available") return page;
+      if (result.authorLabelsVersion !== labelsVersion(body)) return unavailable(authorsChanged);
       if (!active()) return unavailable("Session changed");
       return { ...result, checkpoints: [...result.checkpoints, ...page.checkpoints], nextBeforeCheckpointId: page.nextBeforeCheckpointId };
     }
@@ -281,7 +308,7 @@ const revisionOlder = (a, b) => a.revision < b.revision;
 const checkpointOlder = (a, b) => Date.parse(a.createdAt) < Date.parse(b.createdAt) ||
   (Date.parse(a.createdAt) === Date.parse(b.createdAt) && a.checkpointId < b.checkpointId);
 
-function mergeList(fresh, freshCursor, prior, priorCursor, key, same, older, follows, terminal) {
+function mergeList(fresh, freshCursor, prior, priorCursor, key, same, older, follows, terminal, reuseTail) {
   const valid = (rows, cursor) => rows.every((row, i) => !i || follows(row, rows[i - 1])) &&
     new Set(rows.map(key)).size === rows.length &&
     (cursor === null ? terminal(rows) : rows.length > 0 && cursor === key(rows.at(-1)));
@@ -295,7 +322,7 @@ function mergeList(fresh, freshCursor, prior, priorCursor, key, same, older, fol
   // Fresh exhaustion is authoritative, as is coverage beyond the old tail.
   if (freshCursor === null || older(fresh.at(-1), prior.at(-1))) return unchanged;
   const boundary = previous.get(key(fresh.at(-1)));
-  if (!boundary) return { status: "bridge" };
+  if (!boundary || (!reuseTail && boundary.index < prior.length - 1)) return { status: "bridge" };
   const suffix = prior.slice(boundary.index + 1);
   if (!suffix.length) return unchanged;
   const rows = [...fresh, ...suffix];
@@ -309,14 +336,15 @@ export function mergeVerifiedHistory(fresh, prior) {
   const keepRevisions = prior.revisions.length > openingLimit;
   const keepCheckpoints = prior.checkpoints?.length > openingLimit;
   if (!keepRevisions && !keepCheckpoints) return fresh;
+  const reuseTail = fresh.authorLabelsVersion === prior.authorLabelsVersion;
   const revisions = keepRevisions ? mergeList(fresh.revisions, fresh.nextBeforeRevision,
     prior.revisions, prior.nextBeforeRevision, row => row.revision, revisionIdentity,
     revisionOlder, (a, b) => a.revision === b.revision - 1,
-    rows => rows.at(-1)?.revision === 0) :
+    rows => rows.at(-1)?.revision === 0, reuseTail) :
     { status: "ok", rows: fresh.revisions, cursor: fresh.nextBeforeRevision };
   const checkpoints = keepCheckpoints ? mergeList(fresh.checkpoints, fresh.nextBeforeCheckpointId,
     prior.checkpoints, prior.nextBeforeCheckpointId, row => row.checkpointId, checkpointIdentity,
-    checkpointOlder, checkpointOlder, () => true) :
+    checkpointOlder, checkpointOlder, () => true, reuseTail) :
     { status: "ok", rows: fresh.checkpoints, cursor: fresh.nextBeforeCheckpointId };
   if ([revisions, checkpoints].some(list => list.status === "invalid"))
     return unavailable("History changed inconsistently");
@@ -327,7 +355,7 @@ export function mergeVerifiedHistory(fresh, prior) {
   if (checkpoints.rows.some(row => known.has(row.sourceRevision) &&
       known.get(row.sourceRevision) !== row.sourceDigest))
     return unavailable("Checkpoint does not match saved revision");
-  return { status: "available", revisions: revisions.rows, checkpoints: checkpoints.rows,
+  return { ...fresh, revisions: revisions.rows, checkpoints: checkpoints.rows,
     nextBeforeRevision: revisions.cursor, nextBeforeCheckpointId: checkpoints.cursor };
 }
 
@@ -335,13 +363,16 @@ export function mergeVerifiedHistory(fresh, prior) {
 // cursors, never skipping to an old cursor. Bound extra reads per list.
 export async function refreshVerifiedHistory(saved, fresh, prior, request, headers, signal, current) {
   const active = () => current() && !signal.aborted;
-  const remaining = { revisions: maxPages, checkpoints: maxPages };
+  const additional = kind => fresh?.status === "available" && prior?.status === "available" &&
+    fresh.authorLabelsVersion !== prior.authorLabelsVersion
+    ? Math.ceil(Math.max(0, prior[kind].length - openingLimit) / pageSize) : 0;
+  const remaining = { revisions: maxPages + additional("revisions"), checkpoints: maxPages + additional("checkpoints") };
   while (active()) {
     const merged = mergeVerifiedHistory(fresh, prior);
     if (merged.status !== "bridge") return merged;
     const kind = merged.kinds[0];
     if (remaining[kind]-- <= 0) return unavailable("History changed beyond the refresh window");
-    fresh = await readHistoryContinuation(saved, fresh, kind, request, headers, signal, current);
+    fresh = await continueHistory(saved, fresh, kind, request, headers, signal, current);
   }
   return unavailable("Session changed");
 }
@@ -354,8 +385,10 @@ export async function refreshCheckpointRow(saved, result, checkpointId, request,
   const get = historyTransport(saved, request, headers, signal, current);
   if (!get) return unavailable("History session unavailable");
   const before = result.checkpoints.slice(0, index), cursor = before.at(-1).checkpointId;
-  const page = projectCheckpointPage(await get("/checkpoints?limit=1&beforeCheckpointId=" + cursor),
+  const body = await get("/checkpoints?limit=1&beforeCheckpointId=" + cursor);
+  const page = projectCheckpointPage(body,
     saved, result.revisions, cursor, before, 1);
+  if (result.authorLabelsVersion !== labelsVersion(body)) return unavailable(authorsChanged);
   const row = page.checkpoints?.[0];
   if (row?.checkpointId !== checkpointId || !checkpointIdentity(row, result.checkpoints[index]))
     return unavailable("History changed inconsistently");

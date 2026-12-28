@@ -119,6 +119,17 @@
   font: 600 10.5px/1.2 Inter, sans-serif;
   white-space: nowrap;
 }
+#next-side-panel [data-cmt-status="res"] {
+  box-sizing: border-box;
+  max-width: 100%;
+}
+#next-side-panel [data-cmt-status="res"],
+#next-side-panel [data-cmt-status="res"] > span,
+#next-side-panel [data-df-family="z58-message"] [data-df-node="0.0.0"],
+#next-side-panel [data-df-family="z58-message"] [data-df-node="0.0.0.0"] {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 :is(#next-side-panel, #review-stage) [data-cmt-loc] {
   display: grid;
   gap: 6px;

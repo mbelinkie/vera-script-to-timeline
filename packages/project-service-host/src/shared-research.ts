@@ -92,5 +92,7 @@ export function createSharedResearchAccess(pool: SqlPool, url: string, secret: s
       }
     },
   };
-  return { accountResearchCatalog, researchChoiceReadPort, researchFor };
+  const readRoleChangedBy = async (projectId: string, principal: PrincipalRef, membershipVersion: number) =>
+    (await researchFor(principal)).myRoleChangedBy(projectId, membershipVersion);
+  return { accountResearchCatalog, researchChoiceReadPort, researchFor, readRoleChangedBy };
 }

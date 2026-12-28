@@ -93,10 +93,10 @@ test("all current manifest states resolve through discovered region owners", asy
     // card threads, #1146) opt into the synthetic account.
     const signedIn = r.id.startsWith("s03.dfz-z58-discussion.") || r.id === "s03.dfz-z45-comments.comments" || /^s03\.dfz-z31-k[12]\.default$/u.test(r.id);
     assert.equal(plan.signedIn, signedIn ? true : undefined, r.id);
-    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn", "seedVariant", "prepare"].includes(key)), [], r.id);
+    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn", "seedVariant", "prepare", "provisionFixture"].includes(key)), [], r.id);
     assert.equal(plan.seedVariant, r.id.startsWith("s03.dfz-z42-") &&
       /\.(quote-gazette|library-unavailable)$/u.test(r.id) ? r.id.split(".").at(-1) : undefined, r.id);
-    assert.equal(typeof plan.prepare === "function", /^s03\.dfz-z57-stash\.(saved-row-(menu|chooser|provenance)|copy-chooser)$/.test(r.id), r.id);
+    assert.equal(typeof plan.provisionFixture === "function", /^s03\.dfz-z57-stash\.(saved-row-(menu|chooser|provenance)|copy-chooser)$/.test(r.id), r.id);
     // Z11 Stash and Comments are reached by clicking their tab, so the pointer rests on it.
     const z11Hover = { "s03.stash": "[data-stash-btn]", "s03.comments": "[data-cmt-view-btn]" }[r.state];
     if (r.id.startsWith("s03.dfz-z11-header-row2.") && z11Hover) {
@@ -619,6 +619,56 @@ test("measurement readiness timeout identifies receipt stage and frame state wit
       });
     }
   }
+});
+
+test("Stash menu capture owns a single replay and uses the shared saved fixture selector", async () => {
+  const { regions } = (await loadFidelityInputs()).regions;
+  const hooks = await discoverStateHooks();
+  const { selectNextCaptureApp } = await import("../visual-fidelity-capture.mjs");
+  for (const name of ["saved-row-menu", "note-menu", "note-with-footage-menu", "clip-menu"]) {
+    const region = regions.find(item => item.id === "s03.dfz-z57-stash." + name);
+    const plan = resolveState(region, hooks);
+    assert.equal(region.app.setup, undefined, name + " must not replay a toggle after hook setup");
+    assert.equal(typeof plan.provisionFixture, name === "saved-row-menu" ? "function" : "undefined");
+    const app = { projectId: "base", selectFixture: async selectedPlan => {
+      assert.equal(selectedPlan, plan);
+      return { projectId: "saved-copy", saved: { revision: 2 } };
+    } };
+    assert.equal((await selectNextCaptureApp(app, plan)).projectId, name === "saved-row-menu" ? "saved-copy" : "base");
+    const actions = [];
+    await plan.setup({ page: { locator: selector => ({ first: () => ({ focus: async () => actions.push(selector) }) }),
+      keyboard: { press: async key => actions.push(key) } } });
+    assert.equal(actions.length, 2);
+    assert.match(actions[0], /data-more/);
+    assert.equal(actions[1], "Enter");
+  }
+});
+
+test("saved-row fixture provisions in a new enrolled context and closes it on failure", async () => {
+  const { provisionSavedRow } = await import("./z57-stash-actions.measure-state.mjs");
+  const seed = { document: { projectId: "base", title: "Seed", activeDraft: { blocks: [
+    { id: "section", type: "section", title: "First" },
+    { id: "6935a008-6127-5892-81f6-f49e614efb86", type: "narration" },
+  ] } } };
+  let copy, closed = false, opened = false;
+  const storageState = { cookies: [], origins: [] };
+  const expected = new Error("fixture page failed");
+  const browser = { async newContext(options) {
+    assert.deepEqual(options.storageState, storageState);
+    return { async newPage() { opened = true; throw expected; }, async close() { closed = true; } };
+  } };
+  const page = {
+    url: () => "http://localhost:1234/",
+    context: () => ({ browser: () => browser, storageState: async () => storageState,
+      async newPage() { throw new Error("Please use browser.newContext()"); } }),
+    async evaluate(_fn, { pathname, method, body }) {
+      if (method === "POST") { copy = body.document; return { status: 201, body: {} }; }
+      return { status: 200, body: pathname.endsWith("/base/document") ? seed : { document: copy } };
+    },
+  };
+  await assert.rejects(provisionSavedRow(page, { baseProjectId: "base" }), error => error === expected);
+  assert.equal(opened, true);
+  assert.equal(closed, true);
 });
 
 test("locked empty and pending few Extras regions select their own saved fixtures at both sizes", async () => {

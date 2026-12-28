@@ -47,6 +47,20 @@ from .quote_template_registry import (
     ev24_profile,
     local_quote_template_registry,
 )
+from .resolve_studio_versions import (
+    BAR_REMOVAL_IDENTITIES,
+    BUILD_IDENTITIES,
+    CROSS_DISSOLVE_IDENTITIES,
+    EDGE_WIPE_IDENTITIES,
+    EXPANDED_STILL_OTIO_IDENTITIES,
+    IMAGE_MOTION_IDENTITIES,
+    OPENING_FADE_IDENTITIES,
+    RESTRICTED_TRANSITION_IDENTITIES,
+    ROW_AUDIO_IDENTITIES,
+    SOURCE_AUDIO_IDENTITIES,
+    STILL_WITH_MUSIC_IDENTITIES,
+    unsupported_resolve_message,
+)
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_spike import _project_settings, _still_source_frame_duration
 from .transition_delivery_v2 import (
@@ -59,9 +73,6 @@ from .transition_delivery_v2 import (
     verify_edge_wipe_otio,
 )
 from .workflow_delivery import (
-    SUPPORTED_IDENTITIES,
-)
-from .workflow_delivery import (
     PublicResolveAdapter as AcceptedDeliveryAdapter,
 )
 from .workflow_package import SOURCE_PINS
@@ -70,10 +81,6 @@ ATTESTATION_SCHEMA_V2 = "vera-injected-delivery-attestation/v2"
 VIEW_SCHEMA_V2 = "resolve-native-view/v2"
 RECEIPT_SCHEMA_V2 = "v2-package-verification/v1"
 DELIVERY_VERSION = "2"
-SUPPORTED_V2_IDENTITIES = SUPPORTED_IDENTITIES | {("21.2.0", "6")}
-# Qualified native/simple Cross Dissolve builds (#292, #590, #769).
-NATIVE_CROSS_DISSOLVE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
-NATIVE_OPENING_FADE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
 BUILD_FILE_NAMES = (
     "timeline-manifest.json",
     "build-report.json",
@@ -137,12 +144,10 @@ _SUPPORTED_PACKAGE_RATES = {*_SUPPORTED_INTEGER_RATES, _QUALIFIED_FRACTIONAL_RAT
 # build 6; other music/picture combinations at those rates stay refused.
 _NATIVE_STILL_MUSIC_RATES = frozenset({(24000, 1001), (25, 1), (30, 1)})
 _NATIVE_MUSIC_RATES = frozenset({(24, 1), *_NATIVE_STILL_MUSIC_RATES})
-_NATIVE_STILL_MUSIC_BUILD = ("21.2.0", "6")
 # A sound plays on its role's lane, or on another free one when it overlaps (#1194).
 # #646 admits A6-A8 and every non-music sound only at exact 24 fps, in a new
 # project, on Studio 21.2.0 build 6; music on A5 keeps its own profiles.
 _SOUND_KINDS = frozenset({"music", "row_audio"})
-_ROW_AUDIO_BUILD = ("21.2.0", "6")
 _ROW_AUDIO_RATE_REFUSAL = (
     "sounds that need audio tracks A6 to A8 can be built only at 24 fps"
 )
@@ -557,6 +562,11 @@ def load_verified_package_v2(
         raise WorkflowV2Error(PAGE_REFUSAL)
     if any("pageSpotlight" in event for event in manifest["events"]):
         raise WorkflowV2Error(SPOTLIGHT_REFUSAL)
+    if any(
+        isinstance(event.get("music"), Mapping) and "levelPoints" in event["music"]
+        for event in manifest["events"]
+    ):
+        raise WorkflowV2Error("Resolve delivery does not yet support audio ducking.")
     bars_enabled = (
         isinstance(dependencies.get("authoringDefaults"), Mapping)
         and dependencies["authoringDefaults"].get("hideEncodedBars") is True
@@ -3933,7 +3943,7 @@ def _native_music_build_qualified(
     rate: tuple[int, int], identity: tuple[object, object]
 ) -> bool:
     """Only the measured Studio build may create music beyond the 24 fps route."""
-    return rate == (24, 1) or identity == _NATIVE_STILL_MUSIC_BUILD
+    return rate == (24, 1) or identity in STILL_WITH_MUSIC_IDENTITIES
 
 
 def _music_exclusive_end_matches(
@@ -4530,18 +4540,21 @@ def _require_native_transition_build(
     applied = [plan for plan in plans if plan.get("disposition") == "apply"]
     if (
         any("outgoingEventId" not in plan for plan in applied)
-        and identity not in NATIVE_OPENING_FADE_IDENTITIES
+        and identity not in OPENING_FADE_IDENTITIES
     ):
         raise WorkflowV2Error(
             "Opening fades at frame zero require "
             "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6."
         )
-    if identity not in NATIVE_CROSS_DISSOLVE_IDENTITIES:
+    if (
+        any("outgoingEventId" in plan for plan in applied)
+        and identity not in CROSS_DISSOLVE_IDENTITIES
+    ):
         raise WorkflowV2Error(
             "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
             "or 21.2.0 build 6"
         )
-    if identity != ("21.2.0", "6"):
+    if identity not in RESTRICTED_TRANSITION_IDENTITIES:
         return
     if _frame_rate(timeline) != (24, 1):
         raise WorkflowV2Error(
@@ -4599,7 +4612,6 @@ _FIXED_GUARD_REFUSALS = frozenset(
         "this image motion profile requires the measured Studio 21.2 build",
         "72-frame image motion requires the measured Studio 21.2 build",
         "native OTIO treatment lacks qualification on this Studio build",
-        "unsupported connected Resolve edition or build",
     }
 )
 
@@ -4858,17 +4870,24 @@ def run_workflow_delivery_v2(
             if hasattr(connected, "__dataclass_fields__")
             else connected
         )
-        connected_identity = (
-            getattr(connected, "version", None),
-            getattr(connected, "build", None),
-        )
+        edition = getattr(connected, "edition", None)
+        version = getattr(connected, "version", None)
+        build = getattr(connected, "build", None)
+        connected_identity = (version, build)
+        if (
+            edition != "studio"
+            or not getattr(connected, "scripting_available", False)
+            or getattr(connected, "suffix", "")
+            or connected_identity not in BUILD_IDENTITIES
+        ):
+            result["refusal"] = unsupported_resolve_message(
+                edition, version, build, BUILD_IDENTITIES
+            )
+            raise WorkflowV2Error(result["refusal"])
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
-            connected_identity != ("21.2.0", "6")
-            or getattr(connected, "edition", None) != "studio"
-            or not getattr(connected, "scripting_available", False)
-            or getattr(connected, "suffix", "")
+            connected_identity not in EDGE_WIPE_IDENTITIES
             or existing_project is not None
             or external_scripting != "Local"
             or qualified_route is not QUALIFIED_CLI_ROUTE
@@ -4886,18 +4905,11 @@ def run_workflow_delivery_v2(
                     "Build. Change Edge Wipe to Cut to build."
                 )
             raise WorkflowV2Error(result["refusal"])
-        if (
-            getattr(connected, "edition", None) != "studio"
-            or not getattr(connected, "scripting_available", False)
-            or getattr(connected, "suffix", "")
-            or connected_identity not in SUPPORTED_V2_IDENTITIES
-        ):
-            raise WorkflowV2Error("unsupported connected Resolve edition or build")
         bar_removal_runtime_reason: str | None = None
         if has_bar_removal_candidate:
             if native_otio:
                 bar_removal_runtime_reason = "native_otio_route_unproven"
-            elif connected_identity != ("21.2.0", "6"):
+            elif connected_identity not in BAR_REMOVAL_IDENTITIES:
                 bar_removal_runtime_reason = "resolve_build_unproven"
             elif existing_project is not None:
                 result["barRemovalProjectScaling"] = "existing_project_readback"
@@ -4905,7 +4917,7 @@ def run_workflow_delivery_v2(
         result["barRemovalNativeQualified"] = (
             has_bar_removal_candidate and bar_removal_runtime_reason is None
         )
-        if has_row_audio and connected_identity != _ROW_AUDIO_BUILD:
+        if has_row_audio and connected_identity not in ROW_AUDIO_IDENTITIES:
             raise WorkflowV2Error(_ROW_AUDIO_BUILD_REFUSAL)
         if (
             action == "build"
@@ -4919,13 +4931,19 @@ def run_workflow_delivery_v2(
             )
         if has_source_audio:
             result["sourceAudioNativeQualified"] = (
-                source_audio_profile_qualified and connected_identity == ("21.2.0", "6")
+                source_audio_profile_qualified
+                and connected_identity in SOURCE_AUDIO_IDENTITIES
             )
             if action == "build" and not result["sourceAudioNativeQualified"]:
                 raise WorkflowV2Error(
                     "native source-audio requires measured Studio 21.2.0 build 6"
                 )
-        if native_otio and not applied_wipes and connected_identity == ("21.1.1", "10"):
+        if (
+            native_otio
+            and not applied_wipes
+            and connected_identity in IMAGE_MOTION_IDENTITIES
+            and connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
+        ):
             if package.prepared_motion_sources or (
                 _frame_rate(timeline) != (24, 1)
                 and any(
@@ -4955,7 +4973,8 @@ def run_workflow_delivery_v2(
                 and "imageMotion" in picture
             ]
             if (
-                connected_identity != ("21.2.0", "6")
+                connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
+                or (stills and connected_identity not in IMAGE_MOTION_IDENTITIES)
                 or (
                     has_music
                     and (
