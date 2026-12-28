@@ -51,9 +51,16 @@ export default {
       toggle: id => toggle(foldState.folded, "data-z44-group-fold", id),
       toggleSection: id => toggle(foldState.foldedSections, "data-z44-section-fold", id) };
     let title, root, viewport, disposed = false;
-    // This version renders every canonical outline entry expanded. The target
-    // is the item itself, not its section, note attachment or action button.
-    saved.revealCommentStash = rowId => !disposed && revealCommentTarget(root, "data-sitem", rowId);
+    // A folded section does not render its items, so the jump unfolds the one that
+    // holds the target. The target is the item itself, not its section, note
+    // attachment or action button.
+    saved.revealCommentStash = rowId => {
+      if (disposed) return false;
+      const section = projectZ44(saved.head.document).sections
+        .find(({ entries }) => entries.some(entry => entry.rowId === rowId));
+      if (section && foldState.foldedSections.delete(section.id)) render();
+      return revealCommentTarget(root, "data-sitem", rowId);
+    };
     const preferences = ctx.viewPreferences;
     const unsubscribe = preferences?.subscribe(values => { if (root) syncStashSize(root, values); });
     ctx.defer(() => {
