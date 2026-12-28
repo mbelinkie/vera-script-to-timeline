@@ -11,7 +11,8 @@ import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/c
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import { isProjectDictionaryWord, projectDictionaryWordKey, PROJECT_DICTIONARY_LIMIT } from "@vera/contracts/project-dictionary";
-import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2,
+  ResearchFrameBindingV2, RowGapV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   ProjectAuthorizationService,
@@ -59,7 +60,8 @@ import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, 
   type StructuredChange } from "./semantic-diff.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory, undoResearchFollowUp } from "./extras-history.js";
-import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand } from "./extras-operations.js";
+import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand,
+  canBindStashClipTrim, stashClipTrimLocked, stashClipTrimRow, supportedStashClipTrim } from "./extras-operations.js";
 import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp } from "./research-follow-up.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
 import { assertRenderPresetChanges, viewRenderPresets, type ProjectRenderPresetsView, type ReadRenderPresetInventory } from "./render-presets.js";
@@ -2776,26 +2778,43 @@ export class ProjectDocumentService {
   async applyExtrasOperation(
     projectIdInput: string, principal: PrincipalRef, input: ExtrasOperationInput,
     guard?: (db: SqlClient) => Promise<void>,
+    verifyResearch?: (pin: ResearchClipSnapshotV2, row: VisualOnlyBlockV2, binding?: ResearchFrameBindingV2) => Promise<void>,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedRevision);
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
+    let command: ReturnType<typeof parseExtrasOperationCommand> = null;
+    let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
+    try {
+      const replay = parseExtrasHistoryCommand(input.operation);
+      if (replay) {
+        history = { direction: replay.direction, originalMutationId: requireUuid(replay.originalMutationId) };
+        command = replay.originalOperation;
+      } else {
+        command = parseExtrasOperationCommand(input.operation);
+      }
+    } catch {
+      command = null;
+    }
+    // The Research read may take its own DB connection. Verify outside the write
+    // transaction, then accept that evidence only for the exact saved head.
+    let verifiedTrimDigest: string | undefined;
+    if (!history && command?.kind === "trim_stash_clip" && verifyResearch) {
+      const basis = await this.getEditableResearchChoiceDocument(projectId, principal, sessionId);
+      if (basis.revision === expected && basis.digest === command.expectedDigest) {
+        const row = stashClipTrimRow(basis.document, command);
+        if (row?.researchClip && row.version === command.rowVersion && row.researchClip.clipId === command.clipId &&
+            row.researchClip.researchProjectId === command.researchProjectId && row.researchClip.clipVersion === command.clipVersion &&
+            !stashClipTrimLocked(basis.document, row.id) && supportedStashClipTrim(row) &&
+            canBindStashClipTrim(row) === !!command.binding) {
+          await verifyResearch(row.researchClip, row, command.binding);
+          verifiedTrimDigest = basis.digest;
+        }
+      }
+    }
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       // Recheck permissions and the write-session lease BEFORE honoring a replay.
-      let command: ReturnType<typeof parseExtrasOperationCommand> = null;
-      let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
-      try {
-        const replay = parseExtrasHistoryCommand(input.operation);
-        if (replay) {
-          history = { direction: replay.direction, originalMutationId: requireUuid(replay.originalMutationId) };
-          command = replay.originalOperation;
-        } else {
-          command = parseExtrasOperationCommand(input.operation);
-        }
-      } catch {
-        command = null;
-      }
       if (!command || (input.recordHistory !== undefined && input.recordHistory !== true) ||
           ((history || input.recordHistory) && (!guard || !sessionId)) || (history && input.recordHistory)) {
         throw new ProjectDocumentError("invalid_request", 400,
@@ -2864,8 +2883,13 @@ export class ProjectDocumentService {
         const after = await this.selectRevision(db, projectId, revision);
         if (after.digest !== source.content_digest) throw unavailable();
         const undo = history.direction === "undo";
-        const reversed = applyExtrasHistory(undo ? after.document : before.document,
-          undo ? before.document : after.document, previousDocument);
+        const from = undo ? after.document : before.document, to = undo ? before.document : after.document;
+        if (command.kind === "trim_stash_clip" &&
+            (stashClipTrimLocked(previousDocument, command.rowId) || !stashClipTrimRow(previousDocument, command))) {
+          throw incompatible();
+        }
+        const reversed = command.kind === "trim_stash_clip" ? undoResearchFollowUp(from, to, previousDocument)
+          : applyExtrasHistory(from, to, previousDocument);
         if (!reversed) throw incompatible();
         try {
           next = checkedDocument(reversed, projectId, current.document_id);
@@ -2874,6 +2898,9 @@ export class ProjectDocumentService {
           throw error;
         }
       } else {
+        if (command.kind === "trim_stash_clip" && current.content_digest !== command.expectedDigest) {
+          throw conflict({ operationCode: "ROW_REVISION_STALE" });
+        }
         const result = applyExtrasStorageOperation(previousDocument, command, randomUUID);
         if (!result.ok) {
           const operationCode = result.diagnostics[0]?.code ?? "EXTRAS_OPERATION_INVALID";
@@ -2881,6 +2908,7 @@ export class ProjectDocumentService {
           throw new ProjectDocumentError(stale ? "version_conflict" : "invalid_request", stale ? 409 : 400,
             { operationCode });
         }
+        if (command.kind === "trim_stash_clip" && verifiedTrimDigest !== current.content_digest) throw unavailable();
         next = checkedDocument(result.document, projectId, current.document_id);
         warnings = savedWarnings(command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash" ? result.diagnostics : []);
       }
