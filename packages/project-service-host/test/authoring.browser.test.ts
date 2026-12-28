@@ -972,12 +972,20 @@ describe("browser authoring over the local project service", () => {
       assertNoWrites();
       await page.unroute(countPattern);
 
-      // A synthetic Viewer access response overrides a requested hidden preview state.
+      // A synthetic Viewer access response decides what the page may show.
       observed.length = 0;
       const accessPattern = `**/authoring/projects/${projectId}/access`;
       await page.route(accessPattern, (route) => route.fulfill({ status: 200, contentType: "application/json",
         body: JSON.stringify({ actorId: randomUUID(), role: "viewer", membershipVersion: 1 }) }));
+      // #2229: a Viewer reads Stash, so its Library is hidden and only counted, as for an editor.
+      const viewerCount = page.waitForResponse((response) => new URL(response.url()).pathname === countPath);
       await page.goto(`${origin}/next/?project=${projectId}&panel=stash`);
+      await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
+      await viewerCount;
+      expect(researchPaths()).toEqual([countPath]);
+      expect(await page.locator("[data-cmt-stash]").count()).toBe(1);
+      observed.length = 0;
+      await page.goto(`${origin}/next/?project=${projectId}`);
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       await page.unroute(accessPattern);
       expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/clips`);
