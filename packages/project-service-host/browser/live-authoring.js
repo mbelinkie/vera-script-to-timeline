@@ -305,7 +305,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     },
     editRow: module.applyRowEditV2,
     sameCommentRow: module.sameJson,
-    watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
+    watchRowText: (rowId, text, field) => module.watchDraftRowText(client, rowId, text, field),
+    watchStoredChange: () => client.watchStoredChange(),
     async captureCommentAnchor(basis, anchor) {
       const status = client.status;
       const synchronized = () => !socketSignal.aborted && !held && client.hasAcknowledgedDocument &&

@@ -8,6 +8,7 @@ export interface BuildDisplay {
   status: string;
   stageKey: string | null;
   buildElapsedMs?: number | null;
+  superseded?: true;
 }
 export interface SavedHead {
   projectId: string;
