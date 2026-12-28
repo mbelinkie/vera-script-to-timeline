@@ -39,8 +39,8 @@ it.each([[1024, 768], [1280, 800]])("keeps the unrecorded Authoring layout and e
   try {
     const script = page.locator("#z20-script");
     const words = await script.locator("[data-prose]").allTextContents();
-    const { document } = await h.saved();
-    expect(words).toEqual(document.activeDraft.blocks.map(row => "text" in row ? row.text : ""));
+    const { document: savedScript } = await h.saved();
+    expect(words).toEqual(savedScript.activeDraft.blocks.map(row => "text" in row ? row.text : ""));
     const toolbar = page.locator("#next-z11-row2 button");
     expect(await toolbar.evaluateAll(buttons => buttons.map(button =>
       [...button.attributes].find(attr => /^(data-(undo|undomenu|otosort|r32hist-btn|cxbtn|takesbtn|foot-btn|stash-btn|cmt-view-btn|rec-btn|prompter-btn|r32build-btn))$/u.test(attr.name))?.name,
