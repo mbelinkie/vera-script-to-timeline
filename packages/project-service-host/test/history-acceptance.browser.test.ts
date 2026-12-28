@@ -254,7 +254,9 @@ async function assertDeniedProject(page: Page, h: Fixture, id: string) {
   await page.goto(historyUrl(h, id));
   expect([403, 404]).toContain((await denied).status());
   await page.locator('#next-frame[data-state="error"]').waitFor();
-  expect(await page.locator("#next-status").innerText()).toBe("Could not load the project. Open it in an authorized browser.");
+  expect(await page.locator("#next-status").innerText()).toBe(
+    `Could not load the project. Open it in an authorized browser.\nMember code: ${h.actors.viewer!.principalId}`,
+  );
   expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBeNull();
   expect(await historyRoot(page).count()).toBe(0);
   expect(await page.locator("[data-z62-revision], [data-r32cp]").count()).toBe(0);
