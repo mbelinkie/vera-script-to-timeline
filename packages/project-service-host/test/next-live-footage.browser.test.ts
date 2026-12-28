@@ -906,7 +906,7 @@ it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, w
     const backgroundId = placed.boxes[0]!.quoteBox!.backgroundPayloadId;
     const savedRow = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === row.id);
     expect(savedRow?.type === "narration" && savedRow.primaryVisualSequence?.slots.some(slot =>
-      slot.kind === "content" && slot.payload.payloadId === backgroundId)).toBe(true);
+      slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === backgroundId)).toBe(true);
     await page.locator("[data-undo]").click();
     await expect.poll(read, { timeout: 15_000 }).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
     templateAvailable = false;
