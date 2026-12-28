@@ -18,7 +18,6 @@ import {
   reattachmentProofV2,
   reattachmentHistoryProofV2,
   serializeCommentStateV2,
-  type CommentAnchorV2,
   type CommentAnchorCaptureV2,
   type CommentAnchorV2,
   type CommentAttachmentV2,
