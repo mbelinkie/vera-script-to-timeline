@@ -88,6 +88,53 @@ it("keeps the place in the script, and scrolling and typing, while a panel opene
   });
 }, 60_000);
 
+it("opens and saves the script while Research startup requests never answer", async () => {
+  await studio(["Opening words"], async ({ h, rows, open }) => {
+    let sawResearch!: (page: Page) => void;
+    const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
+    const opening = open("owner", "", async page => {
+      page.setDefaultTimeout(60_000);
+      await page.route("**/authoring/research/**", () => { sawResearch(page); });
+    });
+    const page = await Promise.race([requested, opening.then(() => { throw Error("No Research request was held"); })]);
+    const row = prose(page, rows[0]!);
+    await row.waitFor({ timeout: 5_000 });
+    expect(await row.innerText()).toBe("Opening words");
+    expect(await status(page)).toBe("");
+    await caret(page, rows[0]!, 13);
+    await page.keyboard.type(" here");
+    await expect.poll(() => savedTexts(h), { timeout: 5_000 }).toEqual(["Opening words here"]);
+    await page.locator(row2 + "[data-r32hist-btn]").click({ timeout: 5_000 });
+    await page.locator("[data-z62-history]").waitFor({ timeout: 5_000 });
+    await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor({ timeout: 50_000 });
+    await opening;
+    expect(await row.innerText()).toBe("Opening words here");
+  });
+}, 90_000);
+
+it("keeps the writer’s selection when the held Library reads finish", async () => {
+  await studio(["Opening words"], async ({ rows, open }) => {
+    let release!: () => void, sawResearch!: (page: Page) => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
+    const opening = open("owner", "", async page => {
+      await page.route("**/authoring/research/**", async route => {
+        sawResearch(page);
+        await held;
+        await route.fulfill({ status: 403 });
+      });
+    });
+    const page = await Promise.race([requested, opening.then(() => { throw Error("No Research request was held"); })]);
+    const row = rows[0]!;
+    await caret(page, row, 0, 7);
+    expect(await place(page)).toEqual([row, 0, 7]);
+    release();
+    await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor();
+    await opening;
+    await expect.poll(() => place(page)).toEqual([row, 0, 7]);
+  });
+}, 30_000);
+
 it("closes the side panel and opens it again in place, giving the script its room (#2061)", async () => {
   await studio(many, async ({ open }) => {
     const page = await open("owner", "&panel=stash&stash-view=script"), seen = navigations(page);

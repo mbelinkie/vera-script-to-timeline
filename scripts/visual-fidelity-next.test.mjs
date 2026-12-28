@@ -12,8 +12,35 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence, youtubeMeasurementFailures } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
+
+test("YouTube requires both app captures at each CI viewport even when pixels differ", async () => {
+  const { states, regions } = await loadFidelityInputs();
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const shards = [1, 2, 3].map(index => planRenderWork(states.states, regions.regions, states,
+      { onlyViewports: [viewport], shard: { index, count: 3 } }));
+    const captures = shards.map(work => work.flatMap(({ groups }) => groups.flatMap(({ regions }) =>
+      regions.filter(region => region.app?.state === "youtube-presentation").map(region => ({
+        region: region.id, viewport, app: { measured: true, pass: false },
+      })))));
+    assert.deepEqual(captures.flat().map(result => result.region).sort(),
+      ["s16-youtube.default", "s16-youtube.highlight-fades"]);
+    for (const [index, work] of shards.entries()) {
+      const results = captures[index];
+      assert.deepEqual(youtubeMeasurementFailures(work, results), []);
+      assert.deepEqual(youtubeMeasurementFailures(work, [], true), []);
+      for (const capture of results) {
+        const missing = results.filter(result => result !== capture);
+        assert.deepEqual(youtubeMeasurementFailures(work, missing),
+          [`${capture.region} at ${viewport}: YouTube app capture missing`]);
+        assert.deepEqual(youtubeMeasurementFailures(work, [...missing,
+          { ...capture, app: { measured: false, captureFailed: true, reason: "selector failed" } }]),
+          [`${capture.region} at ${viewport}: selector failed`]);
+      }
+    }
+  }
+});
 
 const PANEL = { id: "s03.dfz-z45-comments.comments", reference: { design: "s03-r36" }, state: "s03.comments", design: { selector: "[data-cmt-sidebar]" } };
 const SCROLLER = { ...PANEL, id: "s03.dfz-page-scroller.default", state: "s03.default", design: { selector: "[data-scroller]" } };
