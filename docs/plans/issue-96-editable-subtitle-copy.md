@@ -83,8 +83,10 @@ Paths below are relative to repository root at the pinned main SHA.
   nonblank, <=16000 UTF-16 code units, tabs/LF/CRLF allowed, lone CR/control/DEL
   refused. deriveSubtitleCopyV1 returns v1 needs_review; reviseSubtitleCopyV1
   requires unchanged full pin and expected version, changes only English
-  text, increments both versions and records reviewer; approveSubtitleCopyV1
-  increments track only, refuses already reviewed. No unapprove/delete.
+  text, increments both versions, moves the copy to reviewed and records the
+  reviewer (209–210); approveSubtitleCopyV1 applies only to an unedited
+  needs_review copy, increments track only and records the reviewer.
+  No unapprove/delete.
 - `packages/project-documents/src/research-choices.ts` savedVisualOwners
   (197–261), enumerateResearchOccurrences (263–275), assertFrozenResearchPinsOnPut
   (279 onward): traverse active draft and Stash; primary standalone row.id,
@@ -225,7 +227,7 @@ necessarily succeed (English-only or invalid baseline may be refused).
 | --- | --- | --- |
 | English-only / local / no transcript evidence | Existing card; no translated-copy action. | No fake translation/identity. |
 | Eligible not_derived | Distinguish baseline from reviewed viewer copy; explicit derive. | Missing/invalid translation refuses; no provider fallback. |
-| Current needs_review | Exact English, original/baseline distinct; explicit approve or edit. | Derive v1, approve track v2, edit increments track+segment and records actor. No auto approval. |
+| Current needs_review | Exact English, original/baseline distinct; explicit approve or edit. | Derive v1; a human text edit increments track+segment, moves the copy to reviewed and records the reviewer. Approve applies only to an unedited needs_review copy (track v2). |
 | Current reviewed | Exact reviewed words; explicit changed-text edit. | Unchanged/blank/oversized/control refused. |
 | Stale | Historical old copy marked stale, explicit rederive against current pin after review. | No old edit/approve; rederive increments versions, needs_review. |
 | Orphan | Historical data only if approved for history display. | No write or attach to a different use. |
@@ -299,11 +301,8 @@ acceptance gaps, not invented Dependencies.
 
 ## Phase and delivery disposition
 
-Acceptance box 1: plan written; final verification/review still pending.
+Acceptance box 1: detailed plan.
 Box 2: existing backend evidence identified, no new UI tests or delivered
 behavior. Box 3: no retained user-facing outcome or clamp evidence.
-Box 4: no named acceptance review yet. **Do not close #96.** Final phase
-should verify the documentation-only candidate, retain exact test results
-and PR text **Refs #96**, explicitly suppress automatic Closes. Director
-Dec 28 13:00 UTC hold prohibits push/open PR until cleared; retain local
-branch. No aggregate gate, browser comparison or native evidence in phase 1.
+Box 4: named acceptance authority review remains required. **Do not close #96.**
+Partial scope: **Refs #96**; no automatic issue closure.
