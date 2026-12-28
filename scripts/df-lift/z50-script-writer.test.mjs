@@ -2592,6 +2592,34 @@ test("article presentation uses exact saved word witnesses and one queued Page w
   assert.deepEqual(writes[2].command, writes[0].command);
 });
 
+test("article projection refuses an independently stale head, owner or raster witness", async () => {
+  const { articleProjectionMatches } = await import("../../packages/project-service-host/browser/next/article-presentation-model.js");
+  const pin = { captureId: "capture", revisionId: "saved-revision", rasterDigest: "sha256:raster" };
+  const card = { rowId: "r", occurrenceId: "slot", payloadId: "p" };
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "capture",
+    source: { kind: "capture_revision", captureId: pin.captureId, revisionId: pin.revisionId,
+      identity: { rasterDigest: pin.rasterDigest } } };
+  const document = { ...doc({ ...row("r", "The light"), version: 2,
+    primaryVisualSequence: { slots: [{ id: "slot", kind: "content", payload }] } }), id: "document", rowEditRevision: 3 };
+  const head = { revision: 4, digest: "sha256:" + "4".repeat(64), document };
+  const projection = { kind: "article", identity: { projectId, documentId: document.id, rowId: "r", rowVersion: 2,
+    payloadId: "p", placementId: "p", revision: head.revision, digest: head.digest, rowEditRevision: 3 },
+    saved: { capture: pin }, capture: { pin } };
+  const matches = (candidate, target = card) => articleProjectionMatches(head, projectId, target, candidate);
+  assert.equal(matches(projection), true);
+  for (const [key, value] of Object.entries({ revision: 3, digest: "sha256:" + "3".repeat(64),
+    projectId: "other-project", documentId: "other-document", rowId: "other-row",
+    rowVersion: 1, rowEditRevision: 2, payloadId: "other-payload", placementId: "other-placement" })) {
+    assert.equal(matches({ ...projection, identity: { ...projection.identity, [key]: value } }), false, key);
+  }
+  for (const [key, value] of Object.entries({ captureId: "other-capture", revisionId: "other-revision", rasterDigest: "sha256:other" })) {
+    const wrong = { ...pin, [key]: value };
+    assert.equal(matches({ ...projection, saved: { capture: wrong } }), false, "saved " + key);
+    assert.equal(matches({ ...projection, capture: { pin: wrong } }), false, "picture " + key);
+  }
+  assert.equal(matches(projection, { ...card, occurrenceId: "other-slot" }), false);
+});
+
 test("article shot preview samples eased motion, cuts and early highlight fade-out", async () => {
   const { sampleArticle } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
   const input = { page: { width: 1280 }, use: { startSeconds: 0, endSeconds: 5 },
