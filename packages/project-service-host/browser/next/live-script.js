@@ -6,6 +6,7 @@
 // over the result. This module's own job is the screen: showing a collaborator's
 // change without disturbing what the person here is in the middle of doing.
 import { textEdit } from "./z50-script-writer.js";
+import { paintText } from "./row-text-paint.js";
 import { wallControl } from "./z50-typing.js";
 import { overlayOpen } from "./z64-overlays.js";
 import { matchingCommentView } from "./z22-data.js";
@@ -175,30 +176,6 @@ function select(prose, anchor, focus) {
       selection.focusNode === to[0] && selection.focusOffset === to[1]) return;
   selection.setBaseAndExtent(...from, ...to);
 }
-/** Make a row read `text`, editing its text nodes in place as typing does. */
-export function paintText(prose, text) {
-  const document = prose.ownerDocument;
-  const edit = textEdit(prose.textContent, text);
-  if (!edit) return;
-  const nodes = [];
-  const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
-  for (let node = walker.nextNode(), start = 0; node; node = walker.nextNode()) {
-    nodes.push([node, start]);
-    start += node.data.length;
-  }
-  const host = nodes.find(([node, start]) => edit.startOffset <= start + node.data.length);
-  for (const [node, start] of nodes) {
-    const from = Math.max(edit.startOffset, start), to = Math.min(edit.endOffset, start + node.data.length);
-    if (from < to) node.deleteData(from - start, to - from);
-  }
-  if (edit.insertedText) {
-    if (host) host[0].insertData(edit.startOffset - host[1], edit.insertedText);
-    else prose.prepend(document.createTextNode(edit.insertedText));
-  }
-  // As in z50-typing: a break at the very end has no line box of its own.
-  if (text.endsWith("\n") && prose.lastChild?.nodeName !== "BR") prose.append(document.createElement("br"));
-}
-
 // ---- the person's place in the page ------------------------------------------------
 
 /** Keep what is being read where it is while content above it changes height. */

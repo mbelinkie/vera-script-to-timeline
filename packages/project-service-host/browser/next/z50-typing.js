@@ -6,7 +6,7 @@ import { textRanges } from "../spellcheck-controller.js";
 // Undo outside the mounted text snapshot, redraw from the writer’s document.
 import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { row2Markers } from "./sidebar-navigation.js";
-import { paintText } from "./live-script.js";
+import { paintText } from "./row-text-paint.js";
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
