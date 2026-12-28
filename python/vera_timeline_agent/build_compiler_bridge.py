@@ -15,8 +15,13 @@ _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPTS = {
     "needs": _ROOT / "packages/contracts/src/build-media-needs-cli.ts",
     "compile": _ROOT / "packages/contracts/src/issue-190-compile-cli.ts",
+    "article-plan": _ROOT / "packages/contracts/src/article-shot-plan-cli.ts",
 }
-_SCHEMAS = {"needs": "vera-build-media-needs/v1", "compile": "issue-190-v2-compile/v1"}
+_SCHEMAS = {
+    "needs": "vera-build-media-needs/v1",
+    "compile": "issue-190-v2-compile/v1",
+    "article-plan": "vera-article-shot-plan/v1",
+}
 
 
 class BlockedBuildReport(BuildJobError):
@@ -75,7 +80,7 @@ class BridgeOutput:
 
 
 def invoke_bridge(
-    kind: Literal["needs", "compile"],
+    kind: Literal["needs", "compile", "article-plan"],
     document: Path,
     dependencies: Path,
     *,
@@ -131,6 +136,15 @@ def invoke_bridge(
         raise BuildJobError("compiler bridge input digest differs from frozen bytes")
     if hash_file(document) != raw_doc or hash_file(dependencies) != raw_deps:
         raise BuildJobError("compiler input changed during compilation")
+    if kind == "article-plan":
+        plan = data.get("result")
+        if (
+            not isinstance(plan, dict)
+            or plan.get("ok") is not True
+            or not isinstance(plan.get("entries"), list)
+        ):
+            raise BuildJobError("article shot plan is blocked")
+        return BridgeOutput(kind, raw_doc, raw_deps, data)
     needs = data.get("needs")
     if not isinstance(needs, dict) or needs.get("ok") is not True:
         raise BuildJobError("compiler media requirements are blocked")

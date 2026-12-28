@@ -41,3 +41,16 @@ def test_blocked_compiler_never_becomes_a_usable_package(tmp_path: Path) -> None
     ):
         invoke_bridge("compile", doc, deps)
     assert invoke_bridge("needs", doc, deps).needs["ok"] is True
+
+
+def test_article_plan_bridge_pins_inputs_without_claiming_delivery(tmp_path: Path) -> None:
+    fixture = json.loads((ROOT / "narrated-image-still-holds.input.golden.json").read_bytes())
+    doc, deps = tmp_path / "doc.json", tmp_path / "deps.json"
+    doc.write_text(json.dumps(fixture["document"]))
+    deps.write_text(json.dumps(fixture["dependencies"]))
+    plan = invoke_bridge("article-plan", doc, deps)
+    assert plan.result == {"ok": True, "entries": []}
+    fixture["dependencies"]["document"]["contentHash"] = "sha256:" + "0" * 64
+    deps.write_text(json.dumps(fixture["dependencies"]))
+    with pytest.raises(BuildJobError, match="v2 article-plan refused"):
+        invoke_bridge("article-plan", doc, deps)

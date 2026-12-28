@@ -737,10 +737,10 @@ function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: Compil
  * interruptions. A plan is not a delivery receipt. */
 function articleShotPlans(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2,
   rows: ProgramRow[], events: TimelineEventV2[]): {
-    entries: { payloadId: string; eventId: string; plan: ArticleShotPlan }[];
+    entries: { payloadId: string; eventId: string; mediaReferenceId: string; plan: ArticleShotPlan }[];
     diagnostics: BuildDiagnosticV2[];
   } {
-  const entries: { payloadId: string; eventId: string; plan: ArticleShotPlan }[] = [];
+  const entries: { payloadId: string; eventId: string; mediaReferenceId: string; plan: ArticleShotPlan }[] = [];
   const diagnostics: BuildDiagnosticV2[] = [];
   for (const [payloadId, payload] of authoredVisualPayloads(document)) {
     if (!payload.articlePresentation) continue;
@@ -768,7 +768,7 @@ function articleShotPlans(document: ScriptDocumentV2, dependencies: CompilerDepe
       rowRange: { startFrame: narration.startFrame, endFrame: narration.startFrame + narration.durationFrames },
       picture: event.recordRange, frameRate: dependencies.timeline.frameRate, interrupted });
     if (typeof plan === "string") diagnostics.push(spotlightUnavailable(payloadId, plan));
-    else entries.push({ payloadId, eventId: event.eventId, plan });
+    else entries.push({ payloadId, eventId: event.eventId, mediaReferenceId: descriptors[0]!.mediaReferenceId, plan });
   }
   return { entries, diagnostics };
 }
@@ -3396,6 +3396,31 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
         predecessorEventId: predecessor.eventId, ...placement });
     }
     return { ok: true, entries };
+  } catch (error) {
+    return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** Plan article composites only after exact source preparation. This is not
+ * a delivery receipt: the ordinary compiler still refuses an unrendered shot. */
+export function planArticleShotsV2(documentInput: unknown, dependenciesInput: unknown):
+  | Extract<CompileTimelineResultV2, { ok: false }>
+  | { ok: true; entries: ReturnType<typeof articleShotPlans>["entries"] } {
+  const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
+  if (!validated.ok) return validated;
+  const { document, dependencies } = validated;
+  if (![...authoredVisualPayloads(document).values()].some(payload => payload.articlePresentation))
+    return { ok: true, entries: [] };
+  try {
+    const frozenTransitions = freezeRowTransitions(document, dependencies);
+    const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
+    const articles = articleShotPlans(document, dependencies, resolved.timedRows, resolved.events);
+    const blocking = [...countdownPictureBlockers(resolved), ...articles.diagnostics];
+    if (blocking.length) return fail(...blocking.map(item => ({
+      code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}),
+    })));
+    emittedTransitionPlans(frozenTransitions.pairs, resolved, dependencies);
+    return { ok: true, entries: articles.entries };
   } catch (error) {
     return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
   }
