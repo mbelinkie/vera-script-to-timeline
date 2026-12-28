@@ -1,4 +1,5 @@
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
+import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -323,11 +324,12 @@ export function createAccountAuthoringHandler(
       // The first open edits no script and any member may do it, so it needs no document lease.
       const firstOpen = request.method === "POST" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/open$/u.test(url.pathname);
+      const imageRoute = presenterImageRoute(url.pathname.slice("/authoring".length), request.method);
       const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
       // The dictionary service checks the current role in its own transaction;
       // it does not acquire or require a script write session.
       const dictionaryRoute = isDictionaryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !dictionaryRoute && url.pathname !== "/authoring/projects" &&
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
@@ -335,11 +337,14 @@ export function createAccountAuthoringHandler(
         } | null;
         projectId ??= body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
-        if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
+        const cardFrameWithoutLease = !writeSessionId && request.method === "POST" &&
+          url.pathname === "/authoring/research-media" && body?.action === "frame";
+        if (!projectId || (!writeSessionId && !cardFrameWithoutLease)) return reply(403, { error: "write_session_required" });
         // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
         const reads = /\/research-(?:library-media|footage-overlap|clip-prior-use|trim-timing)$/u.test(url.pathname) ||
           url.pathname.endsWith("/research-media") && body?.action !== "bind";
-        await auth.authorizeRequest(projectId, principal, reads ? "work_beside_script" : "edit_document", writeSessionId);
+        const action = cardFrameWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
+        await auth.authorizeRequest(projectId, principal, action, writeSessionId || undefined);
         if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
           if (!body?.liveHead) return reply(409, { error: "live_head_required" });
           // The committing transaction must use the lease that passed this

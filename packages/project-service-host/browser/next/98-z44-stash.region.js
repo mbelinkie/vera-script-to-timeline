@@ -1,6 +1,8 @@
 import { syncStashSize } from "./view-preferences.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
+import { closeSidebar } from "./sidebar-navigation.js";
+import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { sidebarPanel } from "./z11-row2-data.js";
 import { projectZ44, stashPictureRequest } from "./z44-stash-model.js";
 import { paintZ44Picture, renderZ44Shell, z44Template } from "./z44-stash.js";
@@ -44,7 +46,11 @@ export default {
       const sliderFocused = Boolean(root) && root.querySelectorAll("[data-strel]")[0] === ctx.document.activeElement;
       const scrollTop = root?.scrollTop;
       const nextTitle = renderSidePanelHeader(ctx.document, viewport, header, "Stash");
-      nextTitle.querySelectorAll("button")[0].setAttribute("data-z40-unwired", "");
+      nextTitle.querySelectorAll("button")[0].addEventListener("click", () => {
+        const go = () => closeSidebar(ctx, "stash");
+        if (sortingRequested(ctx.params)) requestSortExit(ctx.document.defaultView, saved, go);
+        else go();
+      });
       ctx.requireSlot("sidePanel").append(nextTitle, next);
       title?.remove();
       root?.remove();
