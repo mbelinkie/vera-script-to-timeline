@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { ResearchReadError, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
+import { ResearchReadError, type ResearchImportProvenance, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
 import type { FootageReplacementRequest } from "@vera/project-documents";
 import type { Page, Response as PlaywrightResponse } from "playwright";
 import { PNG } from "pngjs";
@@ -45,15 +45,17 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
 const longTranscript = "A documentary transcript about the harbor. ".repeat(12) + "Hidden lighthouse discovery.";
 let granted = true;
 async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false,
-  configure?: (document: ScriptDocumentV2) => void) {
+  configure?: (document: ScriptDocumentV2) => void, imported?: ResearchImportProvenance) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
     seed.document.activeDraft.blocks.push(narration("Another row"));
     const [project] = await researchCatalog!.projects();
-    const quotes = [{ ...quote, text: said, displayText: said, researchProjectId: project!.id }];
+    const quotes = [{ ...quote, text: said, displayText: said, researchProjectId: project!.id,
+      ...(imported ? { importProvenance: imported } : {}) }];
     const metadataClips = metadata ? (await researchCatalog!.clips(project!.id))
-      .map(clip => ({ ...clip, englishText: longTranscript, notes: "Original notes", tags: ["Harbor", "Fog"] })) : [];
+      .map(clip => ({ ...clip, englishText: longTranscript, notes: "Original notes", tags: ["Harbor", "Fog"],
+        ...(imported ? { importProvenance: imported } : {}) })) : [];
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null),
       ...(metadata ? {
@@ -370,6 +372,45 @@ it("becomes ready with each Library catalog read once, and also when Research re
     }
     expect(await load()).toContain("1 clips");
   }, quoteText, true);
+}, 120_000);
+
+it("marks imported Library items, filters by where they came from, and lets a Viewer only read them (#1259)", async () => {
+  const origin = "Ferry Strike Timeline", mark = `From ${origin} · Quote Logger · 8 Dec 2025`;
+  await footage(true, async ({ open }) => {
+    for (const who of ["owner", "viewer"]) {
+      const page = await open(who, "&panel=library");
+      const library = page.locator("#next-side-panel");
+      const clip = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
+      const cited = page.locator(`[data-z42-card="${quote.itemId}"]`);
+      const from = page.locator("[data-fp-from]"), filters = page.locator("[data-fp-filters-btn]");
+      for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+        await page.setViewportSize(viewport);
+        await clip.waitFor();
+        await cited.waitFor();
+        expect([await clip.locator("[data-amark]").innerText(), await cited.locator("[data-amark]").innerText()]).toEqual([mark, mark]);
+        expect(await library.innerText()).not.toMatch(/Logged by Quote|logged \d/u);
+        // No shared import dialog yet (Research #292), so no way in that leads nowhere.
+        expect(await page.locator("[data-imp-entry]").count()).toBe(0);
+        const places = library.locator("[data-fplace], [data-q30place]");
+        if (who === "viewer") expect(await places.count()).toBe(0);
+        else expect(await places.count()).toBeGreaterThan(1);
+        const narrow = viewport.width === 1024;
+        expect(await filters.count()).toBe(narrow ? 1 : 0);
+        if (narrow) await filters.click();
+        if (process.env.VERA_SHOTS) await library.screenshot({ path: `${process.env.VERA_SHOTS}/app-${viewport.width}-${who}.png` });
+        await from.selectOption("this");
+        await expect.poll(() => clip.isVisible()).toBe(false);
+        expect(await cited.isVisible()).toBe(false);
+        await from.selectOption({ label: "From: " + origin });
+        await expect.poll(() => clip.isVisible()).toBe(true);
+        expect(await cited.isVisible()).toBe(true);
+        if (narrow) expect(await filters.innerText()).toBe("Filters (1)");
+        await page.locator("[data-fp-showall]").click();
+        expect(await from.inputValue()).toBe("");
+      }
+    }
+  }, quoteText, true, undefined, { originProjectId: randomUUID(), originProjectName: origin, originItemId: randomUUID(),
+    originVersion: 2, importedBy: quote.logger, importedAt: "2025-12-08T16:00:00.000Z", operationId: randomUUID() });
 }, 120_000);
 
 it("filters real Library metadata and keeps display preferences private to the actor (#2227)", async () => {

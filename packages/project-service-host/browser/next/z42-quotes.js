@@ -26,6 +26,7 @@ export function quoteTemplate(card, picture = "unavailable", shared = false) {
 
 const sourceLabels = { article: "Web page", book: "Book", interview: "Interview", unknown: "Research quote" };
 function loggedMetadata(card) {
+  if (card.importMark) return ""; // r3: the import mark takes this line's place.
   const date = card.loggedAt ? new Intl.DateTimeFormat("en-GB", {
     day: "numeric", month: "short", timeZone: "UTC",
   }).format(new Date(card.loggedAt)) : "";

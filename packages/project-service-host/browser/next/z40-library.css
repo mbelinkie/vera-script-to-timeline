@@ -153,6 +153,9 @@
   min-width: 0;
 }
 #next-side-panel [data-fpanel] [data-fp-filters] select { width: 100%; }
+#next-side-panel [data-fpanel] [data-fp-filters] [role="radiogroup"] { justify-self: start; }
+#next-side-panel [data-fpanel] [data-fp-thumbs] > * { margin-left: 0; }
+#next-side-panel [data-fpanel] [data-fp-thumbs] { justify-content: flex-start; }
 #next-side-panel [data-fpanel] :is([data-imp-entry], [data-fp-filters-btn]) {
   height: 26px; padding: 0 10px; border: 1px solid #8b929e; border-radius: 6px;
   background: #fff; color: #16181c; font: 600 11.5px/1 Inter, sans-serif;
@@ -166,7 +169,7 @@
 #next-side-panel [data-imp-entry-status]:empty { display: none; }
 #next-side-panel [data-imp-entry-status] { font: 400 12px/1.4 Inter, sans-serif; color: #3f4650; }
 #next-side-panel [data-fpanel] [data-amark] {
-  display: block; font: 500 11px/1.35 Inter, sans-serif; color: #3f4650; overflow-wrap: anywhere;
+  overflow-wrap: anywhere;
 }
 #next-side-panel [data-imp-entry], #next-side-panel [data-imp-entry-carry] {
   height: 26px; padding: 0 10px; border: 1px solid #8b929e; border-radius: 6px;
@@ -174,17 +177,10 @@
   cursor: pointer; max-width: 100%; min-width: 0;
 }
 #next-side-panel [data-imp-entry-carry] { height: auto; min-height: 26px; overflow-wrap: anywhere; }
-#next-side-panel [data-fp-chips] { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
-#next-side-panel [data-fp-chip] {
-  height: 22px; max-width: 100%; padding: 0 8px; border: 1px solid #a8863a;
-  border-radius: 999px; background: #fbf3e2; color: #6d5316;
-  font: 600 11.5px/1 Inter, sans-serif; cursor: pointer; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis;
-}
 #next-side-panel [data-fp-showall] {
-  height: 22px; padding: 0 4px; border: 0; background: transparent; color: #6d5316;
+  justify-self: start; height: 22px; padding: 0 4px; border: 0; background: transparent; color: #6d5316;
   font: 600 11.5px/1 Inter, sans-serif; cursor: pointer; text-decoration: underline;
 }
-#next-side-panel :is([data-imp-entry], [data-imp-entry-carry], [data-fp-chip], [data-fp-showall]):focus-visible {
+#next-side-panel :is([data-imp-entry], [data-imp-entry-carry], [data-fp-showall]):focus-visible {
   outline: 2px solid #c49b50; outline-offset: 1px;
 }

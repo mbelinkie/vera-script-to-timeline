@@ -27,7 +27,8 @@ export function cardText(card) {
     aria: title + ". " + (count ? usedLabel(count) : "Not in the script yet") + ". " +
       (labels.length ? "Labels: " + labels.join(", ") : "No labels") + ".",
     // Use only the authorized roster display name.
-    meta: [seconds, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
+    // r3: the import mark takes the place of who logged it.
+    meta: card.importMark ? (seconds ? seconds + " · " : "") : [seconds, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
     preview: "Preview " + title + " at its logged range",
     used: usedLabel(count),
     goAria: count === 1 ? "Used once. Go to it in the script" : "Used " + count + " times. Show the " + count + " script locations",

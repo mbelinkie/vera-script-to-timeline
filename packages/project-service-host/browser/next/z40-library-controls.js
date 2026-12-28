@@ -60,7 +60,8 @@ function buildControls(document, viewport, template, root, values, dynamic) {
   return build(root);
 }
 
-export function renderLibraryControls(document, viewport, template, filters = initialFilters()) {
+// `imports` adds TL1258 r3's From filter, and its Filters button at 1024.
+export function renderLibraryControls(document, viewport, template, filters = initialFilters(), { imports = false } = {}) {
   const root = template.variants[viewport].tree;
   const values = {};
   controlGroup(values, root, "data-q30kind", [["all", "All"], ["footage", "Footage"], ["quotes", "Quotes"]], "Show", "data-q30kinds");
@@ -139,11 +140,17 @@ export function renderLibraryControls(document, viewport, template, filters = in
   }
   // The lift disables every form control; the design's are enabled.
   for (const control of element.querySelectorAll("input, select")) control.removeAttribute("disabled");
+  if (imports) addImportControls(document, viewport, element, filters);
+  return element;
+}
+
+function addImportControls(document, viewport, element, filters) {
   const logger = element.querySelector("[data-fp-logger]");
   const label = element.querySelector("[data-fp-label]");
   const sorter = element.querySelector("[data-fp-sort]");
   const usage = element.querySelector("[data-fp-use]").parentElement;
   const row = logger.parentElement;
+  logger.children[0].textContent = "Logged by: anyone";
   const create = tag => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
   const from = create("select");
   from.setAttribute("data-fp-from", "1");
@@ -156,6 +163,7 @@ export function renderLibraryControls(document, viewport, template, filters = in
   }
   from.value = filters.from ?? "";
   row.insertBefore(from, sorter);
+  if (viewport !== "1024x768") return;
   const disclosure = create("button");
   disclosure.setAttribute("type", "button");
   disclosure.setAttribute("data-fp-filters-btn", "1");
@@ -168,28 +176,24 @@ export function renderLibraryControls(document, viewport, template, filters = in
   group.setAttribute("data-fp-filters", "1");
   group.setAttribute("role", "group");
   group.setAttribute("aria-label", "Filters");
-  if (viewport === "1024x768") {
-    row.parentElement.insertBefore(group, row.nextElementSibling ?? null);
-    group.append(logger, label, from, usage);
-    group.setAttribute("data-z40-hidden", "");
-  } else {
-    disclosure.setAttribute("data-z40-hidden", "");
-    group.setAttribute("data-z40-hidden", "");
-    element.append(group);
-  }
-  return element;
+  row.parentElement.insertBefore(group, row.nextElementSibling ?? null);
+  const thumbnails = usage.parentElement;
+  group.append(logger, label, from, usage);
+  thumbnails.setAttribute("data-fp-thumbs", "1");
+  row.parentElement.insertBefore(thumbnails, row);
+  group.setAttribute("data-z40-hidden", "");
 }
-
 
 // Keep the same select node while the catalog settles. Rebuild only when
 // the authorized option inventory changes (including roster name changes).
 export function updateLibraryOptions(element, options, filters, document) {
-  for (const [key, marker] of [["logger", "data-fp-logger"], ["label", "data-fp-label"]]) {
+  for (const [key, marker, fixed] of [["logger", "data-fp-logger", 1], ["label", "data-fp-label", 1], ["from", "data-fp-from", 2]]) {
     const select = element.querySelector("[" + marker + "]");
+    if (!select) continue;
     const entries = options[key];
     const signature = JSON.stringify(entries);
     if (select.getAttribute("data-z40-options") !== signature) {
-      for (const option of [...select.children].slice(1)) option.remove();
+      for (const option of [...select.children].slice(fixed)) option.remove();
       for (const [value, name] of entries) {
         const option = document.createElementNS("http://www.w3.org/1999/xhtml", "option");
         option.setAttribute("value", value);
@@ -198,7 +202,7 @@ export function updateLibraryOptions(element, options, filters, document) {
       }
       select.setAttribute("data-z40-options", signature);
     }
-    select.value = entries.some(([value]) => value === filters[key]) ? filters[key] : "";
+    select.value = entries.some(([value]) => value === filters[key]) || (key === "from" && filters.from === "this") ? filters[key] : "";
   }
 }
 

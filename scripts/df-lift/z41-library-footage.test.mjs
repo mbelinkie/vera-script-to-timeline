@@ -586,5 +586,7 @@ test("imported footage renders durable plain-text mark at both sizes without ori
     assert.equal(mark.tag, "span");
     assert.equal(mark.attrs.href, undefined);
     assert.equal(imported.attrs["data-z41-card"], native.attrs["data-z41-card"]);
+    // r3: the mark takes the place of who logged it and when.
+    assert.equal(content(mark.parentElement ?? walk(imported).find(node => node.children?.includes(mark))), "2.2s · From <Project> · Dana Pell · 9 Aug 2025");
   }
 });

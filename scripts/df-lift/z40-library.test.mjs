@@ -915,60 +915,103 @@ test("Z40 redraw aborts stale recovery and the new nonblocking owner publishes i
   f.dispose();
 });
 
-test("r3 import entry stays mounted for read-only and empty Library; shared dialog port cleans up", () => {
+// TL1258 r3. A Library in a fake panel, with apply() standing in for the observer.
+function importLibrary({ role = "editor", viewport = "1280x800", port, status, cards = [] } = {}) {
   const panel = document.createElementNS("", "aside"), slots = new Map([["sidePanel", panel]]);
-  const cleanup = [], resizes = [];
-  let viewport = "1280x800", apply, opened = [], closed = 0;
-  const ctx = { document: { ...document, defaultView: { MutationObserver: class {
+  const cleanup = [], resizes = [], view = { viewport };
+  if (port) slots.set("libraryImportDialog", port);
+  let apply;
+  mountLibrary({ document: { ...document, defaultView: { MutationObserver: class {
     constructor(callback) { apply = callback; }
     observe() {}
     disconnect() {}
-  } } }, slots, savedProject: { headerContext: { role: "viewer" }, libraryStatus: "empty",
-    libraryFootage: { status: "available", cards: [] } }, viewport: () => viewport,
-    requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) };
-  mountLibrary(ctx);
-  const entry = panel.querySelector("[data-imp-entry]");
+  } } }, slots, savedProject: { headerContext: { role }, libraryStatus: status,
+    libraryFootage: { status: "available", cards } }, viewport: () => view.viewport,
+    requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) });
   slots.get("libraryQuotes").setAttribute("data-z42-state", "available");
   apply();
+  const owner = () => walk(panel).find(node => node.listeners?.has("change") && node.listeners?.has("keydown"));
+  return { panel, slots, apply: () => apply(), owner, dispose: () => cleanup.reverse().forEach(fn => fn()),
+    resize(next) { view.viewport = next; resizes.forEach(fn => fn()); } };
+}
+const r3Controls = ["data-imp-entry", "data-fp-from", "data-fp-filters-btn", "data-fp-filters", "data-fp-showall"];
+
+test("without an import dialog or an imported item, the Library keeps the r36 controls at both sizes", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const library = importLibrary({ viewport });
+    for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, viewport + " " + marker);
+    assert.equal(content(library.panel.querySelector("[data-fp-logger]").children[0]), "Any logger");
+    assert.equal(library.panel.querySelector("[data-imp-entry-carry]").hasAttribute("data-z40-hidden"), true);
+    library.dispose();
+  }
+});
+
+test("r3 import entry opens the shared dialog, also for a Viewer and an empty Library, and cleans up", () => {
+  const opened = [];
+  let closed = 0;
+  const library = importLibrary({ role: "viewer", status: "empty",
+    port: { open: input => { opened.push(input); return () => closed++; } } });
+  const entry = library.panel.querySelector("[data-imp-entry]");
   assert.ok(entry.parentElement.querySelector("[data-cmt-side-close]"));
   assert.equal(entry.parentElement.hasAttribute("data-z40-hidden"), false);
-  entry.listeners.get("click")();
-  assert.match(panel.querySelector("[data-imp-entry-status]").textContent, /not available/);
-  slots.set("libraryImportDialog", { open: input => { opened.push(input); return () => closed++; } });
   entry.listeners.get("click")();
   assert.equal(opened[0].opener, entry);
   assert.equal(opened[0].query, "");
   assert.equal(opened[0].current(), true);
-  viewport = "1024x768";
-  resizes.forEach(fn => fn());
-  assert.equal(panel.querySelector("[data-imp-entry]"), entry);
-  cleanup.reverse().forEach(fn => fn());
+  library.resize("1024x768");
+  assert.equal(library.panel.querySelector("[data-imp-entry]"), entry);
+  library.dispose();
   assert.equal(closed, 1);
   assert.equal(opened[0].current(), false);
 });
 
-test("r3 narrow disclosure hides and reveals the same facet controls, Escape closes it", () => {
-  const panel = document.createElementNS("", "aside"), slots = new Map([["sidePanel", panel]]);
-  const cleanup = [];
-  mountLibrary({ document, slots, savedProject: { headerContext: { role: "editor" } },
-    viewport: () => "1024x768", requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize() {} });
+test("r3 controls appear when the dialog arrives after the Library, and leave with it", () => {
+  const library = importLibrary();
+  library.slots.set("libraryImportDialog", { open: () => () => {} });
+  library.apply();
+  assert.ok(library.panel.querySelector("[data-imp-entry]"));
+  assert.ok(library.panel.querySelector("[data-fp-from]"));
+  assert.equal(library.panel.querySelector("[data-fp-logger]").children[0].textContent, "Logged by: anyone");
+  library.slots.delete("libraryImportDialog");
+  library.apply();
+  for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, marker);
+  library.dispose();
+});
+
+test("a dialog that fails to open says so beside the entry", () => {
+  const library = importLibrary({ port: { open() { throw new Error("no"); } } });
+  library.panel.querySelector("[data-imp-entry]").listeners.get("click")();
+  assert.match(library.panel.querySelector("[data-imp-entry-status]").textContent, /didn’t open/);
+  library.dispose();
+});
+
+test("r3 narrow disclosure hides and reveals the same facet controls, counts them and Escape closes it", () => {
+  const library = importLibrary({ viewport: "1024x768", port: { open: () => () => {} } });
+  const { panel, owner } = library;
   const button = panel.querySelector("[data-fp-filters-btn]");
   const group = panel.querySelector("[data-fp-filters]");
   const logger = panel.querySelector("[data-fp-logger]");
-  const block = panel.querySelector("[data-fp-q]").parentElement;
+  const from = panel.querySelector("[data-fp-from]");
   assert.equal(logger.parentElement, group);
   assert.equal(group.hasAttribute("data-z40-hidden"), true);
-  // The lifted root owns the delegated input events.
-  const owner = walk(panel).find(node => node.listeners?.has("change") && node.listeners?.has("keydown"));
-  owner.listeners.get("click")({ target: button });
+  owner().listeners.get("click")({ target: button });
   assert.equal(button.getAttribute("aria-expanded"), "true");
   assert.equal(group.hasAttribute("data-z40-hidden"), false);
+  from.value = "this";
+  owner().listeners.get("change")({ target: from });
+  assert.equal(from.value, "this");
+  assert.equal(button.textContent, "Filters (1)");
+  const showAll = panel.querySelector("[data-fp-showall]");
+  assert.equal(showAll.hasAttribute("data-z40-hidden"), false);
+  owner().listeners.get("click")({ target: showAll });
+  assert.equal(from.value, "");
+  assert.equal(button.textContent, "Filters");
+  assert.equal(showAll.hasAttribute("data-z40-hidden"), true);
   let prevented = false;
-  owner.listeners.get("keydown")({ target: logger, key: "Escape", preventDefault() { prevented = true; } });
+  owner().listeners.get("keydown")({ target: logger, key: "Escape", preventDefault() { prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(button.getAttribute("aria-expanded"), "false");
   assert.equal(group.hasAttribute("data-z40-hidden"), true);
   assert.equal(panel.querySelector("[data-fp-logger]"), logger);
-  assert.ok(block);
-  cleanup.reverse().forEach(fn => fn());
+  library.dispose();
 });

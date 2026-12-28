@@ -764,7 +764,10 @@ test("imported quote marks are plain text and do not enable placement on read-on
     assert.equal(mark.textContent, "From <Project> · 9 Aug 2025");
     assert.equal(mark.getAttribute("href"), null);
     assert.equal(imported.getAttribute("data-z42-card"), native.getAttribute("data-z42-card"));
+    assert.doesNotMatch(imported.textContent, /Logged/, "the mark takes the place of who logged it");
     assert.equal(imported.querySelector("[data-q30place]").getAttribute("aria-disabled"), "true");
+    assert.equal(renderQuoteCard(dom, viewport, { ...cards[0], importMark: { text: "From <Project>" } }, { readOnly: true })
+      .querySelector("[data-q30place]"), null);
   }
 });
 

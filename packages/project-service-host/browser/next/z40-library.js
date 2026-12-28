@@ -11,8 +11,8 @@ import * as footage from "./z40-library-footage-list.generated.js";
 import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
 import { closeSidebar, shouldMountLibrary } from "./sidebar-navigation.js";
 export { shouldMountLibrary } from "./sidebar-navigation.js";
-import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
-import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, preferenceKey, displayPreferences, libraryFilterOptions, libraryFacets, transcriptSnippet, SORTS, USES } from "./z40-library-filter.js";
+import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList, updateLibraryOptions } from "./z40-library-controls.js";
+import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, preferenceKey, displayPreferences, libraryFilterOptions, importOrigins, transcriptSnippet, SORTS, USES } from "./z40-library-filter.js";
 
 // The Show kind picks the lifted control tree: r30 styles the chosen kind.
 export const controlTemplates = Object.freeze({ all: controlsAll, footage: controlsFootage, quotes: controlsQuotes });
@@ -44,8 +44,8 @@ function toggle(node, hidden) {
 
 export function mountLibrary(ctx) {
   if (!shouldMountLibrary(ctx)) return;
-  let interior, title, filterBlock, quoteList, footageList, none, observer, entryRow, entry, entryStatus, carry, closeImport, chips;
-  let filtersOpen = false, disposed = false;
+  let interior, title, filterBlock, quoteList, footageList, none, observer, entryRow, entry, entryStatus, carry, closeImport, showAll;
+  let filtersOpen = false, disposed = false, imports = false;
   const slots = [["libraryQuotes", () => quoteList], ["libraryFootage", () => footageList]];
   for (const [name] of slots) {
     if (ctx.slots.has(name)) throw new Error("Duplicate Library slot: " + name);
@@ -57,7 +57,8 @@ export function mountLibrary(ctx) {
   try { if (key) stored = JSON.parse(store?.getItem(key) ?? "{}"); } catch { /* No saved preferences. */ }
   const filters = initialFilters(stored);
   const expanded = new Set();
-  let options = { logger: [], label: [] };
+  let options = { logger: [], label: [], from: [] };
+  const importPort = () => { const port = ctx.slots.get("libraryImportDialog"); return typeof port?.open === "function" ? port : null; };
   const kept = ctx.carry?.(() => ({ actor, filters: { ...filters }, expanded: [...expanded] }));
   if (kept && kept.actor === actor && !ctx.opensView?.("panel")) {
     Object.assign(filters, kept.filters);
@@ -81,17 +82,25 @@ export function mountLibrary(ctx) {
     if (!filterBlock) return;
     const catalog = ctx.savedProject?.libraryFootage;
     const { clips, quoteCards } = listed(catalog, footageList, quoteList);
-    options = libraryFilterOptions([...clips, ...(quoteCards ?? [])]);
+    const cards = [...clips, ...(quoteCards ?? [])];
+    options = { ...libraryFilterOptions(cards), from: importOrigins(cards) };
+    // TL1258 r3's extra controls have a use only with the import dialog or an
+    // imported item. Any other Library keeps the approved r36 controls.
+    if (imports !== (importPort() !== null || options.from.length > 0)) {
+      imports = !imports;
+      redrawControls();
+    }
     // Once both catalogs settle, an obsolete option cannot silently keep
     // filtering the cards while its native select displays "Any".
     if (catalog?.status === "available" && clips.length === catalog.cards.length && quoteCards !== null) {
-      const facets = libraryFacets(clips, quoteCards);
       for (const name of ["logger", "label", "from"]) {
-        if (filters[name] && !facets[name].some(([value]) => value === filters[name])) filters[name] = "";
+        if (name === "from" && filters.from === "this" && imports) continue;
+        if (filters[name] && !options[name].some(([value]) => value === filters[name])) filters[name] = "";
       }
     }
+    updateLibraryOptions(filterBlock, options, filters, ctx.document);
+    if (imports) syncImportControls();
     const plan = planLibrary(filters, clips, quoteCards);
-    syncFacets(libraryFacets(clips, quoteCards));
     interior.setAttribute("data-z40-thumb", String(filters.thumb));
     if (filters.thumb >= 60) interior.setAttribute("data-z40-stack", "");
     else interior.removeAttribute("data-z40-stack");
@@ -131,13 +140,13 @@ export function mountLibrary(ctx) {
     const narrow = ctx.viewport() === "1024x768";
     const thumbRow = filterBlock.querySelector("[data-fp-thumb]").parentElement.parentElement;
     const entryParent = empty || narrow ? (title ?? entryRow) : thumbRow;
-    if (entry.parentNode !== entryParent) {
+    if (!importPort()) entry.remove();
+    else if (entry.parentNode !== entryParent) {
       if (entryParent === title) title.insertBefore(entry, title.querySelector("[data-cmt-side-close]"));
       else entryParent.append(entry);
     }
-    toggle(entryRow, entryParent !== entryRow && !entryStatus.textContent);
-    syncChips();
-    toggle(carry, !filters.query.trim());
+    toggle(entryRow, (!importPort() || entryParent !== entryRow) && !entryStatus.textContent);
+    toggle(carry, !importPort() || !filters.query.trim());
     if (filters.query.trim()) carry.textContent = "Search other projects for “" + filters.query.trim() + "”";
     toggle(footageList, empty);
     toggle(quoteList, empty || !plan.quotesListOn);
@@ -165,74 +174,15 @@ export function mountLibrary(ctx) {
     }
   }
 
-  function syncFacets(facets) {
-    for (const [key, options] of Object.entries(facets)) {
-      const select = filterBlock.querySelector("[data-fp-" + key + "]");
-      // Preserve a selected facet during a pending/unavailable inventory read.
-      if (filters[key] && !options.some(([value]) => value === filters[key])) {
-        options.push([filters[key], "Previous selection"]);
-      }
-      const signature = JSON.stringify(options);
-      if (select._facetSignature !== signature) {
-        for (const option of [...select.children]) option.remove();
-        for (const [value, name] of options) {
-          const option = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "option");
-          option.setAttribute("value", value);
-          option.append(ctx.document.createTextNode(name));
-          select.append(option);
-        }
-        select._facetSignature = signature;
-      }
-      select.value = filters[key];
-    }
-  }
-
-  function syncChips() {
-    const active = [];
-    for (const key of ["logger", "label", "from"]) {
-      if (!filters[key]) continue;
-      const select = filterBlock.querySelector("[data-fp-" + key + "]");
-      const option = [...select.children].find(node => node.getAttribute("value") === filters[key]);
-      active.push([key, option?.textContent || "Selected " + key, ""]);
-    }
-    if (filters.use !== "all") active.push(["use", filters.use === "used" ? "Used" : "Unused", "all"]);
-    if (filters.kind !== "all") active.push(["kind", filters.kind === "quotes" ? "Quotes" : "Footage", "all"]);
-    if (filters.query.trim()) active.push(["query", filters.query.trim(), ""]);
-    const signature = JSON.stringify(active);
-    if (chips._signature === signature) return;
-    chips._signature = signature;
-    for (const child of [...chips.children]) child.remove();
-    const button = (text, key, handler) => {
-      const node = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
-      node.setAttribute("type", "button");
-      node.setAttribute(key, "1");
-      node.append(ctx.document.createTextNode(text));
-      node.addEventListener("click", handler);
-      chips.append(node);
-      return node;
-    };
-    for (const [key, name, reset] of active) {
-      const node = button(name + " ×", "data-fp-chip", () => setFilters({ [key]: reset }, "[data-fp-q]"));
-      node.setAttribute("aria-label", "Clear " + key + " filter");
-    }
-    if (active.length) button("Show all", "data-fp-showall", () =>
-      setFilters({ kind: "all", query: "", use: "all", logger: "", label: "", from: "" }, "[data-fp-q]"));
-    toggle(chips, !active.length);
-  }
-
   function openImport(opener, query) {
-    const port = ctx.slots.get("libraryImportDialog");
-    if (typeof port?.open !== "function") {
-      entryStatus.textContent = "Import from other projects is not available here yet.";
-      toggle(entryRow, false);
-      return;
-    }
+    const port = importPort();
+    if (!port) return;
     entryStatus.textContent = "";
     closeImport?.();
     const cleanup = openLibraryImport(ctx, port, { opener, query, current: () => !disposed && ctx.slots.get("libraryFootage") === footageList });
     closeImport = typeof cleanup === "function" ? cleanup : undefined;
     if (!closeImport) {
-      entryStatus.textContent = "Import from other projects is not available here yet.";
+      entryStatus.textContent = "The import window didn’t open. Try again.";
       toggle(entryRow, false);
     }
   }
@@ -261,7 +211,6 @@ export function mountLibrary(ctx) {
       if (search.value !== filters.query) search.value = filters.query;
     }
     apply();
-    syncDisclosure();
     if (focus) focusIn(focus);
   }
 
@@ -271,7 +220,9 @@ export function mountLibrary(ctx) {
       if (!target) return;
       if (target.hasAttribute("data-fp-filters-btn")) {
         filtersOpen = !filtersOpen;
-        syncDisclosure();
+        syncImportControls();
+      } else if (target.hasAttribute("data-fp-showall")) {
+        setFilters({ kind: "all", query: "", use: "all", logger: "", label: "", from: "" }, "[data-fp-q]");
       } else if (target.hasAttribute("data-q30kind")) setFilters({ kind: target.getAttribute("data-q30kind") }, '[data-q30kind="' + target.getAttribute("data-q30kind") + '"]');
       else if (target.hasAttribute("data-fp-use")) setFilters({ use: target.getAttribute("data-fp-use") });
     });
@@ -279,7 +230,7 @@ export function mountLibrary(ctx) {
       const group = event.target.hasAttribute?.("data-q30kind") ? ["kind", KINDS, "data-q30kind"]
         : event.target.hasAttribute?.("data-fp-use") ? ["use", USES, "data-fp-use"] : null;
       if (event.key === "Escape" && filtersOpen && ctx.viewport() === "1024x768") {
-        filtersOpen = false; syncDisclosure(); focusIn("[data-fp-filters-btn]");
+        filtersOpen = false; syncImportControls(); focusIn("[data-fp-filters-btn]");
         event.preventDefault(); return;
       }
       if (!group) return;
@@ -306,26 +257,39 @@ export function mountLibrary(ctx) {
     });
   }
 
-  function syncDisclosure() {
+  function syncImportControls() {
     const button = filterBlock.querySelector("[data-fp-filters-btn]");
-    const group = filterBlock.querySelector("[data-fp-filters]");
     const count = ["logger", "label", "from"].filter(key => filters[key]).length + (filters.use === "all" ? 0 : 1);
-    button.setAttribute("aria-expanded", String(filtersOpen));
-    const label = count ? "Filters (" + count + ")" : "Filters";
-    if (button.textContent !== label) button.textContent = label;
-    toggle(group, ctx.viewport() !== "1024x768" || !filtersOpen);
+    if (button) {
+      button.setAttribute("aria-expanded", String(filtersOpen));
+      const label = count ? "Filters (" + count + ")" : "Filters";
+      if (button.textContent !== label) button.textContent = label;
+      toggle(filterBlock.querySelector("[data-fp-filters]"), !filtersOpen);
+    }
+    toggle(showAll, !count && filters.kind === "all" && !filters.query.trim());
   }
 
   function renderControls() {
-    const next = renderLibraryControls(ctx.document, ctx.viewport(), controlTemplates[filters.kind], filters);
+    const next = renderLibraryControls(ctx.document, ctx.viewport(), controlTemplates[filters.kind], filters, { imports });
     if (next.addEventListener) wire(next);
     if (filterBlock) filterBlock.replaceWith(next);
     else interior.append(next, none, quoteList, footageList);
     filterBlock = next;
-    chips = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "div");
-    chips.setAttribute("data-fp-chips", "1");
-    filterBlock.insertBefore(chips, filterBlock.querySelector("[data-fp-count]"));
-    syncDisclosure();
+    if (!imports) return;
+    showAll = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
+    showAll.setAttribute("type", "button");
+    showAll.setAttribute("data-fp-showall", "1");
+    showAll.append(ctx.document.createTextNode("Show all"));
+    filterBlock.insertBefore(showAll, filterBlock.querySelector("[data-fp-count]"));
+    syncImportControls();
+  }
+
+  // Replace the controls and leave keyboard focus on the same one.
+  function redrawControls() {
+    const focused = filterBlock?.contains?.(ctx.document.activeElement) ? ctx.document.activeElement : null;
+    const marker = focused && ["data-q30kind", "data-fp-use", "data-fp-q", "data-fp-sort", "data-fp-shortcb", "data-fp-thumb", "data-fp-logger", "data-fp-label", "data-fp-from", "data-fp-filters-btn"].find(key => focused.hasAttribute(key));
+    renderControls();
+    if (marker) focusIn("[" + marker + (focused.getAttribute(marker) === "1" ? "]" : '="' + focused.getAttribute(marker) + '"]'));
   }
 
   function render() {
@@ -390,10 +354,7 @@ export function mountLibrary(ctx) {
     // Preserve the owned Library root and the list nodes for later card owners.
     for (const node of [interior, quoteList, footageList]) node.setAttribute("data-df-variant", viewport);
     const entryFocused = ctx.document.activeElement === entry;
-    const focused = filterBlock?.contains?.(ctx.document.activeElement) ? ctx.document.activeElement : null;
-    const marker = focused && ["data-q30kind", "data-fp-use", "data-fp-q", "data-fp-sort", "data-fp-shortcb", "data-fp-thumb", "data-fp-logger", "data-fp-label", "data-fp-from", "data-fp-filters-btn"].find(key => focused.hasAttribute(key));
-    renderControls();
-    if (marker) focusIn("[" + marker + (focused.getAttribute(marker) === "1" ? "]" : '="' + focused.getAttribute(marker) + '"]'));
+    redrawControls();
     // A shared panel owner may already supply the header; never duplicate it.
     const sharedClose = [...panel.children].some(child =>
       child !== title && child !== interior &&

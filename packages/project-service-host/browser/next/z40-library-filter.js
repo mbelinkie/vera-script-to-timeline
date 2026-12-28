@@ -52,17 +52,11 @@ export function matchesQuery(fields, query) {
   return words.every(word => hay.includes(word));
 }
 
-// Facets are derived from authorized target records, not the origin roster.
-export function libraryFacets(footage, quotes) {
-  const cards = [...footage, ...(quotes ?? [])];
-  const options = libraryFilterOptions(cards);
+// Where the imported cards came from, by the project name stored at import.
+export function importOrigins(cards) {
   const origins = new Map();
-  for (const card of cards) if (card.importMark) origins.set(card.importMark.originProjectId, card.importMark.originProjectName);
-  return {
-    logger: [["", "Logged by: anyone"], ...options.logger],
-    label: [["", "Any label"], ...options.label],
-    from: [["", "From: any project"], ["this", "From: this project"], ...[...origins].sort((a,b) => a[1].localeCompare(b[1])).map(([id, name]) => [id, "From: " + name])],
-  };
+  for (const { importMark: mark } of cards) if (mark) origins.set(mark.originProjectId, "From: " + mark.originProjectName);
+  return [...origins].sort((a, b) => a[1].localeCompare(b[1]));
 }
 
 function facetsAllow(card, filters) {
