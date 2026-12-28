@@ -1,6 +1,7 @@
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
-import { control, el } from "./z73-table-card.js";
-import { blankTable, layoutNames, pasteRefusal, pasteTable, rangeTokens, tableBasis, tableCheck, tableOccurrence } from "./z73-table-model.js";
+import { control, el, setTableCardOpen, tableCardOpenTarget } from "./z73-table-card.js";
+import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
+import { blankTable, layoutNames, pasteRefusal, pasteTable, rangeTokens, tableBasis, tableCardOpenBasis, tableCheck, tableOccurrence } from "./z73-table-model.js";
 import { measureFit, renderTablePreview, settlePreview } from "./z73-table-preview.js";
 import { verifyWords, wordElement } from "./narration-region.js";
 import { holdSelection } from "./z22-annotations.js";
@@ -22,7 +23,7 @@ function createSession(document, schema) {
   const script = () => ctx.requireSlot("z20Root");
   const cardOf = id => script().querySelector(`[data-z33-card="${view.CSS.escape(id)}"]`);
   const proseOf = id => script().querySelector(`[data-prose="${view.CSS.escape(id)}"]`);
-  const writable = () => !!schema && !!ctx.edits?.writable;
+  const writable = () => !!schema && !!ctx.edits?.writable && canEditAuthoring(scriptPageRole(ctx.savedProject));
 
   // The script's marks are attributes on its own word nodes: nothing enters the text, its offsets or a selection.
   function clearMarks() {
@@ -102,7 +103,10 @@ function createSession(document, schema) {
     panel = shade = null;
     releaseOverlay(document, close);
     if (state.overlayId) cardOf(state.overlayId)?.removeAttribute("data-z73-selected");
-    if (restore) (state.overlayId ? cardOf(state.overlayId)?.querySelector("button") : proseOf(state.rowId))?.focus({ preventScroll: true });
+    if (restore) {
+      const card = state.overlayId && cardOf(state.overlayId);
+      (state.overlayId ? (state.fromCard && card?.hasAttribute("data-z73-open") ? card : card?.querySelector("[data-z73-edit]")) : proseOf(state.rowId))?.focus({ preventScroll: true });
+    }
     const done = release;
     release = null;
     void done?.();
@@ -110,7 +114,7 @@ function createSession(document, schema) {
   }
 
   function start(state, focus) {
-    if (busy && state.overlayId) { opening = [state.rowId, state.overlayId]; return false; }
+    if (busy && state.overlayId) { opening = { rowId: state.rowId, overlayId: state.overlayId, payloadId: state.basis.event.payload.payloadId, fromCard: state.fromCard }; return false; }
     if (!writable() || busy || ctx.frame.querySelector('[data-f="float"]:not([data-z73-panel])')) return false;
     close(false);
     release = ctx.edits.holdBlurRefresh();
@@ -119,10 +123,11 @@ function createSession(document, schema) {
     render(focus);
     return true;
   }
-  function edit(rowId, overlayId) {
-    const basis = tableBasis(model(), rowId, overlayId);
-    if (!basis || basis.event.table.templateRevision !== schema?.revision) return false;
-    return start({ rowId, overlayId, basis, values: structuredClone(basis.event.table.values) }, "heading");
+  function edit({ rowId, overlayId, payloadId, fromCard }) {
+    if (!writable()) return false;
+    const basis = tableCardOpenBasis(model(), { rowId, overlayId, payloadId }, schema);
+    if (!basis) return false;
+    return start({ rowId, overlayId, fromCard, basis, values: structuredClone(basis.event.table.values) }, "heading");
   }
   function begin(snapshot) {
     if (!schema || !resolveSelection(model(), snapshot)) return false;
@@ -162,7 +167,7 @@ function createSession(document, schema) {
       state.later = [];
       if (present && !active && ctx.edits.writable) {
         const writing = document.activeElement?.closest?.("[data-prose]");
-        start({ rowId: state.rowId, overlayId: state.overlayId, basis: state.basis, values: state.values, typed: state.typed, refused: state.typed }, writing ? undefined : "heading");
+        start({ rowId: state.rowId, overlayId: state.overlayId, fromCard: state.fromCard, basis: state.basis, values: state.values, typed: state.typed, refused: state.typed }, writing ? undefined : "heading");
         active.message = result.message || "The Table could not be saved.";
         render();
       } else keepWords(state);
@@ -177,7 +182,7 @@ function createSession(document, schema) {
     if (next) { await save(state, ...next); return; }
     const card = opening;
     opening = null;
-    if (card && !active) edit(...card);
+    if (card && !active) edit(card);
   }
 
   /** Change some values: in the draft before placing, or as one saved Undo step after. */
@@ -574,8 +579,14 @@ function createSession(document, schema) {
     if (token) pick(token.id);
   }
   function opened(event) {
-    const target = event.target.closest?.("[data-z73-edit]");
-    if (target) edit(target.closest("[data-z73-row]").dataset.z73Row, target.dataset.z73Edit);
+    if (!writable()) return;
+    const target = tableCardOpenTarget(event, script());
+    if (!target) return;
+    if (event.type === "keydown") {
+      event.preventDefault();
+      if (event.repeat) return;
+    }
+    edit(target);
   }
 
   function mount(next) {
@@ -583,10 +594,13 @@ function createSession(document, schema) {
     carried = false;
     // Saved Tables are marked in the script for readers too; only a writer's page can open one.
     if (writable()) {
-      const listen = [["pointerup", released, true], ["pointercancel", released, true], ["click", opened, false], ["click", clicked, false], ["keydown", keydown, true], ["pointerdown", pickAt, true], ["mousedown", pickAt, true], ["click", pickAt, true]];
+      const cards = [...script().querySelectorAll("[data-z73-row]")];
+      const updateCards = () => { for (const card of cards) setTableCardOpen(card, writable()); };
+      updateCards();
+      const listen = [["pointerup", released, true], ["pointercancel", released, true], ["click", opened, false], ["keydown", opened, false], ["click", clicked, false], ["keydown", keydown, true], ["pointerdown", pickAt, true], ["mousedown", pickAt, true], ["click", pickAt, true]];
       for (const [type, act, capture] of listen) document.addEventListener(type, act, capture);
-      ctx.defer(() => { for (const [type, act, capture] of listen) document.removeEventListener(type, act, capture); });
-      ctx.defer(ctx.edits.subscribe(() => { if (!active || ctx.edits.writable) return; keepWords(active); close(false); }));
+      ctx.defer(() => { for (const [type, act, capture] of listen) document.removeEventListener(type, act, capture); for (const card of cards) setTableCardOpen(card, false); });
+      ctx.defer(ctx.edits.subscribe(() => { updateCards(); if (!active || writable()) return; keepWords(active); close(false); }));
       ctx.onResize(() => { if (active) { render(); } });
       ctx.slots.set("tablePanel", { begin });
       ctx.defer(() => ctx.slots.delete("tablePanel"));
