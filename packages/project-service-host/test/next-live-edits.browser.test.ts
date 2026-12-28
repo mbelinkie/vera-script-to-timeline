@@ -934,3 +934,153 @@ it("leaves someone where they went to write while another change was still being
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["three four five", "one", "two"]);
   });
 }, 90_000);
+
+// #2251: a minimal browser red/green oracle, independent of the visual and
+// comment fixture below. On unwired main the click leaves the row unchanged.
+it("#2251 trailing selection really splits into the following row", async () => {
+  await studio(["one two three", "after row"], async ({ h, rows, open }) => {
+    const a = await open("owner");
+    await caret(a, rows[0]!, 8, 13);
+    await prose(a, rows[0]!).dispatchEvent("mouseup");
+    const button = a.locator('[data-cmt-selbtn="split"]');
+    await button.click();
+    await shows(a, ["one two", "three", "after row"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two", "three", "after row"]);
+  });
+}, 90_000);
+
+// #2251: real selected-word controls, not keyboard caret split/join, preserve
+// original token IDs and visuals. Moved comments retain their thread and quote;
+// automatic relocation of their highlight is deferred to #2391.
+it("#2251 splits selected words and joins either edge with stable anchors, Undo/Redo and reload", async () => {
+  await studio(["before row", "one two three four", "after row"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const source = rows[1]!;
+    const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks;
+    const initial = (await read()).find(row => row.id === source);
+    if (initial?.type !== "narration") throw new Error("Expected source narration");
+    const tokenIds = initial.tokens.map(token => token.id);
+    const select = async (id: string, from: number, to: number) => {
+      await caret(a, id, from, to);
+      await prose(a, id).dispatchEvent("mouseup");
+    };
+    const action = async (key: "split" | "joinprev" | "joinnext", keyboard = false) => {
+      const button = a.locator(`[data-cmt-selbtn="${key}"]`);
+      await button.waitFor();
+      expect(await button.getAttribute("data-z51-unwired")).toBeNull();
+      expect(await button.getAttribute("aria-disabled")).not.toBe("true");
+      if (keyboard) await button.press("Enter");
+      else await button.click();
+    };
+
+    await select(source, 0, 7);
+    await a.locator('[data-cmt-selbtn="visual"]').click();
+    await a.locator('[data-z51-selection-menu] [data-z51-action="select:placeholder"]').click();
+    const picture = async (id: string) => {
+      const row = (await read()).find(item => item.id === id);
+      if (row?.type !== "narration") return null;
+      const slot = row.primaryVisualSequence?.slots.find(slot => slot.kind === "content" &&
+        slot.payload.kind === "visual" && slot.payload.pictureKind === "intentional_placeholder");
+      return slot?.kind === "content" ? slot.id : null;
+    };
+    await expect.poll(() => picture(source), { timeout: 10_000 }).not.toBeNull();
+    const originalPicture = await picture(source);
+    await select(source, 4, 7);
+    await a.locator('[data-cmt-selbtn="comment"]').click();
+    await a.locator("[data-cmt-composer]").fill("Keep this on two");
+    await a.locator("[data-cmt-post]").click();
+    await expect.poll(() => a.locator("[data-cmt-msgs]").innerText(), { timeout: 10_000 }).toContain("Keep this on two");
+    await a.locator("[data-cmt-close]").click();
+
+    await select(source, 14, 18);
+    await a.locator('[data-cmt-selbtn="comment"]').click();
+    await a.locator("[data-cmt-composer]").fill("Keep this on four");
+    await a.locator("[data-cmt-post]").click();
+    await expect.poll(() => a.locator("[data-cmt-msgs]").innerText(), { timeout: 10_000 }).toContain("Keep this on four");
+    await a.locator("[data-cmt-close]").click();
+
+    const movedThreadSurvives = async (page: Page) => {
+      if (!await page.locator("[data-cmt-list]").isVisible())
+        await page.getByRole("button", { name: /^Comments/u }).first().click();
+      await page.locator("[data-cmt-list]").waitFor();
+      const orphaned = page.locator('[data-cmt-grp="orph"]');
+      await orphaned.waitFor();
+      if (await orphaned.getAttribute("aria-expanded") === "false") await orphaned.click();
+      const thread = page.locator('[data-cmt-group="orph"] [data-cmt-item]').filter({ hasText: "“two”" });
+      await expect.poll(() => thread.count()).toBe(1);
+      const threadId = await thread.getAttribute("data-cmt-item");
+      await thread.click();
+      const panel = page.locator(`[data-cmt-panel="${threadId}"]`);
+      await expect.poll(() => panel.locator("[data-cmt-echo]").innerText()).toContain("“two”");
+      await expect.poll(() => panel.locator("[data-cmt-msgs]").innerText()).toContain("Keep this on two");
+      await expect.poll(() => panel.getByRole("button", { name: "Reattach…" }).isVisible()).toBe(true);
+      await panel.locator("[data-cmt-close]").click();
+    };
+
+    // Leading selection: the selected words become the new row ABOVE the
+    // original, unlike Tab's caret split. Keyboard activation works too.
+    await select(source, 0, 7);
+    await action("split", true);
+    const split = ["before row", "one two", "three four", "after row"];
+    await shows(a, split);
+    await shows(b, split);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(split);
+    const created = (await read())[1]!.id;
+    expect(created).not.toBe(source);
+    const ids = async (id: string) => {
+      const row = (await read()).find(item => item.id === id);
+      return row?.type === "narration" ? row.tokens.map(token => token.id) : [];
+    };
+    expect(await ids(created)).toEqual(tokenIds.slice(0, 2));
+    expect(await ids(source)).toEqual(tokenIds.slice(2));
+    expect(await picture(created)).toBe(originalPicture);
+    await expect.poll(() => prose(b, source).locator("[data-z22-highlight]").allTextContents().then(all => all.join("")))
+      .toBe("four");
+    await movedThreadSurvives(b);
+
+    await a.keyboard.press("ControlOrMeta+z");
+    await shows(b, ["before row", "one two three four", "after row"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["before row", "one two three four", "after row"]);
+    expect(await ids(source)).toEqual(tokenIds);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await shows(b, split);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(split);
+    expect(await ids(created)).toEqual(tokenIds.slice(0, 2));
+
+    // Join just the leading word, leaving the source row and its last token.
+    await select(source, 0, 5);
+    await action("joinprev");
+    const partial = ["before row", "one two three", "four", "after row"];
+    await shows(b, partial);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(partial);
+    expect(await ids(created)).toEqual(tokenIds.slice(0, 3));
+    expect(await ids(source)).toEqual(tokenIds.slice(3));
+
+    // Whole-row selection to the following row uses a space, not the caret
+    // Backspace paragraph rule, and removes the now-empty source row.
+    await select(source, 0, 4);
+    await action("joinnext");
+    const final = ["before row", "one two three", "four after row"];
+    await shows(b, final);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(final);
+    expect((await read()).some(row => row.id === source)).toBe(false);
+    expect((await ids(rows[2]!))[0]).toBe(tokenIds[3]);
+    await a.reload();
+    await a.locator('#next-frame[data-state="ready"]').waitFor();
+    await shows(a, final);
+    expect(await picture(created)).toBe(originalPicture);
+    await movedThreadSurvives(a);
+
+    const viewer = await open("viewer");
+    await prose(viewer, created).evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+    });
+    await prose(viewer, created).dispatchEvent("mouseup");
+    await viewer.locator("[data-cmt-selbar]").waitFor();
+    expect(await viewer.locator('[data-cmt-selbtn="split"], [data-cmt-selbtn="joinprev"], [data-cmt-selbtn="joinnext"]').count()).toBe(0);
+    expect(await savedTexts(h)).toEqual(final);
+  });
+}, 120_000);

@@ -6,6 +6,12 @@ export const catalogUnavailable = "The shared VERA catalog is unavailable on thi
 const roles = ["owner", "administrator", "editor", "researcher", "viewer"];
 export const catalogProducer = role => role === "owner" || role === "administrator";
 const catalogVersion = value => Number.isSafeInteger(value) && value > 0;
+const nonnegativeInteger = value => Number.isSafeInteger(value) && value >= 0;
+export const rightsBasisLabels = Object.freeze({
+  fair_use: "Fair use (research and commentary)",
+  licensed_or_public_domain: "Licensed or public domain",
+  permission_on_file: "Permission on file",
+});
 
 export function createCatalogSettingsClient({ projectId, actorId, request = fetch }) {
   const path = "/api/projects/" + projectId;
@@ -20,7 +26,10 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
         typeof identity.csrfToken !== "string" || !identity.csrfToken.trim()) throw new Error("Catalog session changed");
     const response = await request(url, { ...shared, method, headers: { "X-VERA-CSRF": identity.csrfToken,
       ...(body && { "Content-Type": "application/json" }) }, ...(body && { body: JSON.stringify(body) }) });
-    if (!response.ok) throw Object.assign(new Error("Catalog request refused"), { status: response.status });
+    if (!response.ok) {
+      const refusal = (await response.json().catch(() => null))?.error;
+      throw Object.assign(new Error("Catalog request refused"), { status: response.status, code: refusal?.code, refusal });
+    }
     return response.status === 204 ? null : response.json();
   }
   function checkProject(project) {
@@ -30,13 +39,55 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
     }
     return project;
   }
+  function validKeyword(keyword) {
+    return keyword?.projectId === projectId && uuid(keyword.id) && typeof keyword.label === "string" &&
+      typeof keyword.enabled === "boolean" && (keyword.description === undefined || typeof keyword.description === "string") &&
+      Array.isArray(keyword.aliases) && keyword.aliases.every(alias => typeof alias?.phrase === "string" &&
+        typeof alias.language === "string" && typeof alias.normalizedPhrase === "string" && typeof alias.enabled === "boolean");
+  }
+  function checkRights(value) {
+    const confirmed = value?.state === "confirmed";
+    const evidence = confirmed ?
+      catalogVersion(value.version) && typeof value.basis === "string" && Object.hasOwn(rightsBasisLabels, value.basis) &&
+        uuid(value.confirmedBy?.userId) && typeof value.confirmedBy.displayName === "string" &&
+        typeof value.confirmedAt === "string" && Number.isFinite(Date.parse(value.confirmedAt)) :
+      value?.state === "not_confirmed" && value.version === 0 &&
+        value.basis === undefined && value.confirmedBy === undefined && value.confirmedAt === undefined;
+    if (value?.projectId !== projectId || !nonnegativeInteger(value.exportsCovered) || !evidence) {
+      throw new Error("Invalid catalog rights basis");
+    }
+    return value;
+  }
   return {
+    async rightsBasis(signal) {
+      return checkRights(await ask(path + "/rights-basis", signal));
+    },
+    async confirmRightsBasis(command, signal) {
+      const saved = checkRights(await ask(path + "/rights-basis", signal, "PUT", command));
+      if (saved.basis !== command.basis || saved.version !== command.expectedVersion + 1 ||
+          saved.previousExportsCovered !== command.expectedExportsCovered || saved.confirmedBy.userId !== actorId) {
+        throw new Error("Unconfirmed catalog rights basis");
+      }
+      return saved;
+    },
     settings(suffix, signal, method, body) {
       return ask(path + suffix, signal, method, body);
     },
     async project(signal, archived) {
       const projects = await ask("/api/projects" + (archived ? "?state=archived" : ""), signal);
       return checkProject(projects.find(project => project?.id === projectId));
+    },
+    async keywords(signal) {
+      const result = await ask(path + "/keywords", signal);
+      if (result?.projectId !== projectId || result.currentUserId !== actorId ||
+          !Array.isArray(result.keywords) || !result.keywords.every(validKeyword)) throw new Error("Invalid keyword catalog");
+      return result.keywords;
+    },
+    async createKeyword(body) {
+      // Research creates the keyword and its optional phrases in one transaction.
+      const result = await ask(path + "/keywords", undefined, "POST", body);
+      if (result?.projectId !== projectId || !validKeyword(result.keyword)) throw new Error("Invalid keyword receipt");
+      return result.keyword;
     },
     async members(signal) {
       const members = await ask(path + "/members", signal);

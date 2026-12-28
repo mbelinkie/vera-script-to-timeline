@@ -128,6 +128,8 @@ December 21 sound defaults. A build without it compiles exactly as before.
   including 0 and the legacy `fadeInFrames` / `fadeOutFrames` value. A default
   rounds up to whole frames, then shortens to half the cue, or to the room left
   by a longer saved fade on the other edge. It never blocks a Build.
+  One exception: the two fades together are at most the cue's length minus one
+  frame, because Resolve holds no more. The fade-out is shortened to fit.
 - `speechOverNarration: "warn"` builds speech with no saved acknowledgment and
   reports `SPEECH_OVER_NARRATION` once for each speech cue whose placed range
   meets a placed narration clip, with a timeline marker when that frame has no
@@ -149,7 +151,8 @@ The levels and ducking rules from the same decision are not part of this input.
 New words or a shorter source can leave a saved fade longer than half the cue.
 The Build refuses it. The rebuilt panel still opens the cue, names the limit and
 holds a new value to it. A timing edit that would cause this is refused until the
-fades are shorter, so a fade is never changed silently (#1124).
+fades are shorter, so a fade is never changed silently (#1124). The one
+exception is the length minus one frame limit above.
 
 ## Overlap and acknowledgment
 

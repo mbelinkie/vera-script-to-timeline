@@ -15,9 +15,10 @@ const historyPath = url => /\/authoring\/projects\/[^/]+\/(?:history|checkpoints
 const hash = /^sha256:[0-9a-f]{64}$/u;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const isRevision = n => Number.isSafeInteger(n) && n >= 0;
-// Browser seed contexts use America/New_York. Independently construct the
-// clock from the response instant, not the product's formatting helper.
-const clock = instant => new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York",
+// Match the seed browser's time zone while keeping the oracle independent of the renderer.
+const timeZone = "America/New_York";
+const calendarDay = new Intl.DateTimeFormat("en-US", { timeZone, dateStyle: "short" });
+const clock = instant => new Intl.DateTimeFormat("en-US", { timeZone,
   hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(instant));
 const name = (value, id) => typeof value === "string" && value.trim() && value.length <= 100 &&
   value.trim() !== id && !/[@\p{Cc}\p{Cf}]|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(value)
@@ -95,7 +96,7 @@ export async function historyOracle(responses, url, saved) {
 }
 
 // Separate independent checkpoint oracle: summaries have page-level project identity.
-export async function checkpointOracle(responses, url, saved, seededReceipts) {
+export async function checkpointOracle(responses, url, saved, seededReceipts, now = new Date()) {
   const matches = responses.filter(res => new URL(res.url).pathname.endsWith("/checkpoints"));
   assert.ok(matches.length >= 1 && matches.length <= 5, "one actual checkpoint response per bounded page");
   const rows = [], receipts = [];
@@ -134,8 +135,9 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
       }
       const { checkpointId, sourceRevision, sourceDigest, createdBy, approval } = row;
       receipts.push({ checkpointId, sourceRevision, sourceDigest, createdBy, approval });
+      const day = calendarDay.format(milliseconds) === calendarDay.format(now) ? "Today, " : "";
       rows.push({ id: row.checkpointId, name: row.name,
-        attribution: "Revision " + row.sourceRevision + " · " + name(row.createdByDisplayName, row.createdBy) + " · " + clock(row.createdAt),
+        attribution: "Revision " + row.sourceRevision + " · named by " + name(row.createdByDisplayName, row.createdBy) + " · " + day + clock(row.createdAt),
         approval: row.approval ? "Approved by " + name(row.approvedByDisplayName, row.approval.approvedBy) : "Not approved" });
     }
     if (body.nextBeforeCheckpointId !== null) {
@@ -154,10 +156,10 @@ export function verifySeedCheckpoints(rows) {
   assert.equal(rows.length, 2, "two real checkpoint receipts in the canonical seed");
   assert.equal(rows[0].name, "Cut for Dana");
   assert.equal(rows[0].approval, "Not approved");
-  assert.match(rows[0].attribution, /^Revision \d+ · Jonah Reyes · \d{2}:\d{2}$/u);
+  assert.match(rows[0].attribution, /^Revision \d+ · named by Jonah · (?:Today, )?\d{2}:\d{2}$/u);
   assert.equal(rows[1].name, "Approved review cut");
-  assert.equal(rows[1].approval, "Approved by Dana Pell");
-  assert.match(rows[1].attribution, /^Revision \d+ · Dana Pell · \d{2}:\d{2}$/u);
+  assert.equal(rows[1].approval, "Approved by Dana");
+  assert.match(rows[1].attribution, /^Revision \d+ · named by Dana · (?:Today, )?\d{2}:\d{2}$/u);
   assert.notEqual(rows[0].id, rows[1].id);
 }
 
@@ -769,8 +771,8 @@ export default {
         assert.equal(ctx.report.historyCheckpoints?.length, 2, "seed creation receipts");
         verifySeedCheckpoints(expected.checkpoints);
         assert.ok(expected.rows.some(row => row.detail !== "Saved revision"), "real revision summaries");
-        assert.ok(expected.rows.some(row => row.text.includes(" · Alex Rivera · ")), "real owner attribution");
-        assert.ok(expected.rows.some(row => / · (Mira Okafor|Jonah Reyes|Dana Pell|Wren Alvarez) · /u.test(row.text)),
+        assert.ok(expected.rows.some(row => row.text.includes(" · Alex · ")), "real owner attribution");
+        assert.ok(expected.rows.some(row => / · (Mira|Jonah|Dana|Wren) · /u.test(row.text)),
           "real collaborator attribution");
       }
       console.log("Z62 real history evidence:", JSON.stringify({ viewport, status: expected.status,

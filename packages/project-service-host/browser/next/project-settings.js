@@ -1,5 +1,6 @@
 import { createPresenterImageAccess } from "./presenter-image-settings.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
+import { createSpellcheckSettings } from "./spellcheck-settings-model.js";
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
@@ -88,11 +89,20 @@ export function catalogRename(actorId, request = fetch) {
     const shared = { credentials, cache, redirect, signal };
     const session = await request("/api/session", { ...shared, method: "GET" });
     const identity = session.ok ? await session.json() : null;
-    if (!actorId || identity?.user?.id !== actorId || typeof identity.csrfToken !== "string") return new Response(null, { status: 403 });
+    if (!actorId || identity?.authenticated !== true || identity.user?.id !== actorId || typeof identity.csrfToken !== "string") {
+      return new Response(null, { status: 403 });
+    }
     const projectId = path.slice(path.lastIndexOf("/") + 1);
     const response = await request("/api/projects/" + projectId, { ...shared, method: "PATCH",
       headers: { "Content-Type": "application/json", "X-VERA-CSRF": identity.csrfToken },
       body: JSON.stringify({ name: title, expectedVersion: expectedProjectVersion, idempotencyKey: clientMutationId }) });
+    if (response.status === 409) {
+      const { error } = await response.clone().json().catch(() => ({})) ?? {};
+      if (error?.code !== "stale_change" || !record(error.current)) return response;
+      const { name, version, changedBy, changedAt } = error.current;
+      return Response.json({ currentValue: name, currentProjectVersion: version,
+        currentChangedBy: changedBy, currentChangedAt: changedAt }, { status: 409 });
+    }
     if (!response.ok) return response;
     const saved = await response.json();
     return Response.json({ clientMutationId, project: { projectId: saved?.id, title: saved?.name, projectVersion: saved?.version } });
@@ -103,10 +113,11 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, signedIn = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, signedIn = false, actorId, onClosed, onDictionaryChanged, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
+    dictionary: createSpellcheckSettings(access, onDictionaryChanged),
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),
     background: createImageBackgroundSettings(access),
@@ -171,6 +182,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   function setAccess({ role, headers, archived = false }) {
     const moved = role !== access.role || archived !== !!access.archived;
     Object.assign(access, { role, headers, archived });
+    void settings.dictionary.setAccess({ role, headers, archived });
     if (moved) emit({});
   }
   async function recheckMemberAccess() {

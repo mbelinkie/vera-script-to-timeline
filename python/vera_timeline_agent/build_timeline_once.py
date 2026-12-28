@@ -20,7 +20,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal, TypedDict, TypeVar, cast
 
-from . import studio_spike
+from . import resolve_studio_versions, studio_spike
 from .build_compiler_bridge import BlockedBuildReport, BridgeOutput, invoke_bridge
 from .build_jobs import (
     BuildJobError,
@@ -530,7 +530,6 @@ RESOLVE_PREFERENCES_FILE = (
 )
 _SCRIPTING_MODE_LINE = re.compile(r"^System\.Scripting\.Mode\s*=\s*(\S+)\s*$")
 _SCRIPTING_MODE_LOCAL = "1"
-_STUDIO_212_BUNDLE_IDENTITY = (21, 2, 0, 6, "")
 
 
 def _resolve_scripting_mode_is_local() -> bool:
@@ -614,12 +613,19 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
             "connected Resolve Studio version/build does not match selected app; "
             "no project was modified"
         )
+    identity = (connected.version, connected.build)
+    requires_local = (
+        identity in resolve_studio_versions.RESTRICTED_TRANSITION_IDENTITIES
+        or identity in resolve_studio_versions.EDGE_WIPE_IDENTITIES
+    )
     if (
-        expected == _STUDIO_212_BUNDLE_IDENTITY
+        not connected.suffix
+        and requires_local
         and not _resolve_scripting_mode_is_local()
     ):
         raise NeedsAction(
-            "Studio 21.2.0 build 6 transitions are measured only with External "
+            f"Studio {connected.version} build {connected.build} transitions "
+            "are measured only with External "
             "scripting set to Local; set it to Local in Resolve Preferences "
             "(or it could not be verified); no project was modified"
         )
@@ -726,15 +732,9 @@ def package_compiled(
     package_root = compiled.output / "package"
 
     def package_once() -> None:
-        detail = (
-            {
-                "stage_observer": lambda label, elapsed, passed: timings.record(
-                    f"package/{label}", elapsed, passed=passed
-                )
-            }
-            if timings.package_detail
-            else {}
-        )
+        def record_detail(label: str, elapsed: float, passed: bool) -> None:
+            timings.record(f"package/{label}", elapsed, passed=passed)
+
         built = build_v2_package(
             compiled.manifest,
             compiled.report,
@@ -753,7 +753,7 @@ def package_compiled(
                     else None
                 )
             ),
-            **detail,
+            stage_observer=record_detail if timings.package_detail else None,
         )
         verified = (
             timings.run(

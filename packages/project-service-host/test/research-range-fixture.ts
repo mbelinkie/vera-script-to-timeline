@@ -59,12 +59,15 @@ function narration(id: number, text: string): NarrationBlockV2 {
       playoutPolicy: "match_structural_interval" }] },
     overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 };
 }
-const trimmed = (id: number) => createResearchClipOccurrenceV2({ rowId: researchId(id), payloadId: researchId(id + 1),
-  orderKey: "clip-" + id, candidate: loggedRange, frameBinding: binding(3), selectedRange: { startFrame: 48, endFrame: 144 } });
+const trimmed = (id: number, candidate = loggedRange) => createResearchClipOccurrenceV2({ rowId: researchId(id), payloadId: researchId(id + 1),
+  orderKey: "clip-" + id, candidate, frameBinding: binding(3), selectedRange: { startFrame: 48, endFrame: 144 } });
 
 /** A real host with a trimmed narrated use; behavior tests also have a second separate use. */
-export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean; singleUse?: boolean } = {}) {
-  let current = loggedRange;
+export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean; singleUse?: boolean; playableStash?: boolean } = {}) {
+  const logged = options.playableStash
+    ? { ...loggedRange, video: { ...loggedRange.video, youtubeVideoId: "synthetic01", canonicalUrl: "https://youtu.be/synthetic01" } }
+    : loggedRange;
+  let current = logged;
   let allowed = true, reads = 0;
   const read = () => {
     reads++;
@@ -106,10 +109,10 @@ export async function researchRangeFixture(options: { rows?: string[]; signedIn?
     "By six it is back at the same gap, leading the first freighter in."];
   const rows = words.map((text, index) => narration(860000 + index * 1000, text));
   const row = rows.at(-1)!, slot = row.primaryVisualSequence!.slots[0]!;
-  const placed = toNarratedPlacementV2(wordlessPlacementsV2(trimmed(870000))[0]!);
+  const placed = toNarratedPlacementV2(wordlessPlacementsV2(trimmed(870000, logged))[0]!);
   if (!("value" in placed) || slot.kind !== "content") throw new Error("Expected a narrated clip");
   slot.payload = placed.value;
-  const other = trimmed(880000);
+  const other = trimmed(880000, logged);
   document.activeDraft.blocks = [...rows, ...(options.singleUse ? [] : [other])];
   const valid = validateScriptDocumentV2(document);
   if (!valid.valid) throw new Error(JSON.stringify(valid));

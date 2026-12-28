@@ -1,3 +1,5 @@
+import { reattachCards } from "./z58-discussion-model.js";
+import { discussionWork } from "./comment-work.js";
 import { beginVisualPicker, cancelVisualPicker } from "./z51-library-picker.js";
 import { resolveMoveRow } from "./z53-card-drag-model.js";
 import { openAddress, tabAddress } from "./sidebar-navigation.js";
@@ -72,6 +74,36 @@ export default {
       onLowerThird: pinnedLowerThirdSchema && !ctx.params.get("float")
         ? (snapshot, from) => ctx.slots.get("openLowerThird")?.(snapshot, from) : undefined,
       onTable: pinnedTableSchema ? snapshot => ctx.slots.get("tablePanel")?.begin(snapshot) : undefined }) : null;
+    const reattach = () => discussionWork(ctx.savedProject.commentAccount).reattach;
+    const pick = (anchor, preview = false) => {
+      const intent = reattach();
+      if (!intent) return ctx.savedProject.openComment?.(anchor);
+      // Attach discussion here means these words, even while the panel is offering cards.
+      const choosesWords = anchor.kind === "text" && !preview;
+      if (intent.mode !== anchor.kind && !choosesWords || !ctx.savedProject.commentAccount?.canStatus) return false;
+      ctx.frame.dispatchEvent(new CustomEvent("vera-reattach-pick", {detail:{intent,anchor,preview}}));
+      return true;
+    };
+    // Capture phase owns explicit card picks before normal card/menu handlers.
+    const cardPick = event => {
+      if (reattach()?.mode !== "card" || !ctx.savedProject.commentAccount?.canStatus ||
+          event.type === "keydown" && !["Enter", " "].includes(event.key)) return;
+      const card = event.target.closest?.("[data-slot]:is([data-z30-card],[data-z31-footage],[data-z32-occurrence],[data-z33-card])");
+      const row = card?.closest("[data-rowband]");
+      if (!row || !ctx.requireSlot("z20Root").contains(row) ||
+          event.target.closest("button") && event.target.closest("button") !== card) return;
+      const standalone = row.getAttribute("data-z20-row-kind") === "visual_only";
+      const cardId = standalone && card.hasAttribute("data-z31-footage") ? card.getAttribute("data-z31-payload") :
+        standalone && card.hasAttribute("data-z33-card") ? card.getAttribute("data-z33-payload") : card.getAttribute("data-slot");
+      const blockId = row.getAttribute("data-rowband");
+      if (!cardId || !reattachCards(ctx.savedProject.head).some(({anchor}) => anchor.blockId === blockId && anchor.cardId === cardId)) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      pick({kind:"card",blockId,cardId});
+    };
+    for (const type of ["click","keydown"]) {
+      ctx.frame.addEventListener(type, cardPick, true);
+      ctx.defer(() => ctx.frame.removeEventListener(type, cardPick, true));
+    }
     toolbar = mountSelectionToolbar({ root: ctx.requireSlot("z20Root"),
       scroller: ctx.document.getElementById("next-page-scroller"), viewport: ctx.viewport,
       model: () => ctx.edits?.state()?.document ?? ctx.savedProject.head.document, viewer, writable,
@@ -86,8 +118,21 @@ export default {
           { rowId: basis.rowId, offset: selected.words.endOffset });
         return true;
       },
-      commentable: () => ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
-      onComment: anchor => ctx.savedProject.openComment?.(anchor),
+      transformable: () => !rangePick && ctx.edits?.writable === true,
+      onTransform: intent => {
+        if (rangePick || !ctx.edits?.writable || reattach()) return false;
+        void ctx.edits.selectedRowTransform(intent);
+        return true;
+      },
+      onStash: intent => {
+        if (rangePick || !ctx.edits?.writable || reattach()) return false;
+        void ctx.edits.selectedRowTransform(intent);
+        return true;
+      },
+      commentable: () => reattach() ? ctx.savedProject.commentAccount?.canStatus :
+        ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
+      reattaching: reattach,
+      onComment: pick, onReattachPreview: anchor => pick(anchor, true),
       onSelection: () => menus?.close(), menuOpen: () => menus?.isSelectionOpen(),
       onLeave: () => ctx.edits?.leave(null), placementOwns: () => ctx.slots.get("quotePlacement")?.owns(), reselectOwns: () => reselect?.owns() });
     if (writable && !viewer) {

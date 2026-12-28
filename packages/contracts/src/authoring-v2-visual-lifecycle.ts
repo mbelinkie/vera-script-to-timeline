@@ -1,6 +1,8 @@
 import type { ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2 } from "./generated/contracts-v2.js";
 import {
   attachVisualV2,
+  cutsToCameraV2,
+  normalizeCoverageV2,
   replaceRangeWithCameraV2,
   derivedCoverageIdV2,
   isCoverageRefusalV2,
@@ -245,6 +247,8 @@ export function deleteVisualV2(row: NarrationBlockV2, slotId: string): VisualLif
   const sequence = row.primaryVisualSequence;
   const slot = placedSlot(row, slotId);
   if (!sequence || !slot) return refusal("VISUAL_SLOT_MISSING", "Choose a visual that is in this row.", slotId);
+  // In the middle of a visual, deleting On Camera gives its words back to that visual.
+  if (slot.payload.kind === "on_camera" && cutsToCameraV2(sequence.slots, slot)) return unplace(row, slotId);
   if (slot.payload.kind === "on_camera") {
     return refusal("ON_CAMERA_NOT_A_VISUAL", "On Camera fills the words no visual covers, so it cannot be deleted. Put a visual on those words instead.", slotId);
   }
@@ -287,6 +291,14 @@ export function changeVisualTypeV2(row: NarrationBlockV2, slotId: string, to: Vi
     }];
     if (waiting) {
       dropWaiting(row, slotId);
+      bump(row);
+      return { slotIds: [slotId], payloadIds: [current.payloadId], dropped };
+    }
+    // A cutaway's words would go back to the visual underneath, so its slot becomes On Camera instead.
+    const camera: ContentSlot = { ...slot!, payload: { kind: "on_camera", presenterChoiceId: null }, version: slot!.version + 1 };
+    if (cutsToCameraV2(row.primaryVisualSequence!.slots, camera)) {
+      row.primaryVisualSequence!.slots = row.primaryVisualSequence!.slots.map((item) => item.id === slotId ? camera : item);
+      row.primaryVisualSequence!.slots = normalizeCoverageV2(row) ?? row.primaryVisualSequence!.slots;
       bump(row);
       return { slotIds: [slotId], payloadIds: [current.payloadId], dropped };
     }

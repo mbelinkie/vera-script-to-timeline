@@ -249,6 +249,25 @@ it("#2226 placement rename checks edit authorization before preparing the comman
   expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
 });
 
+it("#2252 local authoring checks edit authorization before preparing a selected-words Stash", async () => {
+  const { document, source } = pictureMoveFixture();
+  const token = source.tokens[0]!.id;
+  const command = { kind: "stash_selected_words", rowId: source.id,
+    words: { startTokenId: token, endTokenId: token }, bundleId: randomUUID(), stashRowId: randomUUID() };
+  const authorize = vi.fn(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  const origin = "http://127.0.0.1:38429";
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, authorize);
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await host.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
+  const denied = await post("command", { document, command }, { "X-VERA-Session": sessionProof });
+  expect(denied.status, "local selected-word Stash edit authorization").toBe(403);
+  expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
+});
+
 it("#1965 saves take choices through the command route, for editors only", async () => {
   const { document, narrated } = pictureMoveFixture();
   const token = narrated.tokens[0]!.id;
@@ -798,6 +817,7 @@ describe("saved prompter export HTTP boundary", () => {
     }
     expect((await authorized(path, { ...asked, settings })).status).toBe(400);
     expect((await authorized(path, { ...asked, settings: { ...asked.settings, includeBeatNumbers: true } })).status).toBe(400);
+    expect((await authorized(path, { ...asked, settings: { ...asked.settings, simplifyCameraChanges: true } })).status).toBe(400);
     expect(projects.mock.calls.length).toBe(reads);
 
     // A row whose status can't be read is named, never left out silently.
@@ -834,6 +854,7 @@ describe("saved prompter export HTTP boundary", () => {
       { ...body, settings: { ...settings, extra: 1 } },
       { ...body, settings: { ...settings, includeBeatNumbers: "false" } },
       { ...body, settings: { ...settings, includeNonSpokenAnnotations: "false" } },
+      { ...body, settings: { ...settings, simplifyCameraChanges: "true" } },
       { ...body, settings: { includeBeatNumbers: true } },
     ];
     for (const invalid of bad) {
@@ -4550,6 +4571,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       settings_id: settingsId, settings_revision: "1", settings_json: settingsJson,
       content_digest: "sha256:" + createHash("sha256").update(settingsJson).digest("hex"),
     }] as never[]
+    }) : sql.includes("FROM stt_project_build_agents a LEFT JOIN stt_resolve_computers") ? Promise.resolve({ rows: []
     }) : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [{
       document_id: f.head.document.id, revision: String(f.head.revision),
       document_json: JSON.stringify(f.head.document), content_digest: f.head.digest,
@@ -4633,8 +4655,10 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       f.head.revision++;
       return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
     };
+    const readMeasurements = vi.fn<NonNullable<YouTubePresentationHostPort["readMeasurements"]>>()
+      .mockResolvedValue({ measuredPlayer: measured, measuredComment });
     const h = await researchBrowserRequests(cut.config, undefined, false, false,
-      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured, measuredComment }) });
+      { save, selectedPins: () => Promise.resolve(pins), readMeasurements });
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     h.fake.state.clipExtras = { version: OLD_VERSION };
     confirmTranscript(h);
@@ -4671,13 +4695,30 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "work_beside_script");
     expect(h.authorizeTimelineProject).not.toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    expect(readMeasurements).toHaveBeenCalledExactlyOnceWith(initial.document, row.payload.payloadId, pins.capture);
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     const enabled = await readPresentation();
     expect(enabled.status).toBe(200);
-    expect(await enabled.json()).toMatchObject({
+    const projection = await enabled.json() as import("../src/youtube-presentation-projection.js").YouTubePresentationProjection;
+    expect(projection).toMatchObject({
       saved: { enabled: true, ...pins, player: { measured }, topComment: measuredComment, frames: [], groups: [] }, canDisable: true, canEnable: false,
       captureStatus: "unavailable", resolution: { status: "ready" },
+      framings: [
+        { key: "whole_player" },
+        { key: "video" },
+        { key: "details", crop: { x: 0, y: 890, width: 1280 } },
+        { key: "top_comment" },
+      ],
+      videoCenterY: 592,
     });
+    const video = projection.framings[1]?.crop;
+    expect(video?.x).toBeCloseTo(-213.333);
+    expect(video?.y).toBeCloseTo(112);
+    expect(video?.width).toBeCloseTo(1706.667);
+    const comment = projection.framings[3]?.crop;
+    expect(comment?.x).toBeCloseTo(-102.857);
+    expect(comment?.y).toBeCloseTo(1654.857);
+    expect(comment?.width).toBeCloseTo(1118.857);
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
       trackVersion: clock.trackVersion, tokenId }, text: "Again", ordinal: 0 };
     const frame = { id: researchId(990003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" };
@@ -4685,11 +4726,17 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
       payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
     });
-    // A page saved before its comment was measured gets it by being turned off and on, and loses nothing else.
+    // An older save without measurements keeps the default until the exact capture supplies them.
     const older = (f.head.document.activeDraft.blocks[0] as typeof row).payload.youtubePresentation!;
+    delete older.player;
     delete older.topComment;
     f.head.digest = checkedDocument(f.head.document, TIMELINE_PROJECT).digest;
+    expect(await (await readPresentation()).json()).toMatchObject({ framings: [
+      { key: "whole_player" }, { key: "video", crop: { x: 0, y: 112, width: 1280 } },
+      { key: "details", crop: { x: 0, y: 650, width: 1280 } }, { key: "top_comment", crop: null },
+    ] });
     expect((await post({ kind: "set_enabled", enabled: false })).status).toBe(200);
+    expect(readMeasurements).toHaveBeenCalledTimes(1);
     expect(f.head.document.activeDraft.blocks[0]).not.toHaveProperty("payload.youtubePresentation.topComment");
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {

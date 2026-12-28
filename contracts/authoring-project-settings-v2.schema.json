@@ -96,12 +96,49 @@
     "transitions": {
       "$ref": "#/$defs/ProjectTransitionsV2"
     },
+    "renderPresets": {
+      "$ref": "#/$defs/ProjectRenderPresetsV2",
+      "description": "Project list of tested Resolve MP4 presets. Absent means an empty list."
+    },
     "wallOfTextCountdown": {
       "$ref": "#/$defs/WallOfTextCountdownV2",
       "description": "Immutable project-owned PNG sequence; absent means no countdown."
     }
   },
   "$defs": {
+    "ProjectRenderPresetsV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries", "defaultId"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ProjectRenderPresetV2" }
+        },
+        "defaultId": {
+          "description": "ID of one of the saved entries, or null when no default is set.",
+          "anyOf": [
+            { "$ref": "#/$defs/ProjectRenderPresetId" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "ProjectRenderPresetV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "fingerprint"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ProjectRenderPresetId" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fingerprint": { "$ref": "#/$defs/ContentHash" }
+      }
+    },
+    "ProjectRenderPresetId": {
+      "type": "string",
+      "pattern": "^resolve/render-preset/[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 100
+    },
     "ProjectTransitionsV2": {
       "type": "object",
       "additionalProperties": false,
