@@ -950,7 +950,8 @@ it("#2251 trailing selection really splits into the following row", async () => 
 }, 90_000);
 
 // #2251: real selected-word controls, not keyboard caret split/join, preserve
-// original token IDs and move their visual/comment through the shared writer.
+// original token IDs and visuals. Moved comments retain their thread and quote;
+// automatic relocation of their highlight is deferred to #2391.
 it("#2251 splits selected words and joins either edge with stable anchors, Undo/Redo and reload", async () => {
   await studio(["before row", "one two three four", "after row"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
@@ -991,6 +992,30 @@ it("#2251 splits selected words and joins either edge with stable anchors, Undo/
     await expect.poll(() => a.locator("[data-cmt-msgs]").innerText(), { timeout: 10_000 }).toContain("Keep this on two");
     await a.locator("[data-cmt-close]").click();
 
+    await select(source, 14, 18);
+    await a.locator('[data-cmt-selbtn="comment"]').click();
+    await a.locator("[data-cmt-composer]").fill("Keep this on four");
+    await a.locator("[data-cmt-post]").click();
+    await expect.poll(() => a.locator("[data-cmt-msgs]").innerText(), { timeout: 10_000 }).toContain("Keep this on four");
+    await a.locator("[data-cmt-close]").click();
+
+    const movedThreadSurvives = async (page: Page) => {
+      if (!await page.locator("[data-cmt-list]").isVisible())
+        await page.getByRole("button", { name: /^Comments/u }).first().click();
+      await page.locator("[data-cmt-list]").waitFor();
+      const closed = page.locator('[data-cmt-grp][aria-expanded="false"]');
+      while (await closed.count()) await closed.first().click();
+      const thread = page.locator("[data-cmt-item]").filter({ hasText: "Keep this on two" });
+      await expect.poll(() => thread.count()).toBe(1);
+      const threadId = await thread.getAttribute("data-cmt-item");
+      await thread.click();
+      const panel = page.locator(`[data-cmt-panel="${threadId}"]`);
+      await expect.poll(() => panel.locator("[data-cmt-echo]").innerText()).toContain("“two”");
+      await expect.poll(() => panel.locator("[data-cmt-msgs]").innerText()).toContain("Keep this on two");
+      await expect.poll(() => panel.getByRole("button", { name: "Reattach…" }).isVisible()).toBe(true);
+      await panel.locator("[data-cmt-close]").click();
+    };
+
     // Leading selection: the selected words become the new row ABOVE the
     // original, unlike Tab's caret split. Keyboard activation works too.
     await select(source, 0, 7);
@@ -1008,8 +1033,9 @@ it("#2251 splits selected words and joins either edge with stable anchors, Undo/
     expect(await ids(created)).toEqual(tokenIds.slice(0, 2));
     expect(await ids(source)).toEqual(tokenIds.slice(2));
     expect(await picture(created)).toBe(originalPicture);
-    await expect.poll(() => prose(b, created).locator("[data-z22-highlight]").allTextContents().then(all => all.join("")))
-      .toBe("two");
+    await expect.poll(() => prose(b, source).locator("[data-z22-highlight]").allTextContents().then(all => all.join("")))
+      .toBe("four");
+    await movedThreadSurvives(b);
 
     await a.keyboard.press("ControlOrMeta+z");
     await shows(b, ["before row", "one two three four", "after row"]);
@@ -1042,8 +1068,7 @@ it("#2251 splits selected words and joins either edge with stable anchors, Undo/
     await a.locator('#next-frame[data-state="ready"]').waitFor();
     await shows(a, final);
     expect(await picture(created)).toBe(originalPicture);
-    await expect.poll(() => prose(a, created).locator("[data-z22-highlight]").allTextContents().then(all => all.join("")))
-      .toBe("two");
+    await movedThreadSurvives(a);
 
     const viewer = await open("viewer");
     await prose(viewer, created).evaluate(el => {
