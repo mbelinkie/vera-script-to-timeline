@@ -174,7 +174,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     void showMenu();
   });
   scroll.addEventListener("click", event => {
-    const heading = event.target.closest(".takes-sentence-button, .takes-gap");
+    const heading = event.target.closest(".takes-sentence-button, button.takes-gap");
     if (heading) {
       selectSentence(Number(heading.closest("[data-takes-sentence]").dataset.takesSentence));
       return;

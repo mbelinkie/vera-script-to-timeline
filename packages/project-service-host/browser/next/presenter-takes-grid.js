@@ -68,14 +68,16 @@ export function renderTakesGrid(panel, view, row, number, actions) {
     cell.scope = "col";
     cell.setAttribute("aria-label", "Sentence " + sentence);
     cell.dataset.takesSentence = sentence;
-    const target = add("button", "takes-sentence-button", String(sentence));
-    target.type = "button";
-    target.setAttribute("aria-label", "Select sentence " + sentence);
     const pickup = actions.pickupAt(sentence);
+    const target = add(actions.editable ? "button" : "span", actions.editable ? "takes-sentence-button" : "", String(sentence));
+    if (actions.editable) {
+      target.type = "button";
+      target.setAttribute("aria-label", "Select sentence " + sentence + (pickup ? ", marked for pickup" : ""));
+    }
     if (pickup) {
       target.classList.add("takes-underlined");
       if (pickup.note) target.title = pickup.note;
-      target.setAttribute("aria-label", "Select sentence " + sentence + ", marked for pickup");
+      cell.setAttribute("aria-label", "Sentence " + sentence + ", marked for pickup");
     }
     cell.append(target);
     headings.append(cell);
@@ -110,10 +112,11 @@ export function renderTakesGrid(panel, view, row, number, actions) {
     segment.title = label;
     segment.setAttribute("aria-label", part.kind === "takes" ? "Take " + label : label);
     if (part.kind === "missing" || part.kind === "no_take_chosen") {
-      const open = add("button", "takes-gap");
-      open.type = "button";
-      open.setAttribute("aria-label", label + " sentence " + part.from);
-      open.dataset.takesGap = part.from;
+      const open = add(actions.editable ? "button" : "span", "takes-gap");
+      if (actions.editable) {
+        open.type = "button";
+        open.setAttribute("aria-label", label + " sentence " + part.from);
+      }
       segment.append(open);
     }
     cell.append(segment);
