@@ -43,3 +43,46 @@ test("clip selection sends only the authorized catalog identity and exact Stash 
   assert.throws(() => stashClipRequest(saved, null, { ...card, clipId: "not an identity" }), /current logged clip/);
   assert.deepEqual(saved, before);
 });
+
+test("#2268 a Research-only section is populated and needs confirmation", async () => {
+  const { stashSectionCommand } = await import("../../packages/project-service-host/browser/next/z44-stash-sections.js");
+  const saved = doc();
+  saved.stashSections.push({ id: "research", title: "Research", rowIds: [] });
+  saved.stashResearchItems = [{ id: "quote", kind: "quote", sectionId: "research", noteRowId: null,
+    quote: { displayText: "A saved quote" } }];
+  const before = structuredClone(saved);
+  assert.throws(() => stashSectionCommand(saved, { kind: "delete", sectionId: "research" }), /Confirm moving/);
+  assert.deepEqual(stashSectionCommand(saved, { kind: "delete", sectionId: "research", confirmed: true }),
+    { kind: "delete_stash_section", sectionId: "research" });
+  assert.deepEqual(saved, before);
+});
+
+test("#2268 builds section commands with a new ID, stable rename ID, and no empty or unchanged title", async () => {
+  const { stashSectionCommand } = await import("../../packages/project-service-host/browser/next/z44-stash-sections.js");
+  const saved = doc(), before = structuredClone(saved);
+  const makeId = () => "new-section";
+  assert.deepEqual(stashSectionCommand(saved, { kind: "create", title: "  Ideas  " }, makeId),
+    { kind: "create_stash_section", sectionId: "new-section", title: "Ideas" });
+  assert.equal(stashSectionCommand(saved, { kind: "create", title: " " }, makeId), null);
+  assert.deepEqual(stashSectionCommand(saved, { kind: "rename", sectionId: "later", title: " Next   steps " }),
+    { kind: "rename_stash_section", sectionId: "later", title: "Next steps" });
+  assert.equal(stashSectionCommand(saved, { kind: "rename", sectionId: "later", title: " Later " }), null);
+  assert.equal(stashSectionCommand(saved, { kind: "rename", sectionId: "later", title: " " }), null);
+  assert.throws(() => stashSectionCommand(saved, { kind: "rename", sectionId: null, title: "Top" }), /no longer available/);
+  assert.deepEqual(saved, before);
+});
+
+test("#2268 only empty sections can be removed without explicit confirmation", async () => {
+  const { stashSectionCommand } = await import("../../packages/project-service-host/browser/next/z44-stash-sections.js");
+  const saved = doc();
+  saved.stashSections.push({ id: "empty", title: "Empty", rowIds: [] });
+  const before = structuredClone(saved);
+  assert.deepEqual(stashSectionCommand(saved, { kind: "delete", sectionId: "empty" }),
+    { kind: "delete_stash_section", sectionId: "empty" });
+  assert.throws(() => stashSectionCommand(saved, { kind: "delete", sectionId: "later" }), /Confirm moving/);
+  assert.throws(() => stashSectionCommand(saved, { kind: "delete", sectionId: "later", confirmed: "yes" }), /Confirm moving/);
+  assert.deepEqual(stashSectionCommand(saved, { kind: "delete", sectionId: "later", confirmed: true }),
+    { kind: "delete_stash_section", sectionId: "later" });
+  assert.throws(() => stashSectionCommand(saved, { kind: "delete", sectionId: "missing", confirmed: true }), /no longer available/);
+  assert.deepEqual(saved, before);
+});

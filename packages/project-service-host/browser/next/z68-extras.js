@@ -1,3 +1,4 @@
+import { renderPendingStash, renderStashDrop, sortingStashWritable } from "./z56-pending-stash.js";
 import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { wireStashSize } from "./view-preferences.js";
 // DF-68 (#1171): the Extras view, Stash's "From the script" (TL1107 r4).
@@ -198,7 +199,7 @@ function inert(control) {
   control.addEventListener("click", event => event.preventDefault());
 }
 
-export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {}, writable, restore, menu, trial, preferences } = {}) {
+export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {}, writable, restore, menu, trial, preferences, putBack } = {}) {
   if (!["producer", "editor"].includes(savedProject.headerContext?.role)) writable = false;
   // One immutable display basis, not a full Draft/Stash snapshot for every row.
   // Capture the command from that basis, never from a later writer head.
@@ -232,11 +233,15 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
   } else {
     row.append(chrome(document, empty, viewport, "0.0.2.0", model, section), chrome(document, empty, viewport, "0.0.2.1", model, section));
     controls.append(row);
-    root.append(chrome(document, empty, viewport, "0.1", model, section));
+    if (!trial?.pendingOut?.length) root.append(chrome(document, empty, viewport, "0.1", model, section));
   }
   const tree = chrome(document, template, viewport, template === few ? "0.1" : "0.2", model, section, { shallow: true });
   tree.setAttribute("role", "tree");
+  const drop = renderStashDrop(document, savedProject, trial);
+  if (drop) root.append(drop);
   root.append(tree);
+  const pending = renderPendingStash(document, trial, sortingStashWritable(savedProject, trial), putBack);
+  if (pending) tree.append(pending);
   const blocks = model.blocks.filter(block => section === "all" || block.key === section);
   for (const [index, block] of blocks.entries()) {
     const path = index ? shapes.block : shapes.firstBlock;

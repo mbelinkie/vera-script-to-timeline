@@ -233,11 +233,14 @@ function measureLanes(right, scale, items) {
   return entries.length ? laneGeometry(entries, Math.round(box.height / scale)) : [];
 }
 
-export function mountConnectors(root, saved, viewport, role) {
-  if (root.id !== "z20-script" || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-offset]").length) {
+export function mountConnectors(root, saved, viewport, role, { inspectionRowId } = {}) {
+  const validRoot = inspectionRowId === undefined ? root.id === "z20-script" :
+    isAuthoringReadOnly(role) && root.getAttribute("data-z56-detail") === inspectionRowId &&
+    root.children.length === 1 && root.firstElementChild.getAttribute("data-z20-block") === inspectionRowId;
+  if (!validRoot || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-offset]").length) {
     throw Error("Invalid or populated Z34 root");
   }
-  const ranges = savedConnectors(saved);
+  const ranges = savedConnectors(saved).filter(range => inspectionRowId === undefined || range.rowId === inspectionRowId);
   const names = new Map(z20Blocks(saved).filter(item => item.kind === "row").map(item => [item.id, item.name]));
   const caps = placeCaps(root, ranges, capTemplates(role), names, viewport);
   const owned = [];

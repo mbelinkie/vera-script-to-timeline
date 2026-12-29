@@ -1,3 +1,4 @@
+import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
@@ -583,11 +584,18 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
               (value.expectedDestinationRowVersion as number) < 0))) return null;
       break;
     }
-    case "attach_visual_to_words":
-      if (!exact(value, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]) ||
-          !uuid(value.blockId) || !uuid(value.slotId) ||
+    case "attach_visual_to_words": {
+      const keys = ["kind", "blockId", "slotId", "startTokenId", "endTokenId"];
+      if (Object.hasOwn(value, "restoreCutaways")) {
+        keys.push("restoreCutaways");
+        if (!Array.isArray(value.restoreCutaways) || value.restoreCutaways.length > 1000 ||
+            !value.restoreCutaways.every(range => record(range) && exact(range, ["startTokenId", "endTokenId"]) &&
+              uuid(range.startTokenId) && uuid(range.endTokenId))) return null;
+      }
+      if (!exact(value, keys) || !uuid(value.blockId) || !uuid(value.slotId) ||
           !uuid(value.startTokenId) || !uuid(value.endTokenId)) return null;
       break;
+    }
     case "add_visual_on_selection":
       if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "startTokenId", "endTokenId", "visualType"]) ||
           !id(value.payloadId) || !id(value.startTokenId) || !id(value.endTokenId) ||
@@ -1298,9 +1306,10 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
+    const resolveCheckRoute = isResolveCheckBrowserRoute(path, request.method);
     const presenterTakes = isPresenterTakesRead(path, request.method) && request.body === null;
     const presenterImport = isPresenterImportRoute(path, request.method);
-    const allowed = presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = resolveCheckRoute || presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1329,6 +1338,11 @@ export function createAuthoringHandler(
     if (!trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
+    }
+    if (resolveCheckRoute) {
+      if (request.body !== null) return Response.json({ error: "invalid_request" }, { status: 400 });
+      return await projects(new Request(origin + "/v1" + path, { method: "POST",
+        headers: { authorization }, signal: request.signal }));
     }
     if (localFileRoute) return await localFiles(request, path);
     if (restoreRoute && !trustedAccountBrowser) {
@@ -2587,7 +2601,9 @@ export function createAuthoringHandler(
         let target: TransitionBuildTargetV2 | undefined;
         let inputs: unknown;
         let matchesSavedHead = false;
-        if (!trustedAccountBrowser || savedTransitions !== undefined) {
+        // A signed-in script also adds its first Cross Dissolve from prepared timing alone.
+        const curates = !trustedAccountBrowser || savedTransitions !== undefined;
+        if (curates || divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
           try {
             const readHead = () => projects(new Request(
               `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
@@ -2596,7 +2612,7 @@ export function createAuthoringHandler(
               const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
               matchesSavedHead = isDeepStrictEqual(head.document, document);
               if (matchesSavedHead) {
-                target = resolveTransitionTarget(head.document);
+                if (curates) target = resolveTransitionTarget(head.document);
                 if (divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
                   try {
                     const frozen: unknown = JSON.parse(await readFile(join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
@@ -2621,6 +2637,9 @@ export function createAuthoringHandler(
         const selectedDivider = divider;
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
+        // No Resolve target is the normal host. Prepared timing alone then decides whether Cross
+        // Dissolve fits, whether or not the project has saved its own transition list.
+        const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
         // Editing names an existing active Cross Dissolve at exactly this divider.
@@ -2644,6 +2663,9 @@ export function createAuthoringHandler(
             editSettings = { durationFrames: frames, alignment: resolvedAlignment };
           }
         }
+        // Say why the saved values no longer fit, so the author can fix them before a Build does.
+        const editFit = editSettings && editing?.fromRowId && divider && inputs !== undefined
+          ? resolveAuthoringTransitionSettingsV2(document, inputs, divider, editSettings) : undefined;
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
         const editQualified = transitionEvidence?.resolveTarget !== undefined;
@@ -2667,13 +2689,27 @@ export function createAuthoringHandler(
         const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
           ...entry,
           choices: (["opening", "adjacent"] as const).flatMap(placement => {
-            const short = entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
+            const timed = byTiming && entry.id === CROSS_DISSOLVE_MENU_ID &&
+              placement === (divider?.fromRowId ? "adjacent" : "opening");
+            const short = entry.id === CROSS_DISSOLVE_MENU_ID && (target?.build === "21.1.1.10" || timed) &&
               placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
               ? logicalDefault.settings.durationFrames : 12;
             const starting = savedTransitions?.entries.find(item => item.id === entry.id)?.startingDurationFrames;
             return (placement === "opening" ? [24] : [...new Set([starting ?? short, short, 12, 24])]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
+              if (timed && divider) {
+                // The same check the add command makes: this choice, already placed at this divider.
+                const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
+                  id: divider.transitionId, ...(divider.fromRowId ? { fromRowId: divider.fromRowId } : {}), toRowId: divider.toRowId,
+                  effect: "Cross Dissolve", state: "active", settings,
+                }] };
+                const fit = inputs === undefined ? { ok: false as const,
+                  reason: "Prepare current project timing and source evidence before choosing a transition." } :
+                  resolveAuthoringTransitionSettingsV2(candidate, inputs, divider, settings);
+                return { placement, settings, availability: fit.ok ? { available: true as const } :
+                  { available: false as const, reason: fit.reason } };
+              }
               return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
                 { placement, ...settings }, []) };
             });
@@ -2704,6 +2740,7 @@ export function createAuthoringHandler(
           transitionMenuEditable: editable,
           ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
           ...(editSettings ? { transitionEditSettings: editSettings } : {}),
+          ...(editFit?.ok === false ? { transitionEditProblem: editFit.reason } : {}),
           ...(editable ? {} : { transitionMenuUnavailableReason: savedTransitions ?
             "Manage the transition list in Project settings." : trustedAccountBrowser ?
               "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });
@@ -3121,6 +3158,7 @@ export function createAuthoringHandler(
               transitionEvidence?.resolveTarget !== undefined) && currentMenuHead ? {
               ...(target === undefined ? {} : { target }),
               ...(savedTransitions ? { menuIds: savedTransitions.entries.map(entry => entry.id) } : {}),
+              ...(savedTransitions && target === undefined ? { timingOnly: true } : {}),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
                   resolveTransitionTarget(candidate), choices),
