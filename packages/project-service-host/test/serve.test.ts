@@ -3502,13 +3502,14 @@ process.stdin.on("end", () => {
     const player = playerResearchCandidate();
     const library = libraryResearchCandidate();
     const clip = form === "library_item" ? library : player;
-    const h = await researchBrowserRequests({ projectId: TIMELINE_PROJECT });
+    const h = await researchBrowserRequests();
     const f = insertionFixture();
     h.fake.state.libraryClip = library;
-    h.fake.state.playerDetail = { ...player, selection: { ...player.selection, speechStatus: "speech",
-      ...{ transcriptAttachment: { ...researchCandidate().selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
-        exportStartMs: 1000, exportEndMs: 2000 } } },
-      ...{ englishText: "Attached transcript text" } };
+    const attached = { ...player, englishText: "Attached transcript text",
+      selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...researchCandidate().selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+          exportStartMs: 1000, exportEndMs: 2000 } } };
+    h.fake.state.playerDetail = attached;
     const storage = await harness();
     try {
       await storage.service.createProject(storage.owner, { projectId: TIMELINE_PROJECT, document: f.document,
