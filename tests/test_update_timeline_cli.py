@@ -990,6 +990,45 @@ def test_same_length_swap_updates_one_row_and_keeps_the_rest(
     assert observed["differenceCount"] == 0
 
 
+def test_cli_remembers_the_verified_update_as_the_next_app_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    registry.remember(case.baseline)
+    previous = registry.get(PROJECT_ID, DOCUMENT)
+    assert previous is not None
+    monkeypatch.setattr(update_plan_job, "UpdateBaselines", lambda: registry)
+    update = cli.update_once
+
+    def run(options: cli.UpdateOptions, choose: cli.Chooser) -> dict[str, Any]:
+        return update(
+            options, choose, resolve_factory=lambda: case.resolve, prepare=case.prepare
+        )
+
+    monkeypatch.setattr(cli, "update_once", run)
+    assert (
+        cli.main(
+            [
+                "--baseline-output",
+                str(case.baseline),
+                "--script",
+                str(case.script),
+                "--output",
+                str(case.output),
+                "--all-safe-rows",
+            ]
+        )
+        == 0
+    )
+    remembered = registry.get(PROJECT_ID, DOCUMENT)
+    assert remembered is not None
+    assert remembered.id != previous.id
+    assert remembered.folder == case.output
+    assert remembered.timeline_name == case.timeline.name
+    assert remembered.timeline_uid == previous.timeline_uid
+
+
 def test_retry_after_later_import_reuses_archive_bin_and_first_media(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2851,3 +2890,181 @@ def test_app_plan_freshness_detects_a_change_in_available_source_frames(
     row = next(row for row in after["rows"] if row["rowId"] == "row-2")
     assert row["disposition"] == "refused"
     assert "source is too short" in row["reason"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("projected", [False, True], ids=["script", "webpage-slate"])
+def test_app_plan_uses_qualified_adapters_and_the_frozen_build_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, projected: bool
+) -> None:
+    import pickle
+    from typing import cast
+
+    from test_issue382_build_agent import (
+        JOB,
+        PROJECT,
+        SNAPSHOT,
+        FakeInputAuthority,
+        FakeTransport,
+        digest,
+        manifest,
+        visual_only_submission,
+    )
+    from test_youtube_page_package import _case, _slate
+    from vera_timeline_agent import prep_media_inputs
+    from vera_timeline_agent.build_agent_service import (
+        LocalBuildAgentService,
+        QualifiedStagePipeline,
+    )
+    from vera_timeline_agent.build_media_stage import (
+        MediaStageAuthorization,
+        MediaStagePort,
+    )
+    from vera_timeline_agent.build_narration_stage import NarrationStagePort
+    from vera_timeline_agent.build_package_stage import PackageStagePort
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        PreparationAuthorization,
+    )
+    from vera_timeline_agent.narration.models import identity_hash
+    from vera_timeline_agent.narration.service import NarrationService
+    from vera_timeline_agent.v2_package import _compiler_hash
+
+    if projected:
+        source = None
+        page = _case(tmp_path / "page")
+        fixture = {
+            "document": json.loads(page.document_path.read_bytes()),
+            "dependencies": json.loads(page.dependencies_path.read_bytes()),
+        }
+        (placement,) = fixture["dependencies"].pop("youtubePages")
+        payload_id = placement["payloadId"]
+        handoff = _slate(payload_id)
+        document, dependencies = fixture["document"], fixture["dependencies"]
+        document["projectId"] = PROJECT
+        del document["liveContentHash"]
+        document["liveContentHash"] = _compiler_hash(document)
+        data = manifest("studio")
+        script = json.dumps(document)
+        data.update(documentJson=script, documentDigest=digest(script))
+        dependencies["build"].update(buildId=JOB, buildClass="preview")
+        dependencies["document"].update(
+            projectId=PROJECT,
+            revision=data["documentRevision"],
+            settingsHash=data["settingsDigest"],
+            contentHash=document["liveContentHash"],
+        )
+        dependencies["authoringDefaults"]["settingsHash"] = data["settingsDigest"]
+        dependencies["timeline"]["frameRate"] = {
+            "numerator": 24000,
+            "denominator": 1001,
+        }
+        dependencies["preparedMedia"] = []
+        (occurrence,) = dependencies["occurrenceResolutions"]
+        data["selectedSources"] = [
+            {
+                "sourceId": occurrence["mediaReferenceId"],
+                "revision": "saved",
+                "sha256": occurrence["sourceSnapshot"]["contentHash"],
+            }
+        ]
+    else:
+        payload_id = None
+        handoff = {}
+        data, dependencies, source = visual_only_submission(tmp_path)
+        script = data["documentJson"]
+        document = json.loads(script)
+    data["jobKind"] = "update_plan"
+
+    class Transport(FakeTransport):
+        result: dict[str, Any] | None = None
+
+        def frozen_page_inputs(
+            self, job_id: str, epoch: int, payload: str
+        ) -> dict[str, Any]:
+            assert (job_id, epoch, payload) == (JOB, 1, payload_id)
+            return {
+                "snapshotDigest": SNAPSHOT,
+                "pageInputs": {"projectRoot": str(tmp_path), "handoff": handoff},
+            }
+
+        def observe_update_plan_target(self, observation: dict[str, Any]) -> None:
+            assert observation["documentId"] == document["id"]
+
+        def report_update_plan(
+            self, job_id: str, epoch: int, report: dict[str, Any]
+        ) -> None:
+            assert (job_id, epoch) == (JOB, 1)
+            self.result = report
+
+    transport = Transport(data)
+    authority = FakeInputAuthority(transport, dependencies)
+    if source is not None:
+        authority.accepted[source.source_id] = source
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ID", PROJECT)
+    monkeypatch.setattr(sys.modules[__name__], "DOCUMENT", document["id"])
+    monkeypatch.setattr(cli, "default_cache_root", lambda: tmp_path / "package-cache")
+    case = Case(tmp_path, monkeypatch, {}, version=V212)
+    (case.baseline / "Builds/build-1/compiler-dependencies.json").write_text("{}")
+    monkeypatch.setattr(
+        update_plan_job,
+        "exclusive_resolve_build",
+        lambda: exclusive_resolve_build(tmp_path / "resolve.lock"),
+    )
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baselines")
+    registry.remember(case.baseline)
+    before = pickle.dumps(case.project)
+    root = tmp_path / "agent"
+    tools = MediaTools()
+    preparation = PreparationAuthorization(
+        "synthetic",
+        (root / "inputs",),
+        root / "outputs",
+        identity_hash(tools.fingerprint())
+        if source is not None
+        else "sha256:" + "a" * 64,
+        minimum_free_bytes=0,
+    )
+    narration = NarrationStagePort(
+        cast(
+            NarrationService,
+            SimpleNamespace(provider=SimpleNamespace(adapter_version="synthetic/v1")),
+        )
+    )
+
+    def agent(snapshot_id: str) -> LocalBuildAgentService:
+        return LocalBuildAgentService(
+            root,
+            PROJECT,
+            transport,
+            input_authority=authority,
+            accepted_source_roots=(source.path.parent,) if source is not None else (),
+            pipeline=QualifiedStagePipeline(
+                narration,
+                MediaStagePort(
+                    MediaStageAuthorization(PROJECT, snapshot_id, preparation, {}),
+                    tools=tools,
+                ),
+                PackageStagePort(),
+            ),
+            update_plans=update_plan_job.UpdatePlanJob(
+                registry, resolve_factory=lambda: case.resolve
+            ),
+        )
+
+    assert agent("0" * 64).run_one(JOB) == "needs_action"
+    assert transport.reports == [
+        ("transport", "running", None, "media_authorization_pending"),
+    ]
+    assert transport.result is None
+    assert not (root / "update-plans" / JOB / "plan.json").exists()
+    assert not (root / "outputs" / JOB).exists()
+    (snapshot,) = (root / "snapshots").glob("*.json")
+    resumed = agent(snapshot.stem)
+    status = resumed.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+    assert status == "plan_ready", transport.result
+    assert transport.result and transport.result["rows"]
+    assert (root / "update-plans" / JOB / "document.json").read_text() == script
+    assert pickle.dumps(case.project) == before
+    assert transport.claims == 1
