@@ -594,7 +594,7 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     const evidence = await readYouTubePresentationEvidence(research, config, head.document,
       value.rowId, value.payloadId, request.signal);
     const pins = owner.payload.youtubePresentation ??
-      (evidence.timing.status === "word" ? await port.selectedPins?.(head.document, value.rowId, value.payloadId) : undefined);
+      (owner.frameBinding && owner.selectedSourceRange ? await port.selectedPins?.(head.document, value.rowId, value.payloadId) : undefined);
     const raster = pins && owner.payload.youtubePresentation?.enabled ?
       await port.readCapture?.(head.document, value.rowId, value.payloadId, pins.capture, request.signal) : undefined;
     const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster);

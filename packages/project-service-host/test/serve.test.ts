@@ -4550,12 +4550,12 @@ describe("range-aware Library footage counts (#919, #997)", () => {
   };
   const offset = { numerator: -1, denominator: 2 };
 
-  async function pinnedCut(legacy = false) {
+  async function pinnedCut(legacy = false, timed = true) {
     const root = await realpath(await mkdtemp(join(tmpdir(), "vera-overlap-proof-")));
     dirs.push(root);
     const row = fixture({ trims: 1 }).trimmed[0]!;
     const proof = await makeResearchBindingProofMedia(root, row.researchClip!, row.id,
-      row.payload.payloadId, clock, legacy ? undefined : offset);
+      row.payload.payloadId, timed ? clock : undefined, legacy || !timed ? undefined : offset);
     const mediaRoot = join(root, "project");
     const version = join(mediaRoot, "Research Clips", RESEARCH_CLIP, String(OLD_VERSION));
     await mkdir(version, { recursive: true });
@@ -4812,6 +4812,45 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(await cut.snapshot()).toEqual(bytes);
     expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
   }, 120_000); // Real pinned-cut generation and repeated media verification, as in the adjacent tests.
+
+  it("turns on the default YouTube page for a real cut whose words are not timed", async () => {
+    const cut = await pinnedCut(false, false);
+    const f = fixture({ trims: 1 }, cut.proof.binding);
+    const row = f.trimmed[0]!;
+    row.payload.audioPolicy = "full";
+    const adopt = (document: typeof f.doc) => {
+      const checked = checkedDocument(document, TIMELINE_PROJECT);
+      f.head.document = checked.document;
+      f.head.digest = checked.digest;
+    };
+    adopt(f.doc);
+    const hash = "sha256:" + "a".repeat(64);
+    const pins = { capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    const save: YouTubePresentationHostPort["save"] = (_projectId, input) => {
+      const result = applyRowEditV2(f.head.document, input.expectedRowEditRevision, input.command,
+        undefined, undefined, [], undefined, undefined, undefined, input.evidence);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      adopt(result.document);
+      f.head.revision++;
+      return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
+    };
+    const h = await researchBrowserRequests(cut.config, undefined, false, false, { save, selectedPins: () => Promise.resolve(pins) });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    h.fake.state.clipExtras = { version: OLD_VERSION };
+    const basis = () => ({ timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
+      expectedDigest: f.head.digest, expectedRowEditRevision: f.head.document.rowEditRevision ?? 0 });
+    const read = async () => (await h.read("research-media", { method: "POST", body: {
+      ...basis(), rowId: row.id, payloadId: row.payload.payloadId, action: "presentation" } })).json();
+    const untimed = { timing: { status: "unavailable", reason: "missing_clock" }, timeline: null };
+    expect(await read()).toMatchObject({ ...untimed, saved: null, canEnable: true });
+    expect((await h.read("youtube-presentation", { method: "POST", body: { ...basis(), clientMutationId: randomUUID(),
+      command: { kind: "edit_youtube_presentation", rowId: row.id, payloadId: row.payload.payloadId,
+        expectedRowVersion: f.head.document.activeDraft.blocks[0]!.version, expectedSequenceVersion: null,
+        expectedSlotVersion: null, edit: { kind: "set_enabled", enabled: true } } } })).status).toBe(200);
+    expect(await read()).toMatchObject({ ...untimed, canDisable: true,
+      saved: { enabled: true, ...pins, frames: [], groups: [] }, staticPreview: { crop: { x: 0, y: 0, width: 1280 } } });
+  }, 120_000);
 
   it.each([false, true])("describes exact saved presentation timing with legacy offset=%s", async legacy => {
     const cut = await pinnedCut(legacy);

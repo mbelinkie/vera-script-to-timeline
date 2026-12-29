@@ -12,7 +12,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
   viewportSelection, selectionFromTimeline, reconcileSelection, remeasured, presentationReadBody,
-  matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
+  matchesPresentationProjection, timingPending, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
   highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
@@ -102,6 +102,31 @@ describe("YouTube presentation editor placement projection", () => {
     expect(review.timeline).toBeNull();
     expect(placementSummary(review.saved, review.resolution, review.durationSeconds)).toMatchObject({ state: "review", total: 3 });
     expect(review.canDisable).toBe(true);
+  });
+
+  it("offers, previews and trims the default camera before the words are timed, and nothing else", () => {
+    const { head, row, card } = fixture();
+    const untimed: PresentationEvidence = { timing: { status: "unavailable", reason: "missing_clock" }, footage: null, durationSeconds: 1.5 };
+    const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, untimed, pins())!;
+    const range = { min: 0, max: 96, start: 24, end: 60, mediaReferenceId: researchId(710008) };
+    expect(project()).toMatchObject({ canEnable: true, timeline: null, cameraSamples: {}, trimRange: range,
+      staticPreview: { crop: { x: 0, y: 0, width: 1280 }, groups: [] } });
+    expect(timingPending(project())).toBe(true);
+    expect(projectYouTubePresentation(head, card.rowId, card.payloadId, untimed)).toMatchObject({ canEnable: false, staticPreview: null });
+    row.payload.youtubePresentation = { ...pins(), enabled: true, frames: [], groups: [] };
+    const on = project();
+    expect(on).toMatchObject({ canEnable: false, canDisable: true, timing: untimed.timing });
+    expect(placementSummary(on.saved, on.resolution, on.durationSeconds)).toEqual({ state: "empty", duration: "1.5 s",
+      frames: { active: 0, total: 0 }, groups: { active: 0, total: 0 } });
+    expect(previewTrim(on, on.trimRange!, { edge: "range", startFrame: 30, endFrame: 50 }))
+      .toEqual({ preview: { status: "unchanged", warning: false }, notice: null });
+    expect(compareTrimProjections(on, project())?.notice).toBeNull();
+    // Saved camera moves are anchored to words, so they still wait for them.
+    row.payload.youtubePresentation = { ...state(), enabled: false };
+    expect(project()).toMatchObject({ canEnable: false, staticPreview: null, trimRange: null });
+    // Waiting only helps a cut that has no word clock at all.
+    expect(timingPending({ timing: { status: "cue_only" } })).toBe(false);
+    expect(timingPending({ timing })).toBe(false);
   });
 
   it("uses full logged source with leading silence, clipped words and original versioned token IDs", () => {
