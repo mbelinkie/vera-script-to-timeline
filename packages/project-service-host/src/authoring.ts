@@ -2,6 +2,7 @@ import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
+import { isPresenterMediaRoute } from "./presenter-media.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -173,6 +174,9 @@ export const isSettingsBrowserRead = (path: string, method: string): boolean =>
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
 const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:status|pace-samples|export-sequence)|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+const PRESENTER_TAKES = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings\/takes$/u;
+export const isPresenterTakesRead = (path: string, method: string): boolean =>
+  method === "GET" && PRESENTER_TAKES.test(path);
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -1241,6 +1245,7 @@ export function createAuthoringHandler(
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
     const imageRoute = presenterImageRoute(path, request.method);
+    const presenterMedia = isPresenterMediaRoute(path, request.method);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1293,7 +1298,9 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const presenterTakes = isPresenterTakesRead(path, request.method) && request.body === null;
+    const presenterImport = isPresenterImportRoute(path, request.method);
+    const allowed = presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1305,7 +1312,7 @@ export function createAuthoringHandler(
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null :
-          url.search && !historyRoute && !isSettingsBrowserRead(path, request.method))) {
+          url.search && !historyRoute && !presenterMedia && !isSettingsBrowserRead(path, request.method) && !presenterTakes)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -2105,13 +2112,13 @@ export function createAuthoringHandler(
                 body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion);
             } else if (body.action === "capture_clip_audio") {
               prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-                body.researchProjectId, body.clipId, body.clipVersion);
+                body.researchProjectId, body.clipId, body.clipVersion, request.signal);
             } else if (kept) {
               prepared = await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
                 kept.researchProjectId, kept.itemId, kept.itemVersion, role, kept.sourceVersion);
             } else {
               prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-                clipPin!.researchProjectId, clipPin!.clipId, clipPin!.clipVersion);
+                clipPin!.researchProjectId, clipPin!.clipId, clipPin!.clipVersion, request.signal);
             }
             if (body.action === "place_audio" && !isDeepStrictEqual(prepared.source, body.item.source)) {
               return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
@@ -2170,7 +2177,7 @@ export function createAuthoringHandler(
             ? await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
               body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion)
             : await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-              body.researchProjectId, body.clipId, body.clipVersion);
+              body.researchProjectId, body.clipId, body.clipVersion, request.signal);
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "audio", role, source: prepared.source }, body.afterItemId);
         } else if (body.action === "place_audio") {
@@ -2184,7 +2191,7 @@ export function createAuthoringHandler(
             ? await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
               pin.researchProjectId, pin.itemId, pin.itemVersion, item.role, pin.sourceVersion)
             : await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-              clip!.snapshot.researchProjectId, clip!.snapshot.clipId, clip!.snapshot.clipVersion);
+              clip!.snapshot.researchProjectId, clip!.snapshot.clipId, clip!.snapshot.clipVersion, request.signal);
           if (!isDeepStrictEqual(prepared.source, item.source)) {
             return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
           }
@@ -2495,7 +2502,7 @@ export function createAuthoringHandler(
             body.cueId, body.authorizationConfirmed, policyRequest ? body.overlapPolicy : body.acknowledgeNarrationOverlap]);
           if (isResearchClipAudioPrepare) {
             prepared = await resolveResearchClipAudioSource(research, researchMedia, projectId,
-              researchProjectId, clipId, clipVersion);
+              researchProjectId, clipId, clipVersion, request.signal);
             return researchResponse(200, { ok: true, preparedReceipt: clipAudioReceipts.seal({
               identity, selection, source: prepared.source, durationSamples: prepared.durationSamples,
             }) });
@@ -3208,7 +3215,7 @@ export function createAuthoringHandler(
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
     if (historyRoute && request.headers.get(HISTORY_FIRST_NAMES) === "1") headers.set(HISTORY_FIRST_NAMES, "1");
-    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : [];
+    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : presenterMedia ? ["range"] : [];
     for (const key of assetHeaders) {
       const value = request.headers.get(key);
       if (value !== null) headers.set(key, value);
@@ -3217,11 +3224,12 @@ export function createAuthoringHandler(
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);
     }
-    const query = historyRoute || isPageAuthoring || isSettingsBrowserRead(path, request.method) ? url.search : "";
+    const query = historyRoute || isPageAuthoring || presenterMedia || isSettingsBrowserRead(path, request.method) || presenterTakes ? url.search : "";
     return await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,
+      ...((presenterMedia || presenterImport) && { signal: request.signal }),
     }));
   };
   return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody, closePreview: () => preview?.close() };

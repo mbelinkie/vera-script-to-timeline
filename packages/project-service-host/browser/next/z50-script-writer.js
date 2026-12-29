@@ -975,6 +975,27 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return true;
     } catch { return false; }
   }
+  /**
+   * #2465: Research only timed this clip's words, so its use moves to that version by itself.
+   * It is nobody's edit, so it is no Undo step, and it waits for a local script with nothing to undo:
+   * an earlier step would put back the version it replaced.
+   */
+  async function takeUpTimed({ id, savedVersion, latestVersion }) {
+    if (live ? !await takeSettledHead() : undo.length || redo.length || blocked() || !await acknowledged()) return { ok: false };
+    if (savedRangeUse(document, id)?.pin.clipVersion !== savedVersion) return { ok: false };
+    if (!live) { trustedPending = true; changed(); }
+    try {
+      const result = await rangeWrite(id + "/timed", { savedVersion, latestVersion, expectedRevision: revision,
+        expectedDigest: digest, clientMutationId: newId() });
+      if (live) {
+        if (result.ok) { await live.arrived(result.value.revision); document = latest(); }
+      } else if (result.failure === "uncertain" || result.ok && !await adoptRange(result.value)) {
+        refuse(uncertainRange, true);
+        return { ok: false };
+      }
+      return result;
+    } finally { if (!live) { trustedPending = false; changed(); } }
+  }
   // `follow` (#2229) saves an updated Stash item's next move in the same revision, so it is one
   // Undo: `views` are its other changed clips, `build(script)` the moves on the script as it is now.
   const followUp = follow => {
@@ -1708,6 +1729,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return result;
       });
     },
+    /** A local script's Undo steps belong to the versions they were made on. */
+    get canTakeUpTimed() { return !!live || !undo.length && !redo.length; },
+    takeUpTimed(use) { return run(() => takeUpTimed(use)); },
     /** Keep writes nothing. Use is one revision and one Undo step for this use only. */
     rangeChoice(choice, view, focus) {
       return run(async () => {
@@ -2428,7 +2452,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           });
           const prepared = await response.json();
           next = prepared?.document;
-          if (!response.ok || prepared?.ok !== true) return refuse(prepared?.diagnostics?.[0]?.message || "Quote placement was refused.");
+          if (!response.ok || prepared?.ok !== true) return refuse(prepared?.error === "quote_template_unavailable" ? "The saved quote template is unavailable. New quotes cannot use it." : prepared?.diagnostics?.[0]?.message || "Quote placement was refused.");
           if (blocked() || !current() || document !== prior || next?.projectId !== projectId ||
               next.id !== prior.id || next.schemaVersion !== "script-document/v2" ||
               !Array.isArray(next.activeDraft?.blocks) || !Array.isArray(next.activeDraft?.supportingItems) ||

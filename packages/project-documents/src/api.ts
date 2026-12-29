@@ -362,7 +362,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|pace-samples|export-sequence|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|takes|pace-samples|export-sequence|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
       if (presenter) {
         const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
         const publishes = request.method === "POST" && resource === "analyses" && !id;
@@ -370,7 +370,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
           return response(404, { error: "not_found" });
         }
-        queryFields(url, []);
+        const query = queryFields(url, resource === "takes" ? ["expectedRevision"] : []);
         if (!deps.presenterRecordings) throw new ProjectDocumentError("service_unavailable", 503);
         if (publishes) {
           const lease = request.headers.get("x-vera-write-session");
@@ -379,6 +379,8 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           return response(published.duplicateDelivery ? 200 : 201, published);
         }
         if (resource === "status") return response(200, await deps.presenterRecordings.status(projectId, principal));
+        if (resource === "takes") return response(200, await deps.presenterRecordings.takes(projectId, principal,
+          query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision)));
         if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "export-sequence") {
           return response(200, { sequence: await deps.presenterRecordings.prompterExportSequence(projectId, principal) });

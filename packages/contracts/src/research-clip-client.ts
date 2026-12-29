@@ -350,7 +350,7 @@ export function createResearchClient(options: {
     if (!response.ok) {
       throw new Error(clipEdit ? "Research could not confirm the label edit. Reload the clip to check its current version."
         : update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
-        : "Research could not complete this read-only request.");
+        : "Research could not complete this read-only request.", { cause: response.status });
     }
     return response;
   }
@@ -640,16 +640,29 @@ export function createResearchClient(options: {
     return readResearchLibraryItem(await get(path), projectId, itemId, kind);
   }
 
-  // Active published workspace only; no acquisition, historical read, or
-  // guessed word timing. Keep the response bounded before parsing JSON.
-  async function readClipTranscript(pin: ResearchClipSnapshotV2, signal?: AbortSignal): Promise<unknown> {
+  // The video's current workspace, or the exact version a cut was made from; no
+  // acquisition or guessed word timing. Bound the response before parsing JSON.
+  async function readClipTranscript(pin: ResearchClipSnapshotV2, signal?: AbortSignal,
+    transcriptVersionId?: string): Promise<unknown> {
     if (!UUID.test(pin.researchProjectId) || !UUID.test(pin.catalogVideoId)) return null;
     const timeout = AbortSignal.timeout(10_000);
     const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const response = await send(
-      `/api/projects/${pin.researchProjectId}/videos/${pin.catalogVideoId}/transcript?preferredLanguage=en`,
+    const read = (query: string) => send(
+      `/api/projects/${pin.researchProjectId}/videos/${pin.catalogVideoId}/transcript?preferredLanguage=en${query}`,
       "application/json", undefined, 10_000, stop,
     );
+    let response: Response;
+    if (transcriptVersionId === undefined || !UUID.test(transcriptVersionId)) response = await read("");
+    else {
+      try { response = await read(`&transcriptVersionId=${transcriptVersionId}`); }
+      catch (error) {
+        // An older Research refuses the parameter, and a version can be gone. The current
+        // transcript may still be the cut's own; the caller matches its version and track.
+        const status = error instanceof ResearchReadError ? error.status : error instanceof Error ? error.cause : undefined;
+        if (status !== 400 && status !== 404) throw error;
+        response = await read("");
+      }
+    }
     const reader = response.body?.getReader();
     if (!reader) return null;
     const chunks: Uint8Array[] = [];
@@ -681,7 +694,7 @@ export function createResearchClient(options: {
   }
 
   async function matchedCutTranscript(pin: ResearchClipSnapshotV2, clock: ResearchCutTranscriptClock, signal?: AbortSignal) {
-    return matchingResearchCutTranscript(await readClipTranscript(pin, signal), pin, clock);
+    return matchingResearchCutTranscript(await readClipTranscript(pin, signal, clock.transcriptVersionId), pin, clock);
   }
 
   async function source(projectId: string, sourceId: string, signal?: AbortSignal) {

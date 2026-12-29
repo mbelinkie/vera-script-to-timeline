@@ -351,11 +351,17 @@ def newly_under(
     )
 
 
-def _touched(row: Mapping[str, Any], observation: Mapping[str, Any]) -> bool:
+def _touched(
+    row: Mapping[str, Any],
+    observation: Mapping[str, Any],
+    preserved_trims: Collection[str],
+) -> bool:
     """True when the editor changed a clip of this row or laid one over it."""
     first, last = own_span(row)
     for observed in observation["rows"]:
         for item in observed["items"]:
+            if item.get("resolveItemId") in preserved_trims:
+                continue
             if item["status"] != ["added"]:
                 if observed["rowId"] == row["rowId"] and (
                     item["status"] != ["unchanged"] or item.get("cannotRead")
@@ -370,9 +376,14 @@ def _touched(row: Mapping[str, Any], observation: Mapping[str, Any]) -> bool:
     return False
 
 
-def resolve_first(row: Mapping[str, Any], observation: Mapping[str, Any]) -> str | None:
+def resolve_first(
+    row: Mapping[str, Any],
+    observation: Mapping[str, Any],
+    *,
+    preserved_trims: Collection[str] = (),
+) -> str | None:
     """T19: a row Resolve changed too is not added to, removed or moved."""
-    return RESOLVE_FIRST if _touched(row, observation) else None
+    return RESOLVE_FIRST if _touched(row, observation, preserved_trims) else None
 
 
 def removed_row_edits(
@@ -509,6 +520,8 @@ def misplaced_hand_moves(
     observation: Mapping[str, Any],
     comparison: Mapping[str, Any],
     saved_map: Mapping[str, Any],
+    *,
+    preserved_trims: Collection[str] = (),
 ) -> list[str]:
     """Clips he carried over a row that parts from the clip's own row.
 
@@ -525,6 +538,8 @@ def misplaced_hand_moves(
     problems: list[str] = []
     for observed in observation["rows"]:
         for item in observed["items"]:
+            if item.get("resolveItemId") in preserved_trims:
+                continue  # The adjusted music end stays as set.
             changes = item.get("changes") or {}
             if not {"startFrame", "durationFrames"} & changes.keys():
                 continue

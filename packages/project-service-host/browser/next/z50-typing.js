@@ -14,7 +14,7 @@ export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
-const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn], [data-z30-card] [data-frame], [data-z35-return] [data-frame]";
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn], [data-takesbtn], [data-z30-card] [data-frame], [data-z35-return] [data-frame]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -589,6 +589,21 @@ export function createEdits({ document, status, remount }) {
       if (result.ok && choice === "update" && owner === writer) await redraw();
       return result;
     },
+    /** #2465: a version that only timed the words. Nobody asked for this now,
+     * so an open footage panel keeps its clip, and a local script being typed in is not redrawn. */
+    get canTakeUpTimed() { return !footage && !!writer?.canTakeUpTimed && (!!writer?.live || !editableProse(document.activeElement)); },
+    async takeUpTimed(use) {
+      const owner = writer;
+      if (!owner?.read().writable || !edits.canTakeUpTimed) return { ok: false };
+      const result = await owner.takeUpTimed(use);
+      // A shared script draws the save when it arrives, around whatever is being typed.
+      if (result.ok && owner === writer && !owner.live) {
+        // They may have clicked into a row while this was saving.
+        const prose = editableProse(document.activeElement);
+        await redraw(prose ? { rowId: prose.getAttribute("data-prose"), offset: caretOffset(prose, document.getSelection()) ?? 0 } : null);
+      }
+      return result;
+    },
     async bindFootage(basis, owner, focus) {
       const result = await writer.bindFootage(basis, owner, focus);
       if (result.ok) await redraw();
@@ -767,12 +782,18 @@ export function createEdits({ document, status, remount }) {
     stashClip: pin => writer?.stashClip(pin),
     stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
-    async stashCommand(resolve, label, focus, basis, research = false, after = focus) {
+    /** `beforeRedraw` runs once the edit is in the script. It names where focus goes instead of `after`,
+     * or returns false to leave the page as it is until the writer leaves what they are typing in. */
+    async stashCommand(resolve, label, focus, basis, research = false, after = focus, beforeRedraw) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.stashCommand(resolve, label, focus, basis, research, after);
       if (writer !== owner) return result;
-      if (result.ok || result.committed) await redraw(result.focus);
+      const saved = result.ok || result.committed;
+      const next = saved ? await beforeRedraw?.() : undefined;
+      if (writer !== owner) return result;
+      if (next === false) typedSinceMount = true;
+      else if (saved) await redraw(next ?? result.focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
@@ -1196,6 +1217,7 @@ export function mountHistoryBlur(document, edits) {
 export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    if (document.querySelector?.("#next-presenter-takes")) return;
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;

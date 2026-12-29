@@ -1,6 +1,8 @@
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
+import { isPresenterImportRoute } from "./presenter-import.js";
+import { isPresenterMediaRoute } from "./presenter-media.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -12,7 +14,7 @@ import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocument
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, isSettingsBrowserRead, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, isSettingsBrowserRead, isPresenterTakesRead, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ScriptSpeech } from "./preview-authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -261,9 +263,11 @@ export function createAccountAuthoringHandler(
     const authoringPath = url.pathname.slice("/authoring".length);
     const history = isHistoryBrowserRoute(authoringPath, request.method);
     const settingsRead = isSettingsBrowserRead(authoringPath, request.method);
+    const presenterMedia = isPresenterMediaRoute(authoringPath, request.method);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
-    if ((url.search && !buildMessages && !comments && !contributions && !history && !researchRead && !settingsRead) ||
+    const presenterTakes = isPresenterTakesRead(authoringPath, request.method);
+    if ((url.search && !buildMessages && !comments && !contributions && !history && !researchRead && !settingsRead && !presenterTakes && !presenterMedia) ||
         !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
@@ -342,7 +346,9 @@ export function createAccountAuthoringHandler(
       // The dictionary service checks the current role in its own transaction;
       // it does not acquire or require a script write session.
       const dictionaryRoute = isDictionaryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && url.pathname !== "/authoring/projects" &&
+      // Import edits the recording catalogue under its own role checks, without editing the script.
+      const presenterImportRoute = isPresenterImportRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
