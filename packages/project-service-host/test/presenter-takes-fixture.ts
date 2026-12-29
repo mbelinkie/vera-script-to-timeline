@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { presenterWordMarkV2 } from "@vera/contracts/presenter-choices";
 import { expect } from "vitest";
+import type { PresenterImportConfig } from "../src/presenter-import.js";
 import { accountFixture } from "./account-fixture.js";
 
 const sample = JSON.parse(readFileSync(new URL("../../../tests/data/presenter_recordings/example.v1.json", import.meta.url), "utf8")) as {
@@ -20,7 +21,7 @@ export function choose(row: NarrationBlockV2, readingId: string, words: readonly
   row.presenterReadings = row.presenterReadings ? [...row.presenterReadings, choice] : [choice];
 }
 
-export async function takesFixture(crowded = false) {
+export async function takesFixture(crowded = false, imports?: PresenterImportConfig) {
   const seed = structuredClone(sample.script);
   if (crowded) {
     const row = narrationRow(seed, 0);
@@ -36,7 +37,7 @@ export async function takesFixture(crowded = false) {
     }
   }
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-    false, undefined, undefined, undefined, seed);
+    false, undefined, undefined, undefined, seed, undefined, undefined, imports && { imports, edit: () => {} });
   const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
   return {
     ...h, saved,
