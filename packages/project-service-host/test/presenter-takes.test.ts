@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { applyRowEditV2, applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
-import type { PresenterChoiceOptions } from "@vera/contracts/presenter-edit";
+import type { PresenterChoiceOptions, PresenterCutRepairs } from "@vera/contracts/presenter-edit";
 import type { PresenterTakesView } from "@vera/project-documents";
 import { expect, it, vi } from "vitest";
 import { choose, narrationRow, takesFixture, takesPath } from "./presenter-takes-fixture.js";
@@ -165,5 +165,51 @@ it("projects Wide for an alternate over saved Tight and warns at both joins", as
     const saved = await h.saved();
     expect(saved.revision).toBe(revision);
     expect(serializeAuthoringDocumentV2(saved.document)).toBe(serializeAuthoringDocumentV2(tight.document));
+  } finally { await h.stop(); }
+});
+
+it("uses project settings in reading previews and refuses a Viewer’s cover command", async () => {
+  const h = await takesFixture(false, { choices: true });
+  try {
+    const analysis = await h.publish(0);
+    const { document } = await h.saved();
+    const row = narrationRow(document, 0);
+    const [first, alternate] = analysis.takes;
+    for (const reading of first!.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
+    await h.save(document);
+    const basis = await h.saved();
+    const path = takesPath(h.projectId) + `?expectedRevision=${basis.revision}&rowId=${row.id}`;
+    const audition = path + `&play=proposed&takeId=${alternate!.takeId}&from=2&to=3`;
+    const automatic = await h.request(audition);
+    expect(await automatic.json()).toMatchObject({
+      options: { use: { command: { changes: expect.arrayContaining([{ kind: "frame_reading", rowId: row.id,
+        framing: "tight", by: "vera", words: expect.any(Object) }]) } } },
+      playback: { jumpCuts: [] },
+    });
+    await h.documents.patchSetting(h.projectId, h.actors.owner!, {
+      baseSettingsRevision: 0, clientMutationId: randomUUID(), setting: "allowJumpCuts", value: true,
+    });
+    const allowed = await h.request(audition);
+    const { options, playback } = await allowed.json() as { options: PresenterChoiceOptions; playback: unknown };
+    expect(playback).toMatchObject({ jumpCuts: [{ after: 1, into: 2 }, { after: 3, into: 4 }] });
+    const use = options.use!;
+    if (!("command" in use)) throw new Error("Expected a use command");
+    expect(use.command.changes.some(change => change.kind === "frame_reading")).toBe(false);
+    const applied = applyRowEditV2(basis.document, basis.document.rowEditRevision ?? 0, use.command);
+    expect(applied.ok).toBe(true);
+    await h.save(applied.document);
+    const head = await h.saved();
+    const cut = takesPath(h.projectId) + `?expectedRevision=${head.revision}&rowId=${row.id}&cut=${analysis.sentences[1]!.words[0].id}`;
+    const offer = await h.request(cut);
+    const { repairs } = await offer.json() as { repairs: PresenterCutRepairs };
+    expect(repairs.framing).toHaveLength(2);
+    expect(repairs.reading).toBeDefined();
+    expect(repairs.keep).toBeDefined();
+    const denied = await h.request("/authoring/command", "viewer", { method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ command: repairs.cover, document: head.document, expectedRowEditRevision: head.document.rowEditRevision ?? 0 }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await h.saved()).toEqual(head);
   } finally { await h.stop(); }
 });

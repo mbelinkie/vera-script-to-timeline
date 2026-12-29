@@ -131,6 +131,7 @@ export default {
       delete frame.dataset.takesRows;
       delete frame.dataset.takesEditable;
       panel.remove();
+      fix.hidden = true;
       for (const [node, control] of controls) {
         delete node.dataset.takesSelected;
         control.parentElement.remove();
@@ -363,7 +364,7 @@ export default {
             openCut = null;
             player?.close(false);
             renderGrid(row);
-            content.querySelector(".takes-cut-notch")?.focus();
+            (content.querySelector('[data-cut-token="' + cut.at.tokenId + '"]') ?? controls.get(node))?.focus({ preventScroll: true });
           },
           options: writable() ? async () => (await answers({ rowId: row.rowId, cut: cut.at.tokenId }, scope))?.repairs : null,
           save,
@@ -570,9 +571,13 @@ export default {
         if (answer.ok && openCut) cutUndo = { tokenId: openCut.tokenId, undoEpoch: answer.undoToken };
         if (answer.ok) for (const change of command.changes) if (change.kind === "cover_cut") addedCovers.add(change.coverPayloadId);
         if (answer.stale || answer.ok) {
-          const surviving = new Set(script().document?.activeDraft.blocks.flatMap(row =>
-            (row.presenterCuts ?? []).map(cut => cut.coverPayloadId)) ?? []);
-          const removed = answer.ok && result.edit.cuts.some(cut => cut.cover?.toFill && !surviving.has(cut.cover.payloadId));
+          const current = script().document;
+          const removed = answer.ok && current && result.edit.cuts.some(cut => {
+            const id = cut.cover?.toFill && cut.cover.payloadId;
+            return id && !current.activeDraft.blocks.some(row => row.payload?.payloadId === id ||
+              row.primaryVisualSequence?.slots.some(slot => slot.payload?.payloadId === id) ||
+              row.unattachedVisuals?.some(item => item.payload.payloadId === id));
+          });
           await reload(answer.stale ? UPDATED : removed ? "The unused cover card was removed." : "Presenter choice saved.",
             answer.stale || answer.arrived === false || !script().ready, restoreFocus);
         } else {

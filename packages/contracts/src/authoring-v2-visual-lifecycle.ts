@@ -178,7 +178,7 @@ export function addVisualOnSelectionV2(
   startTokenId: string,
   endTokenId: string,
   visualType: Extract<VisualSequenceEditCommandV2, { kind: "add_visual_on_selection" }>["visualType"],
-  description = "No visual has been chosen for these words.",
+  description?: string,
 ): VisualLifecycleResultV2 {
   const version = row.primaryVisualSequence?.version;
   if (version === undefined) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no picture sequence.", row.id);
@@ -208,10 +208,10 @@ export function addVisualOnSelectionV2(
   // The existing Attach/Change functions mutate rows on success; never expose
   // their intermediate changes or version bumps to the caller on failure.
   const scratch = structuredClone(row);
-  const source = { kind: "undefined" as const, payloadId, description };
-  const initial = retypeVisualPayloadV2(source, {
-    type: visualType === "visual_undefined" ? "need_to_find" : visualType,
-  });
+  const source = { kind: "undefined" as const, payloadId, description: "No visual has been chosen for these words." };
+  const initial = retypeVisualPayloadV2(source, visualType === "need_to_find" && description !== undefined
+    ? { type: "need_to_find", description }
+    : { type: visualType === "visual_undefined" ? "need_to_find" : visualType });
   if (!initial.ok) return refusal(initial.code, initial.message, slotId);
   if (initial.payload.kind !== "visual") {
     return refusal("VISUAL_ADD_SOURCE_MISSING", "The new visual cannot be placed on words.", slotId);

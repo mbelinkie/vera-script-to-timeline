@@ -109,6 +109,7 @@ export function renderTakesGrid(panel, view, row, number, actions) {
       const notch = add("button", "takes-cut-notch", item.jumpCut === "warns" ? "⚠" : "│");
       notch.toggleAttribute("data-warning", item.jumpCut === "warns");
       notch.type = "button";
+      notch.dataset.cutToken = item.at.tokenId;
       notch.setAttribute("aria-label", actions.cutLabel(item));
       notch.setAttribute("aria-expanded", String(item.at.tokenId === actions.cutToken));
       notch.style.setProperty("--takes-notch-offset", (item.into.sentence - part.from) / cell.colSpan * 100 + "%");

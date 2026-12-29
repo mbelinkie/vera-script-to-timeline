@@ -266,7 +266,9 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       drawStrip(built.moments, range);
       if (cut) {
         const stillJumps = answer.playback.jumpCuts.some(join => join.after === cut.after.sentence && join.into === cut.into.sentence);
-        setText(warning, stillJumps ? "⚠ Jump cut" : "✓ Ordinary join");
+        const savedLabel = cut.cover?.overTheCut && cut.cover.toFill ? "Footage to add"
+          : cut.jumpCut === "kept" ? "Jump cut kept" : "";
+        setText(warning, repair === "current" && savedLabel ? savedLabel : stillJumps ? "⚠ Jump cut" : "✓ Ordinary join");
       }
       if (range) {
         const joins = answer.playback.jumpCuts.filter(cut => cut.into >= range.from && cut.after <= range.to);
