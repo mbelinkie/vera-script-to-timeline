@@ -303,7 +303,7 @@ const untilSaved = async (page: Page) => {
 };
 
 it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at %i × %i", async (width, height) => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     await fixture.publish(0);
     const page = await open(width, height, "owner", "", fixture);
@@ -391,7 +391,7 @@ it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at
 });
 
 it("enrolls exactly one Undo when both PUT replies are lost and the revision receipt arrives later", async () => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     await fixture.publish(0);
     const page = await open(1024, 768, "owner", "", fixture);
@@ -436,7 +436,7 @@ it("enrolls exactly one Undo when both PUT replies are lost and the revision rec
 });
 
 it("undoes and redoes across a collaborator's different choice, and refuses an overlapping choice", async () => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     await fixture.publish(0);
     const [owner, editor] = await Promise.all([open(1280, 800, "owner", "", fixture), open(1280, 800, "editor", "", fixture)]);
@@ -475,7 +475,7 @@ it("undoes and redoes across a collaborator's different choice, and refuses an o
 });
 
 it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads a competing write at %i × %i", async (width, height) => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     await fixture.publish(0);
     await fixture.addResearcher();
@@ -535,7 +535,7 @@ it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads
 });
 
 it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups at %i × %i", async (width, height) => {
-  const fixture = await takesFixture(false, true, true);
+  const fixture = await takesFixture(false, { choices: true, review: true });
   try {
     const analysis = await fixture.publish(0);
     const { document: savedDocument } = await fixture.saved();
@@ -590,6 +590,14 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       expect(await selectionText()).toBe("The ferry waited.");
       await clickKey("Next issue");
       expect(await actionStatus(page).textContent()).toContain("Issue 2 of 2 · Row 2");
+
+      await page.getByRole("button", { name: "Recordings", exact: true }).click();
+      await page.getByRole("menuitemradio", { name: /^14 Dec/u }).click();
+      expect(await fixCount().getAttribute("aria-label")).toBe("Missing 1");
+      await clickKey("Next issue");
+      expect(await selectionText()).toBe("The ferry waited.");
+      await page.getByRole("button", { name: "Show all shoot days ✕" }).click();
+      expect(await fixCount().getAttribute("aria-label")).toBe("Missing 2");
 
       await clickKey("Show takes for row 1");
       await box(page, 1, 3).click();
@@ -678,7 +686,7 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
 });
 
 it("undoes a pickup across a peer's separate mark and keeps the peer's pickup", async () => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     const analysis = await fixture.publish(0);
     const [owner, editor] = await Promise.all([open(1024, 768, "owner", "", fixture), open(1024, 768, "editor", "", fixture)]);

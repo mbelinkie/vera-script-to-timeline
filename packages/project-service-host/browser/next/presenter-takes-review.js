@@ -42,8 +42,6 @@ export function takesReview(document, { go, numberOf, signal }) {
 
   let issues = [], pickups = [], currentIssue, currentPickup, category = categories[0];
   const scoped = () => issues.filter(category.includes);
-  const root = add("div", "takes-review");
-  root.hidden = true;
   const step = (isPickup, direction) => {
     const items = isPickup ? pickups : scoped();
     if (!items.length) return;
@@ -104,7 +102,7 @@ export function takesReview(document, { go, numberOf, signal }) {
   menu.append(footer);
   const holder = add("div", "takes-fix-holder");
   holder.append(fix.group, menu);
-  root.append(pickup.group, holder);
+  holder.hidden = pickup.group.hidden = true;
   function update() {
     const list = scoped();
     label.textContent = category.label;
@@ -159,16 +157,18 @@ export function takesReview(document, { go, numberOf, signal }) {
     if (!holder.contains(event.target)) closeMenu();
   }, { signal });
   return {
-    root,
-    render(edit, rowInHand) {
-      root.hidden = !edit;
+    pickups: pickup.group, issues: holder,
+    render(edit, rowInHand, rows) {
+      holder.hidden = !edit;
       if (!edit) {
+        pickup.group.hidden = true;
         issues = []; pickups = []; currentIssue = currentPickup = null; category = categories[0];
         closeMenu();
         return;
       }
-      issues = visibleIssues(edit, rowInHand);
-      pickups = edit.pickups.flatMap(pickup => pickup.sentences.map(sentence => ({ ...pickup, sentence })))
+      issues = visibleIssues(edit, rowInHand).filter(issue => rows.has(issue.rowId));
+      pickups = edit.pickups.filter(pickup => rows.has(pickup.rowId))
+        .flatMap(pickup => pickup.sentences.map(sentence => ({ ...pickup, sentence })))
         .sort((a, b) => numberOf(a.rowId) - numberOf(b.rowId) || a.sentence - b.sentence);
       update();
     },

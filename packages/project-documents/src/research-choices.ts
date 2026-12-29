@@ -10,6 +10,7 @@ import {
   type ResearchRevisionAssessment,
   type ResearchRevisionChangedField,
 } from "@vera/contracts/research-revision-choice";
+import { takeUpTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { ProjectAuthError } from "@vera/project-authorization";
 
 import { fingerprint, ProjectDocumentError, ProjectDocumentInputError, requireRevision, requireUuid } from "./model.js";
@@ -54,6 +55,8 @@ export interface ResearchChoiceSummary {
   state: ResearchRevisionAssessment["kind"];
   latestVersion?: number;
   changedFields?: ResearchRevisionChangedField[];
+  /** Only its words were timed, and this use can follow without a choice (#2465). */
+  timed?: true;
   reason?: "identity" | "older_version" | "same_version_changed";
 }
 
@@ -306,11 +309,13 @@ export function assertFrozenResearchPinsOnPut(previous: ScriptDocumentV2, next: 
 
 const unavailable = (): ProjectDocumentError => new ProjectDocumentError("service_unavailable", 503);
 
-function summary(occurrence: ResearchOccurrence, assessment: ResearchRevisionAssessment): ResearchChoiceSummary {
+function summary(document: ScriptDocumentV2, occurrence: ResearchOccurrence,
+  assessment: ResearchRevisionAssessment): ResearchChoiceSummary {
   const base = { occurrenceId: occurrence.occurrenceId, location: occurrence.location,
     pinnedVersion: occurrence.pinned.clipVersion, state: assessment.kind };
   if (assessment.kind === "update_available") {
-    return { ...base, latestVersion: assessment.latest.clipVersion, changedFields: assessment.changedFields };
+    return { ...base, latestVersion: assessment.latest.clipVersion, changedFields: assessment.changedFields,
+      ...(takeUpTimedVersionV2(document, occurrence.occurrenceId, assessment.latest) ? { timed: true as const } : {}) };
   }
   if (assessment.kind === "inconsistent") return { ...base, reason: assessment.reason };
   return base;
@@ -377,7 +382,7 @@ export class ResearchChoiceReadService {
         // Cached *candidate*, not an assessment against the first occurrence's pin.
         assessed.set(key, await this.readCandidate(principal, occurrence.pinned));
       }
-      result.push(summary(occurrence, this.assess(occurrence.pinned, assessed.get(key))));
+      result.push(summary(document.document, occurrence, this.assess(occurrence.pinned, assessed.get(key))));
     }
     await this.recheck(document, principal);
     return { projectId, revision: document.revision, digest: document.digest, occurrences: result };

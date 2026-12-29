@@ -3,6 +3,7 @@ import { tokenAtPoint, wordElement } from "./narration-region.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { issueName, pickupControls, reviewDock, rowWhileEditing, takesReview, visibleIssues } from "./presenter-takes-review.js";
+import { mountRecordings } from "./z82-recordings.js";
 
 const BUTTON = "[data-takesbtn]";
 const ROW = '[data-rowband][data-z20-row-kind="narration"]';
@@ -20,7 +21,7 @@ export default {
   id: "z81-presenter-takes",
   persistOnScriptRemount: true,
   styleOrder: 181,
-  styles: ["presenter-takes.css"],
+  styles: ["presenter-takes.css", "z82-recordings.css"],
   mount(ctx) {
     const { frame, document, savedProject: saved } = ctx;
     const view = document.defaultView;
@@ -44,7 +45,7 @@ export default {
       go: goToSentence, numberOf: rowId => rowViews.get(rowId)?.number,
       signal: listeners.signal,
     });
-    bar.append(add("strong", "", "Presenter takes"), status, review.root, attention, done);
+    bar.append(add("strong", "", "Presenter takes"), status, review.pickups, attention, review.issues, done);
 
     const panel = add("section", "takes-panel");
     panel.setAttribute("aria-label", "Takes panel");
@@ -59,6 +60,9 @@ export default {
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
     let rowLifetime, selection, writing = false, refreshing = false;
     let rowInHand, passage, activeSentence, noteTimer, pendingNote, deferredRefresh, closing = false;
+    let recordingsChanged = false;
+    const recordings = mountRecordings(ctx, { bar, body, done, before: review.issues, back: () => void finish(),
+      reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows });
     const controls = new Map();
     const rowViews = new Map();
     const noteDrafts = new Map();
@@ -129,6 +133,7 @@ export default {
       clearSelection();
       view.CSS.highlights?.delete(WARNING);
       view.CSS.highlights?.delete(PICKUP);
+      recordings?.clearRows();
       delete frame.dataset.takesRows;
       delete frame.dataset.takesEditable;
       panel.remove();
@@ -161,9 +166,11 @@ export default {
       noteDrafts.clear();
       review.render(null);
       attention.hidden = true;
+      recordingsChanged = false;
       const hadRows = controls.size > 0;
       bar.remove();
       clearRows();
+      recordings?.close();
       frame.style.removeProperty("--takes-width");
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       if (restoreFocus) button()?.focus({ preventScroll: true });
@@ -179,6 +186,7 @@ export default {
       result = null;
       review.render(null);
       clearRows();
+      recordings?.resetRows();
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       status.textContent = message;
       if (restore) done.focus({ preventScroll: true });
@@ -213,7 +221,7 @@ export default {
     done.addEventListener("click", () => void finish());
 
     function paintReview() {
-      review.render(result.edit, rowInHand);
+      review.render(result.edit, rowInHand, rowViews);
       for (const { node, row, number } of rowViews.values()) {
         const { mark } = rowWhileEditing(row, rowInHand);
         controls.get(node).textContent = "Row " + number + (mark === "ok" ? " ✓" : mark === "warning" ? " !" : "");
@@ -367,13 +375,14 @@ export default {
     function showRows(restoreFocus, gridSelection) {
       const rowsById = new Map(result.edit.rows.map(row => [row.rowId, row]));
       const rows = [...frame.querySelectorAll("[data-rowband]")];
+      const matching = recordings?.filterRows(result, rows);
       frame.dataset.takesRows = "";
       frame.toggleAttribute("data-takes-editable", !!writable());
       const visible = scroller().getBoundingClientRect();
       let first, inSight, picked, withPickup;
       for (const [index, node] of rows.entries()) {
         const row = rowsById.get(node.getAttribute("data-rowband"));
-        if (!row || !node.matches(ROW)) continue;
+        if (!row || !node.matches(ROW) || (matching && !matching.has(row.rowId))) continue;
         const number = index + 1;
         const prose = node.querySelector("[data-prose]");
         const audio = row.sentences.every(sentence => sentence.pictures.every(picture => picture.shows !== "on_camera"));
@@ -407,6 +416,7 @@ export default {
       }
       const initial = picked ?? inSight ?? first ?? withPickup;
       if (!initial) { notice("No takes match this script."); return; }
+      if (rowInHand && rowInHand !== initial.row.rowId) rowInHand = null;
       // Keep the live script, but prevent its authoring controls and the covered sidebar from receiving input.
       for (const node of frame.querySelectorAll(
         "#z20-script :is(button, a, input, select, textarea, [contenteditable], [tabindex]):not(.takes-row-button, [data-prose]), " +
@@ -430,6 +440,7 @@ export default {
 
     async function load(basis, message = "", keepFocus) {
       openedAt = basis;
+      recordingsChanged = false;
       request?.abort();
       const pending = request = new AbortController();
       try {
@@ -442,8 +453,9 @@ export default {
         if (!stillCurrent() || !matches(basis, answer.script)) { notice(STALE); return; }
         if (answer.projectId !== saved.project.projectId) throw new Error("Wrong project");
         const failures = answer.recordingsNeedingAttention;
-        attention.hidden = !failures;
-        attention.textContent = failures ? "⚠ Recordings need attention (" + failures + ")" : "";
+        recordings?.setTakesAttention(failures);
+        attention.hidden = !!recordings || !failures;
+        attention.textContent = attention.hidden ? "" : "⚠ Recordings need attention (" + failures + ")";
         const hasPickups = answer.edit.pickups.length > 0;
         const hasTakes = answer.edit.rows.some(row => row.takes.length);
         if (failures && !hasTakes && !hasPickups) { notice(message); return; }
@@ -465,9 +477,14 @@ export default {
       body().before(bar);
       syncPresenterTakesToolbar(frame);
       done.focus({ preventScroll: true });
+      recordings?.openIfRunning();
       if (!basis.ready) { notice(STALE); return; }
       status.textContent = "Reading presenter takes…";
       await load(basis);
+    }
+
+    function refreshRecordings() {
+      if (recordingsChanged && stillCurrent() && !writing && !refreshing) void reload("");
     }
 
     async function reload(message, catchUp = false, restoreFocus) {
@@ -487,6 +504,7 @@ export default {
       } finally {
         refreshing = false;
         if (!writing) content.removeAttribute("aria-busy");
+        refreshRecordings();
       }
     }
 
@@ -529,6 +547,7 @@ export default {
         writing = false;
         if (!refreshing) content.removeAttribute("aria-busy");
         followSavedHead();
+        refreshRecordings();
       }
     }
 

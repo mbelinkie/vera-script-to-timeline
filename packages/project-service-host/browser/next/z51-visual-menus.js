@@ -209,13 +209,13 @@ export function placeMenu({ trigger, height, scroller, viewport, align }) {
 export function renderMenu(document, viewport, menu) {
   const root = shell.instantiate(document, viewport, { "0:data-menu-pop": "1", "0:aria-label": menu.label });
   root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.label }));
-  for (const choice of menu.items) {
+  // A menu offers what works here, or says why an item cannot. Nothing is drawn dead without a reason.
+  for (const choice of menu.items.filter(item => item.action || item.meta)) {
     const node = choice.meta
       ? itemMeta.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label, "0.0.1.0.0:text": choice.meta })
       : item.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label });
     if (choice.action) node.setAttribute("data-z51-action", choice.action);
-    else if (choice.meta) node.setAttribute("aria-disabled", "true");
-    else node.setAttribute("data-z51-unwired", "");
+    else node.setAttribute("aria-disabled", "true");
     root.append(node);
   }
   return root;
@@ -330,8 +330,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       choice.type = "button";
       choice.setAttribute("role", "menuitem");
       choice.append(element("span", "", name), element("span", "", detail));
-      if (action) choice.setAttribute("data-z51-action", action);
-      else choice.setAttribute("data-z51-unwired", "");
+      choice.setAttribute("data-z51-action", action);
       node.append(choice);
     }
     node.append(element("div", "z73-menu-rule", ""));

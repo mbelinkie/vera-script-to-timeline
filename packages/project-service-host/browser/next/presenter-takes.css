@@ -320,8 +320,7 @@ button.takes-box {
 
 .takes-bar-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .takes-bar > :is(strong, .takes-done) { flex: none; }
-.takes-review { display: flex; flex: none; gap: 8px; }
-.takes-review[hidden], .takes-stepper[hidden], .takes-fix-menu[hidden] { display: none; }
+.takes-stepper[hidden], .takes-fix-menu[hidden] { display: none; }
 .takes-fix-holder { position: relative; }
 .takes-stepper {
   display: flex;

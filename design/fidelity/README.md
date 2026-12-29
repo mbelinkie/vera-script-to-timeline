@@ -6,7 +6,7 @@ against them. The plan behind it is DESIGN-FIDELITY-PLAN (sections 2, 4, 5 and 9
 
 | File | What it is |
 | --- | --- |
-| `references.json` | Every accepted design: who accepted it, the link, its role, and the SHA-256 of every file. |
+| `references.json` | Every accepted design: exact revision, approval link, scope and, for committed sources, file SHA-256 locks. |
 | `regions/*.json` | More regions, same shape, one file per draft ticket; read together with `regions.json`. |
 | `regions.json` | The region map: each region of the app, the one design that owns it, and how to find it on both sides. |
 | `exceptions.json` | Differences the Producer has accepted. Every entry links to the Producer's comment. |
@@ -52,7 +52,7 @@ A locked file is never edited. A revision is a new entry with a new id.
 `npm run fidelity:verify` checks every file's size and SHA-256. Add
 `-- --archive <zip>` to also check the designs that live only in the archive.
 
-The sources are kept in three ways:
+The file-backed sources are kept in three ways:
 
 - **`repo-files`**: committed in this repository. Table (`docs/prototypes/issue-1041/export`),
   Clip Breaker (`docs/prototypes/issue-1000/export`), their #1108 revisions
@@ -84,7 +84,25 @@ after every notes round. That instruction no longer applies: it is the r29
 snapshot. If a living S03 spec is needed, start it at `docs/s03-spec.md`, and
 note there which locked version it grew from.
 
-Two entries have no file to lock: `footage-jump-695` is covered by the S03
+The register also has **`metadata-only`** entries for approved revisions with
+no renderable Timeline reference. Record the exact revision, acceptance issue,
+scope and reason only; do not add private paths, private files, fake hashes,
+entries, supplements or viewport claims. These entries cannot govern a region
+or state, carry other designs or be staged. Verification reports them as
+skipped, not checked. Ask to build r1 is guidance for wording, layout and
+behavior, not pixel authority; the approved mockup is private. Released
+projects and YouTube comments r7 and Research PDF sources r3 have no renderable
+source in this Timeline checkout. Existing public files remain unchanged.
+
+On each new Producer approval, reconcile section 2.1/2.2 of Conductor's
+`docs/DESIGN-FIDELITY-PLAN.md` and the approval issue against the register.
+Append the revision, update the explicit approved-row regression in
+`scripts/visual-fidelity.test.mjs`, and verify the committed export against its
+published checksums when available. Do not replace earlier references or move
+their region locks just to register a successor. A registered design is not a
+state-book capture, a functional result or a visual PASS.
+
+Two older entries have no file to lock: `footage-jump-695` is covered by the S03
 designs, and `research-producer-controls` has not been found.
 
 ## Making an approved improvement the locked look
@@ -321,8 +339,11 @@ Whoever locks a region ticks its polish items in the same PR.
 CI's **Validate** workflow produces different downloads depending on the event:
 
 - **Pull request:** when the PR takes the full route and selects the design
-  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run,
-  unless every changed path is listed there as unable to reach the pictures.
+  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run only
+  if it changes a design, a recipe, a generated page file, the comparison
+  itself, shared config or an unknown path. Ordinary app changes are compared
+  by `main`'s next run. To compare one sooner, dispatch `remote-check.yml`
+  with task `fidelity-gate`.
   Each viewport (1280x800 and 1024x768) is split three ways by render group.
   Open the PR's Validate run and its Artifacts list for
   `design-fidelity-<viewport>-<shard>` (shards 1–3, retained for 30 days).
@@ -432,3 +453,33 @@ workflows, responsive/role/classic cases and remaining destination families
 still require independent inspection and a per-control result. Split follow-up
 issues through the ordinary protected workflow and update the inventory with
 their actual issue links; no fabricated follow-up numbers or inferred PASS.
+
+## Screen closure: no unowned dead controls (#2225)
+
+A screen ticket closes only when its controls work, **or every genuinely
+unfinished control has a specific open implementation/bug issue**. A pixel
+match, an approved design, or a disabled-looking control is not functional
+acceptance. Temporary role, save, lock or capability restrictions are not
+feature debt; account for the exact condition without relaxing access guards.
+
+Maintain `unavailableControls` and the narrowly scoped conditional exceptions
+in [composition.json](composition.json), with stable control identities and
+exact source sites. File or verify the actual feature owner before adding a
+debt entry. The required root source tests reject unlisted markers, missing
+owners and stale sites. When a control is wired, remove its marker and its
+debt row together; do not relabel it as a condition to escape the check.
+The `unavailable-owners` job in `main-validate.yml` checks current GitHub issue
+state independently on schedule/manual dispatch, even if the main SHA has
+not changed. A closed, missing or unverifiable owner fails the check; reconcile
+the actual feature and owner via the protected issue workflow, not an umbrella
+ticket or a cached green. When GitHub does not answer, the job asks again for up
+to three minutes and then fails saying so, which is not a closed ticket. Owners
+are issues in this repository, so the job's own token can read them. Pull
+requests never ask GitHub. CI never changes an issue.
+
+The required seeded runtime walk records route/role witnesses, observed
+unavailable identities, a negative unknown-marker control and unobserved IDs
+at both design sizes. Its evidence is an inventory of exercised states, not
+proof that every control works well or that an unvisited route passed. Keep
+actual action and saved/reopened evidence and independent image review as
+required by #1856/#1183; registration and source checks grant neither.

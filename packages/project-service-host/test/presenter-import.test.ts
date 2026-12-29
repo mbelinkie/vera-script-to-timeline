@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -169,9 +169,10 @@ it("lists what it finds while one file is unreadable, one matches nothing and on
 
     // Nothing in the script was said in this one, whichever sound it uses.
     const other = t.named(view, "other day.mov");
-    await t.act(`files/${other.fileId}/sync`, { sound: "camera", nudgeFrames: 0 });
+    await t.act(`files/${other.fileId}/sync`, { sound: "camera", nudgeFrames: 0, syncVersion: other.sync!.version });
     await t.until({ "other day.mov": "not_matched" });
     expect((await t.catalogue()).recordings).toHaveLength(1);
+    expect((await t.act(`files/${other.fileId}/remove`)).files.some(file => file.fileId === other.fileId)).toBe(false);
 
     // Each file has its own way on: this one was replaced and tried again.
     const damaged = t.named(view, "damaged.mov");
@@ -179,6 +180,10 @@ it("lists what it finds while one file is unreadable, one matches nothing and on
     await t.act(`files/${damaged.fileId}/retry`);
     view = await t.until({ "damaged.mov": "done" });
     expect((await t.catalogue()).recordings.map(({ file }) => file.name)).toEqual(["A001.mov", "damaged.mov"]);
+    const resolved = await t.call("/presenter-recordings/takes", "viewer");
+    expect(resolved.status).toBe(200);
+    const resolvedTakes = await resolved.json() as PresenterTakesView;
+    expect(resolvedTakes.recordingsNeedingAttention).toBe(0);
 
     // Originals were read where they are, and nothing here is one of them.
     expect(await Promise.all(["A001.mov", "ZOOM0001.wav", "other day.mov"].map((name) => fingerprint(join(t.originals, name))))).toEqual(originals);
@@ -186,6 +191,8 @@ it("lists what it finds while one file is unreadable, one matches nothing and on
       .map((entry) => createHash("sha256").update(readFileSync(join(entry.parentPath, entry.name))).digest("hex"));
     expect(written.length).toBeGreaterThan(5);
     for (const { sha256 } of originals) expect(written).not.toContain(sha256);
+    await t.h.restart();
+    expect((await t.view()).files.some(file => file.fileId === other.fileId)).toBe(false);
   } finally { await t.stop(); }
 });
 
@@ -350,9 +357,11 @@ it("moves the sound without touching a choice, and can go back", async () => {
     const clip = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
     const before = await t.analysis(clip.published!.analysisId);
     const script = await t.h.documents.getDocument(t.h.projectId, t.h.actors.owner!);
+    let syncVersion = clip.sync!.version;
     const nudge = async (nudgeFrames: number) => {
-      await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames });
-      const { published } = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
+      await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames, syncVersion });
+      const { published, sync } = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
+      syncVersion = sync!.version;
       const { recordings } = await t.catalogue();
       expect(recordings).toHaveLength(1);
       expect(recordings[0]!.latestAnalysisId).toBe(published!.analysisId);
@@ -371,11 +380,11 @@ it("moves the sound without touching a choice, and can go back", async () => {
     expect(back.takes).toEqual(before.takes);
     expect(await t.h.documents.getDocument(t.h.projectId, t.h.actors.owner!)).toEqual(script);
     expect(t.runs()).toBe(1); // Nothing was recognised again.
-    const far = await t.call(`/presenter-import/files/${clip.fileId}/sync`, "editor", { sound: "separate", nudgeFrames: -200 });
+    const far = await t.call(`/presenter-import/files/${clip.fileId}/sync`, "editor", { sound: "separate", nudgeFrames: -200, syncVersion });
     expect([far.status, await far.json()]).toEqual([409, { error: "nudge_out_of_range" }]);
 
     // The camera's own sound means listening again, and the pairing is still on record.
-    await t.act(`files/${clip.fileId}/sync`, { sound: "camera", nudgeFrames: 0 });
+    await t.act(`files/${clip.fileId}/sync`, { sound: "camera", nudgeFrames: 0, syncVersion });
     await t.until({ "A001.mov": "done" });
     expect(t.runs()).toBe(2);
     expect((await t.catalogue()).recordings[0]).toMatchObject({ sync: { state: "own_sound", offsetMs: null }, separateSound: { name: "ZOOM0001.wav" } });
@@ -517,7 +526,7 @@ it("imports a whole shoot over 512 KB, then a pickup of a row that already has m
 
     // Moving the sound publishes it all again. Every take and reading is still
     // itself, even the one with no times to compare.
-    await t.act(`files/${shoot.fileId}/sync`, { sound: "separate", nudgeFrames: 3 });
+    await t.act(`files/${shoot.fileId}/sync`, { sound: "separate", nudgeFrames: 3, syncVersion: shoot.sync!.version });
     const nudged = t.named(await t.until({ "shoot.mov": "done" }), "shoot.mov").published!;
     expect(nudged.analysisId).not.toBe(first.analysisId);
     const moved = await t.analysis(nudged.analysisId);
@@ -576,7 +585,278 @@ it("is reached from the page through one gate, and is absent where it was not se
     expect((await h.request(page, "editor")).status).toBe(503);
     expect((await h.request(page, "viewer")).status).toBe(403);
     expect((await h.request(page + "/anything", "editor")).status).toBe(404);
+    const preview = `/authoring/projects/${h.projectId}/presenter-recordings/${randomUUID()}/preview?startFrame=1&endFrame=2`;
+    const unavailable = await h.request(preview, "viewer");
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ error: "presenter_media_unavailable" });
   } finally { await h.stop(); }
+});
+
+it("serves the exact 29.97 frame range and synced sound through the private preview routes", async () => {
+  const t = await importHost();
+  try {
+    const name = "NTSC.mov", sound = "ZOOM0001.wav";
+    ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x36:r=30000/1001:d=19",
+      "-ss", "0.5", "-i", join(media, sound), "-vf", "drawbox=c=white:t=fill:enable='gte(n,30)'",
+      ...encoded, join(t.originals, name));
+    await t.pick(name, sound);
+    const done = { [name]: "done", [sound]: "done" };
+    const clip = t.named(await t.until(done), name);
+    expect(clip.sync!.frameRate).toBe("30000/1001");
+    expect(clip.sync!.offsetMs).toBeCloseTo(500, 0);
+    await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames: 2, syncVersion: clip.sync!.version });
+    const current = t.named(await t.until(done), name);
+    expect(current.previewProblem).toBeNull();
+    const path = `/presenter-recordings/${current.published!.recordingId}/preview`;
+    const range = "?startFrame=30&endFrame=31";
+    const session = await t.h.request("/authoring/session", "editor", {
+      method: "POST", headers: { "x-vera-launch": t.h.host.authoringLaunchCode! },
+    });
+    const { sessionProof } = await session.json() as { sessionProof: string };
+    const browser = (suffix: string, headers?: Record<string, string>) => t.h.request(
+      "/authoring/projects/" + t.h.projectId + path + suffix, "editor",
+      { headers: { "x-vera-session": sessionProof, ...headers } });
+    const metadata = await browser(range);
+    expect(metadata.status, await metadata.clone().text()).toBe(200);
+    const clock = await metadata.json() as {
+      range: { start: { audio: { numerator: string; denominator: string } } };
+    };
+    expect(clock).toMatchObject({
+      frameRate: { numerator: 30000, denominator: 1001 }, analysisId: current.published!.analysisId, audioKind: "separate",
+      range: { startFrame: 30, endFrame: 31,
+        start: { video: { numerator: "1001", denominator: "1000" } },
+        end: { video: { numerator: "31031", denominator: "30000" } } },
+    });
+    const { numerator, denominator } = clock.range.start.audio;
+    expect(Number(numerator) / Number(denominator)).toBeCloseTo(28 * 1001 / 30000 + clip.sync!.offsetMs! / 1000, 14);
+    expect((await browser("?startFrame=31&endFrame=30")).status).toBe(400);
+
+    const full = await browser("/video");
+    expect(full.status).toBe(200);
+    expect(full.headers.get("content-type")).toBe("video/mp4");
+    const video = Buffer.from(await full.arrayBuffer());
+    const frame = (at: string) => execFileSync("ffmpeg", ["-v", "error", "-i", "pipe:0", "-ss", at,
+      "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1"], { input: video, timeout: 10_000 });
+    expect(frame("0.967633")[0]).toBeLessThan(20);
+    expect(frame("1.001")[0]).toBeGreaterThan(230);
+    const partial = await browser("/video", { range: "bytes=4-19" });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-range")).toBe(`bytes 4-19/${video.length}`);
+    expect(Buffer.from(await partial.arrayBuffer())).toEqual(video.subarray(4, 20));
+    const invalid = await browser("/video", { range: "bytes=10-1" });
+    expect(invalid.status).toBe(416);
+    expect(invalid.headers.get("content-range")).toBe(`bytes */${video.length}`);
+    expect(invalid.headers.get("cache-control")).toBe("no-store");
+
+    const separate = await t.call(path + "/audio", "viewer");
+    expect(separate.headers.get("content-type")).toBe("audio/mp4");
+    expect(Buffer.from(await separate.arrayBuffer()).subarray(4, 8).toString()).toBe("ftyp");
+    const waveform = await t.call(path + "/waveform", "viewer");
+    expect(await waveform.json()).toMatchObject({ version: "peak/v1", sampleRate: 48000 });
+    const cameraBytes = await browser("/camera-audio", { range: "bytes=0-3" });
+    expect(cameraBytes.status).toBe(206);
+    expect(await cameraBytes.text()).toBe("RIFF");
+    const unknown = await t.call(`/presenter-recordings/${randomUUID()}/preview`, "viewer");
+    const otherId = randomUUID();
+    const document = { ...t.h.document, projectId: otherId, id: randomUUID() };
+    await t.h.documents.createProject(t.h.actors.owner!, { projectId: otherId, title: document.title, clientRequestId: randomUUID(), document });
+    const elsewhere = await fetch(`${t.h.origin}/v1/projects/${otherId}${path}`, {
+      headers: { authorization: t.h.bearers.owner! },
+    });
+    expect(elsewhere.status).toBe(unknown.status);
+    expect(await elsewhere.json()).toEqual(await unknown.json());
+    const nextBytes = (range: string) => fetch(t.base + path + "/audio", {
+      headers: { authorization: t.h.bearers.viewer!, range },
+    });
+    const firstBytes = await nextBytes("bytes=0-63");
+    expect(firstBytes.status).toBe(206);
+    expect((await firstBytes.arrayBuffer()).byteLength).toBe(64);
+    await t.h.auth.changeMembership(t.h.projectId, t.h.actors.owner!, t.h.actors.viewer!.principalId, null);
+    expect((await nextBytes("bytes=64-127")).status).toBe(403);
+
+    await t.act(`files/${clip.fileId}/sync`, { sound: "camera", nudgeFrames: 2, syncVersion: current.sync!.version });
+    await t.until(done);
+    expect(await (await t.call(path + range)).json()).toMatchObject({
+      audioKind: "camera", atFrameZero: { audio: { numerator: "0", denominator: "1" } },
+      range: { start: { audio: { numerator: "1001", denominator: "1000" } } },
+    });
+    const camera = await t.call(path + "/audio");
+    expect(camera.headers.get("content-type")).toBe("audio/wav");
+    expect(Buffer.from(await camera.arrayBuffer()).subarray(0, 4).toString()).toBe("RIFF");
+  } finally { await t.stop(); }
+});
+
+it("maps nudged separate sound when the picture starts after the camera audio", async () => {
+  const t = await importHost();
+  try {
+    const name = "staggered.mov", sound = "ZOOM0001.wav";
+    ffmpeg("-itsoffset", "0.4", ...picture(18), "-ss", "0.5", "-i", join(media, sound),
+      ...encoded, "-fps_mode:v", "passthrough", join(t.originals, name));
+    await t.pick(name, sound);
+    const done = { [name]: "done", [sound]: "done" };
+    const clip = t.named(await t.until(done), name);
+    expect(clip.sync!.offsetMs).toBe(500);
+    await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames: 2, syncVersion: clip.sync!.version });
+    const current = t.named(await t.until(done), name);
+    const response = await t.call(`/presenter-recordings/${current.published!.recordingId}/preview?startFrame=0&endFrame=1`);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      range: {
+        start: { audio: { numerator: "41", denominator: "50" }, cameraAudio: { numerator: "0", denominator: "1" } },
+        end: { audio: { numerator: "43", denominator: "50" }, cameraAudio: { numerator: "1", denominator: "25" } },
+      },
+    });
+  } finally { await t.stop(); }
+});
+
+it("keeps the verified preview when a second editor publishes compatible analysis", async () => {
+  const t = await importHost();
+  try {
+    const name = "A001.mov", sound = "ZOOM0001.wav";
+    await t.pick(name, sound);
+    const clip = t.named(await t.until({ [name]: "done", [sound]: "done" }), name);
+    const { recordingId, analysisId } = clip.published!;
+    const path = `/presenter-recordings/${recordingId}/preview`;
+    const submitted = join(t.root, t.h.projectId, clip.fileId, "presenter-analysis.json");
+    const submission = JSON.parse(await readFile(submitted, "utf8")) as PresenterAnalysisSubmissionV1;
+    const facts = submission.recordings[0];
+    const publish = async () => {
+      const response = await t.call("/presenter-recordings/analyses", "owner", submission);
+      expect(response.ok, await response.clone().text()).toBe(true);
+      return (await response.json() as { analysis: PresenterAnalysisV1 }).analysis;
+    };
+    const before = await t.call(path + "/audio", "viewer");
+    expect(before.status, await before.clone().text()).toBe(200);
+    const audio = await before.arrayBuffer();
+
+    facts.durationMs += 0.001; // Distinct analysis with the same source and alignment.
+    const latest = await publish();
+    expect(latest.analysisId).not.toBe(analysisId);
+    expect(latest.recordings[0].recordingId).toBe(recordingId);
+    const after = await t.call(path + "/audio", "viewer");
+    expect(after.status).toBe(200);
+    expect(await after.arrayBuffer()).toEqual(audio);
+    expect(await (await t.call(path, "viewer")).json()).toMatchObject({ analysisId: latest.analysisId });
+
+    facts.sync.offsetMs = 540;
+    await publish();
+    const incompatible = await t.call(path + "/audio", "viewer");
+    expect(incompatible.status).toBe(409);
+    expect(await incompatible.json()).toEqual({ error: "offline" });
+  } finally { await t.stop(); }
+});
+
+it("serves camera sound for a reading recorded before the separate recorder started", async () => {
+  const t = await importHost();
+  try {
+    const name = "camera.mov", sound = "started-late.wav";
+    const source = join(media, "ZOOM0001.wav");
+    ffmpeg(...picture(19), "-i", source, ...encoded, join(t.originals, name));
+    ffmpeg("-ss", "5.5", "-i", source, join(t.originals, sound));
+    await t.pick(name, sound);
+    const clip = t.named(await t.until({ [name]: "done", [sound]: "done" }), name);
+    expect(clip.sync).toMatchObject({ state: "paired", offsetMs: -5500 });
+    const { recordingId, analysisId } = clip.published!;
+    const cut = (await t.analysis(analysisId)).takes[0]!.readings[0]!.cut!;
+    const path = `/presenter-recordings/${recordingId}/preview`;
+    const metadata = await t.call(path + `?startFrame=${cut.startFrame}&endFrame=${cut.endFrame}`, "viewer");
+    expect(metadata.status, await metadata.clone().text()).toBe(200);
+    type Seconds = { numerator: string; denominator: string };
+    type Point = { audio: Seconds; cameraAudio: Seconds; video: Seconds };
+    const { range, cameraAudioDuration } = await metadata.json() as {
+      range: { start: Point; end: Point }; cameraAudioDuration: Seconds;
+    };
+    expect(Number(range.end.audio.numerator)).toBeLessThan(0);
+    expect(range.start.cameraAudio).toEqual(range.start.video);
+    expect(range.end.cameraAudio).toEqual(range.end.video);
+    expect(cameraAudioDuration).toEqual({ numerator: "19", denominator: "1" });
+
+    const camera = await t.call(path + "/camera-audio", "viewer");
+    expect(camera.status).toBe(200);
+    expect(camera.headers.get("content-type")).toBe("audio/wav");
+    const wav = join(t.originals, "camera-preview.wav");
+    await writeFile(wav, Buffer.from(await camera.arrayBuffer()));
+    const seconds = ({ numerator, denominator }: Seconds) => String(Number(numerator) / Number(denominator));
+    const sample = execFileSync("ffmpeg", ["-v", "error", "-i", wav, "-ss", seconds(range.start.cameraAudio),
+      "-to", seconds(range.end.cameraAudio), "-f", "s16le", "pipe:1"], { timeout: 10_000 });
+    expect(sample.some((byte) => byte !== 0)).toBe(true);
+    const waveform = await t.call(path + "/camera-waveform", "viewer");
+    expect(waveform.status).toBe(200);
+    expect(await waveform.json()).toMatchObject({ version: "peak/v1", sampleRate: 48000 });
+  } finally { await t.stop(); }
+});
+
+it("serves an audio-only recording and refuses changed originals, damaged copies and unsafe saved locators", async () => {
+  const t = await importHost();
+  try {
+    const name = "pickups.wav";
+    await t.pick(name);
+    const sound = t.named(await t.until({ [name]: "done" }), name);
+    const path = `/presenter-recordings/${sound.published!.recordingId}/preview`;
+    const audio = () => t.call(path + "/audio", "viewer");
+    const unavailable = async (answer: Response, error = "offline") => {
+      expect(answer.status).toBe(409);
+      expect(await answer.json()).toEqual({ error });
+    };
+    expect(await (await t.call(path)).json()).toMatchObject({
+      audioKind: "audio_only", atFrameZero: { video: null, audio: { numerator: "0", denominator: "1" } },
+    });
+    expect((await t.call(path + "/video")).status).toBe(404);
+    expect((await audio()).status).toBe(200);
+    const project = join(t.root, t.h.projectId), list = join(project, "import.json");
+    const saved = JSON.parse(await readFile(list, "utf8")) as { files: { previews: { audio: string }; previewProblem: string | null }[] };
+    const entry = saved.files[0]!, locator = entry.previews.audio;
+    const cached = join(project, "previews", locator), original = join(t.originals, name);
+    const previous = await readFile(original), { atime, mtime } = await stat(original);
+    const wrong = Buffer.from(previous);
+    wrong[wrong.length - 10] = wrong[wrong.length - 10]! ^ 1;
+    await writeFile(original, wrong);
+    await utimes(original, atime, mtime);
+    await unavailable(await audio());
+    await writeFile(original, previous);
+    await rename(original, original + ".parked");
+    await unavailable(await audio());
+    await rename(original + ".parked", original);
+
+    const good = await readFile(cached), damaged = Buffer.from(good);
+    damaged[damaged.length - 1] = damaged[damaged.length - 1]! ^ 1;
+    await writeFile(cached, damaged);
+    await unavailable(await audio());
+    await writeFile(cached, good);
+    await rename(cached, cached + ".parked");
+    await symlink(cached + ".parked", cached);
+    await unavailable(await audio());
+    await rm(cached);
+    await rename(cached + ".parked", cached);
+
+    const replaceList = async () => {
+      await t.h.host.stop();
+      await writeFile(list, JSON.stringify(saved));
+      await t.h.restart();
+    };
+    entry.previews.audio = "elsewhere/../" + locator;
+    await replaceList();
+    await unavailable(await audio());
+    entry.previews.audio = locator;
+    entry.previewProblem = "unsupported_profile";
+    await replaceList();
+    await unavailable(await audio(), "unsupported_profile");
+
+    // A bundle saved before receipts is rebuilt from the original without a new analysis.
+    entry.previewProblem = null;
+    entry.previews.audio = locator.replace("-v2/", "/");
+    await replaceList();
+    await unavailable(await audio());
+    await t.act(`files/${sound.fileId}/retry`);
+    expect(t.named(await t.until({ [name]: "done" }), name).published).toEqual(sound.published);
+    expect(t.runs()).toBe(1);
+    expect((await audio()).status).toBe(200);
+
+    await rename(t.root, t.root + ".offline");
+    const unavailableHost = await audio();
+    expect(unavailableHost.status).toBe(503);
+    expect(await unavailableHost.json()).toEqual({ error: "presenter_media_unavailable" });
+  } finally { await t.stop(); }
 });
 
 describe("the parts that need no recording", () => {

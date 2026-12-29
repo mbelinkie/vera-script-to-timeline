@@ -186,10 +186,13 @@ test("a hash-locked design file takes the full gate even when it is docs Markdow
   writeFileSync(path.join(root, FIDELITY_REFERENCES_PATH), JSON.stringify({
     designs: [
       { source: { kind: "repo-files", root: "docs/prototypes/export", files: { "README.md": entry } } },
+      { source: { kind: "metadata-only", note: "Approved r7, no renderable source in this repository" }, revision: "r7" },
       { source: { kind: "repo-zip", path: "docs/prototypes/r29/r29.zip" }, companions: { root: "docs/prototypes/r29", files: { "S03 spec.md": entry } } },
     ],
   }));
   const baseSha = commitGitFixture(root, "lock designs");
+  assert.deepEqual([...lockedFidelityPaths(root, baseSha)].sort(),
+    [lockedReadme, lockedSpec, "docs/prototypes/r29/r29.zip"].sort());
 
   for (const filePath of [lockedSpec, lockedReadme]) {
     git(root, "checkout", "-q", baseSha);
