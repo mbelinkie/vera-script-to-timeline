@@ -622,7 +622,21 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       await category("All issues");
       const beforePickup = await fixCount().getAttribute("aria-label");
       await clickKey("Take 2, sentence 2, chosen");
-      await panel(page).getByRole("button", { name: "Mark for pickup", exact: true }).waitFor();
+      await choice(page, "Don’t use").waitFor();
+      await clickKey("Mark for pickup");
+      const secondWord = analysis.sentences[1]!.words[0].id;
+      const toast = page.locator("[data-cmt-toast]").filter({ hasText: "Marked for pickup · row 1, sentence 2" });
+      await expect.poll(async () => (await savedPickups()).some(item => item.words.startTokenId === secondWord)).toBe(true);
+      await note().waitFor();
+      expect(await box(page, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      expect(await fixCount().getAttribute("aria-label")).toBe(beforePickup);
+      await toast.getByRole("button", { name: "Undo", exact: true }).press("Enter");
+      await expect.poll(async () => (await savedPickups()).map(item => item.words.startTokenId))
+        .toEqual([analysis.sentences[2]!.words[0].id]);
+      await note().waitFor({ state: "detached" });
+      expect(await box(page, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      expect(await fixCount().getAttribute("aria-label")).toBe(beforePickup);
+
       await prose(page, row.id).locator(`[data-w="${analysis.sentences[1]!.words[0].id}"]`).click();
       expect(await selectionText()).toBe("We crossed slowly.");
       await page.keyboard.press("p");
@@ -630,7 +644,6 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       await note().waitFor();
       expect(await box(page, 2, 2).getAttribute("aria-label")).toContain("chosen");
       expect(await fixCount().getAttribute("aria-label")).toBe(beforePickup);
-      const toast = page.locator("[data-cmt-toast]").filter({ hasText: "Marked for pickup · row 1, sentence 2" });
       await toast.getByRole("button", { name: "Add note" }).click();
       await expect.poll(() => note().evaluate(field => field === document.activeElement)).toBe(true);
       await note().fill(long.slice(0, -1));
@@ -686,6 +699,115 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       expect((await fixture.saved()).revision).toBe(before);
       expect(await viewer.getByRole("group", { name: "Issues to fix" }).isVisible()).toBe(true);
     } finally { await viewer.context().close(); }
+  } finally { await fixture.stop(); }
+});
+
+it("warns on a reload before the pickup note autosaves and keeps the draft when staying", async () => {
+  const fixture = await takesFixture(false, { choices: true });
+  try {
+    await fixture.publish(0);
+    const page = await open(1024, 768, "owner", "", fixture);
+    try {
+      await opener(page).click();
+      await tabTo(page, "Select sentence 1");
+      await page.keyboard.press("p");
+      const note = panel(page).getByRole("textbox", { name: "Pickup note · optional" });
+      await note.waitFor();
+      const savedNote = async () => narrationRow((await fixture.saved()).document, 0).presenterPickups?.[0]?.note;
+      await page.clock.install();
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+      await note.fill("Keep this draft");
+      expect(await savedNote()).toBe("");
+
+      const stay = page.waitForEvent("dialog", { timeout: 5_000 }).then(async dialog => {
+        expect(dialog.type()).toBe("beforeunload");
+        await dialog.dismiss();
+      });
+      await Promise.all([stay, page.evaluate(() => { location.reload(); })]);
+      expect(await note.inputValue()).toBe("Keep this draft");
+
+      await page.clock.resume();
+      await expect.poll(savedNote).toBe("Keep this draft");
+      await expect.poll(() => page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
+      await page.reload();
+      await opener(page).click();
+      await page.getByRole("button", { name: "Next pickup" }).click();
+      expect(await note.inputValue()).toBe("Keep this draft");
+    } finally { await page.context().close(); }
+  } finally { await fixture.stop(); }
+});
+
+it("steps through both jump cuts after their sentences are joined", async () => {
+  const fixture = await takesFixture(false, { choices: true });
+  try {
+    const analysis = await fixture.publish(0);
+    const { document } = await fixture.saved();
+    const row = narrationRow(document, 0);
+    for (const [sentence, number] of [[0, 1], [1, 2], [2, 1]] as const) {
+      const reading = analysis.takes.find(take => take.number === number)!.readings.find(item => item.sentenceIndex === sentence)!;
+      choose(row, reading.readingId, analysis.sentences[sentence]!.words);
+    }
+    await fixture.save(document);
+    const page = await open(1024, 768, "owner", "", fixture);
+    try {
+      const end = row.text.indexOf(". The ferry");
+      const joined = row.text.slice(0, end).replaceAll(".", ",") + row.text.slice(end);
+      await caret(page, row.id, 0, end);
+      await page.keyboard.insertText(joined.slice(0, end));
+      await expect.poll(() => savedTexts(fixture)).toEqual([joined]);
+      await opener(page).click();
+      const issues = page.getByRole("group", { name: "Issues to fix" });
+      await issues.getByRole("button", { name: /^To fix \d+$/u }).click();
+      await page.getByRole("menuitemradio", { name: "Jump cuts 2" }).click();
+      const next = issues.getByRole("button", { name: "Next issue" });
+      const previous = issues.getByRole("button", { name: "Previous issue" });
+      for (const [step, position] of [[next, 1], [next, 2], [next, 1], [previous, 2]] as const) {
+        await step.click();
+        expect(await actionStatus(page).textContent()).toBe(`Issue ${position} of 2 · Row 1 · Jump cut into sentence 1`);
+      }
+      await issues.getByRole("button", { name: "Jump cuts 2" }).click();
+      await page.getByText("Issue 2 of 2 · Jump cuts, in script order", { exact: true }).waitFor();
+    } finally { await page.context().close(); }
+  } finally { await fixture.stop(); }
+});
+
+it("opens, edits and removes the exact pickup after two marked sentences are joined", async () => {
+  const fixture = await takesFixture(false, { choices: true });
+  try {
+    await fixture.publish(0);
+    const row = narrationRow((await fixture.saved()).document, 0);
+    const page = await open(1024, 768, "owner", "", fixture);
+    try {
+      const note = panel(page).getByRole("textbox", { name: "Pickup note · optional" });
+      const savedPickups = async () => narrationRow((await fixture.saved()).document, 0).presenterPickups ?? [];
+      await opener(page).click();
+      for (const [sentence, text] of [[1, "First note"], [2, "Second note"]] as const) {
+        await tabTo(page, `Select sentence ${sentence}`);
+        await page.keyboard.press("p");
+        await expect.poll(async () => (await savedPickups()).length).toBe(sentence);
+        await note.waitFor();
+        await note.fill(text);
+        await expect.poll(async () => (await savedPickups()).at(-1)?.note).toBe(text);
+      }
+      const [first, second] = await savedPickups();
+      await page.getByRole("button", { name: "Done", exact: true }).click();
+      const period = row.text.indexOf(".");
+      await caret(page, row.id, period, period + 1);
+      await page.keyboard.insertText(",");
+      await expect.poll(() => savedTexts(fixture)).toEqual([row.text.replace(".", ",")]);
+      await opener(page).click();
+      const next = page.getByRole("button", { name: "Next pickup" });
+      await next.click();
+      expect(await note.inputValue()).toBe("First note");
+      await next.click();
+      expect(await actionStatus(page).textContent()).toBe("Pickup 2 of 2 · Row 1 · Sentence 1");
+      expect(await note.inputValue()).toBe("Second note");
+      await note.fill("Second note, revised");
+      await expect.poll(async () => (await savedPickups()).map(({ id, note }) => [id, note]))
+        .toEqual([[first!.id, "First note"], [second!.id, "Second note, revised"]]);
+      await panel(page).getByRole("checkbox", { name: "Mark for pickup" }).click();
+      await expect.poll(async () => (await savedPickups()).map(({ id, note }) => [id, note])).toEqual([[first!.id, "First note"]]);
+    } finally { await page.context().close(); }
   } finally { await fixture.stop(); }
 });
 

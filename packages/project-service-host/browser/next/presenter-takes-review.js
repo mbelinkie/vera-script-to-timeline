@@ -17,7 +17,7 @@ export const issueName = ({ kind, sentence }) => ({
   uncertain_timing: "Uncertain timing in sentence " + sentence,
 })[kind];
 
-const same = (a, b) => a && b && a.rowId === b.rowId && a.sentence === b.sentence && a.kind === b.kind && a.id === b.id;
+const pickupStepId = item => JSON.stringify([item.id, item.rowId, item.sentence]);
 
 /** Only suppress the saved projection's unchosen warnings in the row currently being edited. */
 export function visibleIssues(edit, rowInHand) {
@@ -45,14 +45,17 @@ export function takesReview(document, { go, numberOf, signal }) {
   const step = (isPickup, direction) => {
     const items = isPickup ? pickups : scoped();
     if (!items.length) return;
-    const at = items.findIndex(item => same(item, isPickup ? currentPickup : currentIssue));
+    const stepId = isPickup ? pickupStepId : item => item.id;
+    const current = isPickup ? currentPickup : currentIssue;
+    const at = items.findIndex(item => stepId(item) === current);
     const index = at < 0 ? (direction < 0 ? items.length - 1 : 0) : (at + direction + items.length) % items.length;
     const target = items[index];
-    if (isPickup) currentPickup = target;
-    else currentIssue = target;
+    const id = stepId(target);
+    if (isPickup) currentPickup = id;
+    else currentIssue = id;
     go(target, () => {
       const list = isPickup ? pickups : scoped();
-      return (isPickup ? "Pickup " : "Issue ") + (list.findIndex(item => same(item, target)) + 1) + " of " + list.length;
+      return (isPickup ? "Pickup " : "Issue ") + (list.findIndex(item => stepId(item) === id) + 1) + " of " + list.length;
     });
   };
   function stepper(name, label, isPickup) {
@@ -116,7 +119,7 @@ export function takesReview(document, { go, numberOf, signal }) {
       mark.textContent = item === category ? "✓" : "";
       number.textContent = String(issues.filter(item.includes).length);
     }
-    const at = list.findIndex(item => same(item, currentIssue));
+    const at = list.findIndex(item => item.id === currentIssue);
     title.textContent = at < 0 ? "Issues in the current edit" : "Row " + numberOf(list[at].rowId) + " · " + issueName(list[at]);
     position.textContent = (at < 0 ? list.length + (list.length === 1 ? " issue" : " issues") :
       "Issue " + (at + 1) + " of " + list.length) + " · " + category.title + ", in script order";

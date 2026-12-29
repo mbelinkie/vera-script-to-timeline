@@ -68,6 +68,7 @@ export default {
     const noteDrafts = new Map();
     const composingNote = () => content.querySelector("[data-takes-composing]");
     const hasDraftNotes = () => [...noteDrafts.values()].some(draft => !draft.conflicted);
+    ctx.trackUnsavedChanges(() => noteDrafts.size > 0 || !!composingNote());
     const inert = new Set();
     const restoreProse = [];
     const framingLabels = [];
@@ -102,7 +103,8 @@ export default {
       passage.setEndAfter(last);
       return passage;
     }
-    const pickupAt = (rowId, sentence) => result?.edit.pickups.find(item => item.rowId === rowId && item.sentences.includes(sentence));
+    const pickupAt = (rowId, sentence, id) => result?.edit.pickups.find(item =>
+      item.rowId === rowId && item.sentences.includes(sentence) && (id === undefined || item.id === id));
     function highlight(node, row, range) {
       view.CSS.highlights?.delete(HIGHLIGHT);
       view.CSS.highlights?.delete(PICKED_PICKUP);
@@ -255,7 +257,7 @@ export default {
         rowInHand = null;
         paintReview();
       }
-      passage = { ...target, startTokenId: sentence.startTokenId };
+      passage = { rowId: target.rowId, pickupId: target.kind ? undefined : target.id, startTokenId: sentence.startTokenId };
       showRow(entry, focusNote);
       const prose = entry.node.querySelector("[data-prose]");
       const word = wordElement(prose, sentence.startTokenId, framingSplits);
@@ -276,11 +278,10 @@ export default {
       const lifetime = rowLifetime = new AbortController();
       const basis = openedAt;
       let dock, restoring = false;
-      const controlsFor = (sentence, takeId) => {
-        const pickup = pickupAt(row.rowId, sentence);
-        return pickupControls(document, pickup, {
+      const controlsFor = (sentence, takeId, pickup = pickupAt(row.rowId, sentence)) =>
+        pickupControls(document, pickup, {
           editable: writable(), dock: !takeId, draft: noteDrafts.get(pickup?.id)?.text,
-          toggle: source => void togglePickup(row.rowId, sentence, takeId, source),
+          toggle: source => void togglePickup(row.rowId, sentence, takeId, source, { pickupId: pickup?.id }),
           change: text => draftNote(pickup, text),
           composed() {
             if (deferredRefresh) {
@@ -291,7 +292,6 @@ export default {
             if (noteDrafts.size) scheduleNotes();
           },
         });
-      };
       selection = renderTakesGrid(content, result, row, number, {
         editable: writable(),
         signal: lifetime.signal,
@@ -307,10 +307,10 @@ export default {
           }
           if (!activeSentence || activeSentence.takeId) return;
           const { sentence } = activeSentence;
-          const pickup = pickupAt(row.rowId, sentence);
+          const pickup = pickupAt(row.rowId, sentence, passage?.pickupId) ?? pickupAt(row.rowId, sentence);
           const issue = visibleIssues(result.edit, rowInHand).find(issue => issue.rowId === row.rowId &&
             issue.sentence === sentence && (issue.kind === "missing" || issue.kind === "no_take_chosen"));
-          dock = reviewDock(document, issue, row, sentence, pickup, controlsFor(sentence), () => {
+          dock = reviewDock(document, issue, row, sentence, pickup, controlsFor(sentence, undefined, pickup), () => {
             dock.remove();
             passage = null;
             content.querySelector(`.takes-num[data-takes-sentence="${sentence}"] button`)?.focus();
@@ -343,7 +343,7 @@ export default {
         return;
       }
       if (passage?.rowId !== row.rowId) return;
-      const pickup = passage.id && result.edit.pickups.find(item => item.id === passage.id && item.rowId === row.rowId);
+      const pickup = passage.pickupId && result.edit.pickups.find(item => item.id === passage.pickupId && item.rowId === row.rowId);
       const line = row.sentences.find(line => line.startTokenId === passage.startTokenId) ??
         row.sentences.find(line => pickup?.sentences.includes(line.sentence));
       if (!line) { passage = null; return; }
@@ -564,12 +564,12 @@ export default {
       if (await note.saved && basis === note.basis && openedAt?.revision === basis.revision + 1 && stillCurrent()) return openedAt;
       status.textContent = "The saved edit changed. Choose the reading or pickup again.";
     }
-    async function togglePickup(rowId, sentence, takeId, source, markOnly = false) {
+    async function togglePickup(rowId, sentence, takeId, source, { markOnly = false, pickupId } = {}) {
       if (pendingNote && !await afterNote(openedAt)) return;
       const entry = rowViews.get(rowId);
       const line = entry?.row.sentences.find(line => line.sentence === sentence);
-      const pickup = pickupAt(rowId, sentence);
-      if (!line || !writable()) return;
+      const pickup = pickupAt(rowId, sentence, pickupId);
+      if (!line || !writable() || (pickupId && !pickup)) return;
       if (writing || refreshing) {
         status.textContent = "The edit is updating. Try the pickup again when it is ready.";
         return;
@@ -590,11 +590,11 @@ export default {
       saving = saveChoice(openedAt, editPickup(change), pickup ? "Remove pickup" : "Mark for pickup", source, {
         receipt,
         afterSave() {
-          if (selected === rowId) passage = { rowId, id, sentence, takeId, startTokenId: line.startTokenId };
+          if (selected === rowId) passage = { rowId, pickupId: id, takeId, startTokenId: line.startTokenId };
         },
       });
       const saved = await saving;
-      if (!saved || selected !== rowId || passage?.id !== id) return;
+      if (!saved || selected !== rowId || passage?.pickupId !== id) return;
       if (!pickup) {
         // The take menu and the dock open the same note, with focus ready for typing.
         focusNote(content);
@@ -712,7 +712,7 @@ export default {
       const sentence = focused ? Number(focused.dataset.takesSentence) : activeSentence?.sentence;
       if (!sentence) return;
       event.preventDefault();
-      void togglePickup(selected, sentence, focused?.dataset.takesTake ?? activeSentence?.takeId, event.target, true);
+      void togglePickup(selected, sentence, focused?.dataset.takesTake ?? activeSentence?.takeId, event.target, { markOnly: true });
     }, { signal: listeners.signal });
     function refreshRows(keepFocus) {
       if (!result) return;
