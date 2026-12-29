@@ -119,7 +119,7 @@ export function z44Inert(root, writable = false) {
       "data-more": condition("stash.item-menu.read-only"),
       "data-sechead": condition("stash.section-fold.no-controller"),
       "data-secmorest": debt("stash.section-menu"),
-      "data-chev": debt("stash.note-fold"),
+      "data-chev": condition("stash.note-fold.no-controller"),
       "data-footthumb": debt("stash.attachment-preview-thumb"),
       "data-foottitle": debt("stash.attachment-preview-title"),
       "data-clipopen": debt("stash.clip-open"),
