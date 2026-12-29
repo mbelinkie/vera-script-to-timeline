@@ -1,3 +1,4 @@
+import { pendingStashActions } from "./z56-pending-stash.js";
 // The Extras view (TL1107 r4, Stash's "From the script"): a read-only projection
 // of the authorized saved document. An extra is a saved Stash row whose bundle
 // left the script and kept its original gap (section and anchor row). No sample
@@ -233,6 +234,8 @@ export function sameExtraSource(document, source) {
 }
 
 export function extraMenuItems(document, id, trial, writable) {
+  const pending = pendingStashActions(trial, id, writable);
+  if (pending.length) return pending;
   const item = projectZ68(document)?.extras.find(item => item.id === id);
   if (!item || !writable) return [];
   const placed = trial?.placed?.includes(id);

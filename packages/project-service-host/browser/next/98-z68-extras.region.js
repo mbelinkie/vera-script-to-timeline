@@ -1,3 +1,4 @@
+import { putPendingRowBack } from "./z56-pending-stash.js";
 import { syncStashSize } from "./view-preferences.js";
 import { restoreExtra, duplicateExtra, deleteExtra } from "./z57-stash-placement.js";
 import { renderZ68, viewAddress, z68Template, renderExtraMenu } from "./z68-extras.js";
@@ -158,6 +159,7 @@ export default {
         section, preferences,
         writable: trial ? state.writable && !state.busy : Boolean(ctx.edits?.writable),
         trial: state,
+        putBack: id => putPendingRowBack(ctx.document, ctx.savedProject, id),
         menu: showMenu,
         restore: (intent, item, source, basis) => dispatch(
           state?.placed.includes(item.id) ? "cancel-extra" : state?.held.some(entry => entry.id === item.id) ? "choose" :

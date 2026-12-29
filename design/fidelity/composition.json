@@ -415,15 +415,6 @@
       ]
     },
     {
-      "id": "sorting.toolbar.stash-selected",
-      "area": "sorting",
-      "control": "Stash selected rows",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2241",
-      "sites": [
-        "z56-sorting.js#guardSortChrome"
-      ]
-    },
-    {
       "id": "stash.attachment-preview-thumb",
       "area": "library",
       "control": "Open a note's attached footage from its picture",
@@ -592,15 +583,6 @@
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
       "sites": [
         "project-settings-sections.js#video"
-      ]
-    },
-    {
-      "id": "sorting.row.summary",
-      "area": "sorting",
-      "control": "Sorting row summary",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2266",
-      "sites": [
-        "z56-sorting.js#render"
       ]
     },
     {
@@ -819,10 +801,16 @@
     "sorting.toolbar.accept.no-trial": [
       "z56-sorting.js#guardSortChrome"
     ],
+    "sorting.toolbar.stash-selected.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
     "sorting.row.select.no-trial": [
       "z56-sorting.js#render"
     ],
     "sorting.row.move.no-trial": [
+      "z56-sorting.js#render"
+    ],
+    "sorting.row.summary.no-trial": [
       "z56-sorting.js#render"
     ],
     "sorting.section.move.no-trial": [

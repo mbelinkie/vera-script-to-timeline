@@ -180,6 +180,263 @@ it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, a
   } finally { await browser.close(); await f.stop(); }
 }, 90_000);
 
+// #2241: exercise the two private Stash surfaces and the real signed-in save boundary.
+it("#2241 stashes Sorting rows by drag and keyboard, puts one back, discards, then accepts in one Undo with peer text", async () => {
+  await studio(["alpha one", "beta two", "gamma three", "delta four"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const parked = async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows).map(row => row.id) ?? [];
+    const initial = await saved();
+    const a = await open("owner", "&panel=stash&z56-state=sorting");
+    const b = await open("editor");
+    const row = (id: string) => a.locator(`[data-orow="${id}"]`);
+    const pending = (id: string) => a.locator(`[data-z56-pending-out="${id}"]`);
+    const order = () => a.locator("[data-orow]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-orow")));
+    const selectFirstTwo = async () => {
+      await row(rows[0]!).focus();
+      await a.keyboard.press("Space");
+      await a.keyboard.press("Shift+ArrowDown");
+      await expect.poll(() => a.locator("[data-ostashsel]").getAttribute("aria-disabled")).toBe("false");
+    };
+    const back = async (action: "data-oaccept" | "data-odiscardall") => {
+      await a.locator("[data-oback]").click();
+      // Discard asks once more; Playwright answers No unless told otherwise.
+      if (action === "data-odiscardall") a.once("dialog", dialog => {
+        expect(dialog.message()).toBe("Discard all Sorting changes?");
+        void dialog.accept();
+      });
+      await a.locator(`[${action}]`).click();
+      await a.locator("[data-oback]").waitFor({ state: "detached" });
+    };
+    await selectFirstTwo();
+    await row(rows[0]!).locator("[data-ohandle]").dragTo(a.locator("[data-ostashdrop]"));
+    await expect.poll(order).toEqual(rows.slice(2));
+    await pending(rows[0]!).waitFor();
+    await pending(rows[1]!).waitFor();
+    expect(await saved()).toEqual(initial);
+    await shows(b, ["alpha one", "beta two", "gamma three", "delta four"]);
+
+    // The words say which row to put back, so they must be readable on the light Stash.
+    const contrast = () => pending(rows[0]!).locator("[data-z56-pending-text]").evaluate(node => {
+      const parts = (color: string) => color.match(/[\d.]+/gu)!.map(Number);
+      const light = (color: string) => {
+        const [r, g, b] = parts(color).slice(0, 3).map(value => value / 255)
+          .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4) as [number, number, number];
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      let behind: Element | null = node;
+      while (behind && parts(getComputedStyle(behind).backgroundColor)[3] === 0) behind = behind.parentElement;
+      const [low, high] = [getComputedStyle(node).color, getComputedStyle(behind!).backgroundColor].map(light)
+        .sort((x, y) => x - y) as [number, number];
+      return (high + 0.05) / (low + 0.05);
+    });
+    expect(await contrast()).toBeGreaterThan(4.5);
+
+    // Changing the Stash view does not accept or discard the trial.
+    await a.getByRole("button", { name: "From the script", exact: true }).click();
+    await a.waitForURL(/stash-view=script/u);
+    await expect.poll(contrast).toBeGreaterThan(4.5);
+    await pending(rows[0]!).locator("[data-more]").click();
+    const menu = a.locator("[data-z56-pending-menu]");
+    expect(await menu.getByRole("menuitem").allTextContents()).toEqual(["Put back in the list"]);
+    await menu.getByRole("menuitem", { name: "Put back in the list" }).press("Enter");
+    await expect.poll(order).toEqual([rows[0], ...rows.slice(2)]);
+    await expect.poll(() => a.evaluate(() => document.activeElement?.getAttribute("data-orow"))).toBe(rows[0]);
+    await pending(rows[1]!).waitFor();
+    expect(await saved()).toEqual(initial);
+    await back("data-odiscardall");
+    expect(await saved()).toEqual(initial);
+    await shows(a, ["alpha one", "beta two", "gamma three", "delta four"]);
+
+    await a.locator("[data-otosort]").click();
+    await selectFirstTwo();
+    await a.keyboard.press("s");
+    await expect.poll(order).toEqual(rows.slice(2));
+    await pending(rows[0]!).waitFor();
+    await pending(rows[1]!).waitFor();
+    expect(await saved()).toEqual(initial);
+    // Another collaborator edits a row outside the selected run.
+    await caret(b, rows[3]!, "delta four".length);
+    await b.keyboard.type(" peer");
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one", "beta two", "gamma three", "delta four peer"]);
+    expect(await parked()).toEqual([]);
+    await back("data-oaccept");
+    await expect.poll(() => savedTexts(h)).toEqual(["gamma three", "delta four peer"]);
+    await expect.poll(parked).toEqual(rows.slice(0, 2));
+    await a.locator("[data-undo]").click();
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one", "beta two", "gamma three", "delta four peer"]);
+    await expect.poll(parked).toEqual([]);
+    await shows(b, ["alpha one", "beta two", "gamma three", "delta four peer"]);
+
+    const viewer = await open("viewer", "&panel=stash&stash-view=script&z56-state=sorting");
+    expect(await viewer.locator("[data-oback], [data-ostashdrop], [data-z56-pending-out], [data-ostashsel]").count()).toBe(0);
+  });
+}, 90_000);
+
+// #2241 with #2266: an opened row still goes to Stash, and Escape closes only the opened row.
+it("#2241 stashes a row opened from its summary, and Escape keeps the pending Sorting changes", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const initial = await saved();
+    const a = await open("owner", "&panel=stash&z56-state=sorting");
+    const row = (id: string) => a.locator(`[data-orow="${id}"]`);
+    const detail = (id: string) => a.locator(`[data-z56-detail="${id}"]`);
+    const pending = a.locator("[data-z56-pending-out]");
+    const order = () => a.locator("[data-orow]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-orow")));
+    const [first, second, third] = rows as [string, string, string];
+
+    await row(second).locator("[data-obody]").click();
+    await detail(second).waitFor();
+    await row(second).locator("[data-ohandle]").dragTo(a.locator("[data-ostashdrop]"));
+    await expect.poll(order).toEqual([first, third]);
+    expect(await pending.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-z56-pending-out")))).toEqual([second]);
+    expect(await a.locator("[data-z56-detail]").count()).toBe(0);
+
+    // Escape closes the opened row, and leaves the pending row and Undo alone.
+    await row(third).focus();
+    await a.keyboard.press("Enter");
+    await detail(third).waitFor();
+    await a.keyboard.press("Escape");
+    await expect.poll(() => detail(third).count()).toBe(0);
+    expect(await a.evaluate(() => document.activeElement?.getAttribute("data-orow"))).toBe(third);
+    await a.keyboard.press("Escape");
+    expect(await order()).toEqual([first, third]);
+    expect(await pending.count()).toBe(1);
+    expect(await a.locator("[data-oundo]").getAttribute("aria-disabled")).toBe("false");
+
+    // The keyboard path stashes an opened row too, and one Undo returns it.
+    await a.keyboard.press("Enter");
+    await detail(third).waitFor();
+    await a.keyboard.press("s");
+    await expect.poll(order).toEqual([first]);
+    await expect.poll(() => pending.count()).toBe(2);
+    await a.locator("[data-oundo]").click();
+    await expect.poll(order).toEqual([first, third]);
+    expect(await pending.count()).toBe(1);
+    expect(await saved()).toEqual(initial);
+  });
+}, 90_000);
+
+// #2241: two people. What the other person does to Stash or to section breaks must not end this person's Sorting.
+const sortingPage = (page: Page) => {
+  const row = (id: string) => page.locator(`[data-orow="${id}"]`);
+  return {
+    row,
+    order: () => page.locator("[data-orow]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-orow"))),
+    pending: () => page.locator("[data-z56-pending-out]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-z56-pending-out"))),
+    async stash(id: string) {
+      await row(id).focus();
+      await page.keyboard.press("s");
+      await page.locator(`[data-z56-pending-out="${id}"]`).waitFor();
+    },
+    async moveToTop(id: string) {
+      const first = (await page.locator("[data-orow]").first().getAttribute("data-orow"))!;
+      await row(id).focus();
+      await page.keyboard.press("m");
+      await page.locator(`[data-z56-destination][data-before-row-id="${first}"]`).click();
+      await expect.poll(() => page.locator("[data-orow]").first().getAttribute("data-orow")).toBe(id);
+    },
+    async accept() {
+      await page.locator("[data-oback]").click();
+      await page.locator("[data-oaccept]").click();
+      await page.locator("[data-oback]").waitFor({ state: "detached" });
+    },
+  };
+};
+
+it("#2241 keeps pending Stash rows while the other person stashes, deletes and puts back Stash rows", async () => {
+  await studio(["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], async ({ h, rows, open }) => {
+    const [alpha, beta, gamma, delta, epsilon, zeta] = rows as [string, string, string, string, string, string];
+    const outline = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.stashOutline?.map(entry => entry.rowId) ?? [];
+    const a = await open("owner", "&panel=stash&z56-state=sorting"), b = await open("editor", "&panel=stash");
+    const sorting = sortingPage(a);
+
+    // Into an empty Stash: both people stash a row.
+    await sorting.moveToTop(zeta);
+    await sorting.stash(alpha);
+    await stashRow(b, gamma);
+    await expect.poll(outline).toEqual([gamma]);
+    await expect.poll(sorting.order).toEqual([zeta, beta, delta, epsilon]);
+    expect(await sorting.pending()).toEqual([alpha]);
+    // The trial is still usable, and a second row follows the first.
+    await sorting.stash(delta);
+
+    // The bottom saved item goes, by Delete and then by Undo and Put back.
+    const act = async (id: string, key: string) => {
+      await b.locator(`[data-cmt-stash] [data-more="${id}"]`).click();
+      await b.locator(`[data-smenu] [data-sact="${key}"]`).click();
+    };
+    await act(gamma, "delete");
+    await b.locator("dialog.z57-stash-dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await expect.poll(outline).toEqual([]);
+    await caret(b, beta, "beta".length);
+    await b.keyboard.type(" peer");
+    await a.locator(`[data-orow="${beta}"]`).filter({ hasText: "beta peer" }).waitFor();
+    expect(await sorting.order()).toEqual([zeta, beta, epsilon]);
+    expect(await sorting.pending()).toEqual([alpha, delta]);
+    // One Undo returns only the last stashed row, on the script as it is now.
+    await a.locator("[data-oundo]").click();
+    await expect.poll(sorting.order).toEqual([zeta, beta, delta, epsilon]);
+    expect(await sorting.pending()).toEqual([alpha]);
+    await sorting.stash(delta);
+
+    await sorting.accept();
+    await expect.poll(() => savedTexts(h)).toEqual(["zeta", "beta peer", "epsilon"]);
+    expect(await outline()).toEqual([alpha, delta]);
+    await shows(b, ["zeta", "beta peer", "epsilon"]);
+    await a.locator("[data-undo]").click();
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha", "beta peer", "delta", "epsilon", "zeta"]);
+    expect(await outline()).toEqual([]);
+  });
+}, 90_000);
+
+it("#2241 a row selected with the mouse can be stashed with S", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const initial = await savedTexts(h), a = await open("owner", "&panel=stash&z56-state=sorting");
+    const sorting = sortingPage(a), [first, second, third] = rows as [string, string, string];
+    const focusedRow = () => a.evaluate(() => document.activeElement?.getAttribute("data-orow"));
+    await sorting.row(first).locator("[data-ogutter]").click();
+    expect(await focusedRow()).toBe(first);
+    await sorting.row(second).locator("[data-ogutter]").click();
+    expect(await focusedRow()).toBe(second);
+    await a.keyboard.press("s");
+    await expect.poll(sorting.order).toEqual([third]);
+    expect(await sorting.pending()).toEqual([first, second]);
+    expect(await savedTexts(h)).toEqual(initial);
+  });
+}, 60_000);
+
+it("#2241 a plain move follows a section break the other person adds or deletes above it", async () => {
+  await studio(["alpha", "beta", "gamma", "delta"], async ({ h, rows, open }) => {
+    const [, beta, gamma, delta] = rows as [string, string, string, string];
+    const shape = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks
+      .map(block => block.type === "section" ? "# " + block.title : block.type === "narration" ? block.text : block.type);
+    const a = await open("owner", "&panel=stash&z56-state=sorting"), b = await open("editor");
+    const sorting = sortingPage(a);
+
+    await sorting.moveToTop(delta);
+    await b.locator(`[data-z20-gap-from="${beta}"][data-z20-gap-to="${gamma}"]`)
+      .getByRole("button", { name: "More ways to add here: Add section" }).click();
+    await b.getByRole("menuitem", { name: /^Add section/u }).click();
+    await b.keyboard.type("Later");
+    await b.keyboard.press("Enter");
+    await expect.poll(shape).toEqual(["alpha", "beta", "# Later", "gamma", "delta"]);
+    await a.locator("[data-ohead]").filter({ hasText: "Later" }).waitFor();
+    await sorting.accept();
+    await expect.poll(shape).toEqual(["delta", "alpha", "beta", "# Later", "gamma"]);
+
+    await a.locator("[data-otosort]").click();
+    await sorting.moveToTop(gamma);
+    const heading = b.locator("[data-sechead]").filter({ hasText: "Later" });
+    await heading.hover();
+    await heading.locator("[data-secmore]").click();
+    await b.locator("[data-secmenu]").getByRole("menuitem", { name: /^Delete break/u }).click();
+    await expect.poll(shape).toEqual(["delta", "alpha", "beta", "gamma"]);
+    await a.locator("[data-ohead]").filter({ hasText: "Later" }).waitFor({ state: "detached" });
+    await sorting.accept();
+    await expect.poll(shape).toEqual(["gamma", "delta", "alpha", "beta"]);
+  });
+}, 90_000);
+
 it("#2267 creates Stash notes and logged clips at the approved top and section controls", async () => {
   const f = await researchRangeFixture({ signedIn: true });
   const browser = await chromium.launch();
