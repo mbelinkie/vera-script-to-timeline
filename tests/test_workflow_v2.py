@@ -1195,6 +1195,59 @@ def test_existing_workflow_never_creates_project_or_changes_its_settings(
     assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
 
 
+def test_presenter_conform_refuses_a_same_named_project_switched_during_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_presenter_conform import MANIFEST, SNAPSHOT, _built
+    from vera_timeline_agent import presenter_conform
+
+    resolve, intended, edit, _, recording = _built()
+    intended.timelines.remove(edit)
+    native, other, manager = _existing_project_fixture()
+    intended.name = other.GetName()
+    manager.GetCurrentProject = resolve.GetCurrentProject
+    native.manager = manager
+    fake = _FakeAdapter()
+    native.connected_facts = fake.connected_facts
+    native.probe = fake.probe
+    other.pool.fail_import = False
+    prior = list(other.timelines)
+    attestation, digest, _ = _make_package(tmp_path)
+
+    def prepare(*paths: Path) -> presenter_conform.Inputs:
+        paths[-1].mkdir(parents=True)
+        return presenter_conform.Inputs(SNAPSHOT, recording, paths[-1])
+
+    def compile_prepared(*_args: Any, **_kwargs: Any) -> Any:
+        manifest = tmp_path / "presenter-plan.json"
+        _write(manifest, MANIFEST)
+        resolve.project = other
+        return SimpleNamespace(manifest=manifest)
+
+    monkeypatch.setattr(presenter_conform, "prepare_inputs", prepare)
+    monkeypatch.setattr(build_timeline_once, "compile_prepared", compile_prepared)
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", lambda *_: resolve)
+    monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
+    monkeypatch.setattr(
+        build_timeline_once,
+        "package_compiled",
+        lambda *a, **kw: (None, attestation, digest),
+    )
+    monkeypatch.setattr(workflow_v2, "PublicResolveAdapter", lambda _: native)
+
+    with pytest.raises(NeedsAction, match="differs from the pinned project"):
+        presenter_conform.build(
+            tmp_path,
+            tmp_path,
+            recording.video,
+            recording.audio,
+            tmp_path / "out",
+            intended.name,
+        )
+    assert other.timelines == prior
+    assert other.pool.creates == other.pool.bin_creates == manager.saves == 0
+
+
 def test_failed_existing_build_can_explicitly_recover_its_assembly_bin(
     tmp_path: Path,
 ) -> None:
