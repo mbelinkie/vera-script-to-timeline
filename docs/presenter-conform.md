@@ -35,6 +35,12 @@ uv run --frozen python -m vera_timeline_agent.presenter_conform \
 Add `--resolve-app "/Applications/DaVinci Resolve 21.1.1/DaVinci Resolve.app"`
 when Resolve is not at the standard path.
 
+For a recording ingested with a [shoot-day setup](presenter-source.md#capture-one-recordings-setup-and-share-a-shoot-day-default-558),
+add `--setup "/path/to/setup.json"`. The command copies the recording's settings
+into `presenter-recording-setup.json` in the output folder and applies its
+Wide and Tight compositions to new takes. The grade comes from the recording's
+compound clip. The copied grade status records the operator's confirmation.
+
 It always makes a new timeline, in the project that holds the source, then
 saves, closes, reopens and checks it. Earlier timelines are left alone, and
 the command checks that they still read the same.
@@ -42,8 +48,8 @@ the command checks that they still read the same.
 ## What the timeline holds
 
 - **V1 "Presenter":** each approved take, cut from `<video> SOURCE` at the
-  approved frames. Wide is zoom 1; tight is pixel for pixel (zoom 2 for a 4K
-  recording). Wide takes are blue and named `OC WIDE <row>`; tight takes are
+  approved frames. Without a setup file, Wide is zoom 1 and Tight is pixel
+  for pixel (zoom 2 for a 4K recording). Wide takes are blue and named `OC WIDE <row>`; tight takes are
   orange and named `OC TIGHT <row>`, so either kind can be selected at once.
 - **A1 "Presenter sound":** the cleaned sound of the same take, linked to its
   picture and cut at the same frames, so they cannot drift.
@@ -64,6 +70,8 @@ It stops before touching Resolve, and says which, when:
 - a row still needs a decision;
 - the video is not the recording the takes were found in (it names both);
 - the open project has no source for the recording;
+- the requested setup is missing, incomplete or belongs to a different
+  recording, source or project;
 - the recording and the script's timeline have different frame rates
   (nothing is retimed);
 - a row with a take has On Camera in the middle of a picture. The picture

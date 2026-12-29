@@ -1,17 +1,19 @@
+import { condition } from "./unavailable-control.js";
 import { catalogConfirmation } from "./catalog-confirmation.js";
 import { catalogUnavailable } from "./catalog-settings-client.js";
 import { button, cardTitle, note, unwired } from "./settings-dom.js";
 
 export function mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer }) {
   const client = settings.catalogSettings;
-  const open = button(h, "Hand ownership on…");
+  const open = button(h, "Hand ownership on…", "", { "data-catalog-control": "ownership" });
   const rule = "The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on.";
   const about = note(h, rule);
   const actions = h("div", "ps-actions ps-wrap", null, open);
   const row = add(h("div", "ps-card ps-own", { tabindex: "-1" }, cardTitle(h, "Ownership"), about, actions));
+  row.setAttribute("data-audit-catalog-client", String(!!client));
   if (!client) {
     actions.hidden = readOnly;
-    unwired(open);
+    unwired(open, false, condition("settings.catalog.ownership.no-client"));
     row.append(note(h, catalogUnavailable));
     return;
   }

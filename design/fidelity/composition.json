@@ -385,5 +385,534 @@
       "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1879",
       "note": "The stress check covers 1152 and 1025, plus both approved sizes."
     }
-  ]
+  ],
+  "unavailableControls": [
+    {
+      "id": "header.home",
+      "area": "header-navigation",
+      "control": "VERA home",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1133",
+      "sites": [
+        "z10-header.js#renderHeader"
+      ]
+    },
+    {
+      "id": "header.research",
+      "area": "header-navigation",
+      "control": "Switch to Research",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2460",
+      "sites": [
+        "z10-header.js#renderHeader"
+      ]
+    },
+    {
+      "id": "header.toolbar.build",
+      "area": "script-toolbar",
+      "control": "Build",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/70",
+      "sites": [
+        "z11-row2.js#renderRow2"
+      ]
+    },
+    {
+      "id": "sorting.toolbar.stash-selected",
+      "area": "sorting",
+      "control": "Stash selected rows",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2241",
+      "sites": [
+        "z56-sorting.js#guardSortChrome"
+      ]
+    },
+    {
+      "id": "stash.attachment-preview-thumb",
+      "area": "library",
+      "control": "Open a note's attached footage from its picture",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.attachment-preview-title",
+      "area": "library",
+      "control": "Open a note's attached footage from its title",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.clip-open",
+      "area": "library",
+      "control": "Open a Stash clip from its picture or title",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "settings.paid.narration",
+      "area": "header-settings",
+      "control": "Narration spending policy",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
+      "sites": [
+        "project-settings-sections.js#service"
+      ]
+    },
+    {
+      "id": "settings.voice.choose",
+      "area": "header-settings",
+      "control": "Narrator voice",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.voice.sample",
+      "area": "header-settings",
+      "control": "Play narrator sample",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.resolve.check",
+      "area": "header-settings",
+      "control": "Check Resolve again",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2431",
+      "sites": [
+        "project-settings-sections.js#resolveRow"
+      ]
+    },
+    {
+      "id": "settings.transitions.add",
+      "area": "header-settings",
+      "control": "Add transition from Resolve",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.transitions.presenter-broll",
+      "area": "header-settings",
+      "control": "Presenter to B-roll default",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#cut"
+      ]
+    },
+    {
+      "id": "settings.transitions.broll-presenter",
+      "area": "header-settings",
+      "control": "B-roll to Presenter default",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#cut"
+      ]
+    },
+    {
+      "id": "settings.transitions.broll-broll",
+      "area": "header-settings",
+      "control": "B-roll to B-roll default",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#cut"
+      ]
+    },
+    {
+      "id": "settings.transitions.apply-all",
+      "area": "header-settings",
+      "control": "Apply transition default to all three",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.render-presets.add",
+      "area": "header-settings",
+      "control": "Add render preset from Resolve",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1319",
+      "sites": [
+        "project-settings-sections.js#delivery"
+      ]
+    },
+    {
+      "id": "script.card.graphic.open",
+      "area": "cards-clips",
+      "control": "Open a placed Quote Box or other graphic card",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2461",
+      "sites": [
+        "z33-graphics.js#createGraphicCard"
+      ]
+    },
+    {
+      "id": "settings.delivery.connect-drive",
+      "area": "header-settings",
+      "control": "Connect Google Drive",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2253",
+      "sites": [
+        "project-settings-sections.js#delivery"
+      ]
+    },
+    {
+      "id": "settings.paid.prefer-captions",
+      "area": "header-settings",
+      "control": "Prefer source captions",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2260",
+      "sites": [
+        "project-settings-sections.js#paid"
+      ]
+    },
+    {
+      "id": "settings.templates.lower-third",
+      "area": "header-settings",
+      "control": "Lower third template",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2264",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.video.frame-rate",
+      "area": "header-settings",
+      "control": "Frame rate",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.video.resolution",
+      "area": "header-settings",
+      "control": "Resolution",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.video.sample-rate",
+      "area": "header-settings",
+      "control": "Audio sample rate",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "sorting.row.summary",
+      "area": "sorting",
+      "control": "Sorting row summary",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2266",
+      "sites": [
+        "z56-sorting.js#render"
+      ]
+    },
+    {
+      "id": "stash.add-menu",
+      "area": "library",
+      "control": "More ways to add",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.add-note",
+      "area": "library",
+      "control": "Add note",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.add-section",
+      "area": "library",
+      "control": "Add section",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2268",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.complete-item",
+      "area": "library",
+      "control": "Complete item",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2269",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.edit-item",
+      "area": "library",
+      "control": "Edit note or saved row",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2270",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.find-source",
+      "area": "library",
+      "control": "Find missing source",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2271",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.hide-completed",
+      "area": "library",
+      "control": "Hide completed",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2269",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.replace-source",
+      "area": "library",
+      "control": "Replace missing source",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2271",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.section-add-clip",
+      "area": "library",
+      "control": "Add clip to section",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.section-add-note",
+      "area": "library",
+      "control": "Add note to section",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.section-menu",
+      "area": "library",
+      "control": "Section actions",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2268",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "script.picker.open-research",
+      "area": "cards-clips",
+      "control": "Open in VERA Research, in the Add visual picker",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2460",
+      "sites": [
+        "z51-library-picker.js#refresh"
+      ]
+    }
+  ],
+  "unavailableConditions": {
+    "settings.catalog.paid-transcription.no-client": [
+      "project-settings-sections.js#service"
+    ],
+    "settings.catalog.paid-translation.no-client": [
+      "project-settings-sections.js#service"
+    ],
+    "settings.catalog.monthly-limit.no-client": [
+      "project-settings-sections.js#limit"
+    ],
+    "settings.catalog.no-limit.no-client": [
+      "project-settings-sections.js#limit"
+    ],
+    "footer.pace.no-settings": [
+      "footer.js#createFooter"
+    ],
+    "settings.catalog.description.no-client": [
+      "catalog-description.js#mountCatalogDescription"
+    ],
+    "settings.catalog.join-policy.no-client": [
+      "catalog-join-policy.js#mountCatalogJoinPolicy"
+    ],
+    "settings.catalog.ownership.no-client": [
+      "catalog-ownership.js#mountCatalogOwnership"
+    ],
+    "settings.project.archive.no-catalog": [
+      "project-settings-sections.js#general"
+    ],
+    "settings.project.delete.no-catalog": [
+      "project-settings-sections.js#general"
+    ],
+    "header.view-settings.no-controller": [
+      "z10-header.js#renderHeader"
+    ],
+    "header.authoring.rollout": [
+      "z10-header.js#renderHeader"
+    ],
+    "header.toolbar.undo.no-controller": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.undo-menu.no-controller": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.sort.no-controller": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.library.current-or-restricted": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.stash.current-or-restricted": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.comments.current-or-restricted": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.recording.current-or-restricted": [
+      "z11-row2.js#renderRow2"
+    ],
+    "script.section.menu.no-controller": [
+      "z20-row-frame.js#createZ20Block"
+    ],
+    "script.row.menu.no-controller": [
+      "z20-row-frame.js#createZ20Block"
+    ],
+    "script.card.footage.no-selector": [
+      "z31-footage.js#createFootageCard"
+    ],
+    "library.footage.preview-thumb.no-range": [
+      "z41-library-footage.js#build"
+    ],
+    "library.footage.preview-title.no-range": [
+      "z41-library-footage.js#build"
+    ],
+    "library.footage.preview.no-range": [
+      "z41-library-footage.js#render",
+      "z41-library-footage.js#renderFootageCard"
+    ],
+    "library.quote.place.no-capability": [
+      "z42-quotes.js#renderQuoteCard"
+    ],
+    "stash.item-menu.read-only": [
+      "z44-stash.js#z44Inert"
+    ],
+    "comments.thread.no-controller": [
+      "z45-comments.js#renderComments"
+    ],
+    "script.selection.comment.no-capability": [
+      "z51-selection-toolbar.js#renderSelectionToolbar"
+    ],
+    "sorting.toolbar.move-to.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.undo.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.discard.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.status-undo.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.back.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.accept.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.row.select.no-trial": [
+      "z56-sorting.js#render"
+    ],
+    "sorting.row.move.no-trial": [
+      "z56-sorting.js#render"
+    ],
+    "sorting.section.move.no-trial": [
+      "z56-sorting.js#render"
+    ],
+    "comments.status.no-controller": [
+      "z58-discussion.js#setStatus"
+    ],
+    "history.close.restore-pending": [
+      "z62-history.js#renderHistory"
+    ],
+    "history.cancel.restore-busy": [
+      "z62-history.js#renderHistory"
+    ],
+    "history.page.no-result": [
+      "z62-history.js#renderHistory"
+    ],
+    "audio.trim.no-verified-geometry": [
+      "z70-dark-panel.js#button"
+    ],
+    "script.audio.bed-face.read-only": [
+      "z23-music-brackets.js#mountMusicBrackets"
+    ],
+    "settings.catalog.keywords.no-client": [
+      "catalog-keywords.js#mountCatalogKeywords"
+    ],
+    "settings.catalog.rights-basis.no-client": [
+      "catalog-rights-basis.js#mountCatalogRightsBasis"
+    ],
+    "script.row.comment.no-account": [
+      "z20-row-frame.js#createZ20Block"
+    ],
+    "script.card.menu.not-editing": [
+      "z30-on-camera.js#renderCamera",
+      "z31-footage.js#createFootageCard",
+      "z32-card-renderer.js#createZ32Card",
+      "z33-graphics.js#createGraphicCard"
+    ],
+    "script.card.camera.not-editing": [
+      "z30-on-camera.js#renderCamera",
+      "z35-visual-chrome.js#createReturn"
+    ],
+    "script.card.comment-marker.no-thread": [
+      "z31-footage.js#createFootageCard"
+    ],
+    "script.card.type-picker.not-editing": [
+      "z32-card-renderer.js#createZ32Card"
+    ],
+    "script.card.hold-duration.not-editing": [
+      "z32-card-renderer.js#createZ32Card"
+    ],
+    "script.row.add-visual.not-editing": [
+      "z35-visual-chrome.js#createAddzone"
+    ],
+    "library.quote.uses.none": [
+      "z42-quotes.js#renderQuoteCard"
+    ],
+    "stash.section-fold.no-controller": [
+      "z44-stash.js#z44Inert"
+    ],
+    "stash.menu.no-operation": [
+      "z57-stash-placement.js#renderStashMenu"
+    ],
+    "extras.restore.not-editing": [
+      "z68-extras.js#inert"
+    ],
+    "extras.menu.not-editing": [
+      "z68-extras.js#inert"
+    ],
+    "script.selection.row-shape.no-controller": [
+      "z51-selection-toolbar.js#renderSelectionToolbar"
+    ],
+    "script.selection.stash.no-controller": [
+      "z51-selection-toolbar.js#renderSelectionToolbar"
+    ],
+    "stash.note-fold.no-controller": [
+      "z44-stash.js#z44Inert"
+    ],
+    "header.toolbar.contributions.not-ready": [
+      "z11-row2.js#renderRow2",
+      "99-z63-contributions.region.js#synchronizeTrigger"
+    ]
+  }
 }

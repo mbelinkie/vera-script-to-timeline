@@ -1,7 +1,7 @@
 import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
-import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
+import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 import { planDirectClipAudioV2, ROW_AUDIO_NOMINAL_GAIN_DB, type PlaceDirectClipAudioV2, type RowAudioRoleV2 } from "./row-audio-cue.js";
@@ -50,7 +50,7 @@ import {
   type StashSelectedWordsCommandV2,
 } from "./authoring-v2-stash-words.js";
 
-import { resolveYouTubePresentationV2 } from "./authoring-v2-youtube-presentation.js";
+import { isDefaultYouTubeMoveV2, resolveYouTubePresentationV2 } from "./authoring-v2-youtube-presentation.js";
 import type { ResearchPresentationTiming } from "./research-presentation-timing.js";
 
 type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -2586,7 +2586,8 @@ export function applyRowEditV2(
     const candidateValidation = validateScriptDocumentV2(working);
     const invalid = candidateValidation.diagnostics.filter(d => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "YOUTUBE_PRESENTATION_INVALID"].includes(d.code));
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
-    if (!disabling && resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
+    if (!disabling && !isDefaultYouTubeMoveV2(candidate) &&
+        resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
       return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
     }
     // Word identity did not change: fence narrated edits with slot/sequence
@@ -3531,6 +3532,19 @@ export function applyRowEditV2(
       if (!sameAuthoringJsonV2(inventory(current), inventory(replacement))) {
         return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED",
           "Use the dedicated presentation gesture or an explicit placement operation, not a whole-row rewrite.");
+      }
+    }
+    // An exact title-only removal must not leave the generated quote-only
+    // missing-picture slate as a new build blocker. Stash capture has already
+    // retired that slate in its own private row. Leave broader row edits and
+    // independently authored/shared pictures alone.
+    if (current.type === "narration" && replacement.type === "narration") {
+      const removed = current.overlayEvents.filter(event => !replacement.overlayEvents.some(other => other.id === event.id));
+      const box = removed.length === 1 ? removed[0]?.quoteBox : undefined;
+      if (box && sameAuthoringJsonV2(replacement, { ...current,
+        overlayEvents: current.overlayEvents.filter(event => event.id !== removed[0]!.id) })) {
+        const problem = retireUnusedQuoteBackgroundV2(replacement, box.backgroundPayloadId);
+        if (problem) return refused(document, problem.code, problem.message);
       }
     }
     const currentContent = structuredClone(current);

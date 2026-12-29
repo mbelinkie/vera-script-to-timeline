@@ -4,7 +4,7 @@ import {cardAnchorFor, cardAnchorPayload, cardCommentEvidence, cardCommentThread
 import {mountCardComments, renderedCardAnchor} from "../../packages/project-service-host/browser/next/z51-card-comments.js";
 import {cardMenu} from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import {createCommentAccountCapability} from "../../packages/project-service-host/browser/next/comment-account-capability.js";
-import {createRequest, newDiscussionView, takenTypes} from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
+import {createRequest, newDiscussionView, takenTypes, reattachCards} from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import {postCreate} from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 const projectId = "11111111-1111-4111-8111-111111111111";
 const actorId = "22222222-2222-4222-8222-222222222222";
@@ -166,4 +166,37 @@ test("a comment chip goes before the approximate-times note, which stays beside 
     mountCardComments({root,frame:{addEventListener(){},removeEventListener(){}},saved:()=>page});
     assert.deepEqual(kids.map(k=>k.name),["label","chip",...(note?["note"]:[]),"spacer",...(more?["more"]:[])]);
   }
+});
+
+test("graphic discussions identify the saved event, not a payload, source, or neighboring card", () => {
+  const next = structuredClone(head);
+  const row = next.document.activeDraft.blocks[0];
+  const graphic = {kind:"visual",pictureKind:"graphic",payloadId:"title-payload",displayName:"Lower third",
+    source:{kind:"graphic_revision",graphicId:"template",revisionId:"revision"}};
+  row.overlayEvents = [{id:"title",payload:graphic}, {id:"another",payload:{...graphic,payloadId:"another-payload"}},
+    {id:"clip-overlay",payload:{...graphic,pictureKind:"clip"}}];
+  const a = anchor("words","title");
+  assert.deepEqual(reattachCards(next).filter(item => ["title","another","clip-overlay"].includes(item.anchor.cardId))
+    .map(item => item.anchor.cardId),["title","another"]);
+  assert.deepEqual(cardAnchorFor(next.document,"words","title","title-payload"),a);
+  for (const id of ["title-payload","template","revision","another","clip-overlay"])
+    assert.equal(cardAnchorFor(next.document,"words",id,"title-payload"),null);
+  const nextView = {...view,threads:[thread("title-thread",a),thread("other-thread",anchor("words","another"))]};
+  const evidence = cardCommentEvidence(nextView,next);
+  assert.deepEqual(cardCommentThreads(evidence,next,a),["title-thread"]);
+  assert.deepEqual(cardCommentThreads(evidence,next,anchor("words","another")),["other-thread"]);
+  const capture = {projectId,documentRevision:4,liveSequence:7,anchor:a};
+  assert.equal(newDiscussionView(capture,next).context,"Visual · Lower third");
+  assert.deepEqual(createRequest(nextView,capture,"comment",()=>crypto.randomUUID()).operation.anchor,a);
+  const node = {closest:()=>({getAttribute:()=>"words"}),hasAttribute:()=>false,
+    getAttribute:k=>({"data-z33-card":"title","data-z33-payload":"title-payload"})[k]??null};
+  assert.deepEqual(renderedCardAnchor(next.document,node),a);
+  const ambiguous = structuredClone(next);
+  ambiguous.document.activeDraft.blocks[0].primaryVisualSequence.slots.push({id:"title",kind:"return"});
+  assert.equal(cardAnchorPayload(ambiguous.document,a),undefined);
+  assert.equal(reattachCards(ambiguous).some(item=>item.anchor.cardId==="title"),false);
+  row.overlayEvents.shift();
+  assert.equal(cardAnchorPayload(next.document,a),undefined);
+  assert.deepEqual(cardCommentThreads(evidence,next,a),[]);
+  assert.deepEqual(cardCommentThreads(evidence,next,anchor("words","another")),["other-thread"]);
 });

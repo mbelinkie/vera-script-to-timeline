@@ -149,7 +149,7 @@ it("refuses every script edit an Editor sends to a locked script and stores noth
         { method: edit.method, body: json(edit.body), headers: browser }), name + " by browser");
     }
     for (const path of [...browserCommands, "/research-replace/undo", "/research-clip-audio-insert", "/research-clip-audio-prepare",
-      "/research-stash-audio-prepare", `/projects/${h.projectId}/sorting-trial`,
+      "/research-stash-audio-prepare", "/research-audio-prepare", `/projects/${h.projectId}/sorting-trial`,
       ...["operations", "acquire", "job", "preview", "compare", "saved-page"].map(kind => `/projects/${h.projectId}/document/page-authoring/${kind}`),
       "/research-media"]) {
       await refused(await h.request("/authoring" + path, "editor", { method: "POST", headers: browser,

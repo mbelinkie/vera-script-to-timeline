@@ -59,8 +59,14 @@ def _raw(
     }
 
 
-def sample() -> dict[str, Any]:
-    video = {"file": "made-up.mov", "durationS": 12.0, "fps": [30, 1]}
+def sample(rate: Fraction = Fraction(30)) -> dict[str, Any]:
+    fps = [rate.numerator, rate.denominator]
+    duration = str(360 / rate)
+    video = {
+        "file": "made-up.mov",
+        "durationS": 12.0 if rate == 30 else duration,
+        "fps": fps,
+    }
     first = _raw(1, 60, 120, 2.2, 3.7)
     third = _raw(3, 180, 270, 6.2, 8.7)
     rows = []
@@ -181,8 +187,8 @@ def sample() -> dict[str, Any]:
         "schemaVersion": "take-word-marks/1",
         "video": {
             "file": video["file"],
-            "durationS": "12",
-            "fps": [30, 1],
+            "durationS": duration,
+            "fps": fps,
             "sha256": SHA,
         },
         "sourceScript": {

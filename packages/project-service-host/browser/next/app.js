@@ -23,6 +23,7 @@ import { mountBuildHandoff } from "./build-handoff.js";
 import { mountBuildMessages } from "./build-messages.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
+import { createLibraryImportCapability } from "./library-import-target.js";
 import { veraLogo } from "./vera-logo.js";
 import { mountClipBreaker } from "../clip-breaker.js";
 import { readRuntimePace } from "./footer.js";
@@ -54,6 +55,8 @@ let commentAccount;
 // What other people changed since this person last reviewed it (#793). Undefined where the host has it off.
 let catchUp;
 let sessionGet;
+let sharedLibrary = false;
+const libraryImportOperations = new Map();
 let badgeGet;
 let activeLoad;
 let openingComment = false;
@@ -252,6 +255,19 @@ function regionReceipt(project) {
       if (!left && commentAccount?.setArchived(fresh.archived === true, fresh.role)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       return left;
     } };
+  if (sharedLibrary) receipt.libraryImport = createLibraryImportCapability({
+    operations: libraryImportOperations,
+    project: () => savedProject,
+    receipt: () => mountedReceipt,
+    session: () => sessionGet,
+    state: () => edits.state(),
+    access: () => ({ actorId, membershipVersion, admissionGeneration }),
+    redrawing: () => redrawing,
+    async redraw(doc) {
+      if (edits.state()) await edits.show();
+      else await remount(doc, async () => {});
+    },
+  });
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
     showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
   return receipt;
@@ -499,6 +515,7 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
     sessionGet = badgeGet = get;
+    sharedLibrary = sharedCatalog === true;
     async function refreshLibraryCatalog(scriptDocument) {
       const owner = scriptWriter, actor = actorId, admission = admissionGeneration;
       const current = () => scriptWriter === owner && actorId === actor && admissionGeneration === admission &&

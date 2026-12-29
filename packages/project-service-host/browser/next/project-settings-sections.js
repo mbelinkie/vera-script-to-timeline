@@ -1,3 +1,4 @@
+import { debt, condition } from "./unavailable-control.js";
 import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
 // project-settings.js; a control with no data behind it goes through unwired().
@@ -98,10 +99,11 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
   const closure = settings.closure;
   const archive = add(card(h, "archive", cardTitle(h, "Archive"),
     note(h, "Archiving makes the project read-only in Research and Authoring for everyone and takes it off the main list on the home page. Any Producer can bring it back."),
-    !closure && !readOnly && unwired(button(h, "Archive project…", " ps-start"))));
+    !closure && !readOnly && unwired(button(h, "Archive project…", " ps-start"), false, condition("settings.project.archive.no-catalog"))));
   const remove = add(card(h, "delete", cardTitle(h, "Delete project"),
     note(h, "Deleting is permanent. It closes the project for everyone and can’t be undone."),
-    !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
+    !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"), false, condition("settings.project.delete.no-catalog"))));
+  for (const row of [archive, remove]) row.setAttribute("data-audit-controller", String(!!closure));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
   return () => { setting.release(); releaseDescription?.(); releaseRightsBasis?.(); };
@@ -119,9 +121,11 @@ function paid(context) {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
     const live = key && settings.catalogSettings;
+    who.setAttribute("data-catalog-control", sub);
     const explanation = note(h, meaning, " ps-light");
     const row = add(card(h, sub, cardHead(h, name), note(h, about),
-      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly)), explanation));
+      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly, { "svc-asr": condition("settings.catalog.paid-transcription.no-client"), "svc-mt": condition("settings.catalog.paid-translation.no-client"), "svc-tts": debt("settings.paid.narration") }[sub])), explanation));
+    row.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
     if (live) release.push(mountCatalogServicePolicy(context, row, { service: key, field: who, meaning: explanation, readServices }));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
@@ -129,23 +133,24 @@ function paid(context) {
   service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval, "translation");
   service("svc-tts", "Narration voices", "Natural paid voices for the temporary narration. A free basic voice on this computer comes later.", 3,
     "Producers and Editors start jobs after seeing the estimate. Anyone else except Viewers can ask a Producer to approve one job.");
-  const capped = h("input", "", { type: "radio", name: "ps-limit" });
-  const uncapped = h("input", "", { type: "radio", name: "ps-limit", checked: true });
+  const capped = h("input", "", { type: "radio", name: "ps-limit", "data-catalog-control": "monthly-limit" });
+  const uncapped = h("input", "", { type: "radio", name: "ps-limit", checked: true, "data-catalog-control": "no-limit" });
   const amount = h("input", "ps-number ps-dollars", {
     type: "text", inputmode: "decimal", disabled: true, "aria-label": "Monthly limit in dollars",
   });
   const summary = h("span", "ps-about ps-light", null, "No monthly limit is set.");
   const limit = (label, input) => h("label", "ps-limit", null,
-    settings.catalogSettings ? input : unwired(input, readOnly), label);
+    settings.catalogSettings ? input : unwired(input, readOnly, input === capped ? condition("settings.catalog.monthly-limit.no-client") : condition("settings.catalog.no-limit.no-client")), label);
   const limitCard = add(card(h, "limit", cardTitle(h, "Monthly limit"),
     note(h, "One limit for the whole project, across all three services. Running, queued and approved jobs hold their amount, so two people can’t both use the same dollars. At the limit, paid work pauses and VERA uses the free route wherever one exists; transcripts, translations and narration already made stay available."),
     h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", uncapped), limit("Limit to", capped),
       h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
     summary));
+  limitCard.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
   if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
   add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
     h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
-    h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly), "Prefer captions that come with the source"),
+    h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly, debt("settings.paid.prefer-captions")), "Prefer captions that come with the source"),
     note(h, "When a source comes with captions, VERA reads them first.")));
   return keep => { for (const dispose of release) dispose(keep); };
 }
@@ -376,7 +381,7 @@ const resolutions = { "1920x1080": "1920 × 1080 (default)", "3840x2160": "3840 
 const voices = { "inworld-arthur-tts-2-en-us-v1": "Arthur (default)" };
 function resolveRow(h, readOnly) {
   // The design's own line names a computer and a time. Nothing has checked, so only the button shows.
-  return !readOnly && h("div", "ps-resolve", null, h("span"), unwired(button(h, "Check Resolve again", " ps-btn-small")));
+  return !readOnly && h("div", "ps-resolve", null, h("span"), unwired(button(h, "Check Resolve again", " ps-btn-small"), false, debt("settings.resolve.check")));
 }
 function video({ h, add, settings, readOnly, parent, drafts }) {
   let live = true;
@@ -386,13 +391,13 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const fps = select(h, Object.values(rates)), size = select(h, Object.values(resolutions)), sound = select(h, ["48 kHz"]);
   const voice = select(h, Object.values(voices), { "aria-label": "Narrator voice", class: "ps-select ps-voice" });
   const quoteChoice = select(h, [], { class: "ps-select ps-start", disabled: true });
-  for (const control of [fps, size, sound, voice]) { unwired(control, readOnly); control.selectedIndex = -1; }
+  for (const [control, identity] of [[fps, debt("settings.video.frame-rate")], [size, debt("settings.video.resolution")], [sound, debt("settings.video.sample-rate")], [voice, debt("settings.voice.choose")]]) { unwired(control, readOnly, identity); control.selectedIndex = -1; }
   add(card(h, "fmt", cardHead(h, "Video format"),
     h("div", "ps-formats", null, field(h, "Frame rate", fps), field(h, "Resolution", size), field(h, "Audio sample rate", sound)),
     note(h, "Timelines already built keep their format.")));
   add(card(h, "voice", cardHead(h, "Narrator voice"),
     note(h, "A temporary voice reads the narration until the real voice-over is recorded. Choosing a voice costs nothing: narration is voiced when someone builds, Build shows the estimate first, and rows already voiced are reused while their text is unchanged."),
-    h("div", "ps-actions ps-wrap", null, voice, unwired(button(h, "▶ Play sample")))));
+    h("div", "ps-actions ps-wrap", null, voice, unwired(button(h, "▶ Play sample"), false, debt("settings.voice.sample")))));
   settings.inUse().then(({ videoFormat, narratorVoice }) => {
     if (!live) return;
     fps.selectedIndex = Object.keys(rates).indexOf(videoFormat.frameRate);
@@ -404,15 +409,15 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const offered = () => h("span", "ps-offered", null, "In Authoring, this changes what’s offered as soon as it’s saved. The video uses it from the next build.");
   add(card(h, "trlist", cardHead(h, "Transitions"), offered(),
     note(h, "The short list this project uses, chosen from what DaVinci Resolve reports. Only effects VERA has tested in Resolve can be added. When someone applies a transition to a cut in the script, they choose from this list. Each has a starting duration."),
-    resolveRow(h, readOnly), !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"))));
+    resolveRow(h, readOnly), !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"), false, debt("settings.transitions.add"))));
   const cut = name => h("div", "ps-cut", null, h("span", "ps-option-name", null, name),
-    unwired(select(h, ["No default"], { "aria-label": "Default transition, " + name }), readOnly),
+    unwired(select(h, ["No default"], { "aria-label": "Default transition, " + name }), readOnly, { "Presenter → B-roll": debt("settings.transitions.presenter-broll"), "B-roll → Presenter": debt("settings.transitions.broll-presenter"), "B-roll → B-roll": debt("settings.transitions.broll-broll") }[name]),
     h("span", "ps-inline", null, number(h, { disabled: true, "aria-label": "Duration in frames, " + name, class: "ps-number ps-short" }),
       h("span", "ps-frames", null, "frames")));
   add(card(h, "trans", cardHead(h, "Default transitions"), offered(),
     note(h, "Every new cut in the script starts as a Cut. When someone applies a transition to a cut, the default for that kind of cut fills in the transition and its duration, and they can change either for that cut. Choose from the project’s available transitions, or No default."),
     h("div", "ps-cuts", null, cut("Presenter → B-roll"), cut("B-roll → Presenter"), cut("B-roll → B-roll")),
-    !readOnly && h("div", "ps-row", null, unwired(button(h, "Apply to all three")))));
+    !readOnly && h("div", "ps-row", null, unwired(button(h, "Apply to all three"), false, debt("settings.transitions.apply-all")))));
   const template = (title, choice, needs) => h("div", "ps-template", null,
     h("div", "ps-preview", { "aria-hidden": "true" }, h("span", "ps-preview-text", null, "preview")),
     h("div", "ps-template-choice", null, h("label", "ps-field", null, h("span", "ps-label", null, title),
@@ -422,7 +427,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   add(card(h, "tpl", cardHead(h, "Graphics templates"),
     note(h, "Read from DaVinci Resolve. To add a template, save it as a Fusion title template. Save in Resolve, then Check Resolve again. Each quote box or lower third in the script can still use its own."),
     resolveRow(h, readOnly),
-    quote, template("Lower third", unwired(select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), readOnly),
+    quote, template("Lower third", unwired(select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), readOnly, debt("settings.templates.lower-third")),
       "Needs fields for name and title.")));
   const quoteFields = quote.querySelector(".ps-template-choice");
   quoteFields.append(unavailable);
@@ -524,13 +529,13 @@ function delivery({ h, add, readOnly }) {
   const fact = (label, value) => [h("span", "ps-fact", null, label), h("span", "ps-anywhere", null, value)];
   add(card(h, "drive", cardTitle(h, "Drive uploads"),
     h("div", "ps-facts", null, fact("Drive account", "Not connected"), fact("Upload folder", "—")),
-    !readOnly && h("div", "ps-actions ps-wrap", null, unwired(button(h, "Connect Google Drive…", " ps-btn-drive"))),
+    !readOnly && h("div", "ps-actions ps-wrap", null, unwired(button(h, "Connect Google Drive…", " ps-btn-drive"), false, debt("settings.delivery.connect-drive"))),
     note(h, "Each build still asks whether to upload. Uploads go to this folder and aren’t shared.")));
   add(card(h, "presets", cardHead(h, "Render presets"),
     note(h, "Presets are made and saved in DaVinci Resolve. Choose the few this project’s builds can use; only presets VERA has tested to render MP4 can be added. In Build, Render MP4 starts off, with the default already chosen for when someone turns it on. Applies from the next build."),
     resolveRow(h, readOnly),
     note(h, "No presets chosen. Builds still make the timeline; Render MP4 is unavailable in Build until a preset is chosen."),
-    !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"))));
+    !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"), false, debt("settings.render-presets.add"))));
 }
 
 const groups = [

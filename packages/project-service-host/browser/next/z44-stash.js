@@ -1,10 +1,11 @@
+import { debt, condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { wireStashSize } from "./view-preferences.js";
 import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
 import { row2Selected, row2Tab } from "./z11-row2-data.js";
 import { approximateTimesMark, rowHasApproximateTimes } from "./approximate-times.js";
-import { projectZ44, stashBreakdown, stashName, clipPresentation } from "./z44-stash-model.js";
+import { projectZ44, stashBreakdown, stashName, clipPresentation, visibleZ44Entries } from "./z44-stash-model.js";
 
 export function z44Template(savedProject, requested) {
   if (!savedProject?.head?.document ||
@@ -93,11 +94,13 @@ export function z44ChromePart(document, template, viewport, marker, breakdown, s
 const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
 const stop = event => event.preventDefault();
 export function z44Inert(root, writable = false) {
+  root.setAttribute("data-audit-stash-writable", String(!!writable));
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
     if (control.hasAttribute("data-strel")) continue;
     if (control.hasAttribute("data-z44-readonly-content")) continue;
     control.removeAttribute("disabled");
-    if (control.hasAttribute("data-z44-group-fold") || control.hasAttribute("data-z44-section-fold")) {
+    if (control.hasAttribute("data-z44-group-fold") || control.hasAttribute("data-z44-section-fold") ||
+        control.hasAttribute("data-z44-note-fold")) {
       control.setAttribute("type", "button");
       continue;
     }
@@ -106,7 +109,25 @@ export function z44Inert(root, writable = false) {
       control.setAttribute("aria-expanded", "false");
       continue;
     }
-    control.setAttribute("data-z44-unwired", "");
+    markUnavailable(control, "data-z44-unwired", controlDescriptor(control, {
+      "data-addnote": debt("stash.add-note"),
+      "data-addnotemenu": debt("stash.add-menu"),
+      "data-addsec": debt("stash.add-section"),
+      "data-hidedone": debt("stash.hide-completed"),
+      "data-done": debt("stash.complete-item"),
+      "data-open": debt("stash.edit-item"),
+      "data-more": condition("stash.item-menu.read-only"),
+      "data-sechead": condition("stash.section-fold.no-controller"),
+      "data-secmorest": debt("stash.section-menu"),
+      "data-chev": condition("stash.note-fold.no-controller"),
+      "data-footthumb": debt("stash.attachment-preview-thumb"),
+      "data-foottitle": debt("stash.attachment-preview-title"),
+      "data-clipopen": debt("stash.clip-open"),
+      "data-stfind": debt("stash.find-source"),
+      "data-streplace": debt("stash.replace-source"),
+      "data-secnote": debt("stash.section-add-note"),
+      "data-secclip": debt("stash.section-add-clip")
+    }));
     if (control.localName === "button") control.setAttribute("type", "button");
     control.addEventListener("click", stop);
     if (control.localName === "input") {
@@ -256,7 +277,7 @@ function renderEntry(document, viewport, entry, model, fold = null) {
     (entry.kind === "clip" && paths.clipRow[shape]) || paths.row[shape], entry, { shallow: true });
   node.setAttribute("role", "treeitem"); // r36's role; the lift does not carry role attributes.
   node.setAttribute("data-z44-parent", entry.parentRowId ?? "");
-  if (entry.hasChildren) node.setAttribute("aria-expanded", "true");
+  if (entry.hasChildren) node.setAttribute("aria-expanded", String(!(fold?.kind === "note" && fold.collapsed)));
   else node.removeAttribute("aria-expanded");
   if (entry.groupId) {
     node.setAttribute("data-z44-group-id", entry.groupId);
@@ -264,11 +285,14 @@ function renderEntry(document, viewport, entry, model, fold = null) {
   }
   const chevron = entryPart(document, viewport, fold || entry.hasChildren ? paths.chev : paths.noChev, entry);
   if (fold) {
-    chevron.setAttribute("data-z44-group-fold", entry.groupId);
+    const noteFold = fold.kind === "note";
+    const id = noteFold ? entry.rowId : entry.groupId;
+    chevron.setAttribute(noteFold ? "data-z44-note-fold" : "data-z44-group-fold", id);
     chevron.setAttribute("aria-expanded", String(!fold.collapsed));
-    chevron.setAttribute("aria-label", (fold.collapsed ? "Expand" : "Collapse") + " saved group");
+    chevron.setAttribute("aria-label", (fold.collapsed ? "Expand" : "Collapse") +
+      (noteFold ? " items under " + quoted(stashName(entry, 80)) : " saved group"));
     chevron.textContent = fold.collapsed ? "▸" : "▾";
-    chevron.addEventListener("click", () => fold.toggle(entry.groupId));
+    chevron.addEventListener("click", () => fold.toggle(id));
   }
   node.append(chevron);
   const checkbox = entryPart(document, viewport, paths.done, entry);
@@ -367,9 +391,12 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     }
     if (noItems && section.id !== null) group.append(sectionPart(document, viewport, paths.emptyMessage, section));
     let groupNode, previousGroup;
-    for (const entry of section.entries) {
+    for (const entry of visibleZ44Entries(section.entries, folding?.toggleNote ? folding.foldedNotes : null)) {
       if (!entry.groupId) {
-        group.append(renderEntry(document, viewport, entry, savedProject.head.document));
+        const noteFold = entry.kind === "note" && entry.hasChildren && folding?.toggleNote
+          ? { kind: "note", collapsed: Boolean(folding.foldedNotes?.has(entry.rowId)), toggle: folding.toggleNote }
+          : null;
+        group.append(renderEntry(document, viewport, entry, savedProject.head.document, noteFold));
         previousGroup = null;
         continue;
       }
@@ -407,6 +434,7 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
       }
     }
   }
+  root.setAttribute("data-audit-stash-folding", String(!!folding?.toggleSection));
   z44Inert(root, writable);
   wireStashSize(root, preferences);
   return root;

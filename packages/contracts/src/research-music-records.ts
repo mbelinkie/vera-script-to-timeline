@@ -1,5 +1,5 @@
 import type { ResearchMusicSelectionV2 } from "./generated/contracts-v2.js";
-import { readResearchLibraryItem } from "./research-library-records.js";
+import { readResearchLibraryItem, type ResearchImportProvenance } from "./research-library-records.js";
 
 export const MAX_RESEARCH_AUDIO_BYTES = 50 * 1024 * 1024;
 const MAX_DURATION_MS = 30 * 60_000;
@@ -9,10 +9,11 @@ export type MusicSelection = Omit<ResearchMusicSelectionV2, "sourceVersion" | "p
 export type ResearchAudioRole = "sound_effect" | "ambience" | "music" | "speech";
 export type AudioSelection = MusicSelection & { role?: ResearchAudioRole; speechExcerpt?: string; createdAt?: string };
 export type VerifiedAudioSelection = AudioSelection & { sourceVersion: number; playbackHash: string };
-export type ResearchAudioChoice =
+export type ResearchAudioChoice = (
   | { status: "candidate"; selection: VerifiedAudioSelection & { role: ResearchAudioRole } }
   | { status: "unassigned"; selection: AudioSelection & { sourceVersion: number; playbackHash?: string } }
-  | { status: "relink_required" | "unavailable"; selection: AudioSelection };
+  | { status: "relink_required" | "unavailable"; selection: AudioSelection }
+) & { importProvenance?: ResearchImportProvenance };
 
 export type ResearchMusicChoice =
   | { status: "candidate"; selection: ResearchMusicSelectionV2 }

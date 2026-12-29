@@ -55,12 +55,14 @@ export default {
 
 function composeLive(ctx, root, basis, saved, model) {
   const { edits, document } = ctx, view = document.defaultView;
+  root.setAttribute("data-audit-audio-editable", "true");
+  root.setAttribute("data-audit-audio-timing", "checking");
   const session = sessionFor(edits, saved), first = !session.opened;
   session.opened = true;
   const find = name => root.querySelector('[data-f="' + name + '"]');
   let body = root.children[1];
   const say = message => {
-    const note = body.querySelector('[id="z71-fade-note"]');
+    const note = body.querySelector('[id="s17-fdn"]');
     if (note) (note.children[0]?.tagName ? note.children[0] : note).textContent = message;
   };
   const waves = new AbortController(), editable = [];
@@ -71,6 +73,7 @@ function composeLive(ctx, root, basis, saved, model) {
     if (!control || editable.includes(control)) return control;
     control.disabled = false;
     for (const attr of ["disabled", "aria-disabled", "tabindex"]) control.removeAttribute(attr);
+    control.removeAttribute("data-z70-unwired");
     editable.push(control);
     return control;
   };
@@ -237,6 +240,7 @@ function composeLive(ctx, root, basis, saved, model) {
     if (painted) renew();
     say(hint);
     panel = createTrimPanel({ document, root, body, basis, cue: saved, geometry, ui: session, actions: act, enable, idle });
+    root.setAttribute("data-audit-audio-timing", "ready");
     find("loop")?.setAttribute("aria-pressed", String(session.loop));
     if (session.peaks) panel.setPeaks(session.peaks);
     else if (typeof edits.readAudioWaveform === "function") {
@@ -336,6 +340,7 @@ function composeLive(ctx, root, basis, saved, model) {
     if (!current() || pending) return;
     if (completeGeometry(geometry)) { session.geometry = geometry; compose(geometry); return; }
     if (painted) { session.geometry = null; renew(); }
+    root.setAttribute("data-audit-audio-timing", "unverified");
     say("Full, Low and Remove work now. Timing and fades need this project’s prepared narration.");
   });
   const title = find("ftitle");

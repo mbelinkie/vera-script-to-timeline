@@ -78,7 +78,7 @@ function bindings(model) {
   }
   field("0.2.0", "tmix");
   put("0.2.0.0.0", { "aria-label": "Fades" });
-  const note = "z71-fade-note";
+  const note = "s17-fdn";
   for (const [i, key, label, value] of [[0, "fadeIn", "Fade in", fade(model.fadeInMs)],
     [1, "fade", "Fade out", fade(model.fadeOutMs, model.legacyFadeOutFrames)]]) {
     const p = "0.2.0.0.0." + i;
