@@ -5,7 +5,7 @@
  * read; the stored copy only gives the renderer a path and never grants access.
  */
 import {
-  findYouTubePresentationOwnerV2, resolveYouTubePresentationV2,
+  findYouTubePresentationOwnerV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2,
 } from "@vera/contracts/authoring-v2";
 import { sourceFramesForDurationV2 } from "@vera/contracts/compiler-core-v2";
 import type { ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
@@ -143,7 +143,7 @@ export async function prepareYouTubePageComposites(authored: ScriptDocumentV2,
       continue;
     }
     let framing: YouTubePresentationCropV2 | null = TOP;
-    if (state.frames.length || state.groups.length) {
+    if (!isDefaultYouTubeMoveV2(state)) {
       const resolved = resolveYouTubePresentationV2(state, await options.readTiming(authored, rowId, payloadId, signal));
       framing = resolved.status === "ready" ? youTubeStillFraming(resolved.input) : null;
     }

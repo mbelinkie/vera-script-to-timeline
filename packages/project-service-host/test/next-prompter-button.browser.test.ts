@@ -37,7 +37,7 @@ it.each([1400, 1024])("stands beside Build and fits, as pictures 1 and 1b draw i
     return { text: (node as HTMLElement).innerText.replace(/\s+/gu, " ").trim(), left, right, top, height, cut: node.scrollWidth > node.clientWidth };
   }));
   expect(boxes.map(({ text }) => text)).toEqual(["↶ Undo", "▾", "Sort rows", "History", (width === 1024 ? "Contributions" : "Show contributions") + " —",
-    expect.stringMatching(/^Library/u), expect.stringMatching(/^Stash/u), expect.stringMatching(/^Comments/u), "Recording 11", "Prompter", "Build"]);
+    "Presenter takes", expect.stringMatching(/^Library/u), expect.stringMatching(/^Stash/u), expect.stringMatching(/^Comments/u), "Recording 11", "Prompter", "Build"]);
   expect(boxes.some(({ cut }) => cut)).toBe(false);
   boxes.slice(1).forEach((box, i) => expect(box.left, box.text).toBeGreaterThanOrEqual(boxes[i]!.right));
   const [button, build] = boxes.slice(-2) as [typeof boxes[number], typeof boxes[number]];

@@ -1,3 +1,4 @@
+import { markUnavailable, condition } from "./unavailable-control.js";
 // DF-51: the selection toolbar has no persistence authority. The owner may
 // hand the immutable text/offset intent to the queued writer (phase 3).
 import { captureRowTransform, resolveSelection, rowTransformRange, captureStashSelection } from "./z51-selection-model.js";
@@ -105,7 +106,13 @@ export function renderSelectionToolbar(document, viewport, { actions, bad }) {
     const template = { first, next, group }[item.border];
     const button = instance(template, document, viewport, { "data-cmt-selbtn": item.key, text: item.label });
     if (item.disabled) button.setAttribute("aria-disabled", "true");
-    else if (!item.available) button.setAttribute("data-z51-unwired", "");
+    else if (!item.available) markUnavailable(button, "data-z51-unwired", {
+      comment: condition("script.selection.comment.no-capability"),
+      stash: condition("script.selection.stash.no-controller"),
+      split: condition("script.selection.row-shape.no-controller"),
+      joinprev: condition("script.selection.row-shape.no-controller"),
+      joinnext: condition("script.selection.row-shape.no-controller"),
+    }[item.key]);
     if (item.sectionBreak) button.setAttribute("data-z51-section-break", "");
     buttons.append(button);
   }
@@ -203,6 +210,10 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     }
     current = { ...selected, snapshot, words };
     bar = renderSelectionToolbar(document, viewport(), { actions, bad });
+    bar.setAttribute("data-audit-comment-account", String(!!commentable()));
+    bar.setAttribute("data-audit-stash-words", String(!!onStash));
+    bar.setAttribute("data-audit-row-shape", String(!!onTransform));
+    bar.setAttribute("data-audit-comment-range", String(!!words?.startTokenId && !!words?.endTokenId));
     const pos = selectionPosition(selected.rect, scroller.getBoundingClientRect(), scroller.scrollTop, scroller.clientWidth);
     Object.assign(bar.style, { top: pos.top + "px", left: pos.left + "px" });
     bar.addEventListener("mousedown", event => event.preventDefault());

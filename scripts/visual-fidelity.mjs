@@ -390,6 +390,20 @@ export function validateReferences(references) {
           validateHashEntry(`${design.id} ${name}`, entry);
         }
         break;
+      case "metadata-only":
+        invariant(design.role === "feature" && design.carries.length === 0,
+          `${design.id}: metadata-only references cannot carry design authority`);
+        invariant(typeof design.revision === "string" && /^r[0-9]+(?:\.[0-9]+)?[A-Za-z]?$/.test(design.revision),
+          `${design.id}: metadata-only reference needs an exact approved revision`);
+        invariant(/^https:\/\/github\.com\/mbelinkie\/vera-(?:script-to-timeline|research-video-clips)\/issues\/[1-9][0-9]*(?:#issuecomment-[1-9][0-9]*)?$/.test(design.accepted.link),
+          `${design.id}: metadata-only acceptance needs an exact VERA issue link`);
+        invariant(typeof source.note === "string" && source.note.trim().length > 0 &&
+          Object.keys(source).every((key) => ["kind", "note"].includes(key)),
+          `${design.id}: metadata-only source must contain only kind and a non-renderability note`);
+        for (const field of ["entries", "companions", "supplements", "viewports"]) {
+          invariant(!Object.hasOwn(design, field), `${design.id}: metadata-only reference cannot have ${field}`);
+        }
+        break;
       case "covered-by":
       case "unlocated":
         break;
@@ -403,7 +417,11 @@ export function validateReferences(references) {
     }
   }
   for (const design of references.designs) {
-    for (const carried of design.carries) invariant(ids.has(carried), `${design.id} carries unknown design ${carried}`);
+    for (const carried of design.carries) {
+      invariant(ids.has(carried), `${design.id} carries unknown design ${carried}`);
+      invariant(references.designs.find((candidate) => candidate.id === carried).source.kind !== "metadata-only",
+        `${design.id} cannot carry metadata-only design ${carried}`);
+    }
     if (design.source.kind === "covered-by") {
       for (const id of design.source.designs) invariant(ids.has(id), `${design.id} is covered by unknown design ${id}`);
     }
@@ -587,6 +605,8 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     invariant(authority && authority.role !== "inherited", `${label}: authority ${region.authority} is not an accepted design`);
     const reference = designs.get(region.reference?.design);
     invariant(reference, `${label}: unknown reference design ${region.reference?.design}`);
+    invariant(authority.source.kind !== "metadata-only" && reference.source.kind !== "metadata-only",
+      `${label}: metadata-only design is not a renderable authority or reference`);
     invariant(reference.id === authority.id || reference.carries.includes(authority.id),
       `${label}: scope of authority: ${reference.id} does not own or carry ${authority.id}`);
     invariant(Object.hasOwn(reference.entries ?? {}, region.reference.entry),
@@ -865,9 +885,11 @@ export function validateStateBook(book, references) {
     ids.add(state.id);
     const design = designs.get(state.design);
     invariant(design && design.role !== "inherited", `${label}: ${state.design} is not an accepted design`);
+    invariant(design.source.kind !== "metadata-only", `${label}: metadata-only design is not renderable`);
     invariant(Object.hasOwn(design.entries ?? {}, state.entry), `${label}: ${design.id} has no renderable entry ${state.entry}`);
     const governing = designs.get(state.governing);
     invariant(governing && governing.role !== "inherited", `${label}: governing design ${state.governing} is not an accepted design`);
+    invariant(governing.source.kind !== "metadata-only", `${label}: metadata-only design cannot govern a rendered state`);
     invariant(governing.id === design.id || design.carries.includes(governing.id),
       `${label}: scope of authority: ${design.id} does not own or carry ${governing.id}`);
     invariant(state.frame === null || (typeof state.frame === "string" && state.frame.length > 0),

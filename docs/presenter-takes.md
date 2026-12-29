@@ -519,7 +519,8 @@ How to read the result:
 VERA does the whole job from chosen files: checks each one, makes previews,
 pairs separate sound, finds the takes and lists them in the project. The local
 authoring service runs it, one step of one file at a time. Editors and producers
-only; viewers are refused, for looking too. There is no screen yet.
+only; viewers are refused, for looking too. In Presenter takes, open
+**Recordings → Add recordings** and choose the local files.
 
 **Where things are.** Originals are read in place and never copied, changed or
 uploaded. A private folder beside the identity file
@@ -532,23 +533,26 @@ be used, importing is unavailable and writing still works.
 
 | Request | What it does |
 |---|---|
-| `GET` | Every file with its status, progress, time left and sync |
+| `GET` | Every file with its status, progress, time left and sync. `working` marks files running or queued for a worker step. A sound file waiting for pairing can report `waiting` with `working: false`. Project-level `busy` stays true while a step is finishing, including after cancellation. |
 | `POST /choose` | Opens this Mac's file chooser; answers when it closes |
+| `POST /files/<id>/choose` | Opens the chooser for one separate sound file and pairs the clip with that selection only |
 | `POST /cancel`, `/files/<id>/cancel` | Stops everything unfinished, or one file |
 | `POST /files/<id>/retry` | Carries on from the step that stopped |
-| `POST /files/<id>/sync` | `{"sound": "separate" or "camera", "nudgeFrames": 0}`. The nudge is the whole amount, positive is later |
+| `POST /files/<id>/sync` | Send `sound` (`separate` or `camera`), `nudgeFrames` (the whole amount, positive is later), and `syncVersion` (the displayed `sync.version`). A stale version returns `409 sync_changed`. |
 | `POST /files/<id>/pair` | Compares a clip with every sound file listed |
 | `POST /files/<id>/use-as-recording` | Treats a sound file no clip uses as a recording |
+| `POST /files/<id>/remove` | Removes an unreadable or unmatched entry from the import list, keeping the original file in place |
+| `POST /files/<id>/keep` | Keeps an unmatched entry in the list without takes or a warning |
 
 **Statuses.** `waiting`, `checking`, `preparing`, `lining_up_sound`,
-`finding_takes`, `publishing` and `done` need nobody. These wait for a person,
+`finding_takes`, `publishing`, `done` and `kept` need nobody. These wait for a person,
 while other files carry on:
 
-- `cant_read`: missing, damaged, not a recording, or without sound. Retry.
+- `cant_read`: missing, damaged, not a recording, or without sound. Retry, choose another file or remove the entry.
 - `check_sync`: no sound file could be trusted, or one chosen with the clip could
-  not be read. Set the sync, use the camera sound, or add the right file and
-  retry the clip. Nothing is listed until then.
-- `not_matched`: nobody says any of this script. It is not listed. Retry.
+  not be read. Set the sync, use the camera sound, choose a different sound file
+  or search again. Nothing is listed until then.
+- `not_matched`: nobody says any of this script. Retry, remove the entry or keep it without takes.
 - `unused_sound`: there are clips in the list and none uses it. It is not read as
   a recording by itself, because that could list the same takes twice. Pair it
   with its clip, or use it as a recording.
@@ -577,6 +581,35 @@ while other files carry on:
 - Time left uses the speed measured in this project. Before the first file is
   done it assumes 1.5 times the recording's length (#45), and
   `remainingBasis` is `earlier_measurement`.
+
+### Private recording previews
+
+Project members can read `GET /authoring/projects/<projectId>/presenter-recordings/<recordingId>/preview`
+through the authoring session. The same resource is available through the local
+bearer API at `/v1/projects/…`. Append `/video`, `/audio` or `/waveform` for the
+media, with ordinary HTTP `Range` headers for byte seeking. Audio-only
+recordings have no video. Responses use `Cache-Control: no-store`.
+
+The metadata gives the recording's exact `frameRate`, `frameCount`,
+`atFrameZero` for picture and sound, and `audioDuration`. Add
+`?startFrame=N&endFrame=M` for the exact endpoints of a zero-based, half-open
+reading range. Times are seconds as fractions with decimal-string numerator
+and denominator. Each frame adds the inverse frame rate to the time at frame
+zero. The separate sound clock includes the picture's start on the pairing
+clock, the measured offset, and the whole-frame nudge.
+
+Recordings with picture also serve `/camera-audio` and `/camera-waveform`.
+Read `cameraAudio` at frame zero and at the range endpoints for the camera
+track's times, and `cameraAudioDuration` for its length. Use these when a
+reading extends before zero or past `audioDuration` on the separate track.
+Publishing a newer analysis keeps the local preview available when the source
+and selected sound timing still match.
+
+A known recording with unavailable local media returns `409 offline` or the
+import's preview problem. A host without imports returns
+`503 presenter_media_unavailable`. Retry on the import file can generate receipts
+for older sound-only previews or make a missing private proxy without finding
+the takes again. Original recording bytes stay on the import host.
 
 ### Mac checks: not yet done
 

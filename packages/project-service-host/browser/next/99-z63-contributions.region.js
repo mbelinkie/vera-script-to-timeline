@@ -1,6 +1,7 @@
 import { mountContributionsPanel } from "./contributions-panel.js";
 import { mountContributionAnnotations } from "./contributions-annotations.js";
 import { locateContributionTarget, scrollContributionTarget } from "./z63-contribution-targets.js";
+import { condition, markUnavailable } from "./unavailable-control.js";
 import { isAuthoringRole } from "./authoring-role.js";
 import { sortingRequested } from "./z56-sorting.js";
 import { canSort } from "./z56-sort-bar-model.js";
@@ -32,9 +33,11 @@ export default {
       if (!button) return;
       if (panel && connection.state.projection && !sorting()) {
         button.removeAttribute("data-z11-unwired");
+        button.setAttribute("data-audit-controller", "true");
         button.setAttribute("aria-expanded", String(expanded));
       } else {
-        button.setAttribute("data-z11-unwired", "");
+        markUnavailable(button, "data-z11-unwired", condition("header.toolbar.contributions.not-ready"));
+        button.setAttribute("data-audit-controller", "false");
         button.setAttribute("aria-expanded", "false");
       }
       const label = button.getAttribute("aria-label"), said = label.replace(/(?:Shows|Hides)(?= the contributions bar\.$)/u,

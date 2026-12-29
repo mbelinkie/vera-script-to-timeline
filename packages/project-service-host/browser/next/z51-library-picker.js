@@ -2,6 +2,7 @@
 // text selection. Navigation, searching and dismissal do not edit the script.
 import { capturePickerTarget, resolvePickerTarget, captureLibraryCard, captureStillCard } from "./z53-card-drag-model.js";
 import { tabAddress, openAddress, rememberOpener } from "./sidebar-navigation.js";
+import { quoteTargetFromSelection, resolveQuoteTarget } from "./z54-quote-placement-model.js";
 import { matchesQuery } from "./z40-library-filter.js";
 import { loggedDate } from "./z41-library-data.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
@@ -16,24 +17,32 @@ export function cancelVisualPicker(edits, doc) {
 }
 export function currentVisualPicker(edits) {
   const pick = pending.get(edits);
-  if (pick && edits.writable && resolvePickerTarget(edits.state()?.document, pick.destination)) return pick;
+  if (!pick) return null;
+  const model = edits.state()?.document;
+  // Keep a stale quote intent visible until dismissed: never silently fall
+  // back to a new caret when its original words have changed.
+  if (edits.writable && (pick.media === "quote"
+    ? model?.projectId === pick.target.projectId && model?.id === pick.target.documentId
+    : resolvePickerTarget(model, pick.destination))) return pick;
   pending.delete(edits);
   return null;
 }
 export function beginVisualPicker(ctx, media, rowId, snapshot, basis) {
   const { edits, document, savedProject } = ctx;
   const model = edits.state()?.document;
-  if (!edits.writable || !["clip", "still"].includes(media)) return false;
-  const destination = capturePickerTarget(model, rowId, snapshot);
-  if (!destination || basis && JSON.stringify(destination.target) !== JSON.stringify(basis)) return false;
+  if (!edits.writable || !["clip", "still", "quote"].includes(media)) return false;
+  const target = media === "quote" ? quoteTargetFromSelection(model, snapshot) : null;
+  const destination = media === "quote" ? null : capturePickerTarget(model, rowId, snapshot);
+  if (media === "quote" ? !target || target.rowId !== rowId
+    : !destination || basis && JSON.stringify(destination.target) !== JSON.stringify(basis)) return false;
   const opener = document.querySelector("[data-menu-pop]") ?? document.querySelector('[data-addvisual="' + CSS.escape(rowId) + '"]');
   const rect = opener?.getBoundingClientRect();
-  pending.set(edits, Object.freeze({ media, destination: structuredClone(destination),
+  pending.set(edits, Object.freeze({ media, ...(target ? { target } : { destination: structuredClone(destination) }),
     point: rect ? { x: rect.left, y: rect.top } : null }));
   const view = document.defaultView;
   const address = tabAddress(view.location.href, "library");
   if (address !== view.location.href) {
-    rememberOpener("library", '#z20-script [data-addvisual="' + CSS.escape(rowId) + '"]');
+    rememberOpener("library", '#z20-script [' + (target ? "data-prose" : "data-addvisual") + '="' + CSS.escape(rowId) + '"]');
     void openAddress(savedProject, view, address);
   }
   change(document);
@@ -218,18 +227,37 @@ export function mountVisualPicker(ctx, interior, footageList) {
       if (shown) { clear(); cancelVisualPicker(edits, document); }
       return;
     }
-    if (shown === pick) { if (pick.media === "clip") clips(); return; }
+    if (shown === pick) {
+      if (pick.media === "clip") clips();
+      if (pick.media === "quote") message(resolveQuoteTarget(edits.state()?.document, pick.target)
+        ? "Choose Place in script… on a saved quote to attach it to the selected words."
+        : "The selected words changed. Cancel and choose the words again.");
+      return;
+    }
     clear();
     shown = pick;
     strip = document.createElement("div");
     strip.setAttribute("data-z51-library-picker", "");
-    const label = pick.media === "clip" ? "Add footage" : "Add still image";
+    const label = pick.media === "quote" ? "Add EV24 Quote Box" : pick.media === "clip" ? "Add footage" : "Add still image";
     strip.setAttribute("role", "dialog");
     strip.setAttribute("aria-label", label);
     const header = document.createElement("div");
     header.setAttribute("data-z51-picker-header", "");
     const title = document.createElement("strong"); title.textContent = label;
     header.append(title);
+    if (pick.media === "quote") {
+      strip.setAttribute("data-z51-quote-picker", "");
+      header.append(button("Cancel", () => {
+        cancelVisualPicker(edits, document);
+        document.querySelector('[data-prose="' + CSS.escape(pick.target.rowId) + '"]')?.focus();
+      }));
+      const status = document.createElement("div");
+      status.setAttribute("role", "status");
+      strip.append(header, status);
+      interior.prepend(strip);
+      refresh();
+      return;
+    }
     if (pick.media === "clip") {
       const control = document.createElement("label");
       used = document.createElement("input"); used.type = "checkbox";

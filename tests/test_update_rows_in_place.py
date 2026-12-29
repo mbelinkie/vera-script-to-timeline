@@ -30,6 +30,7 @@ from test_update_timeline_cli import (
 )
 from vera_timeline_agent import timeline_baseline
 from vera_timeline_agent import timeline_update as planning
+from vera_timeline_agent import timeline_update_native as native
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
 from vera_timeline_agent.build_timeline_once import exclusive_resolve_build
@@ -43,6 +44,14 @@ from vera_timeline_agent.timeline_rows import row_changes, with_own_spans
 from vera_timeline_agent.workflow_v2 import _MARKER_COLORS, _marker_stamp, _stamp
 
 SCENARIOS = Path(__file__).parent / "data" / "review_scenarios"
+
+
+@pytest.fixture(autouse=True)
+def enable_unverified_row_updates(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    if getattr(request, "param", True):
+        monkeypatch.setattr(planning, "ALLOW_ROW_STRUCTURE_CHANGES", True)
 
 
 class RowMedia(Media):
@@ -78,6 +87,10 @@ class RowTimeline(Timeline):
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
         self.calls: list[tuple[str, int]] = []
+        self.track_names: dict[tuple[str, int], str] = {}
+
+    def GetTrackName(self, kind: str, index: int) -> str:
+        return self.track_names.get((kind, index), "")
 
     def MoveItems(
         self, items: list[Item], position: dict[str, float], linked: bool = True
@@ -108,7 +121,12 @@ class RowProject(Project):
         track = self.current.tracks[kind, info["trackIndex"]]
         assert not any(i.start < start + length and start < i.GetEnd() for i in track)
         name = info["mediaPoolItem"].name
-        item = RowItem(f"new-{kind}-{name}-{start}", start, length, Media(name))
+        item = RowItem(
+            f"new-{kind}-{info['trackIndex']}-{name}-{start}",
+            start,
+            length,
+            Media(name),
+        )
         item.source_start = info["startFrame"]
         item.timeline = self.current
         track.append(item)
@@ -171,6 +189,9 @@ class Finished(Case):
         slots = {t["id"]: (t["kind"], t["index"]) for t in view["tracks"]}
         for slot in slots.values():
             self.timeline.tracks.setdefault(slot, [])
+        self.timeline.track_names.update(
+            {slots[track["id"]]: track.get("name", "") for track in view["tracks"]}
+        )
         paths = {source["id"]: source["path"] for source in view["sources"]}
         observed = []
         for event in view["events"]:
@@ -424,6 +445,35 @@ def _calls(case: Case) -> list[tuple[str, int]]:
 def _names(case: Case) -> list[tuple[str, int]]:
     items = sorted(case.timeline.tracks["video", 1], key=lambda item: item.start)
     return [(item.media.name, item.start) for item in items if item.media]
+
+
+@pytest.mark.parametrize("enable_unverified_row_updates", [False], indirect=True)
+@pytest.mark.parametrize(
+    ("old", "new", "blocked"),
+    [
+        ([A, B, C], [A, D, B, ("c", "c", 14)], "d"),
+        ([A, D, B, C], [A, B, ("c", "c", 14)], "d"),
+        ([A, B, D, C], [D, A, B, ("c", "c", 14)], "d"),
+    ],
+)
+def test_unverified_row_structure_is_refused_but_length_changes_still_work(
+    old: list[tuple[str, str, int]],
+    new: list[tuple[str, str, int]],
+    blocked: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _finished(tmp_path, monkeypatch, old, new)
+    before = native.snapshot(case.timeline)
+    with pytest.raises(NeedsAction, match="tested in real Resolve"):
+        case.run([blocked])
+    assert native.snapshot(case.timeline) == before
+    assert not _calls(case) and not case.project.imported
+    assert case.resolve.saves == 0 and len(case.project.timelines) == 1
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
+    assert [name for name, _ in _names(case)] == [name for _, name, _ in old]
+    assert case.item("event-c").duration == 14
 
 
 def test_an_added_row_alone_leaves_the_other_changes_for_later(
@@ -800,6 +850,84 @@ def test_a_new_row_on_a_track_the_timeline_lacks_is_refused(
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
     refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
     assert "track the timeline does not have" in refused["d"]
+
+
+@pytest.mark.parametrize(
+    "when",
+    ["unchanged", "before planning", "during import", "during moves", "no anchor"],
+)
+def test_a_new_overlay_requires_the_original_track(
+    when: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _script("build-1", [A, B, C])
+    new = _script("build-2", [A, D, B, C])
+    for script, row in ((old, "c"), (new, "d")):
+        _, manifest, view = script
+        manifest["tracks"].append({"id": "v2"})
+        view["tracks"].append(
+            {"id": "v2", "kind": "video", "index": 2, "name": "Overlays"}
+        )
+        overlay = copy.deepcopy(
+            next(e for e in view["events"] if e["id"] == f"event-{row}")
+        )
+        overlay.update(id=f"overlay-{row}", trackId="v2", sourceId="src-a")
+        overlay["v2Event"].update(
+            eventId=overlay["id"], trackId="v2", kind="overlay_visual"
+        )
+        manifest["events"].append(overlay["v2Event"])
+        view["events"].append(overlay)
+    # The original overlay also remains in the new build.
+    overlay = copy.deepcopy(old[2]["events"][-1])
+    overlay["recordRange"]["startFrame"] += 10
+    overlay["v2Event"]["recordRange"] = {"startFrame": 30, "endFrame": 40}
+    new[1]["events"].append(overlay["v2Event"])
+    new[2]["events"].append(overlay)
+    case = Finished(tmp_path, monkeypatch, old, new)
+    timeline = case.timeline
+    assert isinstance(timeline, RowTimeline)
+    if when == "unchanged":
+        assert case.run(["d"])["status"] == "updated"
+        _holds(timeline, new[2])
+        return
+
+    def displace_track() -> None:
+        timeline.tracks["video", 3] = timeline.tracks.pop(("video", 2))
+        timeline.track_names["video", 3] = "Original overlays"
+        _hand_clip(case, "his", 0, 3)
+
+    error: type[NeedsAction] | type[UncertainResult] = NeedsAction
+    if when == "before planning":
+        displace_track()
+    elif when == "no anchor":
+        timeline.tracks["video", 2].clear()
+    elif when == "during import":
+        error = UncertainResult
+        import_media = case.project.ImportMedia
+
+        def displace_on_import(paths: list[str]) -> list[Media]:
+            if ("video", 3) not in timeline.tracks:
+                displace_track()
+            return import_media(paths)
+
+        monkeypatch.setattr(case.project, "ImportMedia", displace_on_import)
+    else:
+        error = UncertainResult
+        move_items = timeline.MoveItems
+
+        def displace_on_move(*args: Any) -> bool:
+            if ("video", 3) not in timeline.tracks:
+                displace_track()
+            return move_items(*args)
+
+        monkeypatch.setattr(timeline, "MoveItems", displace_on_move)
+
+    with pytest.raises(error, match=r"Overlays.*track.*confirm"):
+        case.run(["d"])
+    assert not any(i.uid.startswith("new-") for i in timeline.tracks["video", 2])
+    if when != "during moves":
+        assert not _calls(case)
+    if error is NeedsAction:
+        assert len(case.project.timelines) == 1
 
 
 def test_a_record_written_before_rows_could_move_still_loads(
@@ -1322,3 +1450,24 @@ def test_naming_another_row_does_not_let_half_of_a_join_through(
         case.run(["c", "was2"])
     assert _names(case) == [("a", 0), ("b", 10), ("c", 20), ("d", 30)]
     assert len(case.project.timelines) == 1
+
+
+@pytest.mark.parametrize("full_chain", [False, True])
+def test_tied_picture_swaps_are_shown_and_chosen_together(
+    full_chain: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _script("build-1", [A, B, C])
+    new = _script("build-2", [("a", "new-a", 10), ("b", "new-b", 10), C])
+    old[0]["activeDraft"]["blocks"][0]["text"] = "One two three four five six"
+    old[0]["activeDraft"]["blocks"][1]["text"] = "Seven eight nine"
+    new[0]["activeDraft"]["blocks"][0]["text"] = "One two three"
+    new[0]["activeDraft"]["blocks"][1]["text"] = "Four five six seven eight nine"
+    assert row_changes(old[0], new[0]).units["a"][0] == ("a", "b")
+    case = Finished(tmp_path, monkeypatch, old, new)
+
+    if full_chain:
+        monkeypatch.setattr(timeline_baseline, "_MAX_CHAIN", 0)
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["a", "b"]
+    assert "Must be chosen together with Row 2" in case.said[0]
+    assert "Must be chosen together with Row 1" in case.said[0]

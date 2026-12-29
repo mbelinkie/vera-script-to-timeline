@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError } from "@vera/contracts/research-clip-client";
+import { isSavedOrTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarratedVisualPayloadV2, ResearchClipSnapshotV2, ResearchFrameBindingV2,
   ScriptDocumentV2, StandaloneVisualPayloadV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
@@ -180,7 +181,7 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
             payload.source.mediaReferenceId !== binding.mediaReferenceId)
           throw new PreviewRefusal(409, "preview_source_unbound");
         const current = snapshotResearchCandidateV2(await research.catalog.clip(projectId, pin.clipId));
-        if (!isDeepStrictEqual(pin, current)) throw new PreviewRefusal(409, "preview_source_changed");
+        if (!isSavedOrTimedVersionV2(pin, current)) throw new PreviewRefusal(409, "preview_source_changed");
         return { kind: "research", pin, binding };
       }
       if (!still || !research.catalog.still || payload.pictureKind !== "image")

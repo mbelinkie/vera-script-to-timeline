@@ -1,3 +1,4 @@
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { markThumbnail } from "./view-thumbnails.js";
 import * as still from "./z32-still-default.generated.js";
 import * as viewer from "./z32-still-viewer.generated.js";
@@ -215,7 +216,11 @@ export function createZ32Card(document, card, viewport, role, edits) {
       wireHold(control, root, card, edits);
       continue;
     }
-    control.setAttribute("data-z32-unwired", "");
+    markUnavailable(control, "data-z32-unwired", controlDescriptor(control, {
+      "data-vmore": condition("script.card.menu.not-editing"),
+      "data-sel": condition("script.card.type-picker.not-editing"),
+      "data-holdin": condition("script.card.hold-duration.not-editing"),
+    }));
     if (control.localName === "input") control.setAttribute("readonly", "");
     if (control.localName === "select") {
       control.addEventListener("keydown", event => { if (control.hasAttribute("data-z32-unwired") && event.key !== "Tab") event.preventDefault(); });

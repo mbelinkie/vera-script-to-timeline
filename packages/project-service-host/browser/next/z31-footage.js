@@ -1,3 +1,4 @@
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { resolveScriptUse } from "./saved-research-uses.js";
 import { markThumbnail } from "./view-thumbnails.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
@@ -136,6 +137,7 @@ export function createFootageCard(document, card, viewport, role) {
     "data-z31-start-frame": String(card.selected.startFrame),
     "data-z31-end-frame": String(card.selected.endFrame),
   });
+  attributes["data-audit-controller"] = "false";
   if (card.cue !== null) attributes["data-z31-cue"] = String(card.cue);
   if (card.waiting) attributes["data-z31-waiting"] = "true";
   if (card.cutaway) attributes["data-z31-cutaway"] = "true";
@@ -143,7 +145,11 @@ export function createFootageCard(document, card, viewport, role) {
   // Opening the clip (the card itself), ⋯ and the comment marker are not wired yet. They
   // look as designed, say "Not available yet" only on hover or focus (z31-footage.css),
   // and do nothing.
-  for (const control of [element, ...element.querySelectorAll("button")]) control.setAttribute("data-z31-unwired", "");
+  for (const control of [element, ...element.querySelectorAll("button")]) markUnavailable(control, "data-z31-unwired",
+    control === element ? condition("script.card.footage.no-selector") : controlDescriptor(control, {
+      "data-vmore": condition("script.card.menu.not-editing"),
+      "data-cmt-marker": condition("script.card.comment-marker.no-thread"),
+    }));
   markThumbnail(element, element.children[1], mediaSlot(element));
   return element;
 }
