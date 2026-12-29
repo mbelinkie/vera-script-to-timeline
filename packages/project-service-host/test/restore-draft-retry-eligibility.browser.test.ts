@@ -10,6 +10,8 @@ it("#1193 Classic binding only retries draft reads in the active eligible scope"
     await page.route("https://draft-retry.test/**", async route => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/live-authoring.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comment-model.js") await route.fulfill({ contentType: "text/javascript",
+        body: readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8") });
       else if (path === "/collaboration-client.js") await route.fulfill({ contentType: "text/javascript", body: `
         export function browserRestoreDraftStore() {}
         export const CLOSE_MEMBERSHIP_CHANGED = 4001;

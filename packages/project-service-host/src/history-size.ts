@@ -25,6 +25,7 @@ const COUNTED = [
   { table: "stt_document_revisions", bytes: "coalesce(pg_column_size(document_json),0)+coalesce(pg_column_size(document_delta),0)" },
   { table: "stt_document_checkpoints", bytes: "pg_column_size(document_json)" },
   { table: "stt_subtitle_copy_revisions", bytes: "pg_column_size(source_json)+pg_column_size(track_json)" },
+  { table: "stt_prompter_exports", bytes: "pg_column_size(snapshot)+coalesce(pg_column_size(export_result),0)" },
 ] as const;
 
 export interface ProjectHistory {

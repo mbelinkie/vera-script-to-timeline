@@ -362,7 +362,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|takes|pace-samples|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|takes|pace-samples|export-sequence|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
       if (presenter) {
         const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
         const publishes = request.method === "POST" && resource === "analyses" && !id;
@@ -382,6 +382,9 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (resource === "takes") return response(200, await deps.presenterRecordings.takes(projectId, principal,
           query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision)));
         if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
+        if (resource === "export-sequence") {
+          return response(200, { sequence: await deps.presenterRecordings.prompterExportSequence(projectId, principal) });
+        }
         if (resource === "analyses") {
           return response(200, await deps.presenterRecordings.getAnalysis(projectId, principal, id!));
         }

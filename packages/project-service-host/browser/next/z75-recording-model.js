@@ -45,6 +45,7 @@ export function bySection(status, entries) {
 }
 
 export const entryKey = entry => entry.kind + ":" + entry.startTokenId + ":" + (entry.kind === "pickup" ? entry.pickups[0]?.id ?? "" : "");
+export const recordingRangeKey = ({ kind, startTokenId, endTokenId }) => [kind, startTokenId, endTokenId].join(":");
 export const plural = (count, one) => count + " " + one + (count === 1 ? "" : "s");
 
 const pad = value => String(value).padStart(2, "0");
@@ -54,6 +55,15 @@ export function dayName(at, now = new Date()) {
   const date = new Date(at);
   return date.getDate() + " " + MONTHS[date.getMonth()] + (date.getFullYear() === now.getFullYear() ? "" : " " + date.getFullYear());
 }
+
+export function recordedLabel(shotOn, now) {
+  if (!shotOn) return "Recorded";
+  // A shoot day has no time zone of its own.
+  const [year, month, day] = shotOn.split("-").map(Number);
+  return "Recorded " + dayName(new Date(year, month - 1, day), now);
+}
+
+export const pickupNote = entry => entry.pickups.map(({ note }) => note.trim()).find(Boolean);
 const localDay = at => { const date = new Date(at); return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`; };
 
 /** The one short line under a quote. */
@@ -65,7 +75,7 @@ export function entryNote(entry, lastShotOn, now) {
   if (entry.kind === "video_missing") {
     return "Voice recorded" + (entry.cutaway ? entry.cutaway.side === "before" ? " · cutaway ends earlier" : " · cutaway starts later" : "");
   }
-  if (entry.kind === "pickup") return entry.pickups.map(({ note }) => note.trim()).find(Boolean) ?? "Recorded";
+  if (entry.kind === "pickup") return pickupNote(entry) ?? "Recorded";
   if (entry.hasTakes) return "No usable take";
   if (entry.addedAt && lastShotOn && localDay(entry.addedAt) > lastShotOn) return "Added " + dayName(entry.addedAt, now) + ", after the shoot";
   return plural(entry.sentences, "sentence");

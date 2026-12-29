@@ -8,7 +8,7 @@ import type { StashWordPlacementV2 } from "@vera/contracts/authoring-v2";
 import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
 import type { ProjectBuildRequestService } from "@vera/project-builds";
-import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
+import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocumentService, PrompterExportStore } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
@@ -181,6 +181,7 @@ export interface AccountAuthoring {
   prepareStashWordPlacements?: (projectId: string, writeSessionId: string | undefined,
     placements: StashWordPlacementV2[]) => Promise<void>;
   saveRangeUndo?: (projectId: string, input: FootageReplacementSave) => ReturnType<ProjectDocumentService["saveFootageReplacement"]>;
+  prompterExports?: PrompterExportStore;
 }
 
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
@@ -378,7 +379,8 @@ export function createAccountAuthoringHandler(
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
             own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, readSavedHead, own?.youtubePresentation,
-            undefined, undefined, speech, undefined, own?.readReplacementReceipt, undefined, own?.prepareStashWordPlacements) };
+            undefined, undefined, speech, undefined, own?.readReplacementReceipt, undefined,
+            own?.prepareStashWordPlacements, own?.prompterExports) };
         handlers.set(session.sessionId, cached);
       }
       const media = projectId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(projectId)

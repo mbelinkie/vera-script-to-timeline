@@ -1,7 +1,7 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { recordedScript } from "./presenter-recording-fixture.js";
-import { caret, savedTexts, studio } from "./next-live-studio.js";
+import { caret, prose, savedTexts, studio } from "./next-live-studio.js";
 
 // #2010: the Prompter button, and the way back to the same place, on really saved scripts.
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
@@ -117,6 +117,27 @@ it("reopens History, keeps the end of a script in a wide window, and closes a ru
   expect(await page.locator("#next-preview").count()).toBe(0);
   await page.context().close();
 });
+
+it.each([["table", "[data-z73-panel]"], ["lower-third", "[data-z72-panel]"]] as const)(
+  "hides the %s panel while Prompter is open", async (graphic, selector) => {
+    await studio(["The jury and the public disagreed"], async ({ rows, open: openAs }) => {
+      const page = await openAs("owner");
+      await caret(page, rows[0]!, 0, 17);
+      await prose(page, rows[0]!).dispatchEvent("mouseup");
+      await page.locator('[data-cmt-selbtn="visual"]').click();
+      await page.locator('[data-z51-selection-menu] [data-z51-action="select:graphic"]').click();
+      await page.locator(`[data-z73-graphic-menu] [data-z51-action="select:${graphic}"]`).click();
+      const panel = page.locator(selector);
+      await panel.waitFor();
+      await prompter(page).click();
+      await page.locator(".z77-row").first().waitFor();
+      expect(await panel.isVisible()).toBe(false);
+      await back(page).click();
+      await closed(page);
+      expect(await panel.isVisible()).toBe(true);
+    });
+  },
+);
 
 it("opens on the first click after typing, and other views still open from inside a panel", async () => {
   await studio(["alpha one", "beta two"], async ({ h: host, rows, open: openAs }) => {
