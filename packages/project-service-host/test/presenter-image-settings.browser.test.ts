@@ -476,6 +476,51 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(await pictures(page).locator("img").count()).toBe(0);
       await page.locator("[data-set-close]").click();
       expect(await layout()).toEqual(originalLayout);
+
+      await page.unroute(imageRoute);
+      await page.locator("[data-vs-btn]").click();
+      const thumbnailSlider = page.locator("[data-topthumb]");
+      await thumbnailSlider.press("Home");
+      expect(await thumbnailSlider.inputValue()).toBe("0");
+      await page.keyboard.press("Escape");
+
+      const preview = page.locator("[data-view-thumbnail-preview]");
+      const previewImage = preview.locator("img");
+      const imageState = (image: HTMLImageElement) => ({ src: image.src, loaded: image.naturalWidth,
+        crop: [image.style.width, image.style.left, image.style.top, image.style.transform] });
+      const expectPreview = async (index: number) => {
+        await previewImage.waitFor({ timeout: 3_000 });
+        await previewImage.evaluate((image: HTMLImageElement) => image.decode());
+        expect(await previewImage.evaluate(imageState)).toEqual(await thumbnails(page).nth(index).locator("img").evaluate(imageState));
+        expect(await previewImage.evaluate(image => image.getBoundingClientRect().width)).toBeGreaterThan(0);
+      };
+
+      // Open the Wide preview on its silhouette before releasing the saved photo.
+      let releaseImage!: () => void;
+      const heldImage = new Promise<void>(resolve => { releaseImage = resolve; });
+      await page.route(imageRoute, async route => { await heldImage; await route.continue(); });
+      try {
+        await page.reload();
+        await page.locator('#next-doc-body[data-view-thumbnails="zero"]').waitFor();
+        await cards(page).first().hover();
+        await preview.waitFor();
+        expect(await preview.evaluate(node => getComputedStyle(node).backgroundImage)).toBe(fallback[0]);
+      } finally {
+        releaseImage();
+      }
+      await expectPreview(0);
+
+      for (const index of [0, 1]) {
+        const camera = cards(page).nth(index);
+        await page.keyboard.press("Escape");
+        await page.mouse.move(1, 1);
+        await camera.hover();
+        await expectPreview(index);
+        await page.keyboard.press("Escape");
+        await page.mouse.move(1, 1);
+        await camera.focus();
+        await expectPreview(index);
+      }
     } finally {
       await browser?.close();
       await h.stop();

@@ -84,6 +84,7 @@ export function presenterFrame(frame, framing, alt) {
   const fallback = frame.style.backgroundImage;
   const image = frame.ownerDocument.createElement("img");
   image.alt = alt;
+  image.setAttribute("data-presenter-image", "");
   // Absolute positioning keeps the picture within the template's existing box.
   Object.assign(image.style, { position: "absolute", height: "auto", maxWidth: "none" });
   const role = frame.getAttribute("role"), label = frame.getAttribute("aria-label");
@@ -115,8 +116,14 @@ export function presenterFrame(frame, framing, alt) {
 
 export function showPresenterOnCards(presenter, frames) {
   if (!presenter || !frames.length) return () => {};
-  const render = frames.map(({ frame, framing }) =>
-    presenterFrame(frame, framing, (framing === "tight" ? "Tight" : "Wide") + " presenter reference"));
+  const render = frames.map(({ frame, framing }) => {
+    const show = presenterFrame(frame, framing, (framing === "tight" ? "Tight" : "Wide") + " presenter reference");
+    return picture => {
+      show(picture);
+      const view = frame.ownerDocument.defaultView;
+      if (view?.CustomEvent) frame.dispatchEvent(new view.CustomEvent("vera-thumbnail-painted", { bubbles: true }));
+    };
+  });
   presenter.start();
   return presenter.subscribe(picture => { for (const show of render) show(picture); });
 }
