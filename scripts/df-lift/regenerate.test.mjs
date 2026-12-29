@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { executePlan, familyMembers, familyOutputs, generatedFiles, outputsFor, planCommands, readManifests } from "./regenerate.mjs";
 
 const args = name => ["--design", "s03-r36", "--state", "s03.default",
