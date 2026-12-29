@@ -16,6 +16,7 @@ from vera_timeline_agent import timeline_baseline
 from vera_timeline_agent import timeline_retime_native as retime
 from vera_timeline_agent import timeline_update as planning
 from vera_timeline_agent import timeline_update_native as native
+from vera_timeline_agent import update_plan_job
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
 from vera_timeline_agent.build_timeline_once import (
@@ -2663,7 +2664,6 @@ def test_app_plan_reuses_cli_decisions_and_replays_without_resolve_writes(
     import pickle
 
     from test_issue382_build_agent import JOB, PROJECT, SNAPSHOT, FakeTransport
-    from vera_timeline_agent import update_plan_job
     from vera_timeline_agent.build_agent_service import (
         AgentTransportRefusal,
         LocalBuildAgentService,
@@ -2770,3 +2770,85 @@ def test_app_plan_reuses_cli_decisions_and_replays_without_resolve_writes(
     project.current = Timeline(project, "Other", "other-uid", 30)
     assert agent().poll() == [JOB]
     assert transport.observations[-1]["timelineDigest"] is None
+
+
+def _app_plan_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict[str, tuple[str, int]],
+    *,
+    bed: str | None = None,
+) -> tuple[Case, update_plan_job.UpdatePlanJob, dict[str, Any]]:
+    from test_issue382_build_agent import JOB, PROJECT
+
+    monkeypatch.setattr(sys.modules[__name__], "DOCUMENT", JOB)
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ID", PROJECT)
+    monkeypatch.setattr(Item, "GetProperty", Item.GetProperties, raising=False)
+    case = Case(tmp_path, monkeypatch, changes, version=V212, bed=bed)
+    monkeypatch.setattr(cli, "prepare_current", case.prepare)
+    monkeypatch.setattr(
+        update_plan_job,
+        "exclusive_resolve_build",
+        lambda: exclusive_resolve_build(tmp_path / "resolve.lock"),
+    )
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    registry.remember(case.baseline)
+    planner = update_plan_job.UpdatePlanJob(
+        registry, resolve_factory=lambda: case.resolve
+    )
+    request = {
+        "projectId": PROJECT,
+        "documentJson": json.dumps(case.document),
+        "documentRevision": 1,
+    }
+    return case, planner, request
+
+
+def test_app_plan_reports_only_the_settled_updates_and_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both = {"row-1": ("clip-row-1", 14), "row-3": ("clip-row-3", 14)}
+    case, planner, request = _app_plan_case(tmp_path, monkeypatch, both, bed="theme")
+    _bed(case).handle = 6  # Each row needs 4 frames from the same music bed.
+
+    plan = planner.plan(request, case.script, tmp_path)
+    rows = {row["rowId"]: row for row in plan["rows"]}
+    assert {key: row["disposition"] for key, row in rows.items()} == {
+        "row-1": "will_update",
+        "row-2": "also_moves",
+        "row-3": "also_moves",
+    }
+    assert rows["row-1"]["moves"] == ["row-2", "row-3"]
+    assert "source is too short" in rows["row-3"]["reason"]
+    assert case.resolve.saves == 0
+
+
+def test_app_plan_freshness_detects_a_change_in_available_source_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, planner, request = _app_plan_case(tmp_path, monkeypatch, LONGER)
+    project_id, document_id = request["projectId"], case.document["id"]
+
+    before = planner.plan(request, case.script, tmp_path)
+    assert (
+        before["timelineDigest"]
+        == planner.observe(project_id, document_id)["timelineDigest"]
+    )
+    assert (
+        next(row for row in before["rows"] if row["rowId"] == "row-2")["disposition"]
+        == "will_update"
+    )
+
+    case.clip(
+        "row-2"
+    ).handle = 2  # Positions and the visible source range stay the same.
+    observed = planner.observe(project_id, document_id)
+    after = planner.plan(request, case.script, tmp_path)
+    assert (
+        before["timelineDigest"]
+        != observed["timelineDigest"]
+        == after["timelineDigest"]
+    )
+    row = next(row for row in after["rows"] if row["rowId"] == "row-2")
+    assert row["disposition"] == "refused"
+    assert "source is too short" in row["reason"]

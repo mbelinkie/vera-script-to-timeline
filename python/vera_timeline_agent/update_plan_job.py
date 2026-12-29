@@ -181,7 +181,7 @@ class UpdatePlanJob:
             )
         except WorkflowV2Error:
             return None, "another_timeline_open"
-        return "sha256:" + native.fingerprint(native.snapshot(timeline)), None
+        return native.plan_fingerprint(resolve, timeline), None
 
     def _observe(
         self, project_id: str, document_id: str
@@ -282,23 +282,26 @@ class UpdatePlanJob:
             # for app-level failures and send only the row decisions themselves.
             _, refusal = self._observe(project_id, document_id)
             return {**result, "refusal": refusal or "planning_unavailable"}
+        selected = set(preview.selected)
         moved = {row["rowId"] for row in preview.moved}
         rows = []
         for row in preview.rows:
+            row_id = row["rowId"]
             selection = row.get("selection", {})
-            reason = row["refusal"]
-            moves = [item["rowId"] for item in selection.get("moves", [])]
-            if reason:
-                disposition = "refused"
-            elif row["rowId"] in moved and selection.get("kind") == "follows":
-                disposition = "also_moves"
-            elif row["edits"] or row.get("own"):
+            reason = row.get("leftOut") or row["refusal"] or row.get("conflictReason")
+            moves = []
+            if row_id in selected:
                 disposition = "will_update"
-                reason = (
-                    row.get("conflictReason")
-                    or row.get("leftOut")
-                    or selection.get("reason")
-                )
+                reason = selection.get("reason")
+                moves = [
+                    item["rowId"]
+                    for item in selection.get("moves", [])
+                    if item["rowId"] in moved
+                ]
+            elif row_id in moved:
+                disposition = "also_moves"
+            elif reason:
+                disposition = "refused"
             else:
                 continue
             if reason:
@@ -309,7 +312,7 @@ class UpdatePlanJob:
                     )
             rows.append(
                 {
-                    "rowId": row["rowId"],
+                    "rowId": row_id,
                     "disposition": disposition,
                     "reason": reason,
                     "moves": moves,

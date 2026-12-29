@@ -239,7 +239,10 @@ def _note_changes(
 
 @dataclass(frozen=True)
 class UpdatePreview:
+    """The planner's row decisions and the result of choosing all safe rows."""
+
     rows: Sequence[Mapping[str, Any]]
+    selected: Sequence[str]
     moved: Sequence[Mapping[str, str]]
     timeline_digest: str
 
@@ -347,7 +350,7 @@ def _run_update(
 
         def read(
             *, first: bool = False
-        ) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
+        ) -> tuple[Any, Any, dict[str, Any], dict[str, Any], str | None]:
             manager, timeline, _, _ = _current_readback_target(
                 resolve,
                 project_name=saved["projectName"],
@@ -356,6 +359,11 @@ def _run_update(
                 timeline_uid=saved["timelineId"],
             )
             seen = native.snapshot(timeline)
+            digest = (
+                native.plan_fingerprint(resolve, timeline, seen)
+                if choose is None
+                else None
+            )
             if first:
                 # Before the clips are matched to the baseline: a half-finished
                 # update can leave markers that cannot be matched at all.
@@ -366,6 +374,7 @@ def _run_update(
                 # A clip he cut in two is his work, not a reason to stop.
                 observe_current(resolve, saved, baseline.view, allow_copies=True),
                 seen,
+                digest,
             )
 
         def setup_recovery(setup: Mapping[str, Any]) -> str:
@@ -439,7 +448,7 @@ def _run_update(
                     f"{stopped}. {planning.AFTER_A_STOP}"
                 )
 
-        manager, timeline, observation, before = read(first=True)
+        manager, timeline, observation, before, plan_digest = read(first=True)
         if not isinstance(before["markers"], Mapping):
             raise NeedsAction("Resolve did not return this timeline's markers")
         old_notes, old_script = split_markers(baseline.view)
@@ -882,10 +891,10 @@ def _run_update(
                 emit(f"Your wording in {title} is replaced. The archive keeps it.")
         if choose is None:
             moved = evaluate(frozenset(safe)).moved_along if safe else ()
-            seen_again = read()[3]
-            if native.fingerprint(before) != native.fingerprint(seen_again):
+            assert plan_digest is not None
+            if plan_digest != read()[4]:
                 raise NeedsAction("the open timeline changed while making the plan")
-            return UpdatePreview(plans, moved, "sha256:" + native.fingerprint(before))
+            return UpdatePreview(plans, safe, moved, plan_digest)
         emit(planning.render_plan(plans, gaps))
         # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
@@ -1020,7 +1029,7 @@ def _run_update(
             gaps.append(f"Production-note markers stay as they are: {note_gap}.")
 
         # He may have kept working while the plan was on screen.
-        manager, timeline, observation_now, now_snapshot = read()
+        manager, timeline, observation_now, now_snapshot, _ = read()
         if observation_now != observation or now_snapshot != before:
             raise NeedsAction(
                 "the timeline changed while the plan was shown; run the update again"

@@ -17,6 +17,7 @@ from typing import Any
 from .build_stage_receipt import hash_file
 from .observe_timeline_cli import _vera_stamps
 from .production_notes import without_notes
+from .row_timeline_map import observe_item_details
 from .workflow_v2 import _read_track_items
 
 # What the snapshot can compare, and what no scripting call exposes (#327).
@@ -172,6 +173,41 @@ def same_content(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
 def fingerprint(value: Mapping[str, Any]) -> str:
     payload = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def plan_fingerprint(
+    resolve: Any, timeline: Any, seen: Mapping[str, Any] | None = None
+) -> str:
+    """Fingerprint the live reads that can change an app plan's decisions."""
+    if seen is None:
+        seen = snapshot(timeline)
+    tracks = {
+        kind: [
+            _try(timeline, "GetTrackName", kind, index)
+            for index in range(1, timeline.GetTrackCount(kind) + 1)
+        ]
+        for kind in ("video", "audio", "subtitle")
+    }
+    clips = {}
+    transitions = {}
+    for uid, (kind, _, item) in live_items(timeline).items():
+        if kind == "video" and item.GetType() == "transition":
+            transitions[uid] = item.GetEnd(False)
+        else:
+            clips[uid] = {
+                "rightOffset": _try(item, "GetRightOffset"),
+                "details": observe_item_details(item),
+                "veraStamps": _vera_stamps(item),
+            }
+    return "sha256:" + fingerprint(
+        {
+            "snapshot": seen,
+            "resolve": [resolve.GetVersion()[:4], resolve.IsStudio()],
+            "tracks": tracks,
+            "clips": clips,
+            "transitionEnds": transitions,
+        }
+    )
 
 
 def _hand_markers(markers: Any) -> Any:
