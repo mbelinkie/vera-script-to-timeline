@@ -209,10 +209,11 @@ it("#2296 Editor can change a pinned shot's type straight after typing", async (
     const typed = await saved(h);
     const typedRow = typed.document.activeDraft.blocks.find(block => block.id === row.id);
     await confirmShotType(page, "needfind");
+    await expect.poll(async () => (await saved(h)).revision, poll).toBe(typed.revision + 1);
     await page.locator(`[data-z32-row="${row.id}"][data-z32-kind="need-to-find"]`).waitFor();
-    expect((await saved(h)).revision).toBe(typed.revision + 1);
 
     await undo(page);
+    await expect.poll(async () => (await saved(h)).revision, poll).toBe(typed.revision + 2);
     await page.locator(`[data-vmore="${slot.id}"]`).waitFor({ state: "attached" });
     const restored = await saved(h);
     expect(restored.revision).toBe(typed.revision + 2);
