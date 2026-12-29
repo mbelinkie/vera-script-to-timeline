@@ -10,6 +10,9 @@ const ready = (page: Page) => page.locator('#next-frame[data-state="ready"]').wa
 /** VERA's own addresses, as the front door serves them: this page for Authoring, and Research beside it. */
 async function atOwnAddress(h: Fixture, page: Page) {
   const base = `${h.origin}/p/${h.projectId}`, dialogs: string[] = [];
+  // A page answered by the test has no network address of its own, so Chromium would
+  // block its live editing socket to this computer unless the page may use it.
+  await page.context().grantPermissions(["local-network-access"], { origin: h.origin });
   await page.route(url => url.pathname === `/p/${h.projectId}/authoring`, async route =>
     route.fulfill({ response: await route.fetch({ url: h.origin + "/next/" }) }));
   await page.route(url => url.pathname === `/p/${h.projectId}/research`, route =>
