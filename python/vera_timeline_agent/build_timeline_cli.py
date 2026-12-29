@@ -32,6 +32,11 @@ def parser() -> argparse.ArgumentParser:
         "--existing-project", help="add a new timeline to this named project"
     )
     command.add_argument(
+        "--allow-unverified-2997",
+        action="store_true",
+        help="allow a native 29.97 fps check in the named existing 29.97 project",
+    )
+    command.add_argument(
         "--recover-assembly",
         type=Path,
         help="explicitly recover a failed existing-project build using its receipt",
@@ -59,6 +64,8 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     command = parser()
     args = command.parse_args(argv)
+    if args.allow_unverified_2997 and args.existing_project is None:
+        command.error("--allow-unverified-2997 requires --existing-project")
     if args.publish_report is not None:
         if (
             args.script is not None
@@ -94,6 +101,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         package_cache=args.package_cache,
         resolve_app=args.resolve_app,
         recover_assembly=args.recover_assembly,
+        allow_unverified_2997=args.allow_unverified_2997,
     )
     timings = StageTimings(package_detail=args.package_timings)
     try:

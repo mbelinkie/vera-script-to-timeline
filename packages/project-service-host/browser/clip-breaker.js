@@ -14,7 +14,9 @@ const displayText = ({ build, display }) => display.ready
 
 function renderProgress(root, observation) {
   const { display } = observation;
-  root.querySelector("[data-cb-stage]").textContent = displayText(observation);
+  const stage = root.querySelector("[data-cb-stage]");
+  const label = displayText(observation);
+  if (stage.textContent !== label) stage.textContent = label;
   const track = root.querySelector(".cb-track");
   const percent = root.querySelector("[data-cb-percent]");
   if (display.percent === null) track.removeAttribute("aria-valuenow");

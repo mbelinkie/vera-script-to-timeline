@@ -95,7 +95,7 @@ it("preserves the original Preview disclosure when a saved edit causes a retry r
     snapshotDigest: built.snapshotDigest, duplicateDelivery: true, status: "blocked", reasonCode: "source_unverified" });
   expect(await h.status().get(h.projectId, h.viewer, built.jobId)).toEqual(blocked);
   expect(await h.status().latestDisplay(h.projectId, h.viewer)).toMatchObject({ jobId: built.jobId,
-    revision: input.expectedRevision, documentDigest: input.expectedDigest, status: "blocked", targetId: null });
+    revision: input.expectedRevision, documentDigest: input.expectedDigest, status: "blocked", targetId: null, superseded: true });
 });
 
 it("retains the approved Release identity across later edits, a later approval and a successful retry", async () => {
@@ -135,7 +135,8 @@ it("retains the approved Release identity across later edits, a later approval a
   expect(result.evidence).toHaveLength(1);
   expect(h.inspect).toHaveBeenCalledTimes(1);
   expect(await h.status().latestDisplay(h.projectId, h.viewer)).toMatchObject({ jobId: built.jobId,
-    revision: original.sourceRevision, documentDigest: original.sourceDigest, targetId: built.targetId, status: "verified_package" });
+    revision: original.sourceRevision, documentDigest: original.sourceDigest, targetId: built.targetId,
+    status: "verified_package", superseded: true });
 });
 
 it("reads a generated pre-source-kind Release honestly even after approval of its exact document", async () => {
