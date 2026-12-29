@@ -475,8 +475,16 @@ export default {
         };
         const undo = cutUndo?.tokenId === cut.at.tokenId && cutUndo.undoEpoch === script().undoEpoch
           ? () => ctx.edits.undoAction(cutUndo.undoEpoch) : null;
+        let coverWords;
+        if (cut.cover?.overTheCut && cut.cover.toFill) {
+          const block = basis.document?.activeDraft.blocks.find(block => block.id === row.rowId);
+          const pictures = row.sentences.flatMap(sentence => sentence.pictures).filter(picture => picture.payloadId === cut.cover.payloadId);
+          const first = block?.tokens?.find(token => token.id === pictures[0]?.startTokenId);
+          const last = block?.tokens?.find(token => token.id === pictures.at(-1)?.endTokenId);
+          if (first && last) coverWords = block.text.slice(first.startOffset, last.endOffset);
+        }
         renderCutDock(content, cut, {
-          thumbnail, undo,
+          thumbnail, undo, coverWords,
           close: () => {
             openCut = null;
             player?.close(false);
@@ -484,7 +492,10 @@ export default {
             (content.querySelector('[data-cut-token="' + cut.at.tokenId + '"]') ?? controls.get(node))?.focus({ preventScroll: true });
           },
           options: writable() ? async () => (await answers({ rowId: row.rowId, cut: cut.at.tokenId }, scope))?.repairs : null,
-          save,
+          save(command, label, source) {
+            player?.close(false);
+            return save(command, label, source);
+          },
           play: (repair, label, source) => play({ kind: "cut", cut, repair, source,
             title: repair === "current" ? label : "Preview · " + label, label: repair === "reading" ? "Use reading through the cut" : label }),
         });

@@ -400,10 +400,10 @@ it("previews the framing fix across a saved cut and applies it as hand framing i
     await dock.getByRole("button", { name: "Tight after", exact: true }).waitFor();
     await expect.poll(() => dock.locator("video").first().evaluate(video => video.style.visibility)).toBe("visible");
     await dock.getByRole("button", { name: "Preview", exact: true }).click();
-    await expect.poll(() => exact(p, "Apply").isEnabled()).toBe(true);
+    await expect.poll(() => player(p).getByRole("button", { name: "Apply", exact: true }).isEnabled()).toBe(true);
     expect(await h.saved()).toEqual(before);
     await expect.poll(async () => (await probeFrame(p))?.zoom).toBe("matrix(2, 0, 0, 2, 0, 0)");
-    await exact(p, "Apply").click();
+    await dock.getByRole("button", { name: "Apply", exact: true }).click();
     const fixed = p.getByRole("region", { name: "Join after 1", exact: true });
     await fixed.getByText("Take 2 · Tight", { exact: true }).waitFor();
     await expect.poll(() => fixed.locator("video").last().evaluate(video => video.style.scale)).toBe("2");

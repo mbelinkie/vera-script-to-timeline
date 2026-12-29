@@ -489,10 +489,30 @@ button.takes-box {
 .takes-cut-offers { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .takes-cut-offers p { margin: 0; width: 100%; }
 .takes-cut-framing { width: 100%; flex-wrap: wrap; }
-.takes-cut-sides { gap: 2px; }
+.takes-cut-sides { gap: 2px; margin-inline-end: auto; }
 .takes-cut-sides button[aria-pressed="true"] { background: #fff8e7; border-color: #c49b50; }
 .takes-cut-link { padding: 0; border: 0; background: none; color: #6d5316; font: inherit; text-decoration: underline; cursor: pointer; }
 .takes-cut-cover { width: 100%; padding: 6px 8px; border: 1px solid #c49b50; border-radius: 6px; }
+.takes-cut-cover-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px dashed #5b626c;
+  border-radius: 6px;
+  background: #f3f4f6;
+}
+.takes-cut-cover-card > span {
+  flex: 0 0 84px;
+  height: 47px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: #dfe2e6;
+  font-size: 18px;
+  font-weight: 700;
+}
+.takes-cut-cover-card > div { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .takes-cover-notice {
   position: absolute;
   z-index: 10;
