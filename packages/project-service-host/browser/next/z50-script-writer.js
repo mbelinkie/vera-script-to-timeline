@@ -2487,7 +2487,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           });
           const prepared = await response.json();
           next = prepared?.document;
-          if (!response.ok || prepared?.ok !== true) return refuse(prepared?.diagnostics?.[0]?.message || "Quote placement was refused.");
+          if (!response.ok || prepared?.ok !== true) return refuse(prepared?.error === "quote_template_unavailable" ? "The saved quote template is unavailable. New quotes cannot use it." : prepared?.diagnostics?.[0]?.message || "Quote placement was refused.");
           if (blocked() || !current() || document !== prior || next?.projectId !== projectId ||
               next.id !== prior.id || next.schemaVersion !== "script-document/v2" ||
               !Array.isArray(next.activeDraft?.blocks) || !Array.isArray(next.activeDraft?.supportingItems) ||
