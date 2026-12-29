@@ -99,7 +99,7 @@ export default {
       const first = wordElement(prose, row.sentences.find(line => line.sentence === from).startTokenId, splits);
       const last = wordElement(prose, row.sentences.find(line => line.sentence === to).endTokenId, splits);
       if (!first || !last) return;
-      passage = document.createRange();
+      const passage = document.createRange();
       passage.setStartBefore(first);
       passage.setEndAfter(last);
       return passage;
