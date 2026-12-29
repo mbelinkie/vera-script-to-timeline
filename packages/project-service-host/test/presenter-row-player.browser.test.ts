@@ -92,7 +92,6 @@ async function open(h: Awaited<ReturnType<typeof takesFixture>>, recordings: Pic
       await route.fulfill({ json: { windowMs: 20, peaks: Array.from({ length: 1000 }, () => [10000]) } });
       return;
     }
-    const headers = await route.request().allHeaders();
     if (file === "video") {
       const cookies = await page.context().cookies(route.request().url());
       if (!cookies.some(cookie => cookie.name === "synthetic_video" && cookie.value === "ready") ||
