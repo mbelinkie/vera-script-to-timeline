@@ -983,7 +983,7 @@ export function createAuthoringHandler(
   scriptPreview?: ScriptPreviewPort,
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
   speech?: ScriptSpeech,
-  playsMedia = Boolean(defaultResearchMedia),
+  playsMedia = Boolean(defaultResearchMedia || research?.catalog.localClipPreview),
   readReplacementReceipt?: (request: FootageReplacementRequest) =>
     ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
   localActorId?: () => Promise<string>,
