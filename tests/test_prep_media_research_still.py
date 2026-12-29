@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from PIL import Image
+from vera_timeline_agent import prep_media_inputs
 from vera_timeline_agent.build_compiler_bridge import BlockedMediaNeeds, invoke_bridge
 from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.prep_media_research_still import (
@@ -111,8 +112,9 @@ def test_kept_webp_materializes_without_following_dead_origin(tmp_path: Path) ->
 
 @pytest.mark.slow
 def test_wordless_kept_still_build_holds_silently_and_requires_the_pin(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
     fixtures = Path(__file__).parent / "data/authoring_v2/issue_173/compiler"
     fixture = fixtures / "visual-only-image-still-25fps-default.input.golden.json"
     inputs = json.loads(fixture.read_text())
