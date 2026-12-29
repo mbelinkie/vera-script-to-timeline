@@ -21,7 +21,7 @@ import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@ver
 import { createResearchClient, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
-import { checkedDocument, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
+import { checkedDocument, createProjectApiHandler, PROJECT_SETTINGS_DEFAULTS, type DocumentView } from "@vera/project-documents";
 import { harness } from "../../project-documents/test/helpers.js";
 import { boundPrimaryFixture, noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
@@ -36,7 +36,9 @@ import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "..
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { presenterRecordingStatusV2 } from "@vera/contracts/presenter-recording-status";
 import { withClashingPassage } from "./prompter-collision-fixture.js";
+import { frozenWatchPagePreparer } from "../src/youtube-page-build.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
+import { captureFixture as pageFixture } from "./youtube-presentation-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 
@@ -4825,7 +4827,8 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     };
     adopt(f.doc);
     const hash = "sha256:" + "a".repeat(64);
-    const pins = { capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+    const raster = pageFixture(64, 144);
+    const pins = { capture: raster.pin,
       template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
     const save: YouTubePresentationHostPort["save"] = (_projectId, input) => {
       const result = applyRowEditV2(f.head.document, input.expectedRowEditRevision, input.command,
@@ -4850,6 +4853,18 @@ describe("range-aware Library footage counts (#919, #997)", () => {
         expectedSlotVersion: null, edit: { kind: "set_enabled", enabled: true } } } })).status).toBe(200);
     expect(await read()).toMatchObject({ ...untimed, canDisable: true,
       saved: { enabled: true, ...pins, frames: [], groups: [] }, staticPreview: { crop: { x: 0, y: 0, width: 1280 } } });
+
+    // Build reads that same saved script and cut, and gets the page to package, never a placeholder.
+    const prepare = frozenWatchPagePreparer({ mediaFor: () => cut.config, readCapture: () => Promise.resolve(raster),
+      researchFor: () => Promise.resolve({ catalog: h.fake.catalog, authorizeTimelineProject: () => Promise.resolve() }) });
+    const built = await prepare({ ...f.head, projectId: TIMELINE_PROJECT, payloadId: row.payload.payloadId,
+      principal: { principalKind: "user", principalId: researchId(990003) }, signal: new AbortController().signal,
+      settings: { schemaVersion: "authoring-project-settings/v2", id: researchId(990004), projectId: TIMELINE_PROJECT, version: 1,
+        settingsHash: hash, videoFormat: PROJECT_SETTINGS_DEFAULTS.videoFormat } }, () => Promise.resolve(cut.root));
+    expect(built?.handoff).toMatchObject({ youtubePage: { payloadId: row.payload.payloadId, capture: raster.pin,
+      framing: { x: 0, y: 0, width: 1280 } } });
+    expect(built?.handoff).not.toHaveProperty("youtubeSlate");
+    expect(await readFile((built!.handoff as { rasterPath: string }).rasterPath)).toEqual(raster.png);
   }, 120_000);
 
   it.each([false, true])("describes exact saved presentation timing with legacy offset=%s", async legacy => {
