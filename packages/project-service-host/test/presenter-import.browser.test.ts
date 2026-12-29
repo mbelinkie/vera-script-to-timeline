@@ -18,8 +18,8 @@ const worker = fileURLToPath(new URL("./presenter-import-worker.py", import.meta
 const noise = (seconds: number, seed: number) => ["-f", "lavfi", "-i",
   `anoisesrc=d=${seconds}:r=48000:a=0.3:seed=${seed},volume=0:enable='lt(t,2.5)+gt(mod(t,3),2.4)'`];
 const picture = (seconds: number) => ["-f", "lavfi", "-i", `color=s=64x36:r=25:d=${seconds}`];
-const encode = ["-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest",
-  "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
+// Clips without colour tags still import and sync. The service suite tests private preview generation.
+const encode = ["-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest"];
 const ffmpeg = (...args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
 const names = { paired: "Camera.mov", sound: "Sound.wav", first: "First.wav", unused: "Unused.wav", unmatched: "Unmatched.mov", bad: "Damaged.mov" };
 let browser: Browser, media: string;
