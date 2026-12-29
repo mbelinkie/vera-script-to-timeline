@@ -121,6 +121,11 @@ describe("YouTube presentation editor placement projection", () => {
     expect(previewTrim(on, on.trimRange!, { edge: "range", startFrame: 30, endFrame: 50 }))
       .toEqual({ preview: { status: "unchanged", warning: false }, notice: null });
     expect(compareTrimProjections(on, project())?.notice).toBeNull();
+    // Nothing to exclude is not permission to skip the saved range and its footage.
+    expect(previewTrim(on, { ...on.trimRange!, start: 25 }, { edge: "range", startFrame: 30, endFrame: 50 })).toBeNull();
+    for (const changed of [{ mediaReferenceId: "other" }, { max: 95 }]) {
+      expect(compareTrimProjections(on, { ...project(), trimRange: { ...range, ...changed } })).toBeNull();
+    }
     // Saved camera moves are anchored to words, so they still wait for them.
     row.payload.youtubePresentation = { ...state(), enabled: false };
     expect(project()).toMatchObject({ canEnable: false, staticPreview: null, trimRange: null });

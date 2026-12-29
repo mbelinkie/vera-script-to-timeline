@@ -4840,7 +4840,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     h.fake.state.clipExtras = { version: OLD_VERSION };
     const basis = () => ({ timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
       expectedDigest: f.head.digest, expectedRowEditRevision: f.head.document.rowEditRevision ?? 0 });
-    const read = async () => (await h.read("research-media", { method: "POST", body: {
+    const read = async (): Promise<unknown> => (await h.read("research-media", { method: "POST", body: {
       ...basis(), rowId: row.id, payloadId: row.payload.payloadId, action: "presentation" } })).json();
     const untimed = { timing: { status: "unavailable", reason: "missing_clock" }, timeline: null };
     expect(await read()).toMatchObject({ ...untimed, saved: null, canEnable: true });
