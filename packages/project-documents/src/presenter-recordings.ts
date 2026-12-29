@@ -101,6 +101,7 @@ export interface PresenterTakesView {
   edit: PresenterEditResult;
   recordings: { recordingId: string; name: string; shotOn: string | null; hasPicture: boolean }[];
   takeLengthsMs: Record<string, number>;
+  recordingsNeedingAttention: number;
 }
 
 export interface PresenterAnalysisReceipt {
@@ -468,6 +469,7 @@ export class PresenterRecordingsService {
     private readonly newId: () => string = randomUUID,
     private readonly now: () => Date = () => new Date(),
     private readonly availability?: PresenterAvailabilityPort,
+    private readonly importCoverage?: (projectId: string) => { attention: number; pending: boolean } | undefined,
   ) {}
 
   private async authorized<T>(
@@ -584,13 +586,15 @@ export class PresenterRecordingsService {
       return recording?.latestAnalysisId === analysis.analysisId ?
         [[take.takeId, (take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate)]] : [];
     })));
-    const edit = presenterEdit(document, snapshot);
+    const coverage = this.importCoverage?.(projectId);
+    const recordingsNeedingAttention = (coverage?.attention ?? 0) + recordings.filter(recording => recording.sync.state === "unsure").length;
+    const edit = presenterEdit(document, snapshot, { recordingsNeedAttention: recordingsNeedingAttention > 0 || coverage?.pending === true });
     for (const { takeId, recordingId, frameCount } of snapshot.retainedTakes) {
       const recording = latest.get(recordingId);
       if (recording) takeLengthsMs[takeId] ??= frameCount * msPerFrame(recording.frameRate);
     }
     return {
-      projectId, script, edit, takeLengthsMs,
+      projectId, script, edit, takeLengthsMs, recordingsNeedingAttention,
       recordings: recordings.map(({ recordingId, file, shotOn, hasPicture }) => ({ recordingId, name: file.name, shotOn, hasPicture })),
     };
   }

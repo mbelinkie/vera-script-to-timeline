@@ -103,6 +103,7 @@
 [data-takes-import-open] #next-footer,
 [data-takes-import-open] .z82-recordings-scope,
 [data-takes-import-open] .takes-bar-status { visibility: hidden; }
+[data-takes-import-open] :is(.takes-stepper, .takes-fix-holder, .takes-recordings-attention) { display: none; }
 [data-takes-import-open] .z82-recordings-scope { display: none; }
 
 .z82-import-screen {
