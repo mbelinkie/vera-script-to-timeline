@@ -193,3 +193,9 @@
 .ps-rights-current { display: grid; gap: 2px; overflow-wrap: anywhere; }
 .ps-rights-unconfirmed, .ps-rights-question { color: #f2efe8; font: 500 12px/1.45 Inter, sans-serif; text-wrap: pretty; }
 .ps-rights-unconfirmed { padding: 8px 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; }
+/* S18 r2, 4a: removing an effect that is still in use. */
+.ps-remove { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; }
+.ps-remove-refused { border-color: #a8823c; background: #2a2318; }
+.ps-remove-head { font: 600 12px/1.35 Inter, sans-serif; color: #f2efe8; }
+.ps-remove-use { font: 500 11.5px/1.45 Inter, sans-serif; color: #e7e4dd; text-wrap: pretty; overflow-wrap: anywhere; }
+.ps-remove-note { font: 400 11px/1.45 Inter, sans-serif; color: #c3c8d0; text-wrap: pretty; }

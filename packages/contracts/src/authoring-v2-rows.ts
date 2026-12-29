@@ -230,6 +230,9 @@ export type TransitionMenuCommandV2 = {
 export type TrustedTransitionMenuV2 = {
   menuIds?: readonly string[];
   target?: TransitionBuildTargetV2;
+  /** The host has no Resolve target, its normal state. Cross Dissolve then needs only current
+   * prepared timing, as it does before a project saves its own list. Other effects stay refused. */
+  timingOnly?: boolean;
   validateCandidate: (original: ScriptDocumentV2, candidate: ScriptDocumentV2,
     choices: readonly { transitionId: string; choice: TransitionChoiceV2 }[]) =>
     { ok: true } | { ok: false; reason: string };
@@ -2652,7 +2655,13 @@ export function applyRowEditV2(
         if (!descriptor || !(trustedTransitionMenu?.menuIds ?? transitionMenuIdsV2(document.scriptSettings)).includes(command.choice.menuId)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose a verified effect in the current menu.");
         }
-        const availability = transitionMenuRequestAvailabilityV2(command.choice.menuId, trustedTransitionMenu?.target, {
+        const byTiming = trustedTransitionMenu?.timingOnly === true && trustedTransitionMenu.target === undefined &&
+          command.choice.menuId === CROSS_DISSOLVE_MENU_ID;
+        const { durationFrames, alignment, angle } = command.choice.settings;
+        if (byTiming && (angle !== undefined || fromId === undefined && (durationFrames !== 24 || alignment !== "right"))) {
+          return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", "Cross Dissolve has no angle, and an opening fade supports only 24 frames aligned right.");
+        }
+        const availability = byTiming ? { available: true as const } : transitionMenuRequestAvailabilityV2(command.choice.menuId, trustedTransitionMenu?.target, {
           placement: fromId === undefined ? "opening" : "adjacent", ...command.choice.settings,
         }, []);
         if (!availability.available) return refused(document, "ROW_TRANSITION_UNAVAILABLE", availability.reason);
@@ -2660,8 +2669,12 @@ export function applyRowEditV2(
           id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
           effect: descriptor.effect, settings: { ...command.choice.settings }, state: "active",
         });
-        const resolved = trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
-        if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? "Qualified transition evidence is unavailable.");
+        const resolved = byTiming ? trustedTransitionSettings?.(working, {
+          transitionId: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
+        }, { durationFrames, alignment }) :
+          trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
+        if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? (byTiming ?
+          "Prepare current project timing and source evidence before choosing a transition." : "Qualified transition evidence is unavailable."));
       } else {
         if (command.kind === "add_row_transition" && (trustedTransitionMenu?.menuIds !== undefined || document.scriptSettings?.transitionMenu !== undefined)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose an explicit verified effect from the saved menu.");

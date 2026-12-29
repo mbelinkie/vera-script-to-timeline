@@ -756,6 +756,10 @@ export function createEdits({ document, status, remount }) {
     },
     /** #1853: mount-owned exact divider actions; blur must not remount the
      * old rows before the queued command has a chance to resolve. */
+    transitionContext(capture, current = () => true) {
+      const owner = writer;
+      return owner?.transitionContext(capture, () => writer === owner && current()) ?? Promise.resolve(null);
+    },
     async gapAction(capture, kind, options = {}) {
       const owner = writer, sequence = ++receiptSequence;
       const current = () => writer === owner && (options.current?.() ?? true);
@@ -766,11 +770,12 @@ export function createEdits({ document, status, remount }) {
       }
       const release = edits.holdBlurRefresh();
       try {
-        const result = await owner.gapAction(capture, kind, { current });
+        const result = await owner.gapAction(capture, kind, { ...options, current });
         if (writer !== owner) return result;
         if ((result.ok || result.committed) && current()) await redraw(result.focus, undefined, owner);
         if (writer === owner) await actionReceipt(owner, sequence, result,
-          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." : "Transition removed.");
+          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." :
+            kind === "edit_row_transition" ? "Transition edited." : "Transition removed.");
         return result;
       } finally {
         if (writer === owner) await release();

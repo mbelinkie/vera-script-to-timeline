@@ -478,51 +478,6 @@
       ]
     },
     {
-      "id": "settings.transitions.add",
-      "area": "header-settings",
-      "control": "Add transition from Resolve",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#video"
-      ]
-    },
-    {
-      "id": "settings.transitions.presenter-broll",
-      "area": "header-settings",
-      "control": "Presenter to B-roll default",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#cut"
-      ]
-    },
-    {
-      "id": "settings.transitions.broll-presenter",
-      "area": "header-settings",
-      "control": "B-roll to Presenter default",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#cut"
-      ]
-    },
-    {
-      "id": "settings.transitions.broll-broll",
-      "area": "header-settings",
-      "control": "B-roll to B-roll default",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#cut"
-      ]
-    },
-    {
-      "id": "settings.transitions.apply-all",
-      "area": "header-settings",
-      "control": "Apply transition default to all three",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#video"
-      ]
-    },
-    {
       "id": "settings.render-presets.add",
       "area": "header-settings",
       "control": "Add render preset from Resolve",
