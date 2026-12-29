@@ -49,7 +49,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
   scope.append(scopeText, makeButton("Show all shoot days ✕", () => selectDay(null)));
 
   let snapshot, pending, reading, timer, message = "", selectedDay = null, showing = false, hasTakes = false;
-  let choosing = false, statusError = "", readFailures = 0;
+  let choosing = false, statusError = "", readFailures = 0, actionVersion = 0, uncertain = false, newTakes = false;
   let days = new Map(), allRows = 0;
   const summary = () => importSummary(snapshot?.files ?? [], snapshot?.remainingMs);
   const dayName = day => {
@@ -58,8 +58,8 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
   };
 
   function syncToolbar() {
-    const { active, ready, warnings, eta } = summary();
-    const readyLabel = ready && !active.length && !warnings ? "✓ Takes ready" : "";
+    const { active, warnings, eta } = summary();
+    const readyLabel = newTakes && !active.length && !warnings ? "✓ Takes ready" : "";
     const badge = active.length ? (eta ? eta.replace(/^About /u, "").replace(/ left$/u, "") : "Importing") : readyLabel;
     frame.dataset.takesImportBadge = badge;
     frame.dataset.takesImportTitle = active.length ? ["Importing recordings", eta].filter(Boolean).join(" · ") : "";
@@ -255,6 +255,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
     render();
   }
   function review() {
+    newTakes = false;
     hideList();
     toggle.focus({ preventScroll: true });
     reloadTakes();
@@ -262,8 +263,8 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
 
   function schedule() {
     view.clearTimeout(timer);
-    const retryInitialRead = !snapshot && statusError === READ_ERROR && readFailures < 2;
-    if (!life.signal.aborted && (snapshot?.busy || summary().active.length || retryInitialRead)) {
+    const retryUnknown = (!snapshot || uncertain) && statusError === READ_ERROR && readFailures <= 2;
+    if (!life.signal.aborted && (snapshot?.busy || summary().active.length || retryUnknown)) {
       timer = view.setTimeout(read, readFailures ? 3 * POLL_MS : POLL_MS);
     }
   }
@@ -271,8 +272,8 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
     const response = await view.fetch(path + suffix, { method, credentials: "same-origin", cache: "no-store", redirect: "error",
       headers: { ...saved.requestHeaders, ...(data && { "content-type": "application/json" }) },
       ...(data && { body: JSON.stringify(data) }),
-      signal: suffix === "/choose" ? life.signal : AbortSignal.any([life.signal, AbortSignal.timeout(12_000)]) });
-    const answer = await response.json();
+      signal: suffix.endsWith("/choose") ? life.signal : AbortSignal.any([life.signal, AbortSignal.timeout(12_000)]) });
+    const answer = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(answer.error);
       error.status = response.status;
@@ -282,23 +283,31 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
     return answer;
   }
   function accept(answer) {
-    const before = new Map(snapshot?.files.map(file => [file.fileId, file.published?.analysisId]));
-    const changed = answer.files.some(file => file.published && before.get(file.fileId) !== file.published.analysisId);
+    const before = new Map(snapshot?.files.map(file => [file.fileId, file]));
+    const changed = answer.files.some(file => file.published && before.get(file.fileId)?.published?.analysisId !== file.published.analysisId);
+    if (snapshot && answer.files.some(file => file.status === "done" && file.published && !before.get(file.fileId)?.published)) newTakes = true;
     snapshot = answer;
-    for (const file of answer.files) if (file.status !== "done" && file.status !== "check_sync") drafts.delete(file.fileId);
+    const current = new Map(answer.files.map(file => [file.fileId, file]));
+    for (const id of drafts.keys()) {
+      const file = current.get(id);
+      if (file?.status !== "done" && file?.status !== "check_sync") drafts.delete(id);
+      else if (file.sync?.version !== before.get(id)?.sync?.version) drafts.set(id, file.sync?.nudgeFrames ?? 0);
+    }
     if (changed && !showing) reloadTakes();
   }
 
   function read() {
     if (reading || life.signal.aborted) return reading;
     view.clearTimeout(timer);
+    const version = actionVersion;
     reading = request("", "GET").then(answer => {
-      if (life.signal.aborted) return;
+      if (life.signal.aborted || version !== actionVersion) return;
       statusError = "";
       readFailures = 0;
+      uncertain = false;
       accept(answer);
     }).catch(error => {
-      if (life.signal.aborted) return;
+      if (life.signal.aborted || version !== actionVersion) return;
       if ([401, 403, 404].includes(error.status) ||
           error.message === "presenter_import_unavailable" || error.message === "import_list_unreadable") {
         snapshot = undefined;
@@ -328,16 +337,28 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
       const suffix = file ? "/files/" + file.fileId + "/" + op : "/" + op;
       const answer = await request(suffix, "POST", data);
       if (life.signal.aborted) return;
-      if (isChooser && answer.chosen?.added === 0 && answer.chosen.alreadyListed.length) {
+      if (isChooser && !file && answer.chosen?.added === 0 && answer.chosen.alreadyListed.length) {
         message = "Those files are already in Recordings.";
       }
       if (op === "sync" || op === "pair") drafts.delete(file.fileId);
+      actionVersion++;
+      uncertain = false;
+      readFailures = 0;
+      statusError = "";
+      accept(answer);
+      render();
     } catch (error) {
       if (life.signal.aborted) return;
+      actionVersion++;
+      uncertain = error.status === undefined || error.status >= 500 || error.status === 409;
+      readFailures = 0;
       message = {
         presenter_import_unavailable: unavailable,
         file_chooser_unavailable: "This computer couldn’t open the file chooser.",
         file_chooser_open: "The file chooser is already open on this Mac.",
+        choose_one_sound: "Choose one separate sound file for this clip.",
+        not_separate_sound: "Choose a separate sound file for this clip.",
+        sync_changed: "Someone changed this sync. Review the current sound and adjust it again if needed.",
         nudge_out_of_range: "That adjustment would move speech outside the recording. Try fewer frames.",
       }[error.message] ?? "VERA couldn’t make that change. Check the file’s status and try again.";
     } finally {
@@ -364,7 +385,13 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
   });
   return {
     clearRows, filterRows, resetRows,
-    openIfRunning() { if (summary().active.length) openList(); },
+    openIfRunning() {
+      if (summary().active.length) openList();
+      else {
+        newTakes = false;
+        syncToolbar();
+      }
+    },
     close() {
       closeMenu(false);
       hideList();

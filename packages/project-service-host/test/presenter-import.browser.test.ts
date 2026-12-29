@@ -21,12 +21,13 @@ const picture = (seconds: number) => ["-f", "lavfi", "-i", `color=s=64x36:r=25:d
 const encode = ["-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest",
   "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"];
 const ffmpeg = (...args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
-const names = { paired: "Camera.mov", sound: "Sound.wav", unused: "Unused.wav", unmatched: "Unmatched.mov", bad: "Damaged.mov" };
+const names = { paired: "Camera.mov", sound: "Sound.wav", first: "First.wav", unused: "Unused.wav", unmatched: "Unmatched.mov", bad: "Damaged.mov" };
 let browser: Browser, media: string;
 beforeAll(async () => {
   browser = await chromium.launch();
   media = await realpath(await mkdtemp(join(tmpdir(), "vera-pt23-media-")));
   ffmpeg(...noise(20, 5), join(media, names.sound));
+  ffmpeg(...noise(21, 5), join(media, names.first));
   ffmpeg(...picture(19), "-ss", "0.5", "-i", join(media, names.sound), "-t", "19", ...encode, join(media, names.paired));
   ffmpeg(...picture(26), ...noise(26, 77), ...encode, join(media, names.unmatched));
   ffmpeg(...noise(14, 31), join(media, names.unused));
@@ -84,10 +85,13 @@ async function open(h: Awaited<ReturnType<typeof host>>, who: "editor" | "owner"
 const opener = (page: Page) => page.getByRole("button", { name: /^Presenter takes/u });
 const entry = (page: Page, name: string) => page.getByRole("list", { name: "Recordings", exact: true }).getByRole("listitem").filter({ hasText: name });
 const recordMenu = (page: Page) => page.getByRole("button", { name: /^Recordings(?: · .*|)$/u });
-async function addRecordings(page: Page) {
+async function openAddRecordings(page: Page) {
   await opener(page).click();
   await recordMenu(page).click();
   await page.getByRole("menuitem", { name: "Add recordings…" }).click();
+}
+async function addRecordings(page: Page) {
+  await openAddRecordings(page);
   const chosen = page.waitForResponse(response => response.url().endsWith("/presenter-import/choose") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Choose files", exact: true }).click();
   const response = await chosen;
@@ -143,10 +147,14 @@ it("shows import and ready in the toolbar, resumes the list on reload, and stops
     await page.getByRole("button", { name: "Presenter takes · ✓ Takes ready", exact: true }).waitFor();
     await page.getByRole("button", { name: "Review available takes" }).click();
     await page.getByRole("region", { name: "Takes panel" }).getByText("Current edit").waitFor();
+    await page.getByRole("button", { name: "Presenter takes", exact: true }).waitFor();
     expect(await assertFits(page)).toBe(true);
     const finished = reads;
     await new Promise(resolve => setTimeout(resolve, 2200));
     expect(reads).toBe(finished);
+    await page.reload();
+    await page.locator("#next-frame[data-takes-import-badge]").waitFor();
+    await page.getByRole("button", { name: "Presenter takes", exact: true }).waitFor();
   } finally { await page.context().close(); await h.stop(); }
 });
 
@@ -180,6 +188,15 @@ it("keeps stopped files actionable while other recordings are ready", async () =
     await page.getByRole("button", { name: "Review available takes" }).click();
     await page.getByRole("button", { name: "Recordings, 2 need attention" }).click();
     expect(await entry(page, names.bad).isVisible()).toBe(true);
+    await entry(page, names.bad).getByRole("button", { name: "Remove", exact: true }).click();
+    await entry(page, names.bad).waitFor({ state: "detached" });
+    await entry(page, names.unmatched).getByRole("button", { name: "Keep recording without takes" }).click();
+    await entry(page, names.unmatched).getByText("Kept without takes", { exact: true }).waitFor();
+    expect((await h.status()).files.find(file => file.name === names.unmatched)).toMatchObject({ status: "kept", published: null });
+    expect(await readFile(join(media, names.bad), "utf8")).toBe("not media");
+    expect(existsSync(join(media, names.unmatched))).toBe(true);
+    await page.getByRole("button", { name: "Review available takes" }).click();
+    expect(await page.getByRole("button", { name: /Recordings, .*attention/u }).count()).toBe(0);
   } finally { await page.context().close(); await h.stop(); }
 });
 
@@ -195,6 +212,98 @@ it("shows a worker failure and offers a retry", async () => {
     await entry(page, names.paired).getByRole("button", { name: "Try again" }).click();
     expect((await retry).status()).toBe(200);
   } finally { await page.context().close(); await h.stop(); }
+});
+
+it.each([false, true])("keeps discovering a running import after a failed status read (lost action response: %s)", async lostResponse => {
+  const h = await host();
+  const page = await open(h);
+  try {
+    await h.hang();
+    h.setSelection(names.paired);
+    await openAddRecordings(page);
+    let failStatus = false;
+    await page.route("**" + h.path, async route => {
+      if (!failStatus) { await route.continue(); return; }
+      failStatus = false;
+      await route.fulfill({ status: 503, json: { error: "presenter_import_failed" } });
+    });
+    let chooseStatus: number | undefined;
+    await page.route("**" + h.path + "/choose", async route => {
+      failStatus = true;
+      if (lostResponse) {
+        // Let the real host apply the request, then simulate the browser losing its reply.
+        const applied = await h.request("/authoring" + h.path + "/choose", "editor", { method: "POST" });
+        chooseStatus = applied.status;
+        await route.abort();
+      } else await route.continue();
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Choose files", exact: true }).click();
+    await page.getByText("Couldn’t read the import status.", { exact: true }).waitFor();
+    if (lostResponse) expect(chooseStatus).toBe(200);
+    else expect(await entry(page, names.paired).isVisible()).toBe(true);
+    await entry(page, names.paired).getByText("Finding takes", { exact: true }).waitFor();
+    await page.getByText("Couldn’t read the import status.", { exact: true }).waitFor({ state: "detached" });
+    await entry(page, names.paired).getByRole("button", { name: "Cancel", exact: true }).click();
+    await entry(page, names.paired).getByText("⚠ Cancelled", { exact: true }).waitFor();
+  } finally { await page.context().close(); await h.stop(); }
+});
+
+it("pairs only the chosen sound when an automatic search is ambiguous", async () => {
+  const h = await host();
+  const page = await open(h);
+  try {
+    h.setSelection(names.paired, names.first, names.sound);
+    await addRecordings(page);
+    const clip = entry(page, names.paired);
+    await clip.getByRole("button", { name: "Set the sync" }).click();
+    await clip.getByText("No separate sound matched", { exact: true }).waitFor();
+    await clip.getByRole("button", { name: "Pair again" }).click();
+    await clip.getByRole("button", { name: "Set the sync" }).click();
+    await clip.getByText("No separate sound matched", { exact: true }).waitFor();
+    h.setSelection(names.sound);
+    await clip.getByRole("button", { name: "Different sound file…" }).click();
+    await clip.getByText("✓ In sync", { exact: true }).waitFor();
+    expect(await clip.getByText("+ " + names.sound, { exact: true }).isVisible()).toBe(true);
+    const files = (await h.status()).files;
+    expect(files.find(file => file.name === names.paired)?.sync?.soundFileId).toBe(files.find(file => file.name === names.sound)!.fileId);
+  } finally { await page.context().close(); await h.stop(); }
+});
+
+it("rejects a sync confirmation after another editor changes the sound and refreshes the controls", async () => {
+  const h = await host();
+  const editor = await open(h);
+  try {
+    h.setSelection(names.paired, names.first);
+    await addRecordings(editor);
+    const clip = entry(editor, names.paired);
+    await clip.getByRole("button", { name: "Check sync again" }).click();
+    const controls = clip.getByRole("group", { name: "Sync for " + names.paired });
+    await controls.getByText(names.first, { exact: true }).waitFor();
+    await controls.getByRole("button", { name: "Move the sound one frame later" }).click();
+    await controls.getByText("1 frame later", { exact: true }).waitFor();
+
+    const producer = await open(h, "owner");
+    try {
+      await opener(producer).click();
+      await recordMenu(producer).click();
+      await producer.getByRole("menuitem", { name: "Review recordings and sync…" }).click();
+      const producerClip = entry(producer, names.paired);
+      await producerClip.getByRole("button", { name: "Check sync again" }).click();
+      h.setSelection(names.sound);
+      await producerClip.getByRole("button", { name: "Different sound file…" }).click();
+      await producerClip.getByText("+ " + names.sound, { exact: true }).waitFor();
+      await producerClip.getByRole("button", { name: "Check sync again" }).waitFor();
+
+      expect(await controls.getByText(names.first, { exact: true }).isVisible()).toBe(true);
+      const rejected = editor.waitForResponse(response => response.url().endsWith("/sync") && response.request().method() === "POST");
+      await controls.getByRole("button", { name: "Looks in sync" }).click();
+      expect((await rejected).status()).toBe(409);
+      await editor.getByText(/Someone changed this sync/u).waitFor();
+      await controls.getByText(names.sound, { exact: true }).waitFor();
+      await controls.getByText("0 frames", { exact: true }).waitFor();
+      expect((await h.status()).files.find(file => file.name === names.paired)?.sync).toMatchObject({ soundName: names.sound, nudgeFrames: 0 });
+    } finally { await producer.context().close(); }
+  } finally { await editor.context().close(); await h.stop(); }
 });
 
 it("reopens finished sync by keyboard and shifts by whole frames with no choice write", async () => {
@@ -232,7 +341,7 @@ it("reopens finished sync by keyboard and shifts by whole frames with no choice 
     await page.keyboard.press("Tab");
     expect(await sync.getByRole("button", { name: "Looks in sync" }).evaluate(node => node === document.activeElement)).toBe(true);
     await page.keyboard.press("Enter");
-    expect((await saved).postDataJSON()).toEqual({ sound: "separate", nudgeFrames: 1 });
+    expect((await saved).postDataJSON()).toEqual({ sound: "separate", nudgeFrames: 1, syncVersion: initial.sync!.version });
     await file.getByRole("button", { name: "Check sync again" }).waitFor();
     const updated = (await h.status()).files.find(item => item.name === names.paired)!;
     expect(updated.sync!.nudgeFrames).toBe(1);
@@ -258,6 +367,8 @@ it("filters rows across two shoot days and keeps both days' takes in a matching 
     expect(await page.getByRole("button", { name: "Show takes for row 1" }).isVisible()).toBe(false);
     await page.getByRole("button", { name: "Show takes for row 2" }).click();
     expect(await panel.getByText("2 shoot days", { exact: true }).isVisible()).toBe(true);
+    await panel.getByRole("rowheader", { name: /Take 1.*14 Dec/u }).waitFor();
+    await panel.getByRole("rowheader", { name: /Take 2.*15 Dec/u }).waitFor();
     expect(await page.getByText("Showing 2 rows with takes from 15 Dec", { exact: true }).isVisible()).toBe(true);
     expect(await page.getByText("⋯ 1 row without takes from 15 Dec", { exact: true }).isVisible()).toBe(true);
     await page.getByRole("button", { name: "Show all shoot days" }).click();

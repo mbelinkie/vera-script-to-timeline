@@ -23,6 +23,7 @@ const REASONS = {
   not_allowed: "The person who added this file can no longer edit this project.",
   disk_unavailable: "VERA couldn’t write to the import folder.",
   nudge_out_of_range: "That adjustment would move speech outside the recording.",
+  not_separate_sound: "Choose a separate sound file for this clip.",
 };
 
 const running = file => file.working;
@@ -65,7 +66,7 @@ export function renderRecordingsList(screen, { add, action, showSync, drafts, sn
     summary.setAttribute("role", "status");
     card.append(summary);
   }
-  const choose = (label, key = "choose") => button(label, key, () => action("choose"), choosing || !snapshot?.canChooseFiles);
+  const choose = (label, key = "choose", clip) => button(label, key, () => action("choose", clip), choosing || !snapshot?.canChooseFiles);
   if (snapshot?.canChooseFiles && !files.length) {
     card.append(add("p", "", "Choose presenter recordings and any separate sound together. The originals stay where they are."));
   }
@@ -131,8 +132,8 @@ export function renderRecordingsList(screen, { add, action, showSync, drafts, sn
     }
     row.append(name);
     const warning = stopped(file);
-    const label = warning ? "⚠ " + STOPPED[file.status][0] : WORK[file.status] ??
-      (file.sync?.soundFileId && !file.sync.useCameraSound ? "✓ In sync" : "✓ Ready");
+    const label = warning ? "⚠ " + STOPPED[file.status][0] : WORK[file.status] ?? (file.status === "kept" ? "Kept without takes" :
+      file.sync?.soundFileId && !file.sync.useCameraSound ? "✓ In sync" : "✓ Ready");
     const status = add("div", "z82-file-status");
     const chip = add("span", "z82-file-chip", label);
     if (warning) chip.dataset.warning = "";
@@ -169,6 +170,8 @@ export function renderRecordingsList(screen, { add, action, showSync, drafts, sn
     if (file.status === "waiting" || running(file) && file.status !== "publishing") actions.append(perform("Cancel", "cancel"));
     if (["cant_read", "not_matched", "failed", "cancelled"].includes(file.status)) actions.append(perform("Try again", "retry"));
     if (file.status === "cant_read" && snapshot.canChooseFiles) actions.append(choose("Choose another file…", file.fileId + "/choose"));
+    if (["cant_read", "not_matched", "kept"].includes(file.status)) actions.append(perform("Remove", "remove"));
+    if (file.status === "not_matched") actions.append(perform("Keep recording without takes", "keep"));
     if (file.status === "unused_sound") actions.append(perform("Use as a recording", "use-as-recording"));
     if (actions.childElementCount) row.append(actions);
     return row;
@@ -185,7 +188,7 @@ export function renderRecordingsList(screen, { add, action, showSync, drafts, sn
     box.append(sources);
     const actions = add("div", "z82-import-actions");
     if (canNudge) {
-      const nudge = { nudgeFrames: drafts.get(file.fileId), sound: "separate" };
+      const nudge = { nudgeFrames: drafts.get(file.fileId), sound: "separate", syncVersion: file.sync.version };
       const adjustment = add("div", "z82-nudge");
       adjustment.setAttribute("role", "group");
       adjustment.setAttribute("aria-label", "Move the sound");
@@ -202,13 +205,10 @@ export function renderRecordingsList(screen, { add, action, showSync, drafts, sn
       adjustment.append(move(-1, "Move the sound one frame earlier"), offset, move(1, "Move the sound one frame later"));
       actions.append(adjustment, perform("Looks in sync", "sync", nudge));
     }
-    if (snapshot.canChooseFiles) {
-      const other = choose("Different sound file…", file.fileId + "/choose");
-      other.title = "Choose the sound file, then select Pair again.";
-      actions.append(other);
-    }
+    if (snapshot.canChooseFiles) actions.append(choose("Different sound file…", file.fileId + "/choose", file));
     actions.append(perform("Pair again", "pair"));
-    if (!file.sync?.useCameraSound) actions.append(perform("Use camera sound", "sync", { sound: "camera", nudgeFrames: 0 }));
+    if (!file.sync?.useCameraSound) actions.append(perform("Use camera sound", "sync",
+      { sound: "camera", nudgeFrames: 0, syncVersion: file.sync.version }));
     box.append(actions);
     return box;
   }

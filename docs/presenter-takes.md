@@ -535,21 +535,24 @@ be used, importing is unavailable and writing still works.
 |---|---|
 | `GET` | Every file with its status, progress, time left and sync. `working` marks files running or queued for a worker step. A sound file waiting for pairing can report `waiting` with `working: false`. Project-level `busy` stays true while a step is finishing, including after cancellation. |
 | `POST /choose` | Opens this Mac's file chooser; answers when it closes |
+| `POST /files/<id>/choose` | Opens the chooser for one separate sound file and pairs the clip with that selection only |
 | `POST /cancel`, `/files/<id>/cancel` | Stops everything unfinished, or one file |
 | `POST /files/<id>/retry` | Carries on from the step that stopped |
-| `POST /files/<id>/sync` | `{"sound": "separate" or "camera", "nudgeFrames": 0}`. The nudge is the whole amount, positive is later |
+| `POST /files/<id>/sync` | Send `sound` (`separate` or `camera`), `nudgeFrames` (the whole amount, positive is later), and `syncVersion` (the displayed `sync.version`). A stale version returns `409 sync_changed`. |
 | `POST /files/<id>/pair` | Compares a clip with every sound file listed |
 | `POST /files/<id>/use-as-recording` | Treats a sound file no clip uses as a recording |
+| `POST /files/<id>/remove` | Removes an unreadable or unmatched entry from the import list, keeping the original file in place |
+| `POST /files/<id>/keep` | Keeps an unmatched entry in the list without takes or a warning |
 
 **Statuses.** `waiting`, `checking`, `preparing`, `lining_up_sound`,
-`finding_takes`, `publishing` and `done` need nobody. These wait for a person,
+`finding_takes`, `publishing`, `done` and `kept` need nobody. These wait for a person,
 while other files carry on:
 
-- `cant_read`: missing, damaged, not a recording, or without sound. Retry.
+- `cant_read`: missing, damaged, not a recording, or without sound. Retry, choose another file or remove the entry.
 - `check_sync`: no sound file could be trusted, or one chosen with the clip could
-  not be read. Set the sync, use the camera sound, or add the right file and
-  retry the clip. Nothing is listed until then.
-- `not_matched`: nobody says any of this script. It is not listed. Retry.
+  not be read. Set the sync, use the camera sound, choose a different sound file
+  or search again. Nothing is listed until then.
+- `not_matched`: nobody says any of this script. Retry, remove the entry or keep it without takes.
 - `unused_sound`: there are clips in the list and none uses it. It is not read as
   a recording by itself, because that could list the same takes twice. Pair it
   with its clip, or use it as a recording.
