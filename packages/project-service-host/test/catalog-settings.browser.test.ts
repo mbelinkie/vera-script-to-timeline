@@ -973,7 +973,7 @@ const captionsPath = "/settings/source-captions";
 const captionsCheckbox = (page: Page) => page.getByRole("checkbox", { name: "Prefer captions that come with the source" });
 const captionsStatus = (page: Page) => page.locator('[data-sub="transcripts"]').getByRole("status");
 
-function captionsCatalog() {
+function captionsCatalog(conflictCurrent: (current: { preferred: boolean; version: number }) => unknown = current => current) {
   let saved = { preferred: true, version: 1 };
   let available = true, canWrite = true, supersedeReply = false;
   let lostReply: { commitGate: Promise<void> | undefined } | undefined;
@@ -997,7 +997,10 @@ function captionsCatalog() {
         expect(body).toEqual(replay.command);
         return route.fulfill({ json: await replay.value });
       }
-      if (body.expectedVersion !== saved.version) return route.fulfill({ status: 409, json: { error: { code: "stale_change" } } });
+      if (body.expectedVersion !== saved.version) return route.fulfill({ status: 409, json: { error: {
+        code: "stale_change", message: "The source captions preference changed; reload before trying again.",
+        retryable: false, current: conflictCurrent(saved),
+      } } });
       const dropped = lostReply;
       lostReply = undefined;
       async function commit() {
@@ -1070,8 +1073,41 @@ it("#2260 keeps source captions unavailable on hosts without the catalog client"
   } finally { await page.context().close(); }
 });
 
-it("#2260 reads the saved source captions choice after a stale write or refusal", async () => {
-  const fake = captionsCatalog();
+it("#2260 displays the current captions choice from a stale write when a follow-up GET is unavailable", async () => {
+  const fake = captionsCatalog(current => ({ ...current,
+    updatedBy: { userId: ids.administrator, handle: "synthetic_admin", displayName: "Synthetic administrator" },
+    updatedAt: "2026-12-29T00:00:00.000Z",
+  }));
+  const page = await fake.open("owner");
+  const url = origin + "/api/projects/" + fake.project.id + captionsPath;
+  try {
+    await section(page, "paid");
+    const checkbox = captionsCheckbox(page);
+    await expect.poll(() => checkbox.isEnabled()).toBe(true);
+    const failRead = (route: Route) => route.request().method() === "GET" ? reject(route, 503) : route.fallback();
+    await page.route(url, failRead);
+    fake.compete(false);
+    fake.compete(true);
+    await checkbox.click();
+    await expect.poll(() => captionsStatus(page).textContent()).not.toBe("Saving…");
+    expect(await checkbox.isChecked()).toBe(true);
+    expect(await checkbox.isEnabled()).toBe(true);
+    expect(await captionsStatus(page).textContent()).toContain("changed");
+
+    await page.unroute(url, failRead);
+    await checkbox.click();
+    await expect.poll(() => captionsStatus(page).textContent()).toBe("Saved");
+    expect(fake.writes.map(write => write.expectedVersion)).toEqual([1, 3]);
+    expect(fake.current()).toEqual({ preferred: false, version: 4 });
+  } finally { await page.context().close(); }
+});
+
+it.each([
+  { name: "missing", current: undefined },
+  { name: "malformed", current: { preferred: "false", version: 3 } },
+  { name: "not newer", current: { preferred: false, version: 1 } },
+])("#2260 reads the saved captions choice after a stale write with $name current data or a refusal", async ({ current }) => {
+  const fake = captionsCatalog(() => current);
   const page = await fake.open("owner");
   try {
     await section(page, "paid");

@@ -247,7 +247,21 @@ export function mountCatalogSourceCaptions(context, row, field) {
     },
     async write(request, expectedVersion, preferred) {
       const command = { preferred, expectedVersion, idempotencyKey: crypto.randomUUID() };
-      const patch = async () => sourceCaptions(await request(sourceCaptionsPath, "PATCH", command));
+      const patch = async () => {
+        try {
+          return sourceCaptions(await request(sourceCaptionsPath, "PATCH", command));
+        } catch (error) {
+          if (error.status !== 409 || error.code !== "stale_change") throw error;
+          let current;
+          try {
+            current = sourceCaptions(error.refusal?.current);
+          } catch {
+            throw error;
+          }
+          if (current.version > expectedVersion) error.current = { ...current, canEdit: true };
+          throw error;
+        }
+      };
       let receipt;
       try {
         receipt = await patch();
