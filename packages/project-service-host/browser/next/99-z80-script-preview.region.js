@@ -47,6 +47,7 @@ export default {
       frame.style.setProperty("--preview-width", width + "px");
       frame.style.setProperty("--preview-room", (body()?.getBoundingClientRect().height ?? 0) + "px");
       frame.dataset.preview = large ? "large" : open ? "docked" : "floating";
+      panel.root.dataset.youtubeWindow = String(large || !open);
       // What the enlarged picture covers cannot be reached by keyboard either.
       if (body()) body().inert = large;
     }

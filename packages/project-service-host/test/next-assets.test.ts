@@ -182,6 +182,17 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
   }
 }, 30_000);
 
+it("serves only the named YouTube logo SVG with restricted avatar image sources", async () => {
+  const logo = await get("/next/youtube-logo.svg");
+  expect(logo?.status).toBe(200);
+  expect(logo?.headers.get("content-type")).toBe("image/svg+xml");
+  expect(Buffer.from(await logo!.arrayBuffer())).toEqual(await readFile(new URL("../browser/next/youtube-logo.svg", import.meta.url)));
+  expect((await get("/next/other.svg"))?.status).toBe(404);
+  expect((await get("/next/youtube-logo.svg", "POST"))?.status).toBe(404);
+  const csp = (await get("/next/"))?.headers.get("content-security-policy");
+  expect(csp?.split(";").map(part => part.trim()).find(part => part.startsWith("img-src"))).toBe("img-src 'self' data: blob: https://yt3.ggpht.com https://yt3.googleusercontent.com");
+});
+
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {
   for (const path of ["/next/missing.js", "/next/index.html", "/next/read-project.d.ts", "/next/app.js.map",
     "/next/.hidden.js", "/next/nested/app.js", "/next/%2e%2e%2fapp.js", "/next/..%5capp.js",
