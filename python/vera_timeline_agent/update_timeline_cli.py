@@ -102,6 +102,10 @@ Choice = Sequence[str] | str | None
 Chooser = Callable[[Sequence[Mapping[str, Any]]], Choice]
 
 
+class ResolveClosed(NeedsAction):
+    """The updater could not connect to Resolve."""
+
+
 @dataclass(frozen=True)
 class UpdateOptions:
     baseline_output: Path
@@ -256,7 +260,9 @@ class ReviewedUpdate:
     """App approval checks, executed under the same lock as the native write."""
 
     choose: Callable[[UpdatePreview], Choice]
-    before_write: Callable[[str, Sequence[str], Sequence[Mapping[str, str]]], None]
+    before_write: Callable[
+        [str, Sequence[str], Sequence[Mapping[str, str]], Baseline], None
+    ]
     backup: Path
     archive_tag: str
 
@@ -348,6 +354,8 @@ def _run_update(
             if resolve_factory
             else _external_resolve(options.resolve_app)
         )
+        if resolve is None:
+            raise ResolveClosed("open Resolve Studio before updating the timeline")
         fields = resolve.GetVersion()[:4]
         version = ".".join(map(str, fields[:3]))
         build = str(fields[3]) if len(fields) == 4 else ""
@@ -965,21 +973,31 @@ def _run_update(
             (read_record(archived_from.root) or {}).get("retainedMediaPaths", [])
         )
 
-        def finish(
+        def make_report(
             attempt: Mapping[str, Any] | None, archive: str | None, status: str
         ) -> dict[str, Any]:
+            unread = native.unread_facts(before) if status == "updated" else []
             report = planning.build_report(
                 plans,
                 gaps,
                 attempt,
                 archive_name=archive,
-                kept=native.READABLE if status == "updated" else (),
+                kept=(
+                    [
+                        f"{fact} (where Resolve returned it)"
+                        if fact in unread
+                        else fact
+                        for fact in native.READABLE
+                    ]
+                    if status == "updated"
+                    else ()
+                ),
                 not_checked=(
                     (
                         *native.UNREADABLE,
                         *(
                             f"{fact} (Resolve did not return this for every clip)"
-                            for fact in native.unread_facts(before)
+                            for fact in unread
                         ),
                     )
                     if status == "updated"
@@ -996,6 +1014,12 @@ def _run_update(
                 report["noteChanges"] = applied_notes.lines
             if retained_media_paths:
                 report["retainedMediaPaths"] = sorted(retained_media_paths)
+            return report
+
+        def finish(
+            attempt: Mapping[str, Any] | None, archive: str | None, status: str
+        ) -> dict[str, Any]:
+            report = make_report(attempt, archive, status)
             publish(output / "update-report.json", report)
             emit(planning.render_report(report))
             return report
@@ -1196,7 +1220,7 @@ def _run_update(
         if review is not None:
             if baseline_evidence(baseline) != baseline_files:
                 raise NeedsAction("the baseline changed while applying the plan")
-            review.before_write(archive_name, selected, moved_rows)
+            review.before_write(archive_name, selected, moved_rows, baseline)
 
         try:
             # SaveProject is also a Resolve write. Persist the intended names
@@ -1301,6 +1325,15 @@ def _run_update(
                     f"written ({error}). Build the timeline afresh before the "
                     "next update."
                 )
+
+        def checkpoint_verified() -> None:
+            # The final report can be interrupted after the successor baseline
+            # is saved. Keep the verified result in the same journal checkpoint.
+            if review is not None:
+                attempt["completedReport"] = make_report(
+                    attempt, archive_name, "updated"
+                )
+            publish(output / "update-attempt.json", attempt)
 
         if retiming:
             window = shape["view"]["timeline"]
@@ -1417,7 +1450,7 @@ def _run_update(
                 attempt = planning.record_outcome(
                     attempt, planning.LENGTH_CHANGE, "verified", after=final_print
                 )
-                publish(output / "update-attempt.json", attempt)
+                checkpoint_verified()
             except Exception as error:
                 # The stop itself must still be reported if the report cannot be saved.
                 with contextlib.suppress(Exception):
@@ -1519,7 +1552,7 @@ def _run_update(
             attempt = planning.record_outcome(
                 attempt, final[0], "verified", after=final[1]
             )
-            publish(output / "update-attempt.json", attempt)
+            checkpoint_verified()
         except Exception as error:
             # The stop itself must still be reported if the report cannot be saved.
             with contextlib.suppress(Exception):

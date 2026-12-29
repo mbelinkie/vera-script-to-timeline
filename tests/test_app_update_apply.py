@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -10,12 +11,13 @@ from uuid import uuid4
 import pytest
 from test_issue382_build_agent import JOB, PROJECT, FakeTransport, digest, manifest
 from test_update_timeline_cli import Case, Item, _app_plan_case
-from vera_timeline_agent import update_plan_job
+from vera_timeline_agent import update_plan_job, update_timeline_cli
 from vera_timeline_agent.build_agent_service import (
     LocalBuildAgentService,
     _AgentStaleSnapshot,
 )
 from vera_timeline_agent.build_studio_stage import NativeAuthorization
+from vera_timeline_agent.timeline_update_baseline import publish
 
 
 class UpdateTransport(FakeTransport):
@@ -34,6 +36,7 @@ class UpdateTransport(FakeTransport):
         self.results: list[dict[str, Any]] = []
         self.epoch = 1
         self.stale_on_write_check = False
+        self.on_write_check: Callable[[], None] | None = None
 
     def claim(self, job_id: str) -> tuple[int, str]:
         assert job_id == self.data["jobId"]
@@ -55,6 +58,8 @@ class UpdateTransport(FakeTransport):
         assert (job_id, epoch) == (self.data["jobId"], self.epoch)
         if stage == "update_apply" and self.stale_on_write_check and self.reports:
             raise _AgentStaleSnapshot("head advanced")
+        if stage == "update_apply" and self.on_write_check and self.reports:
+            self.on_write_check()
         self.reports.append((stage, status, receipt_digest, reason))
 
     def observe_update_plan_target(self, observation: dict[str, Any]) -> None:
@@ -186,6 +191,29 @@ def test_app_apply_reports_partial_refusal(update: Harness) -> None:
     assert update.case.clip("row-2").properties["ZoomX"] == 1.25
 
 
+def test_app_apply_moves_an_unselected_row_with_its_own_safe_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, planner, _ = _app_plan_case(
+        tmp_path,
+        monkeypatch,
+        {"row-1": ("clip-row-1", 14), "row-2": ("new-picture-2", 10)},
+    )
+    update = Harness(tmp_path / "agent", case, planner)
+    update.review(["row-1"])
+    rows = {row["rowId"]: row for row in update.transport.plans[-1]["rows"]}
+    assert rows["row-2"]["disposition"] == "will_update"
+    assert "row-2" in rows["row-1"]["moves"]
+    row2 = case.clip("row-2")
+    before_picture, before_start = row2.GetName(), row2.start
+
+    assert update.run() == "updated"
+    assert update.result["updated"] == ["row-1"]
+    assert [row["rowId"] for row in update.result["outOfSync"]] == ["row-2"]
+    assert case.clip("row-2").start == before_start + 4
+    assert case.clip("row-2").GetName() == before_picture
+
+
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
@@ -193,7 +221,9 @@ def test_app_apply_reports_partial_refusal(update: Harness) -> None:
         ("late script", "script_changed"),
         ("timeline", "timeline_changed"),
         ("baseline", "baseline_changed"),
+        ("late baseline", "baseline_changed"),
         ("closed", "resolve_closed"),
+        ("closed at connection", "resolve_closed"),
         ("digest", "plan_changed"),
     ],
 )
@@ -209,11 +239,22 @@ def test_app_apply_refuses_stale_review(
         update.transport.stale_on_write_check = True
     elif change == "timeline":
         update.case.clip("row-3").properties["ZoomX"] = 1.4
-    elif change == "baseline":
+    elif change in {"baseline", "late baseline"}:
         path = update.case.baseline / "row-timeline-map.json"
-        path.write_bytes(path.read_bytes() + b" ")
+
+        def change_baseline() -> None:
+            path.write_bytes(path.read_bytes() + b" ")
+
+        if change == "late baseline":
+            update.transport.on_write_check = change_baseline
+        else:
+            change_baseline()
     elif change == "closed":
         update.planner.resolve_factory = lambda: None
+        update.planner.apply_resolve_factory = lambda: None
+    elif change == "closed at connection":
+        # The connection can be gone during CLI preflight and back on the
+        # next observation. Report what happened at the failed boundary.
         update.planner.apply_resolve_factory = lambda: None
     elif change == "digest":
         data["update"]["planDigest"] = digest("another review")
@@ -221,6 +262,32 @@ def test_app_apply_refuses_stale_review(
     assert update.result["reason"] == reason
     assert update.case.resolve.saves == 0
     assert len(update.case.project.timelines) == 1
+    assert not (
+        update.root / "update-applies" / update.apply_id / "started.json"
+    ).exists()
+
+
+def test_app_apply_reports_unreadable_finishing_work(
+    update: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_graph = update.case.clip("row-3").GetName()
+    monkeypatch.setattr(
+        Item,
+        "GetNodeGraph",
+        lambda item: None if item.GetName() == missing_graph else item,
+    )
+    update.review("all_safe")
+    assert update.run() == "updated"
+    assert "the number of colour nodes" not in update.result["kept"]
+    assert (
+        "the number of colour nodes (where Resolve returned it)"
+        in update.result["kept"]
+    )
+    assert "the number of Fusion compositions" in update.result["kept"]
+    assert (
+        "the number of colour nodes (Resolve did not return this for every clip)"
+        in (update.result["notChecked"])
+    )
 
 
 def test_app_apply_requires_local_permission_even_with_a_lease(update: Harness) -> None:
@@ -286,3 +353,49 @@ def test_app_restart_recovers_backup_and_leaves_partial_timeline_in_place(
     assert update.result["updated"] == ["row-1", "row-2"]
     assert case.project.timelines[:2] == [partial, backup]
     assert partial.tracks["video", 1][1].GetName() != "new-picture-2"
+
+
+@pytest.mark.parametrize("valid_successor", [True, False])
+def test_app_restart_after_verification_checks_the_successor_before_reporting_success(
+    update: Harness, monkeypatch: pytest.MonkeyPatch, valid_successor: bool
+) -> None:
+    case = update.case
+    update.review("all_safe")
+
+    def crash(path: Path, value: Any) -> None:
+        if path.name == "update-report.json":
+            raise KeyboardInterrupt()
+        publish(path, value)
+
+    with monkeypatch.context() as faults:
+        faults.setattr(update_timeline_cli, "publish", crash)
+        with pytest.raises(KeyboardInterrupt):
+            update.run()
+
+    original, backup = case.project.timelines
+    assert case.clip("row-1").GetName() == "new-picture-1"
+    assert case.clip("row-2").GetName() == "new-picture-2"
+    started = json.loads(
+        (update.root / "update-applies" / update.apply_id / "started.json").read_bytes()
+    )
+    successor = Path(started["output"])
+    if not valid_successor:
+        (successor / "row-timeline-map.json").write_text("{}")
+    saves = case.resolve.saves
+    update.transport.epoch += 1
+
+    assert update.agent().run_one(update.apply_id) == (
+        "updated" if valid_successor else "stopped"
+    )
+    assert update.result["updated"] == (["row-1", "row-2"] if valid_successor else [])
+    assert update.result["backupTimeline"] == backup.name
+    baseline = update.planner.baselines.get(PROJECT, JOB)
+    assert baseline and baseline.timeline_uid == (
+        original.uid if valid_successor else backup.uid
+    )
+    if valid_successor:
+        assert update.result["uncertain"] == []
+        assert update.result["backupAvailable"] is False
+        assert baseline.folder == successor
+    assert case.resolve.saves == saves
+    assert case.project.timelines == [original, backup]

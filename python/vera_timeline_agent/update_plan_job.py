@@ -339,11 +339,7 @@ def plan_rows(preview: UpdatePreview) -> list[dict[str, Any]]:
         if row_id in selected:
             disposition = "will_update"
             reason = selection.get("reason")
-            moves = [
-                item["rowId"]
-                for item in selection.get("moves", [])
-                if item["rowId"] in moved
-            ]
+            moves = [item["rowId"] for item in selection.get("moves", [])]
         elif row_id in moved:
             disposition = "also_moves"
         elif reason:

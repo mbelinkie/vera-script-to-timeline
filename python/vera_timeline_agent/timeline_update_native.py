@@ -24,8 +24,9 @@ from .workflow_v2 import _read_track_items
 READABLE = (
     "clip position, length, track and source",
     "clip markers",
-    "Inspector settings such as volume, zoom and position",
-    "number of Fusion compositions and colour nodes on each clip",
+    "Inspector settings",
+    "the number of Fusion compositions",
+    "the number of colour nodes",
     "transitions and their spans",
     "clips you added yourself",
 )

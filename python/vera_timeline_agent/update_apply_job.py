@@ -13,7 +13,7 @@ from . import update_timeline_cli as cli
 from .build_jobs import NeedsAction
 from .build_stage_receipt import hash_file
 from .build_timeline_once import _read_json
-from .timeline_baseline import load_baseline
+from .timeline_baseline import Baseline, baseline_evidence, load_baseline, read_record
 from .timeline_update import LENGTH_CHANGE
 from .timeline_update_baseline import publish
 from .update_plan_job import (
@@ -147,15 +147,21 @@ def apply_reviewed_update(
     started = root / "started.json"
 
     def before_write(
-        name: str, selected: Sequence[str], moved: Sequence[Mapping[str, str]]
+        name: str,
+        selected: Sequence[str],
+        moved: Sequence[Mapping[str, str]],
+        baseline: Baseline,
     ) -> None:
         shown_moves = {
-            row["rowId"] for row in plan["rows"] if row["disposition"] == "also_moves"
+            affected for row_id in selected for affected in rows[row_id]["moves"]
         }
-        if any(
-            row["rowId"] not in shown_moves and row["rowId"] not in selected
-            for row in moved
-        ):
+        if requested == "all_safe":
+            shown_moves.update(
+                row["rowId"]
+                for row in plan["rows"]
+                if row["disposition"] == "also_moves"
+            )
+        if any(row["rowId"] not in shown_moves for row in moved):
             raise UpdateRefusal("selection_unavailable")
         authorize()
         if "sha256:" + hash_file(script) != script_digest:
@@ -168,11 +174,18 @@ def apply_reviewed_update(
             raise UpdateRefusal(refusal)
         if timeline_digest != plan["timelineDigest"]:
             raise UpdateRefusal("timeline_changed")
+        try:
+            files = baseline_evidence(baseline)
+        except OSError as error:
+            raise UpdateRefusal("baseline_changed") from error
+        if files != evidence["baselineFiles"]:
+            raise UpdateRefusal("baseline_changed")
         publish(
             started,
             {
                 "snapshotDigest": manifest["snapshotDigest"],
                 "baselineId": remembered.id,
+                "baselineFolder": str(remembered.folder),
                 "archive": name,
                 "output": str(output),
                 "selected": list(selected),
@@ -195,6 +208,8 @@ def apply_reviewed_update(
         )
     except UpdateRefusal as error:
         return report("refused", error.reason)
+    except cli.ResolveClosed:
+        return report("refused", "resolve_closed")
     except Exception as error:
         if started.exists():
             return recover_update(planner, manifest, root)
@@ -221,6 +236,29 @@ def apply_reviewed_update(
     return _public_report(result, rejected)
 
 
+def _verified_report(
+    output: Path, started: Mapping[str, Any], attempt: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    if attempt["completed"] is not True or "completedReport" not in attempt:
+        return None
+    record = read_record(output)
+    if record is None or (
+        record["previousBaseline"] != started["baselineFolder"]
+        or record["timelineId"] != attempt["plan"]["target"]
+        or record["archiveTimeline"] != started["archive"]
+        or ("updatedRows" in record and record["updatedRows"] != started["selected"])
+    ):
+        return None
+    baseline = load_baseline(output, allow_missing_media=True)
+    if (
+        baseline.package is None
+        or baseline.package.manifest["document"]["contentHash"]
+        != attempt["plan"]["source"]
+    ):
+        return None
+    return _public_report(attempt["completedReport"], started["rejected"])
+
+
 def recover_update(
     planner: UpdatePlanJob, manifest: Mapping[str, Any], root: Path
 ) -> dict[str, Any]:
@@ -242,9 +280,15 @@ def recover_update(
         result = report("stopped", "write_unconfirmed")
         affected = list(dict.fromkeys([*started["selected"], *started["moved"]]))
         outcomes = {}
+        verified = None
         with suppress(*_PLAN_ERRORS, KeyError, TypeError):
             attempt = _read_json(output / "update-attempt.json")
             outcomes = {item["change"]: item["status"] for item in attempt["outcomes"]}
+            verified = _verified_report(output, started, attempt)
+        if verified is not None:
+            with suppress(*_PLAN_ERRORS, KeyError, TypeError):
+                planner.baselines.remember(output, replaces=started["baselineId"])
+            return verified
         unattempted = {
             row_id
             for row_id in affected
@@ -303,6 +347,7 @@ def _public_report(
             }.values()
         ),
         uncertain=[row["rowId"] for row in local["rowsUncertain"]],
+        notChecked=[public_reason(fact) for fact in local["handWorkNotChecked"]],
     )
     refused = {row["rowId"] for row in result["refused"]}
     result["outOfSync"] = [
