@@ -7,7 +7,9 @@ import json
 import os
 import wave
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -993,6 +995,104 @@ def _verified_native_map(
     )
 
 
+@pytest.mark.slow
+def test_2997_package_preserves_samples_and_word_frames_after_ten_minutes(
+    tmp_path: Path,
+) -> None:
+    options = _inputs(tmp_path / "inputs", "presenter-still-fallback")
+    root = options.script.parent
+    dependencies_path = root / "compiler-dependencies.json"
+    deps = json.loads(dependencies_path.read_bytes())
+    rate = {"numerator": 30000, "denominator": 1001}
+    deps["timeline"].update(frameRate=rate, durationFrames=18011)
+    torso = (
+        Path(__file__).resolve().parents[1]
+        / "packages/contracts/src/assets/generic-torso-v1.svg"
+    )
+    deps["authoringDefaults"]["presenterStill"] = json.loads(
+        torso.with_suffix(".json").read_bytes()
+    )
+    timing = deps["narrationTimingMaps"][0]
+    audio = timing["audio"]
+    audio_path = tmp_path / "synthetic-voice.wav"
+    # Each five frames at 30000/1001 spans exactly 8008 samples at 48 kHz.
+    # Add one sample to the frame boundaries to catch a rounded-down 29.97 clock.
+    samples = 3602 * 8008 + 1
+    with wave.open(str(audio_path), "wb") as wav:
+        wav.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes(samples * 2))
+    audio["durationSamples"] = samples
+    timing["audioHash"] = audio["audioHash"] = "sha256:" + hash_file(audio_path)
+    document = json.loads(options.script.read_bytes())
+    block = document["activeDraft"]["blocks"][0]
+    block["text"] = "hello again"
+    timing["textHash"] = deps["document"]["textHash"] = (
+        "sha256:" + hashlib.sha256(block["text"].encode()).hexdigest()
+    )
+    token_id = "00000000-0000-4000-8000-000000000050"
+    block["tokens"].append(
+        dict(
+            block["tokens"][0], id=token_id, value="again", startOffset=6, endOffset=11
+        )
+    )
+    timing["tokens"].append(
+        dict(
+            timing["tokens"][0],
+            tokenId=token_id,
+            quotedText="again",
+            startOffset=6,
+            endOffset=11,
+        )
+    )
+    for token, start_sample in zip(
+        timing["tokens"], (3600 * 8008 + 1, 3601 * 8008 + 1), strict=True
+    ):
+        for key, sample in (
+            ("startTime", start_sample),
+            ("audibleEnd", start_sample + 1000),
+        ):
+            seconds = Fraction(sample, 48000)
+            token[key] = {
+                "numerator": seconds.numerator,
+                "denominator": seconds.denominator,
+            }
+
+    note_fixture = json.loads(
+        (FIXTURES / "editor-note-marker.input.golden.json").read_bytes()
+    )
+    onset = note_fixture["document"]["activeDraft"]["supportingItems"][0]
+    second = deepcopy(onset)
+    second.update(id="00000000-0000-4000-8000-000000000047", orderKey="a2")
+    second["placement"]["anchor"]["anchor"].update(tokenId=token_id, quotedWord="again")
+    document["activeDraft"]["supportingItems"] = [onset, second]
+    del document["liveContentHash"]
+    document["liveContentHash"] = deps["document"]["contentHash"] = _compiler_hash(
+        document
+    )
+    options.script.write_text(json.dumps(document))
+    dependencies_path.write_text(json.dumps(deps))
+    (root / "preparation-paths.json").write_text("{}")
+    media_paths = root / "media-paths.json"
+    paths = {f"source:{audio['narrationAssetId']}": str(audio_path)}
+    media_paths.write_text(json.dumps(paths))
+
+    timings = StageTimings(emit=lambda _: None)
+    compiled = compile_prepared(options, timings=timings)
+    manifest = json.loads(compiled.manifest.read_bytes())
+    stand_in = next(e for e in manifest["events"] if e["kind"] == "placeholder")
+    paths[f"event:{stand_in['eventId']}"] = str(torso)
+    media_paths.write_text(json.dumps(paths))
+    checked, _, _ = package_compiled(compiled, timings=timings)
+    assert checked.manifest["timeline"]["frameRate"] == rate
+    assert checked.manifest["timeline"]["durationFrames"] == 18011
+    narration = next(e for e in checked.view["events"] if e["kind"] == "narration")
+    assert narration["recordRange"] == {"startFrame": 0, "durationFrames": 18011}
+    assert [m["frame"] for m in checked.view["markers"]] == [18001, 18006]
+    delivered_audio = next(s for s in checked.view["sources"] if s["kind"] == "audio")
+    with wave.open(str(checked.root / delivered_audio["path"]), "rb") as wav:
+        assert (wav.getframerate(), wav.getnframes()) == (48000, samples)
+
+
 def test_real_package_and_attestation_precede_external_preflight_and_native_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1057,6 +1157,26 @@ def test_real_package_and_attestation_precede_external_preflight_and_native_buil
         "verify",
         "Resolve step + check",
     ]
+
+    # The CLI must register the actual verified package for the next app plan.
+    from vera_timeline_agent import update_plan_job
+
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    monkeypatch.setattr(update_plan_job, "UpdateBaselines", lambda: registry)
+    monkeypatch.setattr(build_timeline_cli, "build_once", lambda *_args, **_kw: first)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    assert (
+        build_timeline_cli.main(
+            ["--script", str(compiled.inputs.script), "--output", str(compiled.output)]
+        )
+        == 0
+    )
+    document = json.loads(compiled.inputs.script.read_bytes())
+    baseline = registry.get(document["projectId"], document["id"])
+    assert baseline is not None
+    assert baseline.folder == compiled.output
+    assert baseline.timeline_name == first.timeline_name
+
     first_snapshot = dict(created)
     compiled2 = CompileResult(
         compiled.inputs,
@@ -1243,8 +1363,9 @@ def test_resolve_step_plus_check_fails_on_refusal_or_uncertain_native_write(
     assert lines[-1].startswith("FAIL: timeline was not delivered")
 
 
+@pytest.mark.parametrize("allow_2997", [False, True])
 def test_named_existing_project_is_used_only_by_explicit_opt_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allow_2997: bool
 ) -> None:
     compiled = _package_inputs(tmp_path)
     monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
@@ -1254,6 +1375,7 @@ def test_named_existing_project_is_used_only_by_explicit_opt_in(
         _resolve: Any, attestation: Path, digest: str, **kwargs: Any
     ) -> dict[str, Any]:
         assert kwargs["allow_fractional_native"] is False
+        assert kwargs["allow_unverified_2997"] is allow_2997
         calls.append(
             (kwargs.get("action", "preflight"), kwargs.get("existing_project"))
         )
@@ -1276,6 +1398,7 @@ def test_named_existing_project_is_used_only_by_explicit_opt_in(
         compiled,
         timings=StageTimings(emit=lambda _: None),
         existing_project="Review Project",
+        allow_unverified_2997=allow_2997,
     )
     assert result.project_name == "Review Project"
     assert result.timeline_name != result.project_name
@@ -1352,6 +1475,7 @@ def test_cli_existing_project_output_and_bad_name(
     assert "New timeline in named Studio project" in output.out
     assert "PASS: 250 frames" in output.out
     assert observed[0].existing_project == "Review Project"
+    assert observed[0].allow_unverified_2997 is False
     receipt = tmp_path / "failed-assembly-recovery.json"
     assert (
         build_timeline_cli.main(
@@ -1361,11 +1485,18 @@ def test_cli_existing_project_output_and_bad_name(
                 "Review Project",
                 "--recover-assembly",
                 str(receipt),
+                "--allow-unverified-2997",
             ]
         )
         == 0
     )
     assert observed[1].recover_assembly == receipt
+    assert observed[1].allow_unverified_2997 is True
+    with pytest.raises(SystemExit):
+        build_timeline_cli.main([*arguments, "--allow-unverified-2997"])
+    assert (
+        "--allow-unverified-2997 requires --existing-project" in capsys.readouterr().err
+    )
     with pytest.raises(SystemExit):
         build_timeline_cli.main([*arguments, "--recover-assembly", str(receipt)])
     assert (

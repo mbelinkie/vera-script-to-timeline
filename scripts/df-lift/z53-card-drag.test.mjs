@@ -237,6 +237,23 @@ test("#2226 picker retains repeated words and refuses stale catalog, destination
   assert.equal(currentVisualPicker(edits), null, "revoked intent cannot resurrect when access returns");
 });
 
+test("a picked clip can go in a gap of its own (#1259)", async () => {
+  const { captureGapTarget } = await import("../../packages/project-service-host/browser/next/z53-card-drag-model.js");
+  const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
+  const model = doc(), clip = { projectId: fresh(1), clipId: fresh(2), clipVersion: 3 };
+  const catalog = { status: "available", projectId: clip.projectId, cards: [clip] };
+  for (const [index, block] of model.activeDraft.blocks.entries()) block.id = fresh(200 + index);
+  const [first, second] = model.activeDraft.blocks;
+  const gap = { sectionId: null, afterRowId: first.id, beforeRowId: second.id };
+  const sent = [], destination = captureGapTarget(model, gap);
+  assert.equal(destination?.mode, "gap");
+  const writer = createScriptWriter({ projectId: model.projectId, head: { document: model, revision: 1, digest: "digest" }, headers: {},
+    newId: () => fresh(100), libraryCatalog: () => catalog,
+    request: async (path, options) => { sent.push([path, JSON.parse(options.body).placement]); return { ok: false, status: 403, json: async () => ({ error: "action_not_allowed" }) }; } });
+  await writer.drag({ kind: "library-picker", media: "clip", destination, source: captureLibraryCard(model, catalog, clip) });
+  assert.deepEqual(sent, [["/authoring/research-insert", { kind: "gap", destination: { ...gap } }]]);
+});
+
 test("#2226 Library picker sends exactly one authorized insert and one save; stale and refused choices never save", async () => {
   const { capturePickerTarget, captureStillCard } = await import("../../packages/project-service-host/browser/next/z53-card-drag-model.js");
   const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
@@ -248,7 +265,7 @@ test("#2226 Library picker sends exactly one authorized insert and one save; sta
     const source = media === "clip" ? captureLibraryCard(model, catalog, clip) :
       captureStillCard(model, catalog, { researchProjectId: catalog.projectId, ...still });
     // A prepared clip must be exactly the chosen one, waiting in the chosen row (#2227's placement check).
-    for (const scenario of ["success", "stale", "denied", "unchanged", ...(media === "clip" ? ["misplaced"] : [])]) {
+    for (const scenario of ["success", "stale", "denied", "unchanged", "cancelled", "cancelled-after-read", ...(media === "clip" ? ["misplaced"] : [])]) {
       const calls = [];
       const initial = structuredClone(model);
       if (scenario === "stale") row(initial, "b").version++;
@@ -257,12 +274,13 @@ test("#2226 Library picker sends exactly one authorized insert and one save; sta
       if (media === "clip") row(next, scenario === "misplaced" ? "a" : "b").unattachedVisuals = [{ slotId: fresh(5), version: 1, payload: {
         ...picture(fresh(6)), pictureKind: "clip",
         researchClip: { researchProjectId: clip.projectId, clipId: clip.clipId, clipVersion: clip.clipVersion } } }];
-      let count = 0;
+      let count = 0, current = scenario !== "cancelled";
       const writer = createScriptWriter({ projectId: initial.projectId, head: { document: initial, revision: 1, digest: "digest" },
         headers: {}, newId: () => fresh(++count + 100), libraryCatalog: () => catalog,
         request: async (path, options) => {
           calls.push({ path, body: JSON.parse(options.body) });
           if (path === "/authoring/research-insert" || path === "/authoring/research-still-insert") {
+            if (scenario === "cancelled-after-read") current = false;
             return { ok: scenario !== "denied", status: scenario === "denied" ? 403 : 200,
               json: async () => scenario === "denied" ? { error: "action_not_allowed" } :
                 { ok: true, document: scenario === "unchanged" ? initial : next } };
@@ -270,10 +288,10 @@ test("#2226 Library picker sends exactly one authorized insert and one save; sta
           return { ok: true, status: 200, json: async () => ({ revision: 2, digest: "saved" }) };
         },
       });
-      const result = await writer.drag({ kind: "library-picker", media, destination, source, catalog });
+      const result = await writer.drag({ kind: "library-picker", media, destination, source, catalog }, null, { current: () => current });
       await writer.settled();
       assert.equal(result.ok, scenario === "success", media + " " + scenario);
-      assert.equal(calls.length, scenario === "success" ? 2 : scenario === "stale" ? 0 : 1);
+      assert.equal(calls.length, scenario === "success" ? 2 : ["stale", "cancelled"].includes(scenario) ? 0 : 1);
       assert.equal(writer.read().undo.length, scenario === "success" ? 1 : 0);
       if (scenario === "success") {
         assert.equal(calls[0].path, media === "clip" ? "/authoring/research-insert" : "/authoring/research-still-insert");

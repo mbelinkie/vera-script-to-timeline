@@ -1,5 +1,7 @@
 import { catalogJson, catalogResponse, retryLibraryRead } from "./library-read-retry.js";
 import { savedLibraryUses, matchesLibraryUse } from "./saved-research-uses.js";
+import { importMark } from "./library-import-provenance.js";
+export { loggedDate } from "./library-import-provenance.js";
 import { hasApproximateTimes } from "./approximate-times.js";
 export { savedLibraryUses } from "./saved-research-uses.js";
 
@@ -53,7 +55,9 @@ export function footageCatalogCards(projectId, clips, uses = []) {
     const { exportStartMs: start, exportEndMs: end } = clip.selection ?? {};
     const created = typeof clip.createdAt === "string" ? Date.parse(clip.createdAt) : NaN;
     const validRange = Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end > start;
+    const provenance = importMark(clip.importProvenance, clip.importedByName, projectId, clipId);
     cards.push({
+      ...(provenance ? { importMark: provenance } : {}),
       projectId: key(projectId), clipId, clipVersion: clip.version,
       title: text(clip.notes) || text(clip.video?.title) || "Saved footage",
       transcript: text(clip.englishText) || text(clip.selection?.text) || "No saved transcript",
@@ -82,13 +86,6 @@ export function labelColors(cards) {
     if (!colors.has(label)) colors.set(label, "oklch(0.56 0.12 " + HUES[colors.size % HUES.length] + ")");
   }
   return colors;
-}
-
-// r36 R12_DATE ("12 Aug 2026"), on the UTC day the clip was logged.
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export function loggedDate(iso) {
-  const at = typeof iso === "string" ? new Date(iso) : null;
-  return at && Number.isFinite(at.getTime()) ? at.getUTCDate() + " " + MONTHS[at.getUTCMonth()] + " " + at.getUTCFullYear() : null;
 }
 
 export async function readFootageCatalog(get, timelineId, document, current = () => true) {

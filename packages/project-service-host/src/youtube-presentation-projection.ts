@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { findYouTubePresentationOwnerV2, resolveYouTubePresentationV2, evaluateYouTubePresentation,
+import { findYouTubePresentationOwnerV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, evaluateYouTubePresentation,
   DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT, validateScriptDocumentV2, type YouTubePresentationResolutionV2 } from "@vera/contracts/authoring-v2";
 import type { ResearchPresentationTiming, PresentationTime } from "@vera/contracts/research-presentation-timing";
 import type { ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
@@ -96,6 +96,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     validCandidate = validateScriptDocumentV2(copy).valid;
   }
   const { timing, footage } = evidence;
+  const defaultMove = !!candidate && validCandidate && isDefaultYouTubeMoveV2(candidate);
   const resolution = candidate && validCandidate ? resolveYouTubePresentationV2(candidate, timing) : null;
   const use = timing.status === "word" || timing.status === "needs_choice" ? span(timing.sourceBasis.playerRange) : null;
   let timeline: ReturnType<typeof validateTimeline> = null;
@@ -128,9 +129,13 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
       }
     }
   }
+  // The default camera never moves, so any instant of any range shows it.
+  if (!staticPreview && defaultMove) {
+    staticPreview = evaluateYouTubePresentation({ use: { startSeconds: 0, endSeconds: 1 }, frames: [], groups: [] }, 0);
+  }
   const binding = owner.frameBinding;
   const range = owner.selectedSourceRange;
-  const trimRange = binding && range && timing.status === "word" && timeline ? {
+  const trimRange = binding && range && (defaultMove || (timing.status === "word" && timeline)) ? {
     min: binding.loggedStartFrame, max: binding.loggedEndFrame,
     start: range.startFrame, end: range.startFrame + range.durationFrames,
     mediaReferenceId: binding.mediaReferenceId,
@@ -150,7 +155,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     videoCenterY: player ? player.y + player.height / 2 : null,
     captureStatus: capture ? "ready" as const : pins ? "unavailable" as const : "selection_unavailable" as const,
     canEnable: !saved?.enabled && owner.payload.pictureKind === "clip" && !!owner.frameBinding &&
-      !!owner.selectedSourceRange && resolution?.status === "ready" && !!timeline,
+      !!owner.selectedSourceRange && (defaultMove || (resolution?.status === "ready" && !!timeline)),
     canDisable: saved?.enabled === true,
     durationSeconds: timing.status === "word" || timing.status === "needs_choice"
       ? seconds(timing.sourceBasis.duration) : evidence.durationSeconds ?? null,

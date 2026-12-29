@@ -58,7 +58,7 @@ function priorPosition(location) {
 // IDs and projected UTF-16 intervals. Never fall back to a whole card/row for
 // a property or word when the exact target cannot be resolved.
 export function mountContributionAnnotations({
-  root, projection, locateTarget, revealTarget, active = true, sorting = false,
+  root, projection, locateTarget, revealTarget, active = true, sorting = false, embedded = false,
 }) {
   const doc = root.ownerDocument, win = doc.defaultView;
   if (root.isContentEditable || root.closest("[contenteditable]:not([contenteditable=false])")) {
@@ -167,6 +167,26 @@ export function mountContributionAnnotations({
     return !editor || /\S/.test(uncovered.join(""));
   }
 
+  // Neighboring words read as one phrase (r36), so the space between them is tinted too.
+  function joined(ranges) {
+    const result = [];
+    for (const range of [...ranges].sort((a, b) => a.compareBoundaryPoints(win.Range.START_TO_START, b))) {
+      const last = result.at(-1);
+      if (last) {
+        const between = doc.createRange();
+        between.setStart(last.endContainer, last.endOffset);
+        between.setEnd(range.startContainer, range.startOffset);
+        const prose = node => (node.nodeType === 1 ? node : node.parentElement)?.closest("[data-prose]");
+        if (!between.toString().trim() && prose(last.endContainer) === prose(range.startContainer)) {
+          if (last.compareBoundaryPoints(win.Range.END_TO_END, range) < 0) last.setEnd(range.endContainer, range.endOffset);
+          continue;
+        }
+      }
+      result.push(range.cloneRange());
+    }
+    return result;
+  }
+
   function bounds(value) {
     if (!value) return null;
     const rect = value.getBoundingClientRect();
@@ -207,6 +227,7 @@ export function mountContributionAnnotations({
       }
       for (const { target, value } of resolved) {
         const mixed = target.part.collection === "row" ? mixedRows.get(target.id) : undefined;
+        if (embedded) { if (value instanceof win.Range) ranges.push(value); continue; }
         if (mixed === false && target.part.interval && target.part.part.startsWith("word:")) continue;
         const box = bounds(value);
         if (!box || box.direction) {
@@ -230,7 +251,7 @@ export function mountContributionAnnotations({
       }
     }
     if (ranges.length && win.Highlight && win.CSS?.highlights) {
-      highlight = new win.Highlight(...ranges);
+      highlight = new win.Highlight(...(embedded ? joined(ranges) : ranges));
       win.CSS.highlights.set(highlightName, highlight);
     }
     directions.forEach((direction, i) => {
@@ -291,10 +312,11 @@ export function mountContributionAnnotations({
   function render() {
     const on = enabled(), current = entries.findIndex(item => item.id === selected);
     panel.hidden = !active && !sorting;
-    alert.hidden = !sorting && (!active || projection.coverage !== "unavailable");
+    alert.hidden = embedded || !sorting && (!active || projection.coverage !== "unavailable");
     alert.textContent = sorting ? "Contributions paused while Sorting changes are pending. " +
       projection.pendingCount + " pending." : "Contributions unavailable.";
-    controls.hidden = indicators.hidden = evidence.hidden = !on;
+    controls.hidden = !on || embedded;
+    indicators.hidden = evidence.hidden = !on || embedded;
     previous.disabled = next.disabled = entries.length === 0;
     status.textContent = entries.length ? (current + 1) + " of " + entries.length : "No changes to show";
     const entry = entries[current];
@@ -304,7 +326,7 @@ export function mountContributionAnnotations({
         "Overwritten contribution") : "";
     evidence.replaceChildren();
     if (on) {
-      for (const entry of entries) {
+      if (!embedded) for (const entry of entries) {
         const item = renderEvidence(entry);
         if (!item) continue;
         item.classList.toggle("contribution-evidence-selected", entry.id === selected);
@@ -323,7 +345,7 @@ export function mountContributionAnnotations({
     if (!entry) return;
     selected = id;
     const target = preferred ?? targets(entry)[0];
-    if (target) revealTarget(target.kind, target.id);
+    if (target) revealTarget(target.kind, target.id, target.part);
     render();
     // Evidence stays outside the editor and never creates a DOM selection.
     if (!target) [...evidence.children].find(el => el.dataset.reference === id)?.scrollIntoView({ block: "nearest" });

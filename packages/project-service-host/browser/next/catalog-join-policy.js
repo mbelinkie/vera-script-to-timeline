@@ -1,14 +1,16 @@
+import { condition } from "./unavailable-control.js";
 import { catalogConfirmation } from "./catalog-confirmation.js";
 import { catalogProducer, catalogUnavailable } from "./catalog-settings-client.js";
 import { note, unwired } from "./settings-dom.js";
 
 export function mountCatalogJoinPolicy({ h, add, settings, readOnly }) {
   const client = settings.catalogSettings;
-  const field = h("input", "", { type: "checkbox" });
+  const field = h("input", "", { type: "checkbox", "data-catalog-control": "join-policy" });
   const scope = "When it’s on, anyone with a VERA account can join as a Researcher.";
   const about = note(h, scope);
   const row = add(h("div", "ps-card", { tabindex: "-1" },
-    h("label", "ps-choice ps-title", null, client ? field : unwired(field, readOnly), "Open to join"), about));
+    h("label", "ps-choice ps-title", null, client ? field : unwired(field, readOnly, condition("settings.catalog.join-policy.no-client")), "Open to join"), about));
+  row.setAttribute("data-audit-catalog-client", String(!!client));
   if (!client) {
     row.append(note(h, catalogUnavailable));
     return;

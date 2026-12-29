@@ -1,3 +1,4 @@
+import { condition, markUnavailable } from "./unavailable-control.js";
 import * as panelOpen from "./z58-panel-open.generated.js";
 import * as panelResolved from "./z58-panel-resolved.generated.js";
 import * as person from "./z58-message-person.generated.js";
@@ -161,12 +162,13 @@ function composer(document, viewport, view, draft, actions) {
 
 // Resolve and Reopen are for Editors and Producers: a Viewer has no such button (r2).
 function setStatus(status, actions) {
+  status.setAttribute("data-audit-controller", String(!!actions.status));
   if (actions.hideStatus) status.remove();
   else if (actions.status) {
     status.removeAttribute("disabled");
     status.setAttribute("aria-disabled", String(!!actions.statusBlocked));
   } else {
-    status.setAttribute("data-z58-unwired", "");
+    markUnavailable(status, "data-z58-unwired", condition("comments.status.no-controller"));
     status.setAttribute("aria-disabled", "true");
   }
 }
