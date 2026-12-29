@@ -112,8 +112,9 @@ export async function resolveResearchClipAudioSource(
       action: "prepare_clip_audio", projectId, pin, ...(credentials && { privateResearchOrigin: credentials.origin }),
     }, undefined, undefined, credentials?.currentBearer)).toString()) as typeof prepared;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === 5) {
-      throw new ResearchReadError(403, "Research cut authorization was refused.");
+    if (error instanceof Error && "code" in error) {
+      if (error.code === 5) throw new ResearchReadError(403, "Research cut authorization was refused.");
+      if (error.code === 7) throw new ResearchReadError(503, "Research is busy. Try again shortly.");
     }
     throw new ResearchReadError(422, "Logged clip audio is unavailable or the saved source window could not be verified.");
   }

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from http.client import HTTPException
 from pathlib import Path
+from time import sleep
 from typing import Any, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -24,6 +25,8 @@ DEFAULT_RESEARCH_ORIGIN = "http://127.0.0.1:43110"
 DEFAULT_CATALOG_ORIGIN = "http://127.0.0.1:43111"
 REQUEST_TIMEOUT_SECONDS = 35 * 60
 MAX_RESPONSE_BYTES = 256 * 1024
+DEFAULT_CUT_RETRY_SECONDS = 30
+MAX_CUT_RETRY_WAIT_SECONDS = 60
 
 Json = dict[str, Any]
 
@@ -34,6 +37,10 @@ class ResearchCutError(ValueError):
 
 class ResearchCutAuthorizationError(ResearchCutError):
     """Current Research authorization was refused."""
+
+
+class ResearchCutBusyError(ResearchCutError):
+    """Research could not start the cut within the retry budget."""
 
 
 @dataclass(frozen=True)
@@ -62,6 +69,7 @@ class _Response:
     status: int
     body: bytes
     oversized: bool
+    retry_after: str | None
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -149,25 +157,39 @@ def acquire_research_cut(
             return legacy
 
     cut_path = f"/api/projects/{quote(clip.project_id, safe='')}/clips/cut"
-    response = _request(
-        opener,
-        "POST",
-        research_base + cut_path,
-        token(),
-        {
-            "clipIds": [clip.clip_id],
-            "authorizationConfirmed": True,
-            "expectedClipVersion": clip.clip_version,
-        },
-    )
+    payload = {
+        "clipIds": [clip.clip_id],
+        "authorizationConfirmed": True,
+        "expectedClipVersion": clip.clip_version,
+    }
+    remaining_wait: float = MAX_CUT_RETRY_WAIT_SECONDS
+    while True:
+        response = _request(opener, "POST", research_base + cut_path, token(), payload)
 
-    # A completed HTTP response is always followed by an exact catalog check,
-    # including a recognized source-download failure.
-    _assert_current_catalog(opener, catalog_base, catalog_path, token(), clip)
+        # Recheck authorization and the exact revision after every cut response.
+        _assert_current_catalog(opener, catalog_base, catalog_path, token(), clip)
 
-    if response.oversized:
-        raise ResearchCutError("Research cut response exceeded its size limit.")
-    result = _json_object(response.body, "Research cut response")
+        if response.oversized:
+            raise ResearchCutError("Research cut response exceeded its size limit.")
+        result = _json_object(response.body, "Research cut response")
+        error = result.get("error")
+        if not (
+            response.status == 503
+            and isinstance(error, dict)
+            and error.get("code") == "clip_cuts_busy"
+        ):
+            break
+
+        # Research sends delta seconds. Use its normal delay for missing,
+        # invalid, or zero values so an unavailable service cannot hot-loop.
+        retry_after = (response.retry_after or "").strip()
+        delay = float(retry_after) if re.fullmatch(r"[0-9]+", retry_after) else 0.0
+        delay = delay or DEFAULT_CUT_RETRY_SECONDS
+        if delay > remaining_wait:
+            raise ResearchCutBusyError("Research is busy. Try again shortly.")
+        sleep(delay)
+        remaining_wait -= delay
+
     if response.status != 200:
         failure = _known_download_failure(response.status, result, clip.video_id)
         if failure is not None:
@@ -531,6 +553,7 @@ def _read_response(status: int, response: Any) -> _Response:
         status=status,
         body=body[:MAX_RESPONSE_BYTES],
         oversized=len(body) > MAX_RESPONSE_BYTES,
+        retry_after=response.headers.get("Retry-After") if status == 503 else None,
     )
 
 
