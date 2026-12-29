@@ -213,6 +213,47 @@ def test_an_unselected_cue_edit_does_not_block_sliding_a_hand_trimmed_music_bed(
     assert (bed.GetStart(), bed.GetEnd()) == (14, 28)
 
 
+@pytest.mark.parametrize("length", [14, 18, 25])
+def test_resizing_rows_outside_a_hand_trimmed_bed_preserves_its_length(
+    length: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = [(1, length), *FOUR[1:]]
+    after = [*earlier[:2], (3, 14), (4, 10)]
+    song = {"bed": (2, 3, 60)}
+    together = _finished(tmp_path / "together", monkeypatch, FOUR, after, **song)
+    bed = together.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 12)
+    assert (bed.GetStart(), bed.GetEnd()) == (10, 18)
+    report = together.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"], together.said
+    assert not report["rowsRefused"]
+    assert [row["rowId"] for row in report["rowsUpdated"]] == [
+        compiler.row_id(1),
+        compiler.row_id(3),
+    ]
+    assert (bed.GetStart(), bed.GetDuration(), bed.GetEnd()) == (length, 8, length + 8)
+    assert "music may need a look" not in " ".join(report.get("warnings", [])).lower()
+    combined = timeline_baseline.load_baseline(together.output)
+    assert combined.hand_music_ends == {bed.uid: length + 8}
+
+    separate = _finished(tmp_path / "separate", monkeypatch, FOUR, earlier, **song)
+    bed = separate.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 12)
+    assert separate.run("safe")["baselineComplete"], separate.said
+    separate.again(tmp_path / "separate" / "next")
+    separate.document, separate.manifest, separate.view = _compiled(
+        monkeypatch, "build-3", after, **song
+    )
+    separate.script.write_text(json.dumps(separate.document))
+    assert separate.run("safe")["baselineComplete"], separate.said
+    assert timeline_update_native.snapshot(separate.timeline) == (
+        timeline_update_native.snapshot(together.timeline)
+    )
+    assert timeline_baseline.load_baseline(separate.output).hand_music_ends == (
+        combined.hand_music_ends
+    )
+
+
 def test_a_hand_trimmed_music_bed_keeps_its_end_when_rows_under_it_trade_length(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

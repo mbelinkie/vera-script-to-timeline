@@ -249,7 +249,8 @@ def _retime_row(
             saved = saved_items[old["id"]]
             uid = saved["resolveItemId"]
             hand_end = hand_music_ends.get(uid) if hand_music_ends else None
-            slide = slides(old, new) and uid not in music_over_resized_rows
+            keep_hand_end = uid in music_over_resized_rows
+            slide = slides(old, new) and not keep_hand_end
             if (
                 hand_end is not None
                 and not slide
@@ -322,14 +323,17 @@ def _retime_row(
                 edit, problem = _slide(old, new, saved, seen)
                 if problem is not None or edit is None:
                     return problem, [], []
-                duration = hand_end - edit["startFrame"]
-                if duration <= 0:
-                    return (
-                        "The music would start at or after your hand-set end.",
-                        [],
-                        [],
-                    )
-                edits.append({**edit, "durationFrames": duration, "preserveTrim": True})
+                if keep_hand_end:
+                    duration = hand_end - edit["startFrame"]
+                    if duration <= 0:
+                        return (
+                            "The music would start at or after your hand-set end.",
+                            [],
+                            [],
+                        )
+                    edit["durationFrames"] = duration
+                edit["preserveTrim"] = True
+                edits.append(edit)
                 continue
             if seen is not None and seen["status"] == ["reframed"]:
                 return _HAND_REFRAMED, [], []
