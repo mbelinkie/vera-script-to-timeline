@@ -230,7 +230,11 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
     if (!alive()) return;
     if (!clip) { status.textContent = "The saved clip version is unavailable from Research."; return; }
     range = savedYoutubeRange(clip);
+    // Showing a clip hides the panel for a moment, which drops focus onto
+    // <body>, where Escape would no longer reach the player.
+    const focused = panel.contains(doc.activeElement) ? doc.activeElement : null;
     player.show(clip);
+    if (focused && doc.activeElement !== focused) focused.focus({ preventScroll: true });
     play.hidden = false;
     if (range && prepareTrim) void loadTrim();
     geometry.clamp();

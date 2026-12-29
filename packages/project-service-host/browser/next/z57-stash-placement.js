@@ -211,6 +211,8 @@ const carriedMenus = new WeakMap();
 // A completed native click may release a typing-blur redraw before opening.
 // Only the current mount can admit that exact intent; never carry a press.
 const previewMounts = new WeakMap();
+// Opening a clip leaves a new Stash note, whose save then redraws the panel once.
+const carriedPreviews = new WeakMap();
 const fresh = press => press && performance.now() - press.at < 1000;
 export function mountStashPlacement({ host, frame, edits, viewport, onResize }) {
   const document = host.ownerDocument;
@@ -513,7 +515,8 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         };
       } } : {}),
       onClose: () => closeAuxiliary() });
-    auxiliary = { id, preview, destroy: player.destroy, resize: player.resize };
+    auxiliary = { id, preview, destroy: player.destroy, resize: player.resize,
+      carry: !!preview && !!host.querySelector("[data-z44-new-note]") };
   }
   function dispatch(id, action) {
     if (["place", "copy"].includes(action.key)) { showModal(id, action.key === "copy"); return; }
@@ -729,9 +732,13 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       if (open && carried.press) consumed = carried.press;
     }
   }
+  const carriedPreview = carriedPreviews.get(edits);
+  carriedPreviews.delete(edits);
+  if (carriedPreview?.project === project) admitPreview(carriedPreview.preview, projectId, project);
   return () => {
     disposed = true;
     if (previewMounts.get(edits) === admitPreview) previewMounts.delete(edits);
+    if (auxiliary?.carry) carriedPreviews.set(edits, { preview: auxiliary.preview, project });
     if (edits.writable && !pending && !modal && !auxiliary) {
       const press = fresh(consumed) ? consumed : !open && fresh(pressed) ? pressed : null;
       if (open || press) carriedMenus.set(edits, { id: open?.id ?? press.id, press, project });

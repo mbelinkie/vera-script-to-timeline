@@ -386,6 +386,46 @@ it.each([
 }, 120_000);
 
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+  "#2430 a clip opened over an unsaved Stash note stays open when that note saves at $width × $height",
+  async ({ width, height }) => {
+    const f = await researchRangeFixture({ playableStash: true });
+    const browser = await chromium.launch();
+    try {
+      const initial = await f.head();
+      const document = structuredClone(initial.document);
+      const clip = document.activeDraft.blocks.pop()!;
+      if (clip.type !== "visual_only") throw new Error("Missing the saved clip");
+      document.stash = [{ id: randomUUID(), rows: [clip], supportingItems: [] }];
+      document.stashOutline = [{ rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null }];
+      await f.host.documents.putDocument(f.host.projectId, f.host.actors.owner!, {
+        expectedRevision: initial.revision, clientMutationId: randomUUID(), document });
+      const page = await browser.newPage({ viewport: { width, height } });
+      page.setDefaultTimeout(6_000);
+      await f.open(page);
+      await page.goto(`${f.host.origin}/next/?project=${f.host.projectId}&panel=stash`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      const panel = clipPlayer(page);
+      const opener = page.locator(`[data-cmt-stash] [data-clipopen="${clip.id}"]`);
+      await page.locator("[data-addnote]").click();
+      await page.keyboard.type("Call the harbor office");
+      await opener.click();
+      // The saved note appears as an item only once the panel has been redrawn.
+      await expect.poll(() => page.locator("[data-cmt-stash] [data-sitem]").count()).toBe(2);
+      await expect.poll(() => panel.locator("[data-footage-preview-range]").innerText()).toBe(savedRange("26.000", "30.000"));
+      const saved = await f.head();
+      expect(saved.document.stash?.flatMap(bundle => bundle.rows)).toHaveLength(2);
+      expect(saved.document.stash?.flatMap(bundle => bundle.rows)).toContainEqual(clip);
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "detached" });
+      await expect.poll(() => opener.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      expect(await f.head()).toEqual(saved);
+    } finally {
+      await browser.close();
+      await f.stop();
+    }
+  }, 60_000);
+
+it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
   "plays decoded video and saves from its playhead after an ordinary Stash insert at $width × $height",
   async ({ width, height }) => {
     const f = await researchRangeFixture({ playableStash: true });

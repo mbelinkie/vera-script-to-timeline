@@ -677,10 +677,13 @@ export function createEdits({ document, status, remount }) {
     holdBlurRefresh() {
       const token = {};
       blurHolds.add(token);
-      return (focus) => {
+      return async (focus) => {
         if (!blurHolds.delete(token)) return;
         if (pendingBlur && focus) pendingBlur.focus = focus;
-        return drainBlur();
+        await drainBlur();
+        // leave() may have claimed this same blur first; its redraw is still
+        // running then, and would destroy whatever the caller opens next.
+        await remounting;
       };
     },
     /** Retry an existing blur when the History dialog loses focus or closes. */
