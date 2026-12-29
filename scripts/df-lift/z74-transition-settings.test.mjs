@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { transitionKind } from "../../packages/project-service-host/browser/next/project-settings.js";
 import { createSettingController } from "../../packages/project-service-host/browser/next/setting-controller.js";
-import { crossDissolve, edgeWipe, transitionChoice, transitionFit } from "../../packages/project-service-host/browser/next/z74-transition-model.js";
+import { crossDissolve, edgeWipe, transitionChoice, transitionFit, transitionUseLines } from "../../packages/project-service-host/browser/next/z74-transition-model.js";
 
 const projectId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const mutationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -108,4 +108,19 @@ test("S18 says a saved transition no longer fits only when the host says so", ()
   assert.deepEqual(transitionFit({ transitionEditSettings, transitionEditProblem: short }), { fits: false, problem: short, short: true });
   const stale = "Prepare current project timing and source evidence before choosing a transition.";
   assert.deepEqual(transitionFit({ transitionEditSettings, transitionEditProblem: stale }), { fits: false, problem: stale, short: false });
+});
+
+test("S18 4a names every cut that uses an effect, with the values it keeps", () => {
+  const use = (fromRowId, toRowId, settings, more = {}) => ({ id: "t", fromRowId, toRowId, effect: "Cross Dissolve", state: "active", settings, ...more });
+  const document = { activeDraft: { blocks: [] }, rowTransitions: [
+    use("a", "b", { durationFrames: 12, alignment: "center" }), use("c", "d", { durationFrames: 24, alignment: "left" }),
+    use(undefined, "a", { durationFrames: 24 }), use("a", "gone", { durationSeconds: { numerator: 1, denominator: 2 } }, { state: "needs_review" }),
+    use("b", "c", { durationFrames: 24, alignment: "center", angle: 180 }, { effect: "Edge Wipe" })] };
+  const names = new Map([["a", "In Malmö…"], ["b", "Then the…"], ["c", "The jury…"], ["d", "The board…"]]);
+  assert.deepEqual(transitionUseLines(document, crossDissolve, names), [
+    "In Malmö… → Then the… · Cross Dissolve · 12 frames · centered",
+    "The jury… → The board… · Cross Dissolve · 24 frames · ends at cut",
+    "Opening of In Malmö… · Cross Dissolve · 24 frames · starts at cut",
+    "In Malmö… → a row in the Stash · Cross Dissolve · 0.5 seconds · centered · needs review"]);
+  assert.deepEqual(transitionUseLines(document, edgeWipe, names), ["Then the… → The jury… · Edge Wipe · 24 frames · centered · angle 180°"]);
 });

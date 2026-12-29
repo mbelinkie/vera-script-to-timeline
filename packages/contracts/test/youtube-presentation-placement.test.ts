@@ -509,6 +509,30 @@ describe("atomic presentation gestures", () => {
     expect(session.apply(cmd).ok).toBe(false);
     expect(session.undoDepth).toBe(0);
   });
+  it.each<ResearchPresentationTiming>([{ status: "unavailable", reason: "missing_clock" }, { status: "cue_only" }])(
+    "saves the default camera without word timing, but nothing anchored to a word: %o", untimed => {
+      const { doc } = researchStashFixture();
+      const row = researchOccurrence(950100);
+      doc.activeDraft.blocks = [row];
+      const session = createRowEditSessionV2(doc);
+      const payloadId = row.payload.payloadId;
+      const run = (edit: YouTubePresentationCommandV2["edit"], evidence: ResearchPresentationTiming) => {
+        const command = gesture(session.document, row.id, payloadId, edit);
+        return session.apply(command, session.revision, undefined, { ...proof(session.document, command), timing: evidence });
+      };
+      const saved = () => findYouTubePresentationOwnerV2(session.document, row.id, payloadId)!.payload.youtubePresentation;
+      expect(run({ kind: "set_enabled", enabled: true }, untimed).ok).toBe(true);
+      expect(saved()).toMatchObject({ enabled: true, frames: [], groups: [] });
+      expect(run({ kind: "set_player", rect: { x: 0, y: 200, width: 1280, height: 720 } }, untimed).ok).toBe(true);
+      const { frames, groups } = authored();
+      for (const edit of [{ frames, groups: [] }, { frames: [], groups }]) {
+        expect(run({ kind: "set_authored", ...edit }, untimed).ok).toBe(false);
+      }
+      expect(saved()).toMatchObject({ frames: [], groups: [] });
+      expect(run({ kind: "set_authored", frames, groups }, timing(24, 36)).ok).toBe(true);
+      expect(run({ kind: "set_enabled", enabled: false }, untimed).ok).toBe(true);
+      expect(run({ kind: "set_enabled", enabled: true }, untimed).ok).toBe(false);
+    });
   it("retains presentation through trim and restore, without changing the authored IDs or anchors", () => {
     const { doc, row, state } = fixture();
     const trimmed = applyRowEditV2(doc, 0, { kind: "trim_research_clip", clipRowId: row.id, edge: "range", startFrame: 36, endFrame: 60 });

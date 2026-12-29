@@ -28,7 +28,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
-  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
+  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, applyProjectPresenterRecordingsMigration,
 } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
@@ -152,6 +152,7 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
     await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
@@ -5341,7 +5342,7 @@ describe("browser authoring over the local project service", () => {
         // The stale request must reach the host and be refused there; a Place
         // that exits before enqueueing cannot satisfy this.
         const staleResponse = page.waitForResponse(response =>
-          response.url().includes("research-audio-insert") && response.request().method() === "POST");
+          response.url().includes("research-audio-prepare") && response.request().method() === "POST");
         await stale.click();
         const staleReply = await staleResponse;
         expect(staleReply.status()).toBe(409);
@@ -11469,6 +11470,103 @@ describe("browser authoring over the local project service", () => {
         await restartHostAndDatabase();
       }
     }, 120_000);
+
+  // The normal host: prepared timing, and no Resolve target.
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#1178 a saved transition list keeps Cross Dissolve working, and one visit saves length and alignment at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const projectId = await createProject(page, origin, "Saved transition list fixture");
+      const seeded = multiNarrationDocumentFixture(projectId, ["First clip", "Second clip", "Third clip"]);
+      prepareTransitionFixture(seeded.document);
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      try {
+        await installTransitionEvidence(await read());
+        const settings = () => expect.poll(async () => (await read()).document.rowTransitions?.[0]?.settings);
+        const frame = page.locator("#next-frame");
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await expect.poll(() => frame.getAttribute("data-state")).toBe("ready");
+        const list = page.locator('[data-set-body] [data-sub="trlist"]');
+        const openList = async () => {
+          await page.locator("[data-gear]").click();
+          await page.locator('[data-set-nav="video"]').click();
+        };
+        await openList();
+        const starting = list.getByRole("spinbutton", { name: "Cross Dissolve starting duration in frames" });
+        await expect.poll(() => starting.isEnabled()).toBe(true);
+        await starting.fill("16");
+        await starting.press("Tab");
+        await list.locator('[data-ps-saved="transitions"]').waitFor();
+        await page.keyboard.press("Escape");
+        const divider = page.locator(`[data-z20-gap-from="${seeded.rowIds[0]}"][data-z20-gap-to="${seeded.rowIds[1]}"]`);
+        const panel = page.locator("[data-z74-transition-panel]");
+        await divider.hover();
+        await divider.getByRole("button", { name: /^Add transition between /u }).click();
+        const dissolve = panel.locator('[data-z74-choice="resolve/native/simple/cross-dissolve"]');
+        await dissolve.waitFor();
+        expect(await dissolve.textContent()).toContain("16 frames · centered");
+        expect(await dissolve.getAttribute("aria-disabled")).not.toBe("true");
+        await dissolve.click();
+        await settings().toEqual({ durationFrames: 16, alignment: "center" });
+        await panel.waitFor({ state: "detached" });
+
+        const edit = divider.getByRole("button", { name: "Edit Cross Dissolve", exact: true });
+        const frames = panel.getByRole("textbox", { name: /^Duration in frames/u });
+        // A typed length and then an alignment: one visit, both saved.
+        await edit.click();
+        await frames.fill("8");
+        await panel.getByRole("button", { name: "Ends at cut", exact: true }).click();
+        await settings().toEqual({ durationFrames: 8, alignment: "left" });
+        await panel.waitFor({ state: "detached" });
+        // Done and Close keep a typed length too; Escape leaves it unsaved.
+        await edit.click();
+        await frames.fill("10");
+        await panel.locator(".z74-done").click();
+        await settings().toEqual({ durationFrames: 10, alignment: "left" });
+        await panel.waitFor({ state: "detached" });
+        await edit.click();
+        await frames.fill("12");
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+        // A length that can't be saved says why instead of losing the click.
+        await edit.click();
+        await expect.poll(() => frames.inputValue()).toBe("10");
+        await frames.fill("7");
+        await panel.getByRole("button", { name: "Centered", exact: true }).click();
+        await expect.poll(() => panel.getByRole("alert").textContent()).toBe("Use an even number of frames.");
+        await panel.getByRole("button", { name: "Close", exact: true }).click();
+        await panel.waitFor({ state: "detached" });
+        expect((await read()).document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 10, alignment: "left" });
+
+        // S18 4a: removing an effect in use lists each cut and its settings, and changes none of them.
+        await openList();
+        const removeEffect = list.getByRole("button", { name: "Remove Cross Dissolve", exact: true });
+        await expect.poll(() => removeEffect.isEnabled()).toBe(true);
+        await removeEffect.click();
+        const ask = list.locator("[data-ps-remove-ask]");
+        expect(await ask.locator(".ps-remove-head").textContent()).toBe("Cross Dissolve is used at 1 divider. It stays exactly as set.");
+        expect(await ask.locator(".ps-remove-use").allTextContents()).toEqual(["· First clip → Second clip · Cross Dissolve · 10 frames · ends at cut"]);
+        await expect.poll(() => ask.getByRole("button", { name: "Remove from list", exact: true })
+          .evaluate(node => node === document.activeElement)).toBe(true);
+        await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+        await ask.waitFor({ state: "detached" });
+        await expect.poll(() => removeEffect.evaluate(node => node === document.activeElement)).toBe(true);
+        await removeEffect.click();
+        await ask.getByRole("button", { name: "Remove from list", exact: true }).click();
+        const putBack = list.getByRole("button", { name: "Add Cross Dissolve", exact: true });
+        await putBack.waitFor();
+        expect((await read()).document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 10, alignment: "left" });
+        // Removing it isn't final, even though this host has no Resolve to ask.
+        await expect.poll(() => putBack.isEnabled()).toBe(true);
+        await putBack.click();
+        await expect.poll(() => removeEffect.isEnabled()).toBe(true);
+      } finally {
+        researchMedia = undefined;
+        await page.close();
+      }
+    }, 90_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

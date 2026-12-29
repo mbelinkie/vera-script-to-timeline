@@ -364,14 +364,14 @@
     {
       "id": "s18.dfz-z74-wipe.angle",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "s18-r2",
       "reference": {
         "design": "s18-r2",
         "entry": "default"
       },
       "state": "s18.2b",
-      "note": "The fixed Angle.",
+      "note": "The fixed Angle. Pending: its value is drawn in the computer's own monospace font, which the gate doesn't fix. It matched on one Linux machine and not on the hosted runner. Its note is locked on its own.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -382,6 +382,30 @@
       "app": {
         "state": "next-project",
         "selector": "[data-z74-transition-panel] .z74-angle"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s18.dfz-z74-wipe.angle-note",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s18-r2",
+      "reference": {
+        "design": "s18-r2",
+        "entry": "default"
+      },
+      "state": "s18.2b",
+      "note": "The line under the fixed Angle.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"pop\"] [data-f=\"angle\"] > span > span:last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "selector": "[data-z74-transition-panel] .z74-angle-note"
       },
       "alignPageY": true
     },

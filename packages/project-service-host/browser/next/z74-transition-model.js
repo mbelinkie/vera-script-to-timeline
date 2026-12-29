@@ -17,7 +17,8 @@ export function transitionChoice(projection, entry, placement = "adjacent") {
   if (choice) return { menuId: entry.id, settings: structuredClone(choice.settings) };
   // Only the host exposes the logical legacy default when the document has
   // no curated menu and the legacy timing resolver can actually support it.
-  return projection.transitionMenuEditable && entry.id === crossDissolve && projection.legacyTransitionDefault ? { legacy: true } : null;
+  // A shared script has it too, though its list can't be edited here.
+  return entry.id === crossDissolve && projection.legacyTransitionDefault ? { legacy: true } : null;
 }
 
 // Whether the saved values still fit the footage, in the host's own words when they do not.
@@ -35,6 +36,23 @@ export function transitionUses(document, menuId) {
   return (document.rowTransitions ?? []).filter(intent => intent.effect === effect).map(intent => ({
     intent: structuredClone(intent), fromVersion: version(intent.fromRowId), toVersion: version(intent.toRowId),
   }));
+}
+
+export const alignmentText = { left: "ends at cut", center: "centered", right: "starts at cut" };
+
+/** S18 4a: each saved use of one effect, by the rows it joins and the values it keeps.
+ * names: the active rows' opening words by row id. A row that isn't there is in the Stash. */
+export function transitionUseLines(document, menuId, names) {
+  const row = id => names.get(id) ?? "a row in the Stash";
+  return transitionUses(document, menuId).map(({ intent: { fromRowId, toRowId, effect, state, settings } }) => {
+    const { durationFrames, durationSeconds, angle } = settings ?? {};
+    const length = durationFrames ? durationFrames + " frames" :
+      durationSeconds ? Number((durationSeconds.numerator / durationSeconds.denominator).toFixed(2)) + " seconds" : null;
+    // The host's own reading of a use saved before alignment was recorded.
+    const alignment = alignmentText[settings?.alignment ?? (fromRowId ? "center" : "right")];
+    return [(fromRowId ? row(fromRowId) + " → " : "Opening of ") + row(toRowId), effect, length, alignment,
+      angle === undefined ? null : "angle " + angle + "°", state === "needs_review" ? "needs review" : null].filter(Boolean).join(" · ");
+  });
 }
 
 // The receipt must contain precisely the requested occurrence delta;

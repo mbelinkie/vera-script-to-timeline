@@ -8,6 +8,7 @@ import { SavedPageMismatchError } from "@vera/contracts/saved-page";
 import { ProjectDocumentError, ResearchReadDeniedError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import type { HighlightAppearance } from "@vera/contracts/highlight-appearance";
 import { ProjectAuthError } from "@vera/project-authorization";
+import { type FrozenWatchPagePreparer } from "./youtube-page-build.js";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
   acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, SavedPagePicture, savedPageSource,
   PAGE_CAPTURE_HANDOFF_FILE, withdrawPageCaptureHandoff, writePageCaptureHandoff,
@@ -192,8 +193,10 @@ export async function preparePageBuildInputs(
 
 /** Materialize the raster Spotlight inputs for the authorized, immutable build.
  * The loopback worker copies the verified cache bytes into its own snapshot. */
-export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root: () => Promise<string>): PrepareFrozenPageInputs {
-  return async ({ projectId, payloadId, principal, document, revision, digest, settings, signal }) => {
+export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root: () => Promise<string>,
+  watchPage?: FrozenWatchPagePreparer): PrepareFrozenPageInputs {
+  return async (input) => {
+    const { projectId, payloadId, principal, document, revision, digest, settings, signal } = input;
     const cued = document.activeDraft.blocks.some(block => {
       if ("resolveCut" in block && block.resolveCut) return false;
       const payloads = block.type === "visual_only" ? [block.payload, ...(block.additionalVisuals ?? []).map(item => item.payload)]
@@ -204,7 +207,7 @@ export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root
       return payloads.some(payload => payload.payloadId === payloadId && payload.pictureKind === "capture" &&
         payload.source.kind === "research_page_revision" && payload.pageCues?.length);
     });
-    if (!cued) return undefined;
+    if (!cued) return await watchPage?.(input, root);
     const appearance = "highlightAppearance" in settings ? settings.highlightAppearance : undefined;
     if (!appearance) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "highlight_settings_unavailable" });
     const projectRoot = await root();

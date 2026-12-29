@@ -33,6 +33,33 @@ const serviceError = (status: number) => new Response(JSON.stringify({
   error: { code: "upstream", message: SECRET },
 }), { status, headers: { "content-type": "application/json" } });
 
+const importedFrom = {
+  originProjectId: researchId(720010), originItemId: researchId(720011), originVersion: 7,
+  originProjectName: "Stored project", importedBy: researchId(720012),
+  importedAt: "2026-08-09T23:30:00Z", operationId: researchId(720013),
+};
+
+describe("target catalog import metadata", () => {
+  it("preserves optional transcript metadata without changing the immutable snapshot or making origin reads", async () => {
+    const native = researchCandidate();
+    const imported = { ...native, importProvenance: { ...importedFrom, hidden: SECRET } };
+    const fake = fakeService(url => Response.json(url.pathname.endsWith("/clip-catalog") ? catalogPage([imported]) : imported));
+    const api = client(fake.request);
+    const [listed] = await api.clips(PROJECT);
+    expect(listed).toEqual({ ...native, importProvenance: importedFrom });
+    expect(await api.clip(PROJECT, CLIP)).toEqual(listed);
+    expect(snapshotResearchCandidateV2(listed!)).toEqual(snapshotResearchCandidateV2(native));
+    expect(fake.calls.map(({ url }) => url.pathname)).toEqual([
+      "/api/authoring/projects/" + PROJECT + "/clip-catalog", "/api/projects/" + PROJECT + "/clips/" + CLIP,
+    ]);
+    const bad = { ...native, importProvenance: { ...importedFrom, originProjectId: PROJECT } };
+    const invalid = client(fakeService(() => Response.json(catalogPage([bad]))).request);
+    expect(await invalid.clips(PROJECT)).toEqual([native]);
+    const foreign = client(fakeService(() => Response.json(catalogPage([{ ...imported, projectId: importedFrom.originProjectId }]))).request);
+    await expect(foreign.clips(PROJECT)).rejects.toThrow("another project");
+  });
+});
+
 describe("Research project member names", () => {
   const owner = "abcdef12-0000-0000-0000-000000000001";
   const viewer = "abcdef12-0000-0000-0000-000000000002";
@@ -852,6 +879,29 @@ describe("digest-bound Research cut transcript", () => {
       .rejects.toMatchObject({ status });
   });
 
+  it("reads the transcript version the cut was made from, not only the video's current one", async () => {
+    const service = fakeService(url => Response.json(url.searchParams.get("transcriptVersionId") === clock.transcriptVersionId
+      ? workspace() : { ...workspace(), transcriptVersionId: researchId(998) }));
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toMatchObject({ precision: "word" });
+    expect(service.calls.map(call => call.url.search))
+      .toEqual([`?preferredLanguage=en&transcriptVersionId=${clock.transcriptVersionId}`]);
+  });
+
+  it.each([400, 404])("asks an older Research again without the version after %s, and never uses another version's words", async status => {
+    let current: object = workspace();
+    const service = fakeService(url => url.searchParams.has("transcriptVersionId") ? serviceError(status) : Response.json(current));
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toMatchObject({ precision: "word" });
+    expect(service.calls.map(call => call.url.searchParams.has("transcriptVersionId"))).toEqual([true, false]);
+    current = { ...workspace(), transcriptVersionId: researchId(998) };
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toBeNull();
+  });
+
+  it("does not repeat the read when Research is failing", async () => {
+    const service = fakeService(() => serviceError(503));
+    await expect(client(service.request).matchedCutTranscript(pin, clock)).rejects.toThrow("could not complete");
+    expect(service.calls).toHaveLength(1);
+  });
+
   it("falls back to verified cues for unaligned words or full text for a mismatched identity", () => {
     const partial = workspace();
     partial.english.tokens[0]!.alignmentStatus = "unaligned";
@@ -977,6 +1027,18 @@ describe("kept still catalog metadata", () => {
       original: asset, provenance: manifest.provenance });
   });
 
+  it("keeps import metadata on the still choice but not its kept asset pin", async () => {
+    const imported = { ...still, importProvenance: importedFrom };
+    const fake = fakeService(url => Response.json(url.pathname.endsWith("/items") ? [imported] :
+      url.pathname.endsWith("/assets") ? manifest : url.pathname.includes("/sources/") ? source : imported));
+    const api = client(fake.request);
+    expect((await api.stills(PROJECT, 0)).stills[0]).toMatchObject({
+      researchProjectId: PROJECT, itemId: still.id, itemVersion: still.version, importProvenance: importedFrom,
+    });
+    expect(await api.still(PROJECT, still.id, still.version)).not.toHaveProperty("importProvenance");
+    expect(fake.calls.every(({ url }) => url.pathname.startsWith("/api/projects/" + PROJECT + "/"))).toBe(true);
+  });
+
   it("keeps valid stills on a page with malformed records and refuses authorization failures", async () => {
     const badAssets = { ...still, id: researchId(752000) };
     const entries = [
@@ -1044,6 +1106,19 @@ describe("verified Research #83 Audio selections", () => {
       return Response.json(options.asset ?? manifest);
     });
   }
+
+  it("keeps import metadata on the audio choice, never on its placement selection", async () => {
+    const native = { ...item, content: { ...content, role: "speech" } };
+    const imported = { ...native, importProvenance: importedFrom };
+    const original = await client(fixture({ entry: native }).request).audioSelection(PROJECT, itemId);
+    const fake = fixture({ entry: imported });
+    const api = client(fake.request);
+    const choice = await api.audioSelection(PROJECT, itemId);
+    expect(choice).toEqual({ ...original, importProvenance: importedFrom });
+    expect(choice.selection).toEqual(original.selection);
+    expect((await api.audioSelections(PROJECT, 0)).audio).toEqual([choice]);
+    expect(fake.calls.every(({ url }) => url.pathname.startsWith("/api/projects/" + PROJECT + "/"))).toBe(true);
+  });
 
   it("refuses audio playback above the byte limit in headers or in a streamed body", async () => {
     const entry = { ...item, content: { ...content, role: "music" } };

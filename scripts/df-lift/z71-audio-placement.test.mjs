@@ -1,4 +1,4 @@
-/* global AbortController, Response, structuredClone */
+/* global AbortController, Response, clearTimeout, setTimeout, structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit, modeAudioTimingEdit, pickedAudioModeEdit, pickedAudioWord } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
@@ -166,6 +166,91 @@ test("slow clip preparation leaves the authoring queue free; changed narration r
   assert.equal(result.message, "The selected words changed. Choose the words again.");
   assert.ok(!calls.some(path => path.endsWith("research-clip-audio-insert")));
   assert.deepEqual(writer.read().document.rowAudioSpans ?? [], []);
+});
+
+const file = { kind: "file", researchProjectId, itemId: id(9), itemVersion: 3, sourceVersion: 2, role: "effects" };
+const fileCue = body => ({ id: body.cueId, role: "effects", startRowId: row.id, endRowId: row.id,
+  source: { researchSelection: { researchProjectId, itemId: file.itemId, itemVersion: 3, sourceVersion: 2 } },
+  timing: { timelineIn: anchor(id(5)) }, settings: {} });
+/** A saved Library file whose slow request is held, whichever request that is. */
+function heldFileWriter() {
+  const other = { ...structuredClone(row), id: id(20), tokens: row.tokens.map((token, n) => ({ ...token, id: id(21 + n) })) };
+  const before = { ...doc, activeDraft: { blocks: [row, other] } };
+  let release, started, held = true, n = 40, revision = 1;
+  const hold = new Promise(resolve => { release = () => { held = false; resolve(); }; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const calls = [];
+  const writer = createScriptWriter({ projectId, head: { document: before, revision, digest: "sha256:" + "0".repeat(64) },
+    headers: {}, newId: () => id(n++), request: async (path, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ path, body });
+      if (path.includes("/research-audio-") && held) { started(); await hold; }
+      if (path === "/authoring/research-audio-prepare")
+        return { ok: true, json: async () => ({ ok: true, preparedReceipt: "sealed-file" }) };
+      if (path === "/authoring/research-audio-insert")
+        return { ok: true, json: async () => ({ ok: true, document: { ...body.document,
+          rowEditRevision: (body.document.rowEditRevision ?? 0) + 1,
+          rowAudioSpans: [...body.document.rowAudioSpans ?? [], fileCue(body)] } }) };
+      if (path === "/authoring/command") {
+        const changed = structuredClone(body.document);
+        const edited = changed.activeDraft.blocks.find(block => block.id === body.command.rowId);
+        edited.text += "!"; edited.version++;
+        changed.rowEditRevision = (changed.rowEditRevision ?? 0) + 1;
+        return { ok: true, json: async () => ({ ok: true, document: changed }) };
+      }
+      assert.equal(init.method, "PUT", path);
+      return { ok: true, json: async () => ({ revision: ++revision, digest: "sha256:" + "1".repeat(64) }) };
+    } });
+  return { writer, other, calls, ready, release, inserts: () => calls.filter(({ path }) => path.endsWith("research-audio-insert")) };
+}
+/** Fails, rather than hangs, when an edit is stuck behind the held audio. */
+async function whileHeld(work) {
+  let timer;
+  const stuck = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The edit waited for the audio.")), 2_000);
+  });
+  try { return await Promise.race([work, stuck]); } finally { clearTimeout(timer); }
+}
+test("#2444 an unrelated edit and Undo finish while a saved Library file is still preparing", async () => {
+  const { writer, other, calls, ready, release, inserts } = heldFileWriter();
+  const placement = writer.placeAudio(file, target);
+  await ready;
+  try {
+    assert.equal((await whileHeld(writer.edit(other.id, "one two", "one two!"))).ok, true);
+    await whileHeld(writer.settled());
+    assert.equal(writer.read().document.activeDraft.blocks[1].text, "one two!");
+    assert.equal((await whileHeld(writer.undo())).ok, true);
+    await whileHeld(writer.settled());
+    assert.equal(writer.read().document.activeDraft.blocks[1].text, "one two");
+    assert.equal((await whileHeld(writer.edit(other.id, "one two", "one two!"))).ok, true);
+    assert.equal(inserts().length, 0);
+  } finally { release(); }
+  const result = await placement;
+  assert.equal(result.ok, true, result.message);
+  assert.equal(calls.filter(({ path }) => path.endsWith("research-audio-prepare")).length, 1);
+  assert.equal(inserts().length, 1);
+  assert.equal(inserts()[0].body.preparedReceipt, "sealed-file");
+  // The cue joins the edit made meanwhile, and one Undo takes back only the cue.
+  assert.equal(writer.read().document.activeDraft.blocks[1].text, "one two!");
+  assert.deepEqual(writer.read().document.rowAudioSpans.map(({ id }) => id), [result.cueId]);
+  await writer.undo();
+  await writer.settled();
+  assert.deepEqual(writer.read().document.rowAudioSpans ?? [], []);
+  assert.equal(writer.read().document.activeDraft.blocks[1].text, "one two!");
+});
+test("#2444 words changed while a saved Library file prepares are refused and save nothing", async () => {
+  const { writer, ready, release, inserts } = heldFileWriter();
+  const placement = writer.placeAudio(file, target);
+  await ready;
+  try {
+    assert.equal((await whileHeld(writer.edit(row.id, "one two", "one two!"))).ok, true);
+  } finally { release(); }
+  const result = await placement;
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "The audio selection changed. Choose again.");
+  assert.equal(inserts().length, 0);
+  assert.deepEqual(writer.read().document.rowAudioSpans ?? [], []);
+  assert.equal(writer.read().document.activeDraft.blocks[0].text, "one two!");
 });
 
 test("#963 logged clip refusal copy survives prepare and insert without adding a cue", async () => {

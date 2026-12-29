@@ -669,7 +669,8 @@
       "design": {
         "selector": "[data-scroller]"
       },
-      "app": null
+      "app": null,
+      "note": "Its selector is the whole script page, which is still pending on its own (see s03.dfz-page-scroller.default), and the seeded gate app runs with catch-up off, so the gate has no app side here. The bar alone was measured for #1186 with r36's names and counts, at 1280x800 and 1024x768: 634x48 in the app, 640x49 in the design, 162 structure differences (20 design elements, 13 app elements). Pending; no exception."
     },
     {
       "id": "s03.script-page.contributions-a",
@@ -688,7 +689,8 @@
       "design": {
         "selector": "[data-scroller]"
       },
-      "app": null
+      "app": null,
+      "note": "Option A is reference only and is not built (S03 decision 108)."
     },
     {
       "id": "s03.script-page.contributions-later",
@@ -707,7 +709,8 @@
       "design": {
         "selector": "[data-scroller]"
       },
-      "app": null
+      "app": null,
+      "note": "Same bar and same reasons as s03.script-page.contributions. Pending; no exception."
     },
     {
       "id": "s03.script-page.music-open",

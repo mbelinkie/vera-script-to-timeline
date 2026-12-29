@@ -62,7 +62,16 @@ test("verified live panel binds calculated source pin and refuses duplicate or d
     z71.prepare(ctx);
     const panel = ctx.composeZ71Music(createFloatingPanel(document, viewport, { id: cue.id, title: "Music" }), cue);
     frame.append(panel);
+    assert.equal(panel.attrs["data-audit-audio-timing"], "checking");
+    assert.equal(find(panel, "play").attrs["data-z70-unwired"], "");
     await new Promise(resolve => setImmediate(resolve));
+    assert.equal(panel.attrs["data-audit-audio-timing"], "ready");
+    assert.equal(panel.attrs["data-audit-audio-editable"], "true");
+    for (const name of ["step-back", "play", "step-fwd", "prange", "loop", "set-in", "set-out"]) {
+      assert.equal(find(panel, name).attrs["data-z70-unwired"], undefined);
+      assert.equal(find(panel, name).disabled, false);
+      assert.ok(find(panel, name).events.has("click"));
+    }
     const body = panel.children[1];
     const button = find(body, "sw-sOut");
     assert.equal(button.disabled, false);
