@@ -31,7 +31,7 @@ test("Z10 failed dot is red in the enrolled synthetic capture at both sizes, wit
       if (pathname === "/next/app.js") return route.fulfill({ contentType: "text/javascript", body:
         'export const currentProject = () => ({project: {title: "Harbor Lights Explainer"}, headerContext: {mode: "local", role: "producer"}});' });
       // Settings shares these browser modules outside /next/.
-      if (["/member-controls.js", "/spellcheck-dictionary-key.js", "/spellcheck-preference.js"].includes(pathname)) return route.fulfill({ contentType: "text/javascript",
+      if (["/member-controls.js", "/spellcheck-dictionary-key.js", "/spellcheck-preference.js", "/plain-research-card.js"].includes(pathname)) return route.fulfill({ contentType: "text/javascript",
         body: await readFile(new URL(".." + pathname, next)) });
       if (!/^\/next\/[a-zA-Z0-9_.-]+\.(js|css)$/u.test(pathname)) return route.abort();
       return route.fulfill({ contentType: pathname.endsWith(".js") ? "text/javascript" : "text/css",

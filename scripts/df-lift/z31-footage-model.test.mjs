@@ -139,6 +139,8 @@ test("the real Footage entry resolves card row, placement and payload independen
   assert.deepEqual(footageTrimSelector(cards[4]), { clipRowId: "w" });
   assert.equal(footageSelector({ ...cards[5], clipId: null }), null);
   assert.equal(footageSelector({ ...cards[5], transcriptEvidence: "none" }), null);
+  assert.deepEqual(footageSelector({ ...cards[5], transcriptEvidence: "none", plain: { hasLocalPreview: true } }),
+    { additionalPayloadId: "extra" });
   assert.equal(footageSelector({ ...cards[5], placementId: "wrong" }), null);
   assert.equal(footageSelector(footageCardForNode(document, node({ ...cards[5], rowId: "other" }))), null);
   assert.equal(footageCardForNode(document, node({ ...cards[1], payloadId: cards[2].payloadId })), null);
