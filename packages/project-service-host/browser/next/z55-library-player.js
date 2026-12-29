@@ -1,3 +1,4 @@
+import { appendImportMark } from "./library-import-mark.js";
 import { mountFootagePlayer, savedYoutubeRange } from "../footage-player.js";
 import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
@@ -284,7 +285,8 @@ export function mountLibraryPlayer(ctx) {
     current = state;
     const read = createLibraryMediaRead({ requestHeaders: saved.requestHeaders, actorId: saved.actorId, role: saved.headerContext?.role, projectId, card });
     const alive = () => current === state && !state.abort.signal.aborted;
-    node("span", "z55-muted", "Library · Logged clip");
+    const meta = node("span", "z55-muted", "Library · Logged clip");
+    appendImportMark(doc, meta, card.importMark);
     if (card.approximateTimes) {
       const approximate = node("div", "z55-approximate");
       node("span", "", "⚠\uFE0E", approximate).setAttribute("aria-hidden", "true");

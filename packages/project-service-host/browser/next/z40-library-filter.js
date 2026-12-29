@@ -11,7 +11,7 @@ export function preferenceKey(actorId) {
   return typeof actorId === "string" && actorId.trim() ? "vera.library.display." + encodeURIComponent(actorId) : null;
 }
 export function initialFilters(stored = {}) {
-  return { kind: "all", query: "", use: "all", logger: "", label: "",
+  return { kind: "all", query: "", use: "all", logger: "", label: "", from: "",
     sort: SORTS.some(([key]) => key === stored?.sort) ? stored.sort : "new",
     short: stored?.short === true, thumb: Number.isInteger(stored?.thumb) && stored.thumb >= 0 &&
       stored.thumb <= 100 && stored.thumb % 5 === 0 ? stored.thumb : 40 };
@@ -52,18 +52,33 @@ export function matchesQuery(fields, query) {
   return words.every(word => hay.includes(word));
 }
 
+// Where the imported cards came from, by the project name stored at import.
+// `origins` keeps the ones already seen while a list reloads.
+export function importOrigins(cards, origins = new Map()) {
+  for (const { importMark: mark } of cards) if (mark) origins.set(mark.originProjectId, "From: " + mark.originProjectName);
+  return [...origins].sort((a, b) => a[1].localeCompare(b[1]));
+}
+
+export function originAllows(mark, filters) {
+  return !filters.from || (filters.from === "this" ? !mark : mark?.originProjectId === filters.from);
+}
+
+function facetsAllow(card, filters) {
+  return metadataAllows(card, filters) && originAllows(card.importMark, filters);
+}
+
 const usageAllows = (use, count) => use === "all" || (use === "used") === count > 0;
 
 // Footage: title and transcript (r12Hay). Quotes: text, speaker, citation and
 // source title (r30Vals). Usage counts only uses in the script, as r36 does.
 export function footageShown(card, filters) {
   return filters.kind !== "quotes" && matchesQuery([card.title, card.transcript], filters.query) &&
-    usageAllows(filters.use, card.scriptCount) && metadataAllows(card, filters);
+    usageAllows(filters.use, card.scriptCount) && facetsAllow(card, filters);
 }
 
 export function quoteShown(quote, filters) {
   return filters.kind !== "footage" && matchesQuery([quote.text, quote.speaker, quote.citation, quote.title], filters.query) &&
-    usageAllows(filters.use, quote.useCount) && metadataAllows(quote, filters);
+    usageAllows(filters.use, quote.useCount) && facetsAllow(quote, filters);
 }
 
 // The options never change; reuse the comparator instead of constructing a
@@ -88,11 +103,11 @@ export function countLine(filters, footage, quotes) {
     filters.kind === "footage" ? 0 : quotes.filter(quote => quoteShown(quote, filters)).length);
 }
 
-function formatCountLine(filters, footage, quotes, shownClips, shownQuotes) {
+function formatCountLine(filters, footage, quotes, shownClips, shownQuotes, used = { footage, quotes }) {
   const clipLine = (shownClips === footage.length ? footage.length + " clips" : shownClips + " of " + footage.length + " clips") +
-    " · " + footage.filter(card => card.scriptCount > 0).length + " used in the script. Click a clip to preview it.";
+    " · " + used.footage.filter(card => card.scriptCount > 0).length + " used in the script. Click a clip to preview it.";
   if (filters.kind === "footage") return clipLine;
-  const usedQuotes = quotes.filter(quote => quote.useCount > 0).length;
+  const usedQuotes = used.quotes.filter(quote => quote.useCount > 0).length;
   const quoteLine = plural(shownQuotes, "quote", "quotes") + (usedQuotes ? " · " + usedQuotes + " used" : "");
   if (filters.kind === "quotes") {
     return quoteLine + ". Drag a quote to a sentence boundary or the line between rows to insert it, or onto selected words to attach it.";
@@ -102,18 +117,20 @@ function formatCountLine(filters, footage, quotes, shownClips, shownQuotes) {
 
 // One pass over what is listed. quotes is null while the quote catalog is not
 // (yet) readable: the count then never claims a number of quotes.
-export function planLibrary(filters, footage, quotes) {
+// r36 counts every used item; r3's Library (`imports`) counts only the listed ones.
+export function planLibrary(filters, footage, quotes, { imports = false } = {}) {
   const clips = sortFootage(footage, filters.sort);
   const shownClips = clips.filter(card => footageShown(card, filters));
   const shownQuotes = (quotes ?? []).filter(quote => quoteShown(quote, filters));
+  const used = imports ? { footage: shownClips, quotes: shownQuotes } : undefined;
   return {
     footageOrder: clips.map(card => card.id),
     footageShown: new Set(shownClips.map(card => card.id)),
     quotesShown: new Set(shownQuotes.map(quote => quote.id)),
     quotesListOn: filters.kind !== "footage" && shownQuotes.length > 0,
-    count: quotes ? formatCountLine(filters, footage, quotes, shownClips.length, shownQuotes.length)
+    count: quotes ? formatCountLine(filters, footage, quotes, shownClips.length, shownQuotes.length, used)
       : filters.kind === "quotes" ? "Quotes unavailable"
-        : formatCountLine({ ...filters, kind: "footage" }, footage, [], shownClips.length, 0),
+        : formatCountLine({ ...filters, kind: "footage" }, footage, [], shownClips.length, 0, used),
   };
 }
 
@@ -138,7 +155,7 @@ export function noMatch(filters, plan, footage, quotes) {
 export function clearMatchFilters(filters, footage, quotes) {
   const emptyKind = (filters.kind === "footage" && footage?.length === 0) ||
     (filters.kind === "quotes" && quotes?.length === 0);
-  return { query: "", use: "all", logger: "", label: "", kind: emptyKind ? "all" : filters.kind };
+  return { query: "", use: "all", logger: "", label: "", from: "", kind: emptyKind ? "all" : filters.kind };
 }
 
 // Roving radio keys (q30KindKey, fpUseKey).
