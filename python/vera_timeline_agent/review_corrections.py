@@ -95,7 +95,7 @@ def _transition_refusal(
     """Why rows can't be corrected next to a transition VERA built or Resolve has now.
 
     Observed boundaries already use the current Resolve order. Use build order
-    only to check whether restoring a missing row would split a boundary.
+    only to check whether returning a moved or missing row would split a boundary.
     """
     built = planned(case["baselineManifest"]).items()
     changes = resolve["transitions"]["changes"].items()
@@ -103,6 +103,7 @@ def _transition_refusal(
     keys |= {key for key, change in changes if change["after"]}
     order = resolve["order"]
     restoring = touched - set(resolve["nowOrder"])
+    restoring.update(touched.intersection(resolve["moved"]))
     for key in keys:
         ends = boundary_rows(key)
         if touched.intersection(ends):

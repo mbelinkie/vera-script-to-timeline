@@ -228,17 +228,7 @@ def test_correcting_a_trim_away_from_a_dissolve_starts_selected(
 ) -> None:
     """r16 moves beside r13 and gets a dissolve, while r15 is trimmed elsewhere."""
     data = with_transitions("C17a", seen=[native()])
-    built = {r["rowId"]: r["items"] for r in data["baselineMap"]["rows"]}
-    for row in data["observation"]["rows"]:
-        for item, saved in zip(row["items"], built[row["rowId"]], strict=True):
-            if slide := slides.get(row["rowId"]):
-                start = saved["startFrame"]
-                item.setdefault("changes", {})["startFrame"] = {
-                    "before": start,
-                    "after": start + slide,
-                }
-                item["status"] = [s for s in item["status"] if s != "unchanged"]
-                item["status"].append("moved")
+    slide_rows(data, slides)
     cards = inbound_review(data, {})["cards"]
     answers = {c["rows"][0]: "Defer" for c in cards if not c["blocked"]}
     assert {"r15", "r16", boundary} <= set(answers)
@@ -251,3 +241,37 @@ def test_correcting_a_trim_away_from_a_dissolve_starts_selected(
     assert (card["disposition"], card["blockedReason"]) == ("selected", None)
     (queued,) = outbound_review_input(data, (), after)["resolveCorrections"]
     assert queued["rows"] == ["r15"] and queued["cannotUpdate"] is None
+
+
+def slide_rows(data: Json, slides: dict[str, int]) -> None:
+    built = {r["rowId"]: r["items"] for r in data["baselineMap"]["rows"]}
+    for row in data["observation"]["rows"]:
+        for item, saved in zip(row["items"], built[row["rowId"]], strict=True):
+            if slide := slides.get(row["rowId"]):
+                start = saved["startFrame"]
+                item.setdefault("changes", {})["startFrame"] = {
+                    "before": start,
+                    "after": start + slide,
+                }
+                item["status"] = [s for s in item["status"] if s != "unchanged"]
+                item["status"].append("moved")
+
+
+def test_returning_a_moved_row_under_a_deferred_dissolve_is_blocked(
+    tmp_path: Path,
+) -> None:
+    data = with_transitions(seen=[native()])
+    slide_rows(data, {"r14": 300, "r15": -300})
+    answers = {"r14": KEEP, "r13|r15": "Defer"}
+    review = inbound_review(data, {}, answers)
+    assert {c["rows"][0]: c["decision"] for c in review["cards"]} == answers
+    path = tmp_path / "review.json"
+    remember_review(path, review, data, {})
+    after = dict(last_review(path))
+    card = next(c for c in outbound_cards(data, after)[0] if c["rows"] == ["r14"])
+    assert (card["disposition"], card["blockedReason"]) == (
+        "blocked",
+        NEIGHBOR_UNPROVED,
+    )
+    (queued,) = outbound_review_input(data, (), after)["resolveCorrections"]
+    assert queued["rows"] == ["r14"] and queued["cannotUpdate"] == NEIGHBOR_UNPROVED
