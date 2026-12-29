@@ -189,6 +189,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   const currentCard = node => footageCardForNode(edits.state().document, node);
   const index = footageCardIndex(edits.state().document);
   const eligibleNodes = cardNodes().filter(node => footageSelector(footageCardForNode(null, node, index)));
+  for (const node of cardNodes()) node.setAttribute("data-audit-controller", "true");
   for (const node of eligibleNodes) node.removeAttribute("data-z31-unwired");
   const open = (node, trim = false) => {
     const card = currentCard(node);

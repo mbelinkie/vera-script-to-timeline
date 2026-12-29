@@ -50,7 +50,7 @@ import {
   type StashSelectedWordsCommandV2,
 } from "./authoring-v2-stash-words.js";
 
-import { resolveYouTubePresentationV2 } from "./authoring-v2-youtube-presentation.js";
+import { isDefaultYouTubeMoveV2, resolveYouTubePresentationV2 } from "./authoring-v2-youtube-presentation.js";
 import type { ResearchPresentationTiming } from "./research-presentation-timing.js";
 
 type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -2586,7 +2586,8 @@ export function applyRowEditV2(
     const candidateValidation = validateScriptDocumentV2(working);
     const invalid = candidateValidation.diagnostics.filter(d => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "YOUTUBE_PRESENTATION_INVALID"].includes(d.code));
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
-    if (!disabling && resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
+    if (!disabling && !isDefaultYouTubeMoveV2(candidate) &&
+        resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
       return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
     }
     // Word identity did not change: fence narrated edits with slot/sequence

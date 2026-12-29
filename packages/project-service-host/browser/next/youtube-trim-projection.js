@@ -1,5 +1,7 @@
 import { compareTrim } from "./youtube-trim-impact.js";
 
+// Nothing authored means a trim has nothing to exclude, whether or not words are timed.
+const defaultMove = saved => saved.frames.length === 0 && saved.groups.length === 0;
 const ints = (...xs) => xs.every(Number.isSafeInteger);
 const span = r => r && Number.isFinite(r.startSeconds) && Number.isFinite(r.endSeconds) &&
   r.startSeconds >= 0 && r.startSeconds < r.endSeconds;
@@ -116,6 +118,10 @@ export function trimSnapshot(projection, saved = projection?.trimRange) {
 export function previewTrim(projection, saved, command) {
   if (!projection) return null;
   if (!projection.saved?.enabled) return compareTrim([], [], false);
+  // A default page has nothing to exclude, but the range must still be the saved one.
+  if (defaultMove(projection.saved)) {
+    return sameInterval(saved, projection.trimRange) && proposedInterval(saved, command) ? compareTrim([], []) : null;
+  }
   const prior = trimSnapshot(projection, saved);
   const candidate = proposedInterval(saved, command);
   if (!prior || !candidate) return null;
@@ -143,6 +149,11 @@ export function compareTrimProjections(before, after) {
     if (!before || !after || !ownerKeys.every(k => before.identity[k] != null &&
         before.identity[k] === after.identity[k]) || !same(before.saved, after.saved)) return null;
     if (!before.saved?.enabled) return compareTrim([], [], false);
+    if (defaultMove(before.saved)) {
+      const from = before.trimRange, to = after.trimRange;
+      return from?.mediaReferenceId && from.mediaReferenceId === to?.mediaReferenceId &&
+        from.min === to.min && from.max === to.max ? compareTrim([], []) : null;
+    }
     const prior = trimSnapshot(before), next = trimSnapshot(after);
     if (!prior || !next || before.trimRange.mediaReferenceId !== after.trimRange.mediaReferenceId ||
         before.trimRange.min !== after.trimRange.min || before.trimRange.max !== after.trimRange.max ||

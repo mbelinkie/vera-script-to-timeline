@@ -27,7 +27,7 @@ export function audioIntent(source, document, snapshot, cueId, confirmed) {
       version(source.itemVersion) && version(source.sourceVersion) &&
       Object.values(roles).includes(source.role)) {
     const { researchProjectId, itemId, itemVersion, sourceVersion, role } = source;
-    return { path: "research-audio-insert", body: { ...common, researchProjectId, itemId,
+    return { prepare: "research-audio-prepare", path: "research-audio-insert", body: { ...common, researchProjectId, itemId,
       itemVersion, sourceVersion, role, acknowledgeNarrationOverlap: false } };
   }
   if (source.kind === "clip" && uuid(source.researchProjectId) && uuid(source.clipId) &&

@@ -24,6 +24,7 @@ export function seedCheckNames(names) {
 const supplements = new Map([
   ["96-z35-viewer.seed-check.mjs", "z35-visual-chrome"],
   ["99-panel-atlas.seed-check.mjs", "z44-stash"],
+  ["99-unavailable-controls.seed-check.mjs", "z44-stash"],
 ]);
 
 export function assertSeedOwners(seedNames, browserNames) {
