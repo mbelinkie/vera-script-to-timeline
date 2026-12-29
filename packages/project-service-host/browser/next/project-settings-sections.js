@@ -1,3 +1,4 @@
+import { resolveStatusText } from "./resolve-check.js";
 import { debt, condition } from "./unavailable-control.js";
 import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
@@ -381,12 +382,30 @@ function script({ h, add, settings, readOnly, drafts, parent }) {
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
 const resolutions = { "1920x1080": "1920 × 1080 (default)", "3840x2160": "3840 × 2160" };
 const voices = { "inworld-arthur-tts-2-en-us-v1": "Arthur (default)" };
-function resolveRow(h, readOnly) {
-  // The design's own line names a computer and a time. Nothing has checked, so only the button shows.
-  return !readOnly && h("div", "ps-resolve", null, h("span"), unwired(button(h, "Check Resolve again", " ps-btn-small"), false, debt("settings.resolve.check")));
+function resolveRow(h, settings, readOnly, id, releases) {
+  const line = h("span", "ps-resolve-line", { "data-res-line": "1", role: "status" });
+  const detail = h("span", "ps-resolve-detail", { role: "status" });
+  const check = !readOnly && !settings.archived && button(h, "Check Resolve again", " ps-btn-small", { "data-res-check": id });
+  const row = h("div", "ps-resolve", { "data-res-status": id }, line, detail, check);
+  check && check.addEventListener("click", () => void settings.resolveCheck.check());
+  releases.push(settings.resolveCheck.subscribe(({ attempt, loading, pending, error }) => {
+    const status = resolveStatusText(attempt);
+    const warning = !!error || status.warning;
+    row.toggleAttribute("data-res-offline", warning);
+    line.textContent = error || (loading ? "Reading previous Resolve check…" : pending ? "Checking Resolve…" : status.title);
+    detail.textContent = error || pending ? (attempt ? "Previous result: " + status.title + (status.detail ? " · " + status.detail : "") : "") : status.detail;
+    detail.hidden = !detail.textContent;
+    if (check) {
+      // Keep focus on the same button; the project controller rejects duplicate clicks.
+      check.setAttribute("aria-disabled", String(pending || loading));
+      check.textContent = pending ? "Checking Resolve…" : "Check Resolve again";
+    }
+  }));
+  return row;
 }
 function video({ h, add, settings, readOnly, parent, drafts }) {
   let live = true;
+  const releases = [];
   add(heading(h, "Video & audio", "How the built video looks and sounds in DaVinci Resolve. Nothing here changes the script."));
   add(h("div", "ps-scope", null, h("span", "ps-caps", null, "Applies from the next build"),
     h("span", "ps-about ps-bright", null, "The next build and later use these settings. Earlier builds keep the settings they were built with.")));
@@ -413,7 +432,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const defaultList = h("div", "ps-cuts");
   const transitionRow = add(card(h, "trlist", cardHead(h, "Transitions"), offered(),
     note(h, "The short list this project uses, chosen from what DaVinci Resolve reports. Only effects VERA has tested in Resolve can be added. When someone applies a transition to a cut in the script, they choose from this list. Each has a starting duration."),
-    resolveRow(h, readOnly), transitionList));
+    resolveRow(h, settings, readOnly, "tr", releases), transitionList));
   add(card(h, "trans", cardHead(h, "Default transitions"), offered(),
     note(h, "Every new cut starts as Cut. Applying a transition offers the default for that kind of cut. Changing a starting duration here affects future choices, not existing occurrences."),
     defaultList));
@@ -524,7 +543,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const unavailable = h("span", "ps-note", { role: "status" }, "The saved template is unavailable. New quotes cannot use it.");
   add(card(h, "tpl", cardHead(h, "Graphics templates"),
     note(h, "Read from DaVinci Resolve. To add a template, save it as a Fusion title template. Save in Resolve, then Check Resolve again. Each quote box or lower third in the script can still use its own."),
-    resolveRow(h, readOnly),
+    resolveRow(h, settings, readOnly, "tpl", releases),
     quote, template("Lower third", unwired(select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), readOnly, debt("settings.templates.lower-third")),
       "Needs fields for name and title.")));
   const quoteFields = quote.querySelector(".ps-template-choice");
@@ -550,7 +569,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   add(card(h, "tplfile", h("div", "ps-head", null, cardTitle(h, "Add a template from a file"), later(h)),
     note(h, "Will install a template file (.setting or .drfx) into Resolve, so it appears in the lists above."),
     button(h, "Add from file…", " ps-start", { disabled: true })));
-  const releases = [mountCountdownRow(parent, settings.countdown)];
+  releases.push(mountCountdownRow(parent, settings.countdown));
 
   add(h("div", "ps-group", { "data-sub": "images", tabindex: "-1" }, h("span", "ps-caps", null, "Images"),
     note(h, "How stills behave when nothing else sets it.")));
@@ -622,7 +641,8 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   };
 }
 
-function delivery({ h, add, readOnly }) {
+function delivery({ h, add, settings, readOnly }) {
+  const releases = [];
   add(heading(h, "Delivery", "Where optional Drive uploads from Build go."));
   const fact = (label, value) => [h("span", "ps-fact", null, label), h("span", "ps-anywhere", null, value)];
   add(card(h, "drive", cardTitle(h, "Drive uploads"),
@@ -631,9 +651,10 @@ function delivery({ h, add, readOnly }) {
     note(h, "Each build still asks whether to upload. Uploads go to this folder and aren’t shared.")));
   add(card(h, "presets", cardHead(h, "Render presets"),
     note(h, "Presets are made and saved in DaVinci Resolve. Choose the few this project’s builds can use; only presets VERA has tested to render MP4 can be added. In Build, Render MP4 starts off, with the default already chosen for when someone turns it on. Applies from the next build."),
-    resolveRow(h, readOnly),
+    resolveRow(h, settings, readOnly, "pr", releases),
     note(h, "No presets chosen. Builds still make the timeline; Render MP4 is unavailable in Build until a preset is chosen."),
     !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"), false, debt("settings.render-presets.add"))));
+  return () => { for (const release of releases) release(); };
 }
 
 const groups = [

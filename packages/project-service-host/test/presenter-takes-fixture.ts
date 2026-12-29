@@ -28,20 +28,21 @@ function wordsOf<T>([first, ...rest]: T[]): [T, ...T[]] {
   return [first, ...rest];
 }
 
-export async function takesFixture(crowded = false, { choices, imports, audioAlternate }: {
-  choices?: boolean; imports?: PresenterImportConfig; audioAlternate?: boolean;
+export async function takesFixture(crowded = false, { choices, imports, audioAlternate, review }: {
+  choices?: boolean; imports?: PresenterImportConfig; audioAlternate?: boolean; review?: boolean;
 } = {}) {
   const { script: seed, submissions } = structuredClone(sample);
   if (choices) {
     const row = narration("The gate opened. We crossed slowly. The bell rang. The ferry waited. Its lamps glowed.");
-    seed.activeDraft.blocks = [row];
+    const rows = review ? [row, narration("A new sentence needs a recording.")] : [row];
+    seed.activeDraft.blocks = rows;
     const { recordings } = submissions[0]!;
     const source = { ...recordings[0], separateSound: null, sync: { state: "not_needed" as const, offsetMs: null } };
     const audio = { ...recordings[1]!, durationMs: source.durationMs };
-    const sentences = presenterScript([row]).sentences.map(sentence => ({
-      rowId: row.id, words: wordsOf(sentence.words.map(word => ({ id: word.wordId, text: word.text }))),
+    const sentences = presenterScript(rows).sentences.map(sentence => ({
+      rowId: sentence.rowId, words: wordsOf(sentence.words.map(word => ({ id: word.wordId, text: word.text }))),
     }));
-    const coverage = [[0, 1, 2, 3, 4], [1, 2, 4], [1, 2]];
+    const coverage = [review ? [0, 1, 2, 4] : [0, 1, 2, 3, 4], [1, 2, 4], [1, 2]];
     submissions[0] = { ...submissions[0]!, sentences, recordings: audioAlternate ? [source, audio] : [source], takes: coverage.map((indices, take) => {
       const start = 24 + 180 * take;
       const readings = indices.map((sentenceIndex, position): ReadingEvidence => {
@@ -59,7 +60,8 @@ export async function takesFixture(crowded = false, { choices, imports, audioAlt
             const startMs = frame * 1001 / 24 + 40 + word * 240;
             return missingEnd && word === tokens.length - 1
               ? { scriptWordId: id, camera: "on", heard, timing: "missing", startMs: null, endMs: null }
-              : { scriptWordId: id, camera: "on", heard, timing: "measured", startMs, endMs: startMs + 200 };
+              : { scriptWordId: id, camera: "on", heard, timing: review && take === 0 && sentenceIndex === 0 &&
+                word === tokens.length - 1 ? "estimated" : "measured", startMs, endMs: startMs + 200 };
           })),
         };
       });

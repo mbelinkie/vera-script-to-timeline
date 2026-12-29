@@ -843,6 +843,18 @@ describe("found in review", () => {
     expect(toFix(result)).toEqual(["uncertain_timing 1", "jump_cut 2", "uncertain_timing 2"]);
   });
 
+  it("keeps each jump cut's warning ID when its sentence number changes", () => {
+    const start = docOf(rowOf(1, S3));
+    const takes = madeTakes(start, reads("RRR", "RRR"));
+    const chosen = choose(start, takes, [1, 2, 1]);
+    const jumpCuts = (document: ScriptDocumentV2) => check(document, takes).toFix.filter(item => item.kind === "jump_cut");
+    const before = jumpCuts(chosen);
+    const joined = retype(retype(chosen, ". Four", ", Four"), ". Seven", ", Seven");
+    expect(before.map(item => item.sentence)).toEqual([2, 3]);
+    expect(new Set(before.map(item => item.id)).size).toBe(2);
+    expect(jumpCuts(joined)).toEqual(before.map(item => ({ ...item, sentence: 1 })));
+  });
+
   describe("round what the editor chose, a whole read doesn't leave the take in hand on camera", () => {
     const start = docOf(rowOf(1, S3));
     const from = (document: ScriptDocumentV2, takes: PresenterTakes, ...edits: (number | null)[]) => {

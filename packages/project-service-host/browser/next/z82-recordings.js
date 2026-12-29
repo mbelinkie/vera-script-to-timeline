@@ -7,7 +7,7 @@ const POLL_MS = 1000;
 const READ_ERROR = "Couldn’t read the import status.";
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
-export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refreshRows }) {
+export function mountRecordings(ctx, { bar, body, done, before = done, back, reloadTakes, refreshRows }) {
   if (!canEditAuthoring(ctx.savedProject.headerContext?.role)) return;
   const { document, frame, savedProject: saved } = ctx;
   const view = document.defaultView;
@@ -42,7 +42,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
   const attention = makeButton("", openList);
   attention.className = "z82-recordings-warning";
   toolbar.append(toggle, attention, menu);
-  bar.insertBefore(toolbar, done);
+  bar.insertBefore(toolbar, before);
 
   const scope = add("div", "z82-recordings-scope");
   const scopeText = add("span", "");
@@ -52,6 +52,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
   let snapshot, pending, reading, timer, message = "", selectedDay = null, showing = false, hasTakes = false;
   let choosing = false, statusError = "", readFailures = 0, actionVersion = 0, uncertain = false, newTakes = false;
   let days = new Map(), allRows = 0;
+  let takesAttention = 0;
   const summary = () => importSummary(snapshot?.files ?? [], snapshot?.remainingMs);
   const dayName = day => {
     const label = date.format(new Date(day + "T00:00:00Z"));
@@ -60,15 +61,16 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
 
   function syncToolbar() {
     const { active, warnings, eta } = summary();
-    const readyLabel = newTakes && !active.length && !warnings ? "✓ Takes ready" : "";
+    const needsAttention = Math.max(warnings, takesAttention);
+    const readyLabel = newTakes && !active.length && !needsAttention ? "✓ Takes ready" : "";
     const badge = active.length ? (eta ? eta.replace(/^About /u, "").replace(/ left$/u, "") : "Importing") : readyLabel;
     frame.dataset.takesImportBadge = badge;
     frame.dataset.takesImportTitle = active.length ? ["Importing recordings", eta].filter(Boolean).join(" · ") : "";
     syncPresenterTakesToolbar(frame);
     announcement.textContent = showing ? "" : readyLabel;
-    attention.hidden = showing || warnings === 0;
-    attention.textContent = warnings ? "⚠ " + warnings : "";
-    attention.setAttribute("aria-label", "Recordings, " + attentionCount(warnings));
+    attention.hidden = showing || needsAttention === 0;
+    attention.textContent = needsAttention ? "⚠ " + needsAttention : "";
+    attention.setAttribute("aria-label", "Recordings, " + attentionCount(needsAttention));
     toolbar.hidden = showing;
     done.textContent = showing ? "← Back to script" : "Done";
     const label = selectedDay ? "Recordings · " + dayName(selectedDay) : "Recordings";
@@ -257,6 +259,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
   }
   function review() {
     newTakes = false;
+    takesAttention = 0;
     hideList();
     toggle.focus({ preventScroll: true });
     reloadTakes();
@@ -386,6 +389,10 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
   });
   return {
     clearRows, filterRows, resetRows,
+    setTakesAttention(count) {
+      takesAttention = count ?? 0;
+      syncToolbar();
+    },
     openIfRunning() {
       if (summary().active.length) openList();
       else {
@@ -395,6 +402,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
     },
     close() {
       closeMenu(false);
+      takesAttention = 0;
       hideList();
       resetRows();
     },

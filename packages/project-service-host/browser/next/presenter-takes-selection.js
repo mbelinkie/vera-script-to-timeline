@@ -77,7 +77,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
       cell.toggleAttribute("data-takes-first", picked && start === from);
       cell.toggleAttribute("data-takes-last", picked && start === to);
     }
-    actions.highlight(selected ? { from, to } : null);
+    return actions.highlight(selected ? { from, to, takeId: selected.takeId } : null, trying);
   }
 
   function select(cell, extend) {
@@ -100,8 +100,8 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     return true;
   }
 
-  async function showMenu() {
-    if (!selected) return;
+  async function showMenu(restoreFocus) {
+    if (!activeBox()) return;
     pending?.abort();
     const request = pending = new AbortController();
     const { takeId, start, edge } = selected;
@@ -113,35 +113,38 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     const loading = add("div", "takes-choice-note", "Checking the cuts…");
     loading.setAttribute("role", "status");
     menu.replaceChildren(loading);
+    const pickup = numbers.length === 1 && take.inUse.includes(edge) && actions.pickupControls(edge, takeId);
+    if (pickup) menu.append(pickup);
     menu.hidden = false;
     placeMenu();
+    restoreFocus?.(menu);
     const options = await actions.options({ rowId: row.rowId, takeId, from, to }, request.signal);
     if (request.signal.aborted || !menu.isConnected) return;
     if (!options) {
       loading.textContent = "The cuts couldn’t be checked. Select the reading again.";
       return;
     }
-    menu.replaceChildren();
+    loading.remove();
     function offer(option, text, note, primary) {
       if (!option) return;
       const button = add("button", "takes-action" + (primary ? " primary" : ""), text);
       button.type = "button";
       button.disabled = !option.command;
-      menu.append(button);
-      if (note) menu.append(add("div", "takes-choice-note", note));
+      menu.insertBefore(button, pickup || null);
+      if (note) menu.insertBefore(add("div", "takes-choice-note", note), pickup || null);
       if (option.reason) {
         button.setAttribute("aria-describedby", "takes-cut-reason-" + menu.childElementCount);
         const reason = add("div", "takes-choice-note", "This cut has no measured word time.");
         reason.id = button.getAttribute("aria-describedby");
-        menu.append(reason);
-      } else {
+        menu.insertBefore(reason, pickup || null);
+      } else if (option.command) {
         button.addEventListener("click", () => void actions.save(option.command, text, activeBox()));
       }
     }
     const previous = replacements(row, numbers, takeId);
     offer(options.use, "Use " + scopeName(numbers), previous ? "Replaces " + previous : "", true);
     if (options.clear) {
-      if (!options.use) menu.append(add("div", "takes-choice-note", title + " · chosen"));
+      if (!options.use) menu.prepend(add("div", "takes-choice-note", title + " · chosen"));
       const removed = replacements(row, numbers);
       offer(options.clear, "Don’t use", removed ? "Removes " + removed : "", false);
     }
@@ -152,10 +155,11 @@ export function wireTakesSelection(panel, scroll, row, actions) {
       preview.type = "button";
       preview.setAttribute("aria-label", "Play in row");
       preview.addEventListener("click", () => actions.play({ kind: "reading", range: { from, to }, take, source: activeBox() }));
-      menu.append(preview);
+      menu.insertBefore(preview, pickup || null);
     }
     if (!menu.childElementCount) menu.append(add("div", "takes-choice-note", "This reading is unavailable."));
     placeMenu();
+    if (document.activeElement === document.body) restoreFocus?.(menu);
   }
 
   scroll.addEventListener("pointerdown", event => {
@@ -179,6 +183,11 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     void showMenu();
   });
   scroll.addEventListener("click", event => {
+    const heading = event.target.closest(".takes-sentence-button, button.takes-gap");
+    if (heading) {
+      selectSentence(Number(heading.closest("[data-takes-sentence]").dataset.takesSentence));
+      return;
+    }
     const cell = cellFrom(event.target);
     if (!cell || !event.target.matches("button.takes-box") || event.detail > 0) return;
     select(cell, false);
@@ -210,14 +219,36 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     activeBox()?.focus();
     void showMenu();
   });
+  function selectSentence(sentence, takeId, focus) {
+    pending?.abort();
+    menu.hidden = true;
+    trying = false;
+    selected = { takeId: boxAt(takeId, sentence) ? takeId : null, start: sentence, edge: sentence };
+    paint();
+    if (selected.takeId) {
+      activeBox()?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      void showMenu(focus);
+    } else {
+      const heading = scroll.querySelector(`.takes-num[data-takes-sentence="${sentence}"]`);
+      heading?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
   return {
     dispose: () => pending?.abort(),
+    selectSentence,
+    snapshot: () => !trying && selected && { ...selected, menuOpen: !menu.hidden },
     audition(range) {
+      if (!range && !trying) return;
       pending?.abort();
       menu.hidden = true;
       trying = Boolean(range);
       selected = range ? { takeId: range.takeId, start: range.from, edge: range.to } : null;
+      return paint();
+    },
+    restore(snapshot, focus) {
+      selected = snapshot;
       paint();
+      if (snapshot.menuOpen) void showMenu(focus);
     },
   };
 }
