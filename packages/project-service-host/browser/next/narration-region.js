@@ -217,6 +217,23 @@ export function locateWord(prose,id) {
   return at ? {node:piece.node, offset:at[0]} : null;
 }
 
+// Contribution ranges are tied to the saved token and the projected current
+// interval. Do not split the editor DOM, move selection, or guess an offset
+// after a local edit. A moved/rekeyed or ambiguous token may have no mark.
+export function contributionWordRange(prose, id, interval) {
+  const state = rendered.get(prose);
+  const token = state?.byId.get(id);
+  if (!token || token.startOffset !== interval?.startOffset ||
+      token.endOffset !== interval?.endOffset) return null;
+  const piece = state.pieces.find(p => p.start <= token.startOffset && p.end >= token.endOffset);
+  const at = piece && ownsPiece(prose, piece) && spot(state, piece, token.startOffset, token.endOffset);
+  if (!at) return null;
+  const range = prose.ownerDocument.createRange();
+  range.setStart(piece.node, at[0]);
+  range.setEnd(piece.node, at[1]);
+  return range;
+}
+
 // Split only the affected style run, from the text it shows now. Keep the
 // trailing space with the word so a closing cap can follow it without
 // changing the paragraph text, and keep a caret that sat in the run.
