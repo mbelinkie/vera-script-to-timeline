@@ -515,6 +515,13 @@ export class PresenterImport {
     };
   }
 
+  previewFolderAvailable(): boolean {
+    try {
+      const stat = lstatSync(this.root);
+      return stat.isDirectory() && (stat.mode & 0o077) === 0 && realpathSync(this.root) === this.root;
+    } catch { return false; }
+  }
+
   /** Project-scoped local proof used only by the private delivery routes. */
   previewSource(projectId: string, recording: CatalogueRecording) {
     const files = this.list(projectId).files;

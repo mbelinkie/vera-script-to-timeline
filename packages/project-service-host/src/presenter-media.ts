@@ -206,7 +206,7 @@ export function createPresenterMediaHandler(auth: ProjectAuthorizationService, i
       const principal = await auth.authenticateRequest(request, identity);
       const authorize = () => auth.authorizeRequest(projectId, principal, "view_document");
       await authorize();
-      if (!imports) return reply(503, { error: "presenter_media_unavailable" });
+      if (!imports?.previewFolderAvailable()) return reply(503, { error: "presenter_media_unavailable" });
       if (asset && url.search) return reply(400, { error: "invalid_request" });
       const catalogue = await recordings.list(projectId, principal);
       const recording = catalogue.recordings.find((item) => item.recordingId === recordingId);

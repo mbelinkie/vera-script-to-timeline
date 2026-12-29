@@ -733,6 +733,11 @@ it("serves an audio-only recording and refuses changed originals, damaged copies
     expect(t.named(await t.until({ [name]: "done" }), name).published).toEqual(sound.published);
     expect(t.runs()).toBe(1);
     expect((await audio()).status).toBe(200);
+
+    await rename(t.root, t.root + ".offline");
+    const unavailableHost = await audio();
+    expect(unavailableHost.status).toBe(503);
+    expect(await unavailableHost.json()).toEqual({ error: "presenter_media_unavailable" });
   } finally { await t.stop(); }
 });
 
