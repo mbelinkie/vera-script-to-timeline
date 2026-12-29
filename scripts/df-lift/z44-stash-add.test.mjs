@@ -44,6 +44,19 @@ test("clip selection sends only the authorized catalog identity and exact Stash 
   assert.deepEqual(saved, before);
 });
 
+test("#2268 a Research-only section is populated and needs confirmation", async () => {
+  const { stashSectionCommand } = await import("../../packages/project-service-host/browser/next/z44-stash-sections.js");
+  const saved = doc();
+  saved.stashSections.push({ id: "research", title: "Research", rowIds: [] });
+  saved.stashResearchItems = [{ id: "quote", kind: "quote", sectionId: "research", noteRowId: null,
+    quote: { displayText: "A saved quote" } }];
+  const before = structuredClone(saved);
+  assert.throws(() => stashSectionCommand(saved, { kind: "delete", sectionId: "research" }), /Confirm moving/);
+  assert.deepEqual(stashSectionCommand(saved, { kind: "delete", sectionId: "research", confirmed: true }),
+    { kind: "delete_stash_section", sectionId: "research" });
+  assert.deepEqual(saved, before);
+});
+
 test("#2268 builds section commands with a new ID, stable rename ID, and no empty or unchanged title", async () => {
   const { stashSectionCommand } = await import("../../packages/project-service-host/browser/next/z44-stash-sections.js");
   const saved = doc(), before = structuredClone(saved);
