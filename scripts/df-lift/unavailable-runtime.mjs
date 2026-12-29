@@ -97,6 +97,8 @@ export function collectUnavailable(root = document) {
       case "library.footage.preview-title.no-range": return proof(button && has("data-ftitle") && rangeCard, fact("controller", rangeCard) === "false");
       case "library.footage.preview.no-range": return proof(has("data-z41-card"), noController);
       case "library.quote.place.no-capability": return ctrl("data-q30place");
+      case "stash.add-section.read-only": return proof(button && has("data-addsec") && stash, fact("stash-writable", stash) === "false");
+      case "stash.section-menu.read-only": return proof(button && has("data-secmorest") && stash, fact("stash-writable", stash) === "false");
       case "stash.item-menu.read-only": return proof(button && has("data-more") && stash, fact("stash-writable", stash) === "false");
       case "comments.thread.no-controller": return ctrl("data-cmt-item");
       case "script.selection.comment.no-capability": return proof(button && attr("data-cmt-selbtn") === "comment" && selection, noComment);

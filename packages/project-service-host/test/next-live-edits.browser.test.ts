@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { decodeMessage } from "@vera/project-collaboration";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
+import { accountFixture } from "./account-fixture.js";
+import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
 
 it("shows typing in another row, and in the same row keeps both people's words and carets", async () => {
   await studio(["one two three", "four five six"], async ({ h, rows, open }) => {
@@ -561,6 +562,35 @@ it("shows a divider's new row and a visual change without a reload", async () =>
     await expect.poll(async () => (await cards(b)).length, { timeout: 5_000 }).toBeLessThan(mine.length);
     await expect.poll(() => cards(a)).toEqual(await cards(b));
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two", "between", "three four"]);
+  });
+}, 90_000);
+
+// #1178: the host saves typing after a pause, so the page is briefly ahead of the saved script.
+it("opens the transition panel right after typing, once the shared script is saved", async () => {
+  const h = await accountFixture();
+  const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+  const document = structuredClone(saved.document);
+  // Only a cut between two clips can take a transition.
+  document.activeDraft.blocks = ["one two", "three four"].map(text => {
+    const row = narration(text), slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content") throw new Error("Missing base picture");
+    slot.payload = { kind: "visual", payloadId: randomUUID(), pictureKind: "clip", audioPolicy: "mute", framingPolicy: "contain",
+      source: { kind: "media_reference", mediaReferenceId: randomUUID() }, sourceUsage: { sourceInFrame: 30 } };
+    return row;
+  });
+  await h.documents.putDocument(h.projectId, h.actors.owner!, {
+    expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+  await opened(h, async ({ rows, open }) => {
+    const a = await open("owner");
+    await caret(a, rows[1]!, 10);
+    await a.keyboard.type(" five");
+    const gap = a.locator(`[data-z20-gap-from="${rows[0]!}"][data-z20-gap-to="${rows[1]!}"]`);
+    await gap.hover();
+    await gap.locator('[data-z20-gap-action="add-transition"]').click();
+    const panel = a.locator("[data-z74-transition-panel]");
+    await panel.locator('[data-z74-choice="cut"]').waitFor();
+    expect(await panel.locator("[data-z74-choice]").count()).toBeGreaterThan(1);
+    expect(await savedTexts(h)).toEqual(["one two", "three four five"]);
   });
 }, 90_000);
 
