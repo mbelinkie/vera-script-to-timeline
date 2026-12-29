@@ -358,6 +358,13 @@ it("serves the plan and its sound to project members, in byte ranges, without sa
     for (const target of [`${url}/preview-plan`, path]) expect((await h.request(target, "outsider")).ok).toBe(false);
     expect((await h.request(path.replace(sound!.audioId, "0".repeat(64)), "viewer")).status).toBe(404);
     expect((await h.request(path.replace("computer", "generated"), "viewer")).status).toBe(404);
+    const cached = path.replace("/preview-narration/", "/preview-plan/cached/audio/");
+    const cachedSound = await h.request(cached, "viewer", { headers: { range: "bytes=44-143" } });
+    expect(cachedSound.status).toBe(206);
+    expect(Buffer.from(await cachedSound.arrayBuffer())).toEqual(bytes.subarray(44, 144));
+    expect((await h.request(cached, "outsider")).ok).toBe(false);
+    expect((await h.request(cached.replace(sound!.audioId, "0".repeat(64)), "viewer")).status).toBe(404);
+    expect(voice.spoken).toHaveLength(1);
     expect(await (await h.request(`${url}/document`, "viewer")).text()).toBe(saved);
   } finally { await h.stop(); }
 }, 30_000);

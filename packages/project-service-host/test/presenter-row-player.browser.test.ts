@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { CatalogueRecording } from "@vera/contracts/v2";
 import { choose, narrationRow, takesFixture } from "./presenter-takes-fixture.js";
+import { caret } from "./next-live-studio.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const rate = 24000 / 1001;
@@ -370,5 +372,215 @@ it("plays and displays a suggestion published after the grid opened", async () =
     await p.keyboard.press("Escape");
     expect(await exact(p, "Play suggestion").evaluate(node => node === document.activeElement)).toBe(true);
     expect((await h.saved()).revision).toBe(saved.revision);
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+const allPlayer = (page: Page) => page.getByRole("dialog", { name: "Play all player" });
+const startAll = (page: Page) => page.getByRole("button", { name: /^Play all from row /u });
+const currentRow = (page: Page) => allPlayer(page).locator('.takes-all-progress [aria-current="true"]');
+const playhead = (page: Page) => currentRow(page).evaluate(node => Number.parseFloat((node as HTMLElement).style.getPropertyValue("--takes-row-playhead")));
+
+async function choosePublished(h: Awaited<ReturnType<typeof takesFixture>>) {
+  const analysis = await h.publish(0);
+  const { document } = await h.saved();
+  for (const row of document.activeDraft.blocks) {
+    if (row.type !== "narration") continue;
+    const take = analysis.takes.find(item => item.rowId === row.id);
+    if (!take) continue;
+    for (const reading of take.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
+  }
+  await h.save(document);
+  return { analysis, rows: document.activeDraft.blocks.map(row => row.id) };
+}
+
+it("starts in hand, holds the current row on click, and plays cached speech, an offline gap and a live rewrite in order", async () => {
+  const spoken: string[] = [];
+  const h = await takesFixture(false, {
+    playbackRows: [
+      { text: "The entrance closed.", frames: 28 },
+      { text: "The gate opened. The last light faded.", frames: 96 },
+      { text: "The second camera rolled.", frames: 42, otherDay: true },
+      { text: "The motor stopped beside a large old gate.", frames: 48 },
+      { text: "The boat arrived.", frames: 42 },
+    ],
+    voice: { id: "synthetic-presenter", async speak(words, path) {
+      spoken.push(words);
+      const bytes = Buffer.from(audio.subarray(0, 44 + words.split(" ").length * 48000 * 2));
+      bytes.writeUInt32LE(bytes.length - 8, 4);
+      bytes.writeUInt32LE(bytes.length - 44, 40);
+      await writeFile(path, bytes);
+    } },
+  });
+  let page: Page | undefined, editor: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const plan = "/authoring/projects/" + h.projectId + "/preview-plan";
+    await expect.poll(async () => (await (await h.request(plan, "owner")).json() as { preparing: number }).preparing).toBe(0);
+    expect(spoken).toHaveLength(5);
+    const offline = analysis.recordings.find(recording => recording.shotOn === "2026-12-08")!.recordingId;
+    page = await open(h, analysis.recordings, new Set([offline]));
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator('#next-frame[data-state="ready"]').waitFor();
+    await caret(editor, rows[3]!, 4, 9);
+
+    const p = page, dialog = allPlayer(p), now = dialog.locator(".takes-player-now");
+    const requests: string[] = [];
+    p.on("request", request => requests.push(new URL(request.url()).pathname));
+    await exact(p, "Show takes for row 2").click();
+    await startAll(p).click();
+    await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 2");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(10);
+    const beforeEdit = await playhead(p);
+    await editor.keyboard.insertText("engine");
+    await expect.poll(() => p.locator(".takes-bar-status").textContent()).toContain("Presenter takes are up to date");
+    await expect.poll(() => now.textContent()).toContain("from Take 1");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 2");
+    expect(await playhead(p)).toBeGreaterThanOrEqual(beforeEdit);
+    await take(p, 1, 1).click();
+    await dialog.getByRole("button", { name: "Resume" }).waitFor();
+    await p.getByText("❚❚ Paused here").waitFor();
+    expect(await p.locator("[data-takes-held]").getAttribute("data-rowband")).toBe(rows[1]);
+    const paused = await playhead(p);
+    expect(paused).toBeGreaterThan(4);
+    await expect.poll(() => p.locator(".takes-choice-menu").isVisible()).toBe(true);
+    expect(await playhead(p)).toBe(paused);
+    await p.keyboard.press("Space");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(paused);
+
+    const slate = dialog.locator(".takes-player-missing");
+    await expect.poll(() => slate.isVisible()).toBe(true);
+    expect(await slate.innerText()).toContain("The last light faded.");
+    expect(await slate.innerText()).toContain("Temp narration");
+    await expect.poll(() => requests.some(path => path.includes("/preview-plan/cached/audio/"))).toBe(true);
+    await expect.poll(() => now.textContent()).toContain("Recording not on this computer");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 3");
+    await expect.poll(() => slate.isVisible()).toBe(true);
+    expect(await slate.innerText()).toContain("The engine stopped");
+    expect(await slate.innerText()).toContain("Silent slate");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 4");
+    await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 5");
+    await expect.poll(async () => (await probeFrame(p))?.color).toBe("red");
+    expect(await dialog.locator('.takes-all-progress [aria-current]').count()).toBe(1);
+    expect(await p.locator("[data-takes-selected]").getAttribute("data-rowband")).toBe(rows[4]);
+    await dialog.waitFor({ state: "detached" });
+    expect(requests.filter(path => /provider|narration|\/preview-plan(?:\/from\/[^/]+)?$/iu.test(path))).toEqual([]);
+    expect(spoken).toHaveLength(5);
+  } finally {
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
+});
+
+it("uses the active sentence and supports keyboard pause, resume and stop", async () => {
+  const h = await takesFixture(false, { choices: true });
+  let page: Page | undefined;
+  try {
+    const { analysis } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page, dialog = allPlayer(p);
+    await take(p, 1, 3).press("Enter");
+    const start = p.getByRole("button", { name: "Play all from row 1, sentence 3 to the end of the script" });
+    await start.press("Enter");
+    await expect.poll(() => dialog.locator(".takes-player-now").textContent()).toContain("Sentence 3 of 5");
+    await p.keyboard.press("Space");
+    await dialog.getByRole("button", { name: "Resume" }).waitFor();
+    const paused = await playhead(p);
+    await p.keyboard.press("Space");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(paused);
+    await p.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    expect(await startAll(p).evaluate(node => node === document.activeElement)).toBe(true);
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("follows only the rows in the shoot-day filter", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 44 },
+    { text: "The second camera rolled.", frames: 44, otherDay: true },
+    { text: "The last camera rolled.", frames: 44 },
+  ] });
+  let page: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page;
+    const requested: string[] = [];
+    p.on("request", request => {
+      const url = new URL(request.url());
+      const row = url.searchParams.get("rowId");
+      if (row && url.searchParams.get("play") === "current") requested.push(row);
+    });
+    await exact(p, "Recordings").click();
+    await p.getByRole("menuitemradio", { name: /14 Dec/u }).click();
+    await startAll(p).press("Enter");
+    await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 1");
+    await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 3");
+    expect(await allPlayer(p).locator(".takes-all-progress > span").count()).toBe(2);
+    await allPlayer(p).waitFor({ state: "detached" });
+    expect(requested).toEqual([rows[0], rows[2]]);
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("releases each row's video and sound across 40 rows with one audio context", async () => {
+  const h = await takesFixture(false, { playbackRows: Array.from({ length: 40 }, () => ({ text: "Ready.", frames: 6 })) });
+  let page: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page;
+    const requested: string[] = [];
+    p.on("request", request => {
+      const url = new URL(request.url());
+      const row = url.searchParams.get("rowId");
+      if (row && url.searchParams.get("play") === "current") requested.push(row);
+    });
+    const inspect = await p.evaluateHandle(() => {
+      const videos = new Set<HTMLVideoElement>();
+      const activeSound = new Set<AudioBufferSourceNode>();
+      const start = Object.getOwnPropertyDescriptor(AudioBufferSourceNode.prototype, "start")?.value as typeof AudioBufferSourceNode.prototype.start;
+      const disconnect = Object.getOwnPropertyDescriptor(AudioNode.prototype, "disconnect")?.value as typeof AudioNode.prototype.disconnect;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        activeSound.add(this);
+        start.apply(this, args);
+      };
+      Object.defineProperty(AudioNode.prototype, "disconnect", { value(this: AudioNode, ...args: unknown[]) {
+        if (this instanceof AudioBufferSourceNode) activeSound.delete(this);
+        return Reflect.apply(disconnect, this, args) as unknown;
+      } });
+      let peakVideos = 0, peakSound = 0, videoLoads = 0, soundStarts = 0;
+      const track = () => {
+        for (const video of document.querySelectorAll<HTMLVideoElement>(".takes-player video[src]")) {
+          if (!videos.has(video)) videoLoads++;
+          videos.add(video);
+        }
+        for (const video of videos) if (!video.hasAttribute("src")) videos.delete(video);
+        peakVideos = Math.max(peakVideos, videos.size);
+        peakSound = Math.max(peakSound, activeSound.size);
+        if (activeSound.size) soundStarts++;
+      };
+      const observer = new MutationObserver(track);
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+      const interval = window.setInterval(track, 40);
+      return { results() {
+        track();
+        observer.disconnect();
+        window.clearInterval(interval);
+        const { contexts } = (window as Window & { presenterProbe?: AudioProbe }).presenterProbe!;
+        return { peakVideos, peakSound, videoLoads, soundStarts, videos: videos.size, sound: activeSound.size, contexts: contexts.map(context => context.state) };
+      } };
+    });
+    await startAll(p).press("Enter");
+    await expect.poll(() => requested.length, { timeout: 45_000 }).toBe(40);
+    await allPlayer(p).waitFor({ state: "detached" });
+    expect(requested).toEqual(rows);
+    const measured = await inspect.evaluate(probe => probe.results());
+    expect(measured.videoLoads).toBeGreaterThanOrEqual(40);
+    expect(measured.soundStarts).toBeGreaterThanOrEqual(40);
+    expect(measured.peakVideos).toBe(1);
+    expect(measured.peakSound).toBe(1);
+    expect(measured).toMatchObject({ videos: 0, sound: 0, contexts: ["closed"] });
   } finally { await page?.context().close(); await h.stop(); }
 });
