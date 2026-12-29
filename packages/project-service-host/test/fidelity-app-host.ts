@@ -53,7 +53,7 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
-import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+import { createPresentationSeed, presentationSeedHighlights } from "./youtube-presentation-seed-fixture.js";
 import { createPageCaptureSeed } from "./page-capture-seed-fixture.js";
 import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -234,8 +234,9 @@ async function main(): Promise<void> {
   } : migratePGlite;
   const researchMedia = researchMediaFromEnvironment(process.env);
   // The YouTube seed runs a separate host, not the shared Harbor Lights project.
-  const presentationSeed = process.env.VERA_FIDELITY_YOUTUBE_PRESENTATION === "1"
-    ? await createPresentationSeed(directory) : undefined;
+  const presentationMode = process.env.VERA_FIDELITY_YOUTUBE_PRESENTATION;
+  const presentationSeed = presentationMode === "1" || presentationMode === "highlights"
+    ? await createPresentationSeed(directory, undefined, presentationMode === "highlights") : undefined;
   // Only the canonical synthetic seed project gets its verified fixture identities.
   const historyProject = process.env.VERA_FIDELITY_HISTORY_PROJECT;
   if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || researcher || fixtureClock || historyProject || pageCapture)) {
@@ -366,6 +367,7 @@ async function main(): Promise<void> {
     launchCode: host.authoringLaunchCode,
     ...(clipBreakerFixtures ? { clipBreakerFixtures } : {}),
     ...(presentationSeed ? { presentationDocument: presentationSeed.document } : {}),
+    ...(presentationMode === "highlights" ? { presentationHighlights: presentationSeedHighlights() } : {}),
   })}\n`);
 }
 

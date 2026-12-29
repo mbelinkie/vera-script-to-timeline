@@ -10,6 +10,8 @@ export const motionKind: SettingKind<ImageMotion>;
 export const barsKind: SettingKind<boolean>;
 export const jumpCutsKind: SettingKind<boolean>;
 export const lowAudioKind: SettingKind<number>;
+export const defaultQuoteTemplate: string;
+export const unavailableQuoteTemplate: string;
 export function lowAudioLabel(value: number | null): string;
 export const titleKind: SettingKind<string, { expectedProjectVersion: number; clientMutationId: string; title: string }>;
 export const catalogNameLimit: number;
@@ -25,6 +27,9 @@ export function createProjectSettings(options: SettingOptions & {
   dictionary: DictionarySettings;
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>; lowAudio: SettingController<number>;
+  quoteTemplate: SettingController<string>;
+  quoteTemplateLabel(id: string | null): string;
+  readonly quoteChoices: ReadonlyMap<string, string>;
   readonly role: string | null; readonly writable: boolean; readonly archived: boolean; readonly canManageMembers: boolean;
   sharedCatalog: boolean; closure: ProjectClosure | null;
   readonly nameDraft: string | undefined;

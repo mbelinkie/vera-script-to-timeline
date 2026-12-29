@@ -300,9 +300,8 @@ There are **two versions of the script editor** right now.
 
 - **The rebuilt editor** opens by default. It is the new design. Parts of it
   still say "Not available yet".
-- **The original editor** is still there for what the new one can't do yet:
-  the prompter download, the Clip Breaker, adding an audio bed, and adding,
-  changing or removing members (**Manage access**). From an open script, press **VERA** to go home, then **Use classic Authoring**. Its address
+- **The original editor** is still available for tasks such as adding an audio
+  bed. From an open script, press **VERA** to go home, then **Use classic Authoring**. Its address
   has `/classic` in it. Both editors open the same saved script.
 
 Everything below is about the original editor unless it says otherwise. The
@@ -455,7 +454,7 @@ is **Seen in code only**.
 ## The rebuilt editor
 
 What worked on 23 December 2026. It was tested at its old address, `/next/`,
-which still works.
+which still works. The table also includes later additions.
 
 | Feature | State |
 | --- | --- |
@@ -471,7 +470,10 @@ which still works.
 | Stash a row | **Works** |
 | ★ **Sort rows** by keyboard | **Works** for selecting. Press `Space` to pick rows, `Shift+↑` `Shift+↓` for more, and `M` to choose where they go. |
 | ★ Running time | **Works**. The bottom bar estimates the video's length from your word count and reading speed. Click it to change the speed. |
-| **Project settings** | **Partly**. You can change the project name, reading speed, how long stills last, image zoom, image background, hiding black bars, the countdown before a Wall of Text, and highlights. Everything else is switched off. |
+| **Project settings** | **Partly**. You can change the project name, reading speed, how long stills last, image zoom, image background, hiding black bars, the countdown before a Wall of Text, and highlights. |
+| **Members** | On hosts that manage membership in Authoring, Producers can add members, change roles and remove members in **Project settings → Members**. A signed-in person without access can copy their member code from the script link and give it to a Producer. |
+| **Prompter** | Open **Prompter** above the script to download the saved script for a teleprompter, with its matching beat file. |
+| **Clip Breaker** | Build progress appears for the saved script. During a long build, choose **Play while you wait** to open the game. With reduced motion enabled, press `Space` or **Step ball** to advance play. |
 | **Report a problem** | **Works** to open (the bug button). Nothing was sent. |
 | **History** | **Works** to open, though it can take several seconds. |
 | **Comments** | **Works**. Opening a discussion and replying were both tried. |
