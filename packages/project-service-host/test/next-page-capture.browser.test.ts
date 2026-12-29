@@ -218,13 +218,13 @@ it("article presentation opens from a saved card, preserves presets and highligh
     await page$(page, "place").click();
     await expect.poll(async () => (await identities(s)).length, patient).toBe(1);
     const [pin] = await identities(s);
-    const saved = async () => {
+    const saved = async (revisionId: string = pin!.revisionId) => {
       const { document } = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
       for (const row of document.activeDraft.blocks) {
         if (row.type !== "narration") continue;
         for (const slot of row.primaryVisualSequence?.slots ?? []) {
           if (slot.kind === "content" && slot.payload.kind === "visual" &&
-              slot.payload.source.kind === "capture_revision" && slot.payload.source.identity?.revisionId === pin!.revisionId)
+              slot.payload.source.kind === "capture_revision" && slot.payload.source.identity?.revisionId === revisionId)
             return slot.payload.articlePresentation;
         }
       }
@@ -245,12 +245,21 @@ it("article presentation opens from a saved card, preserves presets and highligh
     const player = page.getByRole("dialog", { name: "Article shot preview" });
     await player.waitFor();
     await player.getByText(/Estimated timing/).waitFor();
+    await player.getByText(/choose Done/).waitFor();
     await player.getByRole("button", { name: "Close", exact: true }).click();
     await player.waitFor({ state: "detached" });
     await card.locator("[data-view-thumbnail-body]").click();
     await player.getByText(/Estimated timing/).waitFor();
     await player.getByRole("button", { name: "Close", exact: true }).click();
     await player.waitFor({ state: "detached" });
+    // Done keeps the zoom that was offered, as one step.
+    await open();
+    expect(await saved()).toBeUndefined();
+    await action("Done").click();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(async () => (await saved())?.frames.map(frame => frame.preset), patient).toEqual(["wide", "top_center"]);
+    await page.locator("[data-undo]").click();
+    await expect.poll(() => saved(), patient).toBeUndefined();
     await open();
     await expect.poll(() => frames.count(), patient).toBe(2);
     await expect.poll(() => camera.locator('[data-from][data-type="ease"]').count()).toBe(1);
@@ -302,26 +311,39 @@ it("article presentation opens from a saved card, preserves presets and highligh
     await shot(page, "article-all-highlights");
     await action("Undo").click();
     await settled();
-    await expect.poll(saved, patient).toEqual(one);
+    await expect.poll(() => saved(), patient).toEqual(one);
     await action("Redo").click();
     await settled();
-    await expect.poll(saved, patient).toEqual(all);
+    await expect.poll(() => saved(), patient).toEqual(all);
     await action("Done").click();
     await editor.waitFor({ state: "detached" });
 
     await page.reload();
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     await open();
-    await expect.poll(saved, patient).toEqual(all);
+    await expect.poll(() => saved(), patient).toEqual(all);
     await frames.first().click();
     await action("Top center").click();
     await settled();
     await expect.poll(async () => (await saved())?.frames[0]?.preset, patient).toBe("top_center");
     await action("Undo").click();
     await settled();
-    await expect.poll(saved, patient).toEqual(all);
+    await expect.poll(() => saved(), patient).toEqual(all);
     expect(await identities(s)).toEqual([pin]);
     await action("Done").click();
     await editor.waitFor({ state: "detached" });
+
+    // A newer capture keeps the camera and highlights, and one Undo brings the old one back.
+    await page$(page, "toggle").click();
+    await page$(page, "refresh").click();
+    await seed.complete(await queuedJob(s));
+    await page$(page, "compare").click();
+    await page$(page, "use").click();
+    await expect.poll(async () => (await identities(s))[0]?.revisionId, patient).not.toBe(pin!.revisionId);
+    const [newer] = await identities(s);
+    const moved = await saved(newer!.revisionId);
+    expect(moved).toEqual({ ...all, captureVersion: newer!.revisionId, rasterDigest: newer!.rasterDigest });
+    await page.locator("[data-undo]").click();
+    await expect.poll(() => saved(), patient).toEqual(all);
   });
 }, 180_000);

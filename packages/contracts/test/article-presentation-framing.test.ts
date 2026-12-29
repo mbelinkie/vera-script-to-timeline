@@ -14,12 +14,14 @@ describe("saved article framing", () => {
   it("starts wide and moves to top center without overlapping holds on short rows", () => {
     expect(initialArticleHolds(8)).toEqual([{ first: 0, last: 1, preset: "wide" },
       { first: 5, last: 5, preset: "top_center" }]);
-    for (const n of [2, 3, 4, 5]) {
+    for (const n of [3, 4, 5]) {
       const [first, second] = initialArticleHolds(n);
       expect(first!.last).toBeLessThan(second!.first);
-      if (n >= 3) expect(second!.first - first!.last).toBeGreaterThan(1);
+      expect(second!.first - first!.last).toBeGreaterThan(1);
       expect(second!.last).toBeLessThan(n);
     }
+    // Two words leave no room to move, so the shot holds instead of cutting.
+    expect(initialArticleHolds(2)).toEqual([{ first: 0, last: 1, preset: "wide" }]);
     expect(initialArticleHolds(1)).toEqual([{ first: 0, last: 0, preset: "wide" }]);
     expect(initialArticleHolds(0)).toEqual([]);
   });

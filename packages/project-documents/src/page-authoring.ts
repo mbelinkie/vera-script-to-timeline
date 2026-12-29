@@ -7,7 +7,7 @@ import { pageSource, type ResearchPageKey } from "@vera/contracts/research-clip-
 import { readSavedPagePin, type SavedPage, type SavedPagePinV1, type SavedPageText } from "@vera/contracts/saved-page";
 import { pagePlacementProblem, advancePageCuePin, pageCueRowPayloads, prunePageCues } from "@vera/contracts/authoring-v2-page";
 import { projectArticlePresentation } from "./article-presentation.js";
-import { articleAnchorProblem } from "@vera/contracts/article-presentation";
+import { articleAnchorProblem, articlePin, articlePresentationProblem } from "@vera/contracts/article-presentation";
 import { validateArticlePresentationStructure } from "@vera/contracts/authoring-v2-structure";
 import { isWordAnchorCurrentV2, planSpotlightCues, spokenTokensV2 } from "@vera/contracts/authoring-v2";
 import { ProjectDocumentError, ProjectDocumentInputError, requireObject, requireRevision, requireUuid } from "./model.js";
@@ -530,8 +530,6 @@ export function editPage(document: ScriptDocumentV2, input: PageOperation, evide
   if ((c.kind === "insert_local" || c.kind === "insert_research" || c.kind === "insert_saved_page") &&
       (p.researchClip || p.frameBinding || occurrence.owners.some(owner => "researchClip" in owner && owner.researchClip ||
         "frameBinding" in owner && owner.frameBinding))) throw invalid();
-  if (p.articlePresentation && (c.kind === "insert_local" || c.kind === "apply"))
-    throw new ProjectDocumentError("version_conflict", 409, { operationCode: "ARTICLE_PRESENTATION_CAPTURE_CHANGED" });
   if (c.kind === "article_presentation") {
     if (!occurrence.row || occurrence.start === undefined || occurrence.end === undefined ||
         !validateArticlePresentationStructure(c.presentation) ||
@@ -613,6 +611,15 @@ export function editPage(document: ScriptDocumentV2, input: PageOperation, evide
       p.pagePin = advancePageCuePin(pin, current, c.cues);
       p.pageCues = c.cues;
     }
+  }
+  if (p.articlePresentation && (c.kind === "insert_local" || c.kind === "apply")) {
+    // Page positions share one logical width across captures. Move the saved camera and
+    // highlights to the chosen capture; never drop one that no longer fits.
+    const pin = articlePin(p);
+    if (!pin) throw stale();
+    p.articlePresentation = { ...p.articlePresentation, ...pin };
+    if (articlePresentationProblem(p))
+      throw new ProjectDocumentError("version_conflict", 409, { operationCode: "ARTICLE_PRESENTATION_OUTSIDE_CAPTURE" });
   }
   bump(occurrence.owners);
   if (c.kind === "article_presentation" || c.kind === "undo" && c.originalCommand.kind === "article_presentation") {

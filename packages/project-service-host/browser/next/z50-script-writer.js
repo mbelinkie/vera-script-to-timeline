@@ -1143,12 +1143,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     !same(owners(document).find(item => item.payload.payloadId === occurrenceId)?.payload, expectedPayload);
   const pageRefusal = { 400: "VERA can’t capture that link. Use the address of a public web page.",
     403: "You can’t capture pages for this script.", 404: "That capture is no longer available.",
-    409: "This placement changed. Open it again.", 503: "Page capture isn’t set up here, or isn’t running." };
+    409: "This placement changed. Open it again.", 503: "Page capture isn’t set up here, or isn’t running.",
+    ARTICLE_PRESENTATION_OUTSIDE_CAPTURE: "A highlight or camera move falls outside the new capture. Move or delete it in Cues and framing, then try again." };
   async function pageAnswer(route, body) {
     const response = await send(pagePath + route, "POST", body, undefined, 40_000);
     const value = await response.json();
     return response.ok ? { ok: true, value } : { ok: false, status: response.status, code: value.operationCode,
-      message: limited(response, value) ?? pageRefusal[response.status] ?? "The page capture request was refused." };
+      message: limited(response, value) ?? pageRefusal[value.operationCode] ?? pageRefusal[response.status] ?? "The page capture request was refused." };
   }
   // A capture changes nothing in the script. Only its basis waits in the command queue, so
   // typing and saving go on while the host answers.

@@ -120,7 +120,7 @@ export function projectArticlePresentation(input: {
   if (groups.length) matchFramings.push({ id: "all", label: "All highlights", crop: fit(groups), groupIds: groups.map(group => group.id) });
   const pin = { captureId: state.captureId, revisionId: state.captureVersion, rasterDigest: state.rasterDigest };
   return {
-    kind: "article" as const,
+    kind: "article" as const, unsaved: !payload.articlePresentation,
     ...(current?.lost && { notice: "Some words this article used were removed from the script. Check the timing below. Your next change saves it." }),
     anchors, savedHighlights, matchFramings,
     sourceTextStatus: "unavailable" as const, maxCameraWidth: page.maxCameraWidth,

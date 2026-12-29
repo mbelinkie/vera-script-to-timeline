@@ -85,6 +85,11 @@ export function mountArticlePlayer(frame, projection, onClose) {
   close.textContent = "Close"; play.textContent = "Pause"; play.disabled = true;
   label.textContent = "Loading saved article…";
   shell.append(label, canvas, play, close);
+  if (projection.unsaved) {
+    const note = doc.createElement("p");
+    note.textContent = "This is the suggested zoom. To use it in the Build, open Cues and framing and choose Done.";
+    shell.append(note);
+  }
   frame.append(shell);
   const ctx = canvas.getContext("2d");
   const image = new win.Image();

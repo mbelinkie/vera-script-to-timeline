@@ -142,9 +142,20 @@ export function mountPageCapture(root, payload, edits, card = {}, frame) {
           return { ...result, projection: next };
         } finally { session.working = false; }
       };
+      // The zoom offered on first open becomes the shot when the person is done with it.
+      const finishEditor = async () => {
+        if (projection.unsaved && current()) {
+          const { frames, groups } = projection.saved;
+          const result = await transact(projection, () => edits.setArticlePresentation(card, projection, frames, groups, "Add Page presentation", null));
+          if (!result.ok && !session.changed && articleSession === session)
+            articleError = result.message || "Page presentation could not be saved. Open it again.";
+        }
+        closeArticle();
+        if (articleError) redraw();
+      };
       if (play) session.dispose = mountArticlePlayer(frame, projection, () => closeArticle());
       else session.dispose = mountYouTubePresentationEditor({ frame, card: { ...card, title: card.detail ?? card.rowName ?? "Saved article" },
-        projection, current, onDone: () => closeArticle(),
+        projection, current, onDone: () => { void finishEditor(); },
         articlePreview: { createClock: createArticlePreviewClock, paint: paintArticleFrame },
         commit: (before, frames, groups, label) => transact(before, () => edits.setArticlePresentation(card, before, frames, groups, label, null)),
         history: (before, direction) => transact(before, () => edits.articleHistory(card, before, direction)),

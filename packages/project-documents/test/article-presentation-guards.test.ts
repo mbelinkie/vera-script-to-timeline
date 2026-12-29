@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { it } from "vitest";
-import type { ArticlePresentationV2, NarratedVisualPayloadV2, NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { ArticlePresentationV2, NarratedVisualPayloadV2, NarrationBlockV2, ScriptDocumentV2, LocalPageCaptureIdentityV2 } from "@vera/contracts/v2";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import { articlePin, articleWordAnchors } from "@vera/contracts/article-presentation";
 import { pageSource } from "@vera/contracts/research-clip-client";
@@ -166,4 +166,24 @@ it("an edited article still opens after its words are respelled or removed, and 
     frames: [{ ...f.presentation.frames[0]!, first: removed.anchors[frame!.first.ordinal]!, last: removed.anchors[frame!.last.ordinal]! }] };
   document = editPage(document, { ...f.operation, command: { kind: "article_presentation", presentation } }, { current: f.revision });
   assert.deepEqual(pageOccurrence(document, f.payloadId).payload.articlePresentation, presentation);
+});
+
+it("a newer capture keeps the article's camera and highlights, unless one falls outside it", () => {
+  const f = fixture();
+  const { payload } = pageOccurrence(f.document, f.payloadId);
+  const local = (height: number) => ({ projectId: f.projectId, captureId: randomUUID(), revisionId: randomUUID(),
+    rasterDigest: f.digest, width: 1280, height, status: "ready" }) as unknown as LocalPageCaptureIdentityV2;
+  const old = local(4000);
+  delete payload.pagePin;
+  payload.source = { kind: "capture_revision", captureId: old.captureId, revisionId: old.revisionId, identity: old };
+  payload.articlePresentation = { ...f.presentation, ...articlePin(payload)!,
+    groups: [{ id: randomUUID(), on: f.presentation.frames[0]!.first, fadeInSeconds: .3, fadeOutSeconds: .3,
+      boxes: [{ id: randomUUID(), x: 10, y: 3000, width: 20, height: 20 }] }] };
+  const use = (next: LocalPageCaptureIdentityV2) => editPage(f.document, { ...f.operation, command: { kind: "insert_local",
+    jobId: randomUUID(), revisionId: next.revisionId, rasterDigest: next.rasterDigest, acknowledgeWarnings: false,
+    expectedPreviousSelectionId: null, framing: payload.pageFraming! } }, { local: next });
+  const newer = local(3500);
+  assert.deepEqual(pageOccurrence(use(newer), f.payloadId).payload.articlePresentation,
+    { ...payload.articlePresentation, captureId: newer.captureId, captureVersion: newer.revisionId });
+  assert.throws(() => use(local(2900)), { metadata: { operationCode: "ARTICLE_PRESENTATION_OUTSIDE_CAPTURE" } });
 });

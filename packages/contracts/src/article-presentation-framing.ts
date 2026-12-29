@@ -18,9 +18,8 @@ export function articleCameraPresets(page: PresentationPage): { key: ArticlePres
 /** Word ordinals describe the initial holds; the caller pins actual word identities. */
 export function initialArticleHolds(wordCount: number): { first: number; last: number; preset: ArticlePresetKey }[] {
   if (!Number.isSafeInteger(wordCount) || wordCount < 1) return [];
-  if (wordCount === 1) return [{ first: 0, last: 0, preset: "wide" }];
-  // Preserve a real transition gap whenever there are at least three words.
-  // Two words can only support adjacent holds; a one-word shot stays wide.
+  // A move needs a word between its holds; without one it would be a cut.
+  if (wordCount < 3) return [{ first: 0, last: wordCount - 1, preset: "wide" }];
   const last = Math.min(wordCount - 1, Math.max(2, wordCount - 3));
   return [{ first: 0, last: Math.max(0, Math.min(1, last - 2)), preset: "wide" },
     { first: last, last, preset: "top_center" }];
