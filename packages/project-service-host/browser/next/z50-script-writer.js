@@ -895,6 +895,27 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return true;
     } catch { return false; }
   }
+  /**
+   * #2465: Research only timed this clip's words, so its use moves to that version by itself.
+   * It is nobody's edit, so it is no Undo step, and it waits for a local script with nothing to undo:
+   * an earlier step would put back the version it replaced.
+   */
+  async function takeUpTimed({ id, savedVersion, latestVersion }) {
+    if (live ? !await takeSettledHead() : undo.length || redo.length || blocked() || !await acknowledged()) return { ok: false };
+    if (savedRangeUse(document, id)?.pin.clipVersion !== savedVersion) return { ok: false };
+    if (!live) { trustedPending = true; changed(); }
+    try {
+      const result = await rangeWrite(id + "/timed", { savedVersion, latestVersion, expectedRevision: revision,
+        expectedDigest: digest, clientMutationId: newId() });
+      if (live) {
+        if (result.ok) { await live.arrived(result.value.revision); document = latest(); }
+      } else if (result.failure === "uncertain" || result.ok && !await adoptRange(result.value)) {
+        refuse(uncertainRange, true);
+        return { ok: false };
+      }
+      return result;
+    } finally { if (!live) { trustedPending = false; changed(); } }
+  }
   // `follow` (#2229) saves an updated Stash item's next move in the same revision, so it is one
   // Undo: `views` are its other changed clips, `build(script)` the moves on the script as it is now.
   const followUp = follow => {
@@ -1608,6 +1629,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return result;
       });
     },
+    /** A local script's Undo steps belong to the versions they were made on. */
+    get canTakeUpTimed() { return !!live || !undo.length && !redo.length; },
+    takeUpTimed(use) { return run(() => takeUpTimed(use)); },
     /** Keep writes nothing. Use is one revision and one Undo step for this use only. */
     rangeChoice(choice, view, focus) {
       return run(async () => {
@@ -2232,7 +2256,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, undoToken: undoEpoch };
       });
     },
-    /** #961: slow clip/Stash acquisition never occupies the authoring queue. */
+    /** #961, #2444: slow audio preparation never occupies the authoring queue. */
     async placeAudio(source, target, { confirmed = false, current = () => true } = {}) {
       if (audioPending || !read().writable || !target) return { ok: false, message: "Choose audio and current spoken words." };
       const selection = structuredClone(target), chosen = structuredClone(source), cueId = newId();
@@ -2276,15 +2300,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         await settled();
         const basis = latest(), intent = make(basis);
         if (!intent) return stale();
-        let preparedReceipt;
-        if (intent.prepare) {
-          let prepared;
-          try { prepared = await post(intent.prepare, basis, intent.body, 1_200_000); }
-          catch (error) { return acquisitionRefusal(error); }
-          preparedReceipt = prepared.preparedReceipt;
-          if (typeof preparedReceipt !== "string" || !preparedReceipt) return loggedClip
-            ? clipRefusal("unavailable-audio") : refuse("Audio preparation could not be confirmed.");
-        }
+        let prepared;
+        try { prepared = await post(intent.prepare, basis, intent.body, chosen.kind === "file" ? 250_000 : 1_200_000); }
+        catch (error) { return acquisitionRefusal(error); }
+        const { preparedReceipt } = prepared;
+        if (typeof preparedReceipt !== "string" || !preparedReceipt) return loggedClip
+          ? clipRefusal("unavailable-audio") : refuse("Audio preparation could not be confirmed.");
         return await run(async () => {
           group = null;
           if (!active() || !await acknowledged()) return refuse("Finish saving before placing audio.");
@@ -2292,8 +2313,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!nextIntent || !same(intent, nextIntent)) return stale();
           let result;
           try {
-            result = await post(intent.path, prior, { ...intent.body,
-              ...(preparedReceipt ? { preparedReceipt } : {}) }, intent.prepare ? 12_000 : 250_000);
+            result = await post(intent.path, prior, { ...intent.body, preparedReceipt }, 12_000);
           } catch (error) { return acquisitionRefusal(error); }
           if (!active() || !matchesAudioPlacement(prior, result.document, chosen, cueId, intent.body.placement))
             return refuse("The prepared audio did not match the requested placement.");

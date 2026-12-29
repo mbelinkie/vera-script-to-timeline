@@ -73,6 +73,7 @@ class PublicResolveAdapter(AcceptedResolveAdapter):
         timeline_name: str,
         *,
         assembly_recovery: Mapping[str, Any] | None = None,
+        expected_project_id: str | None = None,
     ) -> None:
         """Require the *already open* named project; no LoadProject or SetSetting."""
         names = self.manager.GetProjectListInCurrentFolder()
@@ -87,6 +88,8 @@ class PublicResolveAdapter(AcceptedResolveAdapter):
         project_uid = current.GetUniqueId()
         if not isinstance(project_uid, str) or not project_uid:
             raise ValueError("named existing project has no unique identity")
+        if expected_project_id is not None and project_uid != expected_project_id:
+            raise ValueError("the open Resolve project differs from the pinned project")
         for key, expected in settings.items():
             actual = current.GetSetting(key)
             # Resolve gives the rate as a number once a project holds a

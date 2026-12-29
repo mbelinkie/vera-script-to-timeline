@@ -48,8 +48,11 @@ export default {
       refresh();
     });
     view.addEventListener("resize", schedule);
+    // Show contributions tags cards, which makes them taller.
+    ctx.frame?.addEventListener("vera-contributions-drawn", schedule);
     ctx.defer(() => {
       disposed = true;
+      ctx.frame?.removeEventListener("vera-contributions-drawn", schedule);
       view.cancelAnimationFrame(frame);
       view.removeEventListener("resize", schedule);
     });

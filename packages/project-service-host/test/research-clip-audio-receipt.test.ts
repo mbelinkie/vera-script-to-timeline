@@ -41,6 +41,16 @@ describe("prepared Research audio receipts", () => {
     expect(clip.open(clip.seal(selection))).toBeNull();
   });
 
+  it("#2444 allows only saved selections for a Library file, and never another purpose's receipt", () => {
+    const selection = { ...payload, source: selectionSource };
+    const file = clipAudioReceiptCodec(key, origin, "file");
+    expect(file.open(file.seal(selection))).toEqual(selection);
+    expect(file.open(file.seal(payload))).toBeNull();
+    const stash = clipAudioReceiptCodec(key, origin, "stash");
+    expect(file.open(stash.seal(selection))).toBeNull();
+    expect(stash.open(file.seal(selection))).toBeNull();
+  });
+
   it("rejects malformed, oversized, expired and invalid signed receipts", () => {
     vi.useFakeTimers();
     try {

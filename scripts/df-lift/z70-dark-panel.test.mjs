@@ -164,6 +164,10 @@ test("floating and reusable side base bind heading and inert close at both sizes
     const controls = elements(footer).filter(node => node.tag === "button");
     assert.deepEqual(controls.map(node => node.attrs["data-f"]), ["step-back", "play", "step-fwd", "prange", "loop", "set-in", "set-out"]);
     assert.ok(controls.every(node => node.attrs.disabled === "" && node.attrs.tabindex === "-1"));
+    assert.equal(music.attrs["data-audit-audio-timing"], "diagnostic");
+    assert.equal(music.attrs["data-audit-audio-editable"], "false");
+    assert.ok(controls.every(node => node.attrs["data-z70-unwired"] === "" &&
+      node.attrs["data-unavailable-condition"] === "audio.trim.no-verified-geometry"));
     assert.equal(text(elements(footer).find(node => node.attrs?.["data-f"] === "phlabel")), "—");
     const shell = createFloatingShell(runtimeDocument, viewport, "Shared title");
     assert.equal(shell.attrs["data-z70-dark-panel"], undefined);

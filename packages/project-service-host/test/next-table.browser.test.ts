@@ -300,12 +300,13 @@ it("Tab goes on from a changed field, quick ticks all count, and Escape in the s
     await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement).dataset.z73Key)).toBe("paste");
     await expect.poll(async () => (await saved(s))[0]?.title).toBe("Tabbed");
 
-    const first = await actAndHold(page, "command", "row 1", () => at(page, "row-1").check({ force: true }));
-    await at(page, "row-2").check({ force: true });
+    // Each tick can redraw the panel. Let Playwright wait for the current checkbox to be actionable.
+    const first = await actAndHold(page, "command", "row 1", () => at(page, "row-1").check());
+    await at(page, "row-2").check();
     const second = actAndHold(page, "command", "row 2", () => first.continue());
     const held = await second;
     expect(await at(page, "row-2").isChecked()).toBe(true);
-    await at(page, "row-3").check({ force: true });
+    await at(page, "row-3").check();
     await held.continue();
     await expect.poll(async () => (await saved(s))[0]?.highlightRows).toEqual([1, 2, 3]);
 

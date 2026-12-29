@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -200,33 +200,31 @@ test("lift is classified from the pull request diff and always runs on a push", 
   assert.equal(classifyLift({ eventName: "push" }), true);
 });
 
-// Paths the design jobs run for that cannot reach the compared pictures.
-const NOT_DRAWN = [
-  "python/vera_timeline_agent/inbound_write.py", "python/vera_timeline_agent/presenter_conform.py",
-  "python/vera_timeline_agent/timeline_mixed.py", "python/vera_timeline_agent/changed_rows_cli.py",
-  "python/vera_timeline_agent/review_target_rules.py", "python/vera_timeline_agent/build_composition.py",
-  "python/vera_timeline_agent/prep_media.py", "python/vera_timeline_agent/narration/fish.py",
-  "packages/contracts/src/outbound-review-cards.ts", "packages/contracts/src/shoot-registration.ts",
-  "packages/project-service-host/src/serve-shared.ts",
-  "packages/contracts/test/compiler-v2.test.ts", "packages/project-builds/test/migration.test.ts",
-  "tests/data/changed_rows/sample.json", "docs/presenter-takes.md",
+// Paths that run the design seed on a pull request but are compared with the designs only on main.
+const MAIN_ONLY = [
+  "packages/project-service-host/browser/next/z56-sorting.js", "packages/project-service-host/src/serve.ts",
+  "packages/project-documents/src/service.ts", "packages/project-documents/migrations/001_stt_projects_documents.sql",
+  "packages/contracts/src/authoring-v2.ts", "packages/contracts/test/compiler-v2.test.ts", "contracts/script-document-v2.schema.json",
+  "python/vera_timeline_agent/presenter_pairing.py", "python/vera_timeline_agent/something_new.py", "tests/data/changed_rows/sample.json",
+  "scripts/df-lift/40-z11-row2.seed-check.mjs", "scripts/df-lift/z41-accepted.test.mjs", "scripts/long-script.mjs", "docs/presenter-takes.md",
 ];
 const NEVER_DESIGN = ["tests/test_x.py", "packages/project-service-host/test/comments-panel.test.ts", "AGENTS.md", "docs/notes.md"];
-const DRAWN = [
-  "packages/project-service-host/browser/next/z56-sorting.js", "packages/project-service-host/browser/next/z56-sort-bar.generated.js",
-  "design/fidelity/regions.json", "scripts/df-lift/measure-seed.mjs", "scripts/visual-fidelity-capture.mjs", "scripts/seed-design-script.mjs",
+const COMPARED = [
+  // Designs, recipes and generated page files.
+  "design/fidelity/regions.json", "scripts/df-lift/regions/z56.lift.json", "scripts/df-lift/measure-seed.mjs",
+  "scripts/df-lift/z57-stash-actions.measure-state.mjs", "scripts/df-lift/99-z42-quotes.seed-check.mjs", "packages/project-service-host/browser/next/z56-sort-bar.generated.js",
+  "packages/project-service-host/browser/next/z56-sort-bar.generated.css",
+  // The comparison itself and what it draws from.
+  "scripts/visual-fidelity.mjs", "scripts/visual-fidelity-capture.mjs", "scripts/seed-design-script.mjs", "scripts/design-seed-extract.mjs",
   "packages/project-service-host/test/fidelity-app-host.ts", "packages/contracts/test/issue-367-fixture.ts",
-  "packages/project-service-host/test/page-capture-worker-fixture.ts", "packages/project-service-host/test/page-capture-seed-fixture.ts",
+  "packages/project-service-host/test/page-capture-seed-fixture.ts", "tests/data/authoring_v2/x.json",
   "tests/data/issue_39_public_page_capture/provenance-revision-observation.json",
-  "packages/project-service-host/src/serve.ts", "packages/project-documents/src/service.ts", "packages/contracts/src/authoring-v2.ts",
-  "packages/project-documents/migrations/001_stt_projects_documents.sql", "contracts/script-document-v2.schema.json",
-  "python/vera_timeline_agent/research_authoring_media.py", "python/vera_timeline_agent/prep_media_research.py",
-  "python/vera_timeline_agent/presenter_pairing.py", "python/vera_timeline_agent/review_proxy.py",
-  "tests/data/authoring_v2/x.json", "packages/contracts/package.json", "package-lock.json",
-  ".github/workflows/validate.yml", "scripts/ci-areas.mjs", "something-new.txt", "python/vera_timeline_agent/something_new.py",
+  // Shared config, CI and unknown paths.
+  "packages/contracts/package.json", "packages/project-service-host/vitest.config.ts", "package-lock.json",
+  ".github/workflows/validate.yml", "scripts/ci-areas.mjs", "packages/new-workspace/src/a.ts", "something-new.txt",
 ];
 
-test("design fidelity is skipped only when every path is known not to reach the pictures", (t) => {
+test("a pull request compares pictures only for designs, generated files, the comparison itself, config and unknown paths", (t) => {
   const { root, baseSha } = fixture(t);
   const classify = (...files) => {
     git(root, "checkout", "-q", "--detach", baseSha);
@@ -234,72 +232,35 @@ test("design fidelity is skipped only when every path is known not to reach the 
     const headSha = commit(root);
     return classifyFidelity({ eventName: "pull_request", baseSha, headSha, cwd: root });
   };
-  for (const file of [...NOT_DRAWN, ...NEVER_DESIGN]) {
+  for (const file of [...MAIN_ONLY, ...NEVER_DESIGN]) {
     assert.equal(classify(file), false, file);
-    for (const drawn of [DRAWN[0], "design/fidelity/regions.json"]) assert.equal(classify(file, drawn), true, `${file} with ${drawn}`);
+    assert.equal(classify(file, "design/fidelity/regions.json"), true, `${file} with a design`);
   }
-  assert.equal(classify(...NOT_DRAWN, ...NEVER_DESIGN), false);
-  for (const file of DRAWN) assert.equal(classify(file), true, file);
+  assert.equal(classify(...MAIN_ONLY, ...NEVER_DESIGN), false);
+  for (const file of COMPARED) assert.equal(classify(file), true, file);
   assert.equal(classify("docs/locked.md"), true, "a locked design source");
-  assert.equal(classify(NOT_DRAWN[0], "packages/public-page-capture/src/index.ts"), true, "the app host imports page capture");
+  assert.equal(classify(MAIN_ONLY[0], "scripts/clip-breaker-fidelity-state.mjs"), true, "a compared state");
   for (const eventName of ["push", "workflow_dispatch"]) assert.equal(classifyFidelity({ eventName }), true);
 });
 
 test("the design seed still runs for changes that skip design fidelity", () => {
-  for (const file of NOT_DRAWN) assert.ok(areasForPath(file).includes("design"), file);
+  for (const file of MAIN_ONLY) assert.ok(areasForPath(file).includes("design"), file);
 });
 
-// The proof behind FIDELITY_UNAFFECTED: follow every import from the app host,
-// the page, the collaboration bundle and the capture scripts, then from the
-// Python modules the host starts and any TypeScript those name.
-test("nothing the design fidelity app loads is on the skip list", async () => {
+// The comparison's own scripts and fixtures must run it. Follow every import from
+// the app host and the capture scripts, and check the ones that are test files.
+test("every script and fixture the comparison loads runs it on a pull request", async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const { build } = createRequire(path.join(root, "packages/project-service-host/package.json"))("esbuild");
-  const tracked = git(root, "ls-files", "-z").split("\0").filter((file) => file && existsSync(path.join(root, file)));
-  const text = (file) => readFileSync(path.join(root, file), "utf8");
-  const imports = async (entryPoints) => Object.keys((await build({
-    entryPoints, absWorkingDir: root, bundle: true, write: false, metafile: true, platform: "node", format: "esm", outdir: "unwritten", logLevel: "silent",
-    // Served by the host, not files in the repository.
-    external: ["*/regions-index.js", "*/ev24-lower-third-schema.js"],
-    plugins: [{ name: "third-party", setup: (builder) => {
-      builder.onResolve({ filter: /^[^.]/ }, ({ kind, path: name }) => (kind === "entry-point" || name.startsWith("@vera/") ? undefined : { external: true }));
+  const states = readdirSync(path.join(root, "scripts/df-lift")).filter((file) => file.endsWith(".measure-state.mjs"));
+  const { metafile } = await build({
+    entryPoints: ["packages/project-service-host/test/fidelity-app-host.ts", "scripts/visual-fidelity.mjs", ...states.map((file) => `scripts/df-lift/${file}`)],
+    absWorkingDir: root, bundle: true, write: false, metafile: true, platform: "node", format: "esm", outdir: "unwritten", logLevel: "silent",
+    plugins: [{ name: "packages", setup: (builder) => {
+      builder.onResolve({ filter: /^[^.]/ }, ({ kind }) => (kind === "entry-point" ? undefined : { external: true }));
     } }],
-  })).metafile.inputs);
-
-  const host = "packages/project-service-host";
-  const reached = new Set(await imports([
-    `${host}/test/fidelity-app-host.ts`, `${host}/src/collaboration-browser.ts`, `${host}/src/collaboration-browser-crypto.ts`,
-    "scripts/visual-fidelity.mjs",
-    ...tracked.filter((file) => (file.startsWith(`${host}/browser/`) && file.endsWith(".js")) || /^scripts\/df-lift\/[^/]+\.measure-state\.mjs$/.test(file)),
-  ]));
-
-  const python = new Map(tracked.filter((file) => /^python\/.+\.py$/.test(file)).map((file) => [file, path.basename(file.replace(/\/__init__\.py$/, ".py"), ".py")]));
-  const words = (value = "") => value.match(/\w+/g) ?? [];
-  // Every module name in an import, a `vera_timeline_agent.x` mention or an `x.py` file name.
-  const started = (source) => [...source.matchAll(/vera_timeline_agent[./]([\w./]+)/g)].flatMap((match) => words(match[1]));
-  const imported = (source) => [
-    ...[...source.matchAll(/^[ \t]*(?:from[ \t]+(\S+)[ \t]+)?import[ \t]+(\([^)]*\)|.*)/gm)].flatMap((match) => [...words(match[1]), ...words(match[2])]),
-    ...started(source), ...[...source.matchAll(/(\w+)\.py\b/g)].map((match) => match[1]),
-  ];
-  const follow = (names) => {
-    for (const [file, name] of python) {
-      if (reached.has(file) || !names.includes(name)) continue;
-      reached.add(file);
-      follow(imported(text(file)));
-    }
-  };
-  for (const file of [...reached]) follow(started(text(file)));
-  const pythonText = [...reached].filter((file) => file.endsWith(".py")).map(text).join("\n");
-  const named = tracked.filter((file) => /^packages\/contracts\/src\/[^/]+\.ts$/.test(file) && pythonText.includes(path.basename(file)));
-  for (const file of await imports(named)) reached.add(file);
-
-  // The trace itself works: it finds the page, the host, the worker and its imports.
-  for (const file of [`${host}/browser/next/app.js`, `${host}/src/serve.ts`, "packages/contracts/src/authoring-v2.ts", "scripts/seed-design-script.mjs",
-    "python/vera_timeline_agent/research_authoring_media.py", "python/vera_timeline_agent/research_cut_binding.py"]) assert.ok(reached.has(file), file);
-  assert.deepEqual([...reached].filter((file) => !affectsFidelity(file)), [], "remove these from FIDELITY_UNAFFECTED in scripts/ci-areas.mjs");
-  // Test data a reached file reads by path, ignoring comments.
-  const data = [...reached].flatMap((file) => text(file).split("\n").filter((line) => !/^\s*(\*|\/\/|#)/.test(line)))
-    .flatMap((line) => line.match(/tests\/data\/[\w./-]+/g) ?? []);
-  assert.ok(data.length > 0);
-  assert.deepEqual(data.filter((file) => !affectsFidelity(file)), []);
+  });
+  const own = Object.keys(metafile.inputs).filter((file) => /^scripts\/|\/test\//.test(file));
+  for (const file of ["scripts/visual-fidelity-capture.mjs", "packages/project-service-host/test/fidelity-app-host.ts"]) assert.ok(own.includes(file), file);
+  assert.deepEqual(own.filter((file) => !affectsFidelity(file)), []);
 });

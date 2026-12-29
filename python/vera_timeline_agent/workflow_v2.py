@@ -23,7 +23,7 @@ from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import Any, TypeGuard, cast
+from typing import Any, TypedDict, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
 from .music_input import SOUND_LANES, highest_sound_lane
@@ -3166,7 +3166,12 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_properties[event_id] = properties
         self.expected_fades[event_id] = fades
 
-    def place_event(self, event: Mapping[str, Any]) -> None:
+    def place_event(
+        self,
+        event: Mapping[str, Any],
+        *,
+        before_append: Callable[[], None] | None = None,
+    ) -> None:
         self.assert_current_target()
         source_id = cast(str, event["sourceId"])
         media = self.media_by_source.get(source_id)
@@ -3248,6 +3253,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     "recordFrame": record_range["startFrame"],
                 }
             ]
+            if before_append is not None:
+                before_append()
             placed = self.pool.AppendToTimeline(infos)
         finally:
             if marked and not media.ClearMarkInOut("video"):
@@ -4639,6 +4646,11 @@ _FIXED_GUARD_REFUSALS = frozenset(
 )
 
 
+class DeliveryTargetKwargs(TypedDict, total=False):
+    assembly_recovery: Mapping[str, Any]
+    expected_project_id: str
+
+
 def run_workflow_delivery_v2(
     resolve: Any,
     attestation_path: Path,
@@ -4655,6 +4667,7 @@ def run_workflow_delivery_v2(
     qualified_route: object | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
     assembly_recovery: Mapping[str, Any] | None = None,
+    expected_project_id: str | None = None,
 ) -> dict[str, Any]:
     """Preflight/build one new target, optionally in the named open project."""
     result: dict[str, Any] = {
@@ -4686,6 +4699,8 @@ def run_workflow_delivery_v2(
     try:
         if assembly_recovery is not None and existing_project is None:
             raise WorkflowV2Error("assembly recovery requires an existing project")
+        if expected_project_id is not None and existing_project is None:
+            raise WorkflowV2Error("a pinned project ID requires an existing project")
         if action not in {"preflight", "build"}:
             raise WorkflowV2Error("action must be preflight or build")
         if action == "build" and (
@@ -5064,15 +5079,16 @@ def run_workflow_delivery_v2(
         if existing_project is None:
             adapter.check_project_name_available(attestation["projectName"])
         else:
+            target_kwargs: DeliveryTargetKwargs = {}
+            if expected_project_id is not None:
+                target_kwargs["expected_project_id"] = expected_project_id
+            if assembly_recovery is not None:
+                target_kwargs["assembly_recovery"] = assembly_recovery
             adapter.preflight_existing_project(
                 existing_project,
                 settings,
                 attestation["timelineName"],
-                **(
-                    {"assembly_recovery": assembly_recovery}
-                    if assembly_recovery is not None
-                    else {}
-                ),
+                **target_kwargs,
             )
             result["projectName"] = existing_project
             if has_bar_removal_candidate and bar_removal_runtime_reason is None:
@@ -5349,6 +5365,7 @@ def run_workflow_delivery_v2(
                 "existing project has ambiguous timeline identities",
                 "named existing project must be uniquely listed and open",
                 "named existing project has no unique identity",
+                "the open Resolve project differs from the pinned project",
                 "existing project setting is unavailable",
                 "existing project rate or settings differ from script",
                 "new timeline name collides with an existing timeline",

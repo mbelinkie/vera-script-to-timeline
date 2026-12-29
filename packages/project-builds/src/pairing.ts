@@ -11,7 +11,7 @@ type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>
 export const AGENT_PROTOCOL_VERSION = "stt-build-agent/v1";
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
 export const HEARTBEAT_FRESH_MS = 90 * 1000;
-export const AGENT_CAPABILITIES = ["free_package_v1", "studio_readback_v1"] as const;
+export const AGENT_CAPABILITIES = ["free_package_v1", "studio_readback_v1", "update_plan_v1"] as const;
 export type AgentCapability = typeof AGENT_CAPABILITIES[number];
 export type BuildClock = () => Date;
 

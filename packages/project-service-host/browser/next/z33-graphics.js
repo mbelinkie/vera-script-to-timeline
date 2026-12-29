@@ -1,3 +1,4 @@
+import { condition, markUnavailable } from "./unavailable-control.js";
 import { markThumbnail } from "./view-thumbnails.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { createTableCard } from "./z73-table-card.js";
@@ -47,7 +48,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
   card.setAttribute("data-z33-payload", graphic.payloadId);
   card.setAttribute("data-z33-kind", graphic.kind);
   if (graphic.cutaway) card.setAttribute("data-z33-cutaway", "true");
-  for (const menu of card.querySelectorAll("[data-vmore]")) menu.setAttribute("data-z33-unwired", "");
+  for (const menu of card.querySelectorAll("[data-vmore]")) markUnavailable(menu, "data-z33-unwired", condition("script.card.menu.not-editing"));
   if (graphic.quoteBox) card.setAttribute("data-z33-quote", "");
   setGraphicNote(card, template === defaultTemplate && !graphic.lowerThird && !graphic.quoteBox ? NO_FIELDS : READ_ONLY);
   if (graphic.source?.kind === "graphic_revision") {
