@@ -1509,8 +1509,10 @@ it("#2269 completes and reopens saved notes, filters without deleting, reloads, 
     expect(await hide.isEnabled()).toBe(true);
     expect(await hide.isChecked()).toBe(false);
     const initialIds = await ids(), breakdown = await page.locator("[data-breakdown]").innerText();
+    const initialChildChecklist = await checklist(child.id);
+    expect(initialChildChecklist).toEqual({ completed: false, manualRevision: 0 });
     await complete(parent.id, true, 1);
-    expect(await checklist(child.id)).toBeUndefined();
+    expect(await checklist(child.id)).toEqual(initialChildChecklist);
     const beforeFilter = await saved();
     await hide.click();
     await expect.poll(() => hide.isChecked()).toBe(true);
@@ -1524,7 +1526,7 @@ it("#2269 completes and reopens saved notes, filters without deleting, reloads, 
     expect((await saved()).document.stashOutline).toEqual(before.document.stashOutline);
     await page.locator("[data-undo]").click();
     await item(child.id).waitFor();
-    expect(await checklist(child.id)).toBeUndefined();
+    await expect.poll(() => checklist(child.id)).toEqual(initialChildChecklist);
     expect(await checklist(parent.id)).toMatchObject({ completed: true, manualRevision: 1 });
     expect(await ids()).toEqual(initialIds);
     await complete(loose.id, true, 1);
