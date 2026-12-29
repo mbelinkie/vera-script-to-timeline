@@ -469,15 +469,6 @@
       ]
     },
     {
-      "id": "settings.resolve.check",
-      "area": "header-settings",
-      "control": "Check Resolve again",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2431",
-      "sites": [
-        "project-settings-sections.js#resolveRow"
-      ]
-    },
-    {
       "id": "settings.render-presets.add",
       "area": "header-settings",
       "control": "Add render preset from Resolve",
