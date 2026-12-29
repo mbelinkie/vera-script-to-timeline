@@ -1,11 +1,13 @@
 // #2267: the approved Stash add split button, inline note and logged clip picker.
 // Drafts and chooser state are transient; only the acknowledged writer changes Stash.
 import { createStashNoteCommand, documentStashSnapshot } from "../stash-actions.js";
+import { stashSection, stashSectionCommand } from "./z44-stash-sections.js";
 import { projectZ44 } from "./z44-stash-model.js";
 import { focusNow } from "./z20-section-controls.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
-const addSelector = "[data-addnote], [data-addnotemenu], [data-secnote], [data-secclip]";
+const addSelector = "[data-addnote], [data-addnotemenu], [data-addsec], [data-secmorest], [data-secnote], [data-secclip]";
+const menuKind = kind => ["menu", "section-menu", "section-confirm"].includes(kind);
 const attribute = (marker, value) => "[" + marker + "=" + JSON.stringify(value) + "]";
 const sameStash = (model, basis) => model?.id === basis?.id && model?.projectId === basis?.projectId &&
   documentStashSnapshot(model) === documentStashSnapshot(basis);
@@ -70,15 +72,17 @@ export function mountStashAdd({ host, edits, onResize }) {
     document.defaultView.clearTimeout(pressTimer);
     release ??= edits.holdBlurRefresh?.();
   };
-  function close(focus = false, keepHold = false) {
+  function close(focus = false, keepHold = false, discardTitle = false) {
     const state = active;
     // Opening something else never discards words still in the box.
     if (state?.kind === "note" && (state.queue.length || state.input.value.trim())) return;
     releaseOverlay(document, close);
     active = null;
+    if (state?.kind === "section-title" && !discardTitle && !state.submitted && state.input.value.trim() && state.input.value !== state.original) edits.retain(state.input.value);
     if (state) {
       state.ui.remove();
-      if (state.trigger.hasAttribute("data-addnotemenu")) state.trigger.setAttribute("aria-expanded", "false");
+      state.heading?.removeAttribute("data-z44-section-naming");
+      if (state.trigger.hasAttribute("data-addnotemenu") || state.trigger.hasAttribute("data-secmorest")) state.trigger.setAttribute("aria-expanded", "false");
       if (focus) root()?.querySelector(state.selector)?.focus();
     }
     if (!keepHold) releaseHold(stale ? focusHere() : undefined);
@@ -86,7 +90,9 @@ export function mountStashAdd({ host, edits, onResize }) {
   const start = (trigger, kind, sectionId, ui, basis = model()) => {
     const selector = trigger.hasAttribute("data-secnote") ? attribute("data-secnote", sectionId) :
       trigger.hasAttribute("data-secclip") ? attribute("data-secclip", sectionId) :
-      trigger.hasAttribute("data-addnotemenu") ? "[data-addnotemenu]" : "[data-addnote]";
+      trigger.hasAttribute("data-addnotemenu") ? "[data-addnotemenu]" :
+      trigger.hasAttribute("data-addsec") ? "[data-addsec]" :
+      trigger.hasAttribute("data-secmorest") ? attribute("data-secmorest", sectionId) : "[data-addnote]";
     if (!writable() || !projectZ44(basis)?.sections.some(section => section.id === sectionId)) return null;
     if (active?.kind === "note") supersede(active);
     else close(false, true);
@@ -258,6 +264,134 @@ export function mountStashAdd({ host, edits, onResize }) {
     trigger.setAttribute("aria-expanded", "true");
     clip.focus();
   }
+  function placeSectionEditor(state) {
+    if (state.sectionId === null) root()?.querySelector("[data-tree]")?.append(state.ui);
+    else {
+      const header = root()?.querySelector(attribute("data-secmorest", state.sectionId))?.parentElement;
+      if (!header) return;
+      state.heading = header;
+      header.before(state.ui);
+      header.setAttribute("data-z44-section-naming", "");
+    }
+  }
+  function showSectionEditor(trigger, sectionId, basis = model()) {
+    const section = sectionId === null ? null : projectZ44(basis)?.sections.find(item => item.id === sectionId);
+    if (sectionId !== null && !section) { edits.refuseAction("The Stash section is no longer available."); return; }
+    const ui = node("div", undefined, { "data-z44-section-editor": section ? "rename" : "new" });
+    const input = node("input", undefined, { type: "text", autocomplete: "off", maxlength: "300",
+      ...(section ? { "data-secren": sectionId, "aria-label": "Section title. Enter saves, Escape cancels." } :
+        { "data-secnew": "1", placeholder: "Section title", "aria-label": "New section title. Enter creates it, Escape cancels." }) });
+    input.value = section?.title ?? "";
+    ui.append(input);
+    if (!section) ui.append(node("span", "Enter creates the section. Escape cancels."));
+    const state = start(trigger, "section-title", sectionId, ui, basis);
+    if (!state) return;
+    Object.assign(state, { input, original: input.value, focused: false, submitted: false });
+    placeSectionEditor(state);
+    if (!ui.isConnected) { close(true); return; }
+    input.addEventListener("keydown", event => {
+      if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+      event.preventDefault(); event.stopPropagation();
+      if (state.busy) return;
+      if (event.key === "Escape") close(true, false, true);
+      else void saveTitle(state, true);
+    });
+    input.addEventListener("focus", () => { state.focused = true; });
+    input.addEventListener("blur", () => {
+      if (disposed || active !== state || state.busy || !input.isConnected || document.activeElement === input) return;
+      if (edits.redrawing && !pressed) {
+        queueMicrotask(() => { if (active === state && input.isConnected) input.focus({ preventScroll: true }); });
+        return;
+      }
+      state.focused = false;
+      void saveTitle(state, false);
+    });
+    input.focus();
+    if (section) input.select();
+  }
+  async function saveTitle(state, stay) {
+    if (!writable() || active !== state || state.busy) return;
+    const intent = { kind: state.sectionId === null ? "create" : "rename", sectionId: state.sectionId, title: state.input.value };
+    let command;
+    try { command = stashSectionCommand(state.basis, intent); }
+    catch (error) { edits.refuseAction(error.message); return; }
+    state.busy = true;
+    state.input.readOnly = true;
+    // Let an outside click land before replacing its target on redraw, but send
+    // the save before a panel change can dispose this editor.
+    const press = !stay && pressed && new Promise(done => { pressed.done.push(done); });
+    if (!command) {
+      await press;
+      if (active === state) close(stay, false, true);
+      return;
+    }
+    state.submitted = true;
+    const after = { selector: attribute("data-sechead", command.sectionId) };
+    const beforeRedraw = async () => {
+      await press;
+      if (stay && document.activeElement === state.input) return after;
+      if (document.activeElement?.closest?.("[data-prose]")) {
+        stale = true;
+        return false;
+      }
+      return focusHere() ?? {};
+    };
+    try {
+      const result = await edits.stashCommand(() => command, state.sectionId === null ? "Add Stash section" : "Rename Stash section",
+        { selector: state.selector }, state.basis, false, after, beforeRedraw);
+      if (result?.ok || result?.committed) { if (active === state) close(false); return; }
+    } catch (error) { edits.refuseAction(error.message || "The section could not be saved."); }
+    state.submitted = false;
+    if (active === state) {
+      state.busy = false; state.input.readOnly = false;
+      if (stay) state.input.focus();
+    } else edits.retain(intent.title);
+  }
+  async function deleteSection(state, confirmed, basis = state.basis) {
+    if (!writable() || active !== state || state.busy) return;
+    state.busy = true;
+    for (const control of state.ui.querySelectorAll("button")) control.disabled = true;
+    try {
+      const command = stashSectionCommand(basis, { kind: "delete", sectionId: state.sectionId, confirmed });
+      const result = await edits.stashCommand(() => command, "Delete Stash section",
+        { selector: state.selector }, basis, false, { selector: "#next-z11-row2 [data-undo]" });
+      if (result?.ok || result?.committed) { if (active === state) close(); return; }
+    } catch (error) { edits.refuseAction(error.message || "The section could not be deleted."); }
+    if (active === state) close(true);
+  }
+  function showSectionMenu(trigger) {
+    const sectionId = trigger.getAttribute("data-secmorest");
+    const basis = model();
+    if (!projectZ44(basis)?.sections.some(item => item.id === sectionId)) { edits.refuseAction("The Stash section is no longer available."); return; }
+    const ui = node("div", undefined, { "data-secmenust": sectionId, role: "menu", "aria-label": trigger.getAttribute("aria-label") });
+    const state = start(trigger, "section-menu", sectionId, ui, basis);
+    if (!state) return;
+    const rename = button("Rename", { "data-secact": "rename", role: "menuitem" }, () => {
+      if (current(state)) showSectionEditor(trigger, sectionId, state.basis);
+      else { edits.refuseAction("The saved Stash changed. Choose the section again."); close(true); }
+    });
+    const remove = button("Delete section", { "data-secact": "delete", role: "menuitem" }, () => {
+      if (!current(state)) { edits.refuseAction("The saved Stash changed. Choose the section again."); close(true); return; }
+      const confirmedBasis = state.basis;
+      const currentSection = stashSection(confirmedBasis, sectionId);
+      if (!currentSection.count) { void deleteSection(state, false, confirmedBasis); return; }
+      state.kind = "section-confirm";
+      ui.removeAttribute("data-secmenust");
+      ui.setAttribute("data-z44-section-confirm", sectionId);
+      ui.setAttribute("role", "dialog");
+      ui.setAttribute("aria-label", "Delete section " + currentSection.title);
+      const cancel = button("Cancel", {}, () => close(true));
+      ui.replaceChildren(node("p", "Delete “" + currentSection.title + "”? Its " + currentSection.count +
+        (currentSection.count === 1 ? " item will move" : " items will move") +
+        " to the top of Stash. Nothing is deleted except the section heading. Undo restores it."),
+        cancel, button("Delete section", { "data-z44-confirm-delete": "" }, () => void deleteSection(state, true, confirmedBasis)));
+      cancel.focus();
+    });
+    ui.append(rename, remove);
+    trigger.parentElement.after(ui);
+    trigger.setAttribute("aria-expanded", "true");
+    rename.focus();
+  }
   function showPicker(trigger, sectionId) {
     const basis = model();
     const section = projectZ44(basis)?.sections.find(item => item.id === sectionId);
@@ -348,23 +482,33 @@ export function mountStashAdd({ host, edits, onResize }) {
     if (triggerFor(event.target) && writable()) {
       hold();
       pressTimer = document.defaultView.setTimeout(() => { if (!active) releaseHold(); }, 1000);
-    } else if (active?.kind === "menu" && !active.ui.contains(event.target)) close();
+    } else if (menuKind(active?.kind) && !active.busy && !active.ui.contains(event.target)) close();
   }
   function click(event) {
     const trigger = triggerFor(event.target);
     if (!trigger || !writable() || active?.busy) return;
-    if (trigger === active?.trigger && active.kind === "menu") { close(true); return; }
-    if (trigger.hasAttribute("data-addnotemenu")) showMenu(trigger);
+    if (trigger === active?.trigger && menuKind(active.kind)) { close(true); return; }
+    if (trigger.hasAttribute("data-addsec")) showSectionEditor(trigger, null);
+    else if (trigger.hasAttribute("data-secmorest")) showSectionMenu(trigger);
+    else if (trigger.hasAttribute("data-addnotemenu")) showMenu(trigger);
     else if (trigger.hasAttribute("data-secclip")) showPicker(trigger, trigger.getAttribute("data-secclip"));
     else showNote(trigger, trigger.hasAttribute("data-secnote") ? trigger.getAttribute("data-secnote") : null);
   }
   function keydown(event) {
+    if (active?.kind === "section-menu" && ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+      event.preventDefault(); event.stopPropagation();
+      const items = [...active.ui.querySelectorAll("button")];
+      const at = items.indexOf(document.activeElement);
+      items[event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+        (at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+      return;
+    }
     if (active && active.kind !== "note" && event.key === "Escape" && !active.busy) {
       event.preventDefault(); event.stopPropagation(); close(true);
     }
   }
   function focusin(event) {
-    if (active?.kind === "menu" && event.target !== active.trigger && !active.ui.contains(event.target)) close();
+    if (menuKind(active?.kind) && !active.busy && event.target !== active.trigger && !active.ui.contains(event.target)) close();
   }
   host.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
@@ -373,6 +517,13 @@ export function mountStashAdd({ host, edits, onResize }) {
   document.addEventListener("focusin", focusin);
   host.addEventListener("keydown", keydown);
   onResize?.(() => {
+    if (active?.kind === "section-title") {
+      const state = active, focused = state.focused;
+      state.trigger = root()?.querySelector(state.selector) ?? state.trigger;
+      placeSectionEditor(state);
+      if (focused) state.input.focus({ preventScroll: true });
+      return;
+    }
     if (active?.kind !== "note") { close(); return; }
     // The panel was drawn again around the box.
     const { focused } = active;
@@ -388,6 +539,7 @@ export function mountStashAdd({ host, edits, onResize }) {
   }
   return () => {
     if (active?.kind === "note") carry(active);
+    if (active?.kind === "section-title" && !active.submitted && active.input.value.trim() && active.input.value !== active.original) edits.retain(active.input.value);
     disposed = true;
     stale = false;
     const state = active;

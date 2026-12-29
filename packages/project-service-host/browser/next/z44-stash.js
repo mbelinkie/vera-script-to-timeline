@@ -104,21 +104,21 @@ export function z44Inert(root, writable = false) {
       control.setAttribute("type", "button");
       continue;
     }
-    if (writable && ["data-more", "data-addnote", "data-addnotemenu", "data-secnote", "data-secclip"].some(marker => control.hasAttribute(marker))) {
+    if (writable && ["data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"].some(marker => control.hasAttribute(marker))) {
       control.setAttribute("type", "button");
-      if (control.hasAttribute("data-more") || control.hasAttribute("data-addnotemenu")) control.setAttribute("aria-expanded", "false");
+      if (control.hasAttribute("data-more") || control.hasAttribute("data-addnotemenu") || control.hasAttribute("data-secmorest")) control.setAttribute("aria-expanded", "false");
       continue;
     }
     markUnavailable(control, "data-z44-unwired", controlDescriptor(control, {
       "data-addnote": debt("stash.add-note"),
       "data-addnotemenu": debt("stash.add-menu"),
-      "data-addsec": debt("stash.add-section"),
+      "data-addsec": condition("stash.add-section.read-only"),
       "data-hidedone": debt("stash.hide-completed"),
       "data-done": debt("stash.complete-item"),
       "data-open": debt("stash.edit-item"),
       "data-more": condition("stash.item-menu.read-only"),
       "data-sechead": condition("stash.section-fold.no-controller"),
-      "data-secmorest": debt("stash.section-menu"),
+      "data-secmorest": condition("stash.section-menu.read-only"),
       "data-chev": condition("stash.note-fold.no-controller"),
       "data-footthumb": debt("stash.attachment-preview-thumb"),
       "data-foottitle": debt("stash.attachment-preview-title"),
