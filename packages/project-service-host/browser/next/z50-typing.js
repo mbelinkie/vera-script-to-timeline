@@ -142,7 +142,7 @@ export function placeCaret(prose, offset, anchor = offset) {
  * region from a document; `restore()` then returns focus where it belongs.
  */
 export function createEdits({ document, status, remount }) {
-  let writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
+  let sessionIdentity = {}, writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
   const listeners = new Set(), receiptListeners = new Set();
   let retainedInput = "";
   // Why the page is closing (Research #286), in front of any words still here to copy.
@@ -407,7 +407,7 @@ export function createEdits({ document, status, remount }) {
       });
       return true;
     },
-    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; audioCueId = null; writer = next; notify(); },
+    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; audioCueId = null; writer = next; sessionIdentity = {}; notify(); },
     setNotice(text) { notice = text; notify(); },
     /** The words held to copy, and letting go of them once they are kept elsewhere. */
     retainedText: () => retainedInput,
@@ -441,6 +441,7 @@ export function createEdits({ document, status, remount }) {
       writing.inputs.push({ ...input });
       return true;
     },
+    get sessionIdentity() { return sessionIdentity; },
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
@@ -714,10 +715,10 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, message);
       return result;
     },
-    async placeAudio(source, target, confirmed) {
+    async placeAudio(source, target, confirmed, { current = () => true } = {}) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.placeAudio(source, target, { confirmed, current: () => writer === owner });
+      const result = await owner.placeAudio(source, target, { confirmed, current: () => writer === owner && current() });
       if (writer !== owner) return result;
       // S17 r11: a placed sound opens in Trim and timing.
       if (result.ok) audioCueId = result.cueId;
@@ -867,11 +868,11 @@ export function createEdits({ document, status, remount }) {
       return result;
     },
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
-    async drag(intent, { undoFocus = null, after = null } = {}) {
+    async drag(intent, { undoFocus = null, after = null, current = () => true } = {}) {
       if (!writer) return { ok: false };
       const owner = writer, picker = intent?.kind === "library-picker";
       const sequence = picker ? ++receiptSequence : null;
-      const result = await owner.drag(intent, undoFocus);
+      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
       if (owner !== writer) return result;
       await redraw(result.ok || result.committed ? after : null);
       if (picker) await actionReceipt(owner, sequence, result, "Visual added.");

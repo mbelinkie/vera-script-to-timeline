@@ -129,7 +129,7 @@ export default {
     }
     const recording = recordingRead(saved);
     ctx.defer(saved.catchUp?.subscribe(({ pendingCount }) => row.updateContributions(pendingCount)) ?? (() => {}));
-    ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count)) ?? (() => {}));
+    ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count, recording.status?.lastPrompter)) ?? (() => {}));
     // Hidden Stash/Comments subscribe to the page-owned count, without returning
     // its promise to the runtime (which also awaits mounts on script redraw).
     // Keep the existing full quote catalog path only while Library is visible.

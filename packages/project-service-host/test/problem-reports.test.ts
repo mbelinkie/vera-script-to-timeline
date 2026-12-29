@@ -109,6 +109,42 @@ it("files a member's report with server-owned context and refuses everyone else"
   } finally { await h.stop(); }
 }, 90_000);
 
+it("lets a current Researcher report from Research with server-owned context (#1411)", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const context = { mode: "research", page: "/library", appVersion: "1" };
+    expect((await send("researcher", { context })).status).toBe(403);
+    expect(github.requests).toHaveLength(0);
+
+    await h.addResearcher();
+    const sent = await send("researcher", { context });
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toEqual({ status: "sent" });
+    expect(github.issues).toEqual([{
+      title: "The timeline froze",
+      labels: ["source:in-app-report", "mode:research"],
+      body: [
+        "```text",
+        "The timeline froze",
+        "I had just added a row.",
+        "```",
+        "",
+        "---",
+        "```text",
+        "mode: research",
+        "page: /library",
+        "app version: 1",
+        "role: researcher",
+        `project ID: ${h.projectId}`,
+        `reporter account ID: ${h.actors.researcher!.principalId}`,
+        "```",
+      ].join("\n"),
+    }]);
+    expect((await send("outsider", { context })).status).toBe(403);
+    expect(github.requests).toHaveLength(1);
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("says so when a report cannot be filed, and limits how many can be", async () => {
   const { h, github, send } = await reportFixture();
   try {

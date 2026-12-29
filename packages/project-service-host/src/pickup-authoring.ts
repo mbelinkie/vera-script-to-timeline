@@ -3,8 +3,8 @@ import { buildPickupScriptV2, type PickupPassage, type PickupPassageChoice, type
 import { checkedDocument, type PresenterStatusView } from "@vera/project-documents";
 import type { PrompterExpectedSnapshot } from "./prompter-authoring.js";
 
-// #2012: the pickup script of a saved script and what its recordings still need. Like the
-// full script it is worked out for the exact saved version the page asked about, and never stored.
+// #2012: the pickup script of a saved script and what its recordings still need.
+// The preview and Create both use the exact saved version the page asked about.
 
 export interface PickupSettings {
   includeSectionNavigation: boolean;
@@ -29,7 +29,7 @@ export type PreparedPickupScript =
       hasWords: boolean;
       passages: (Omit<PickupPassage, "reasons"> & {
         /** The Recording panel's own entries for this passage, and the day a passage marked for pickup was recorded. */
-        entries: (Pick<Entry, "kind" | "picture" | "sentences" | "hasTakes" | "cutaway" | "availability" | "changedAt" | "addedAt"> &
+        entries: (Pick<Entry, "kind" | "startTokenId" | "endTokenId" | "picture" | "sentences" | "hasTakes" | "cutaway" | "availability" | "changedAt" | "addedAt"> &
           { recordedOn: string | null })[];
       })[];
     } }
@@ -94,8 +94,9 @@ export function prepareSavedPickups(
     canCreate: script.canCreate, warnings: [...unlisted, ...script.warnings.filter(({ blockId }) => !unreadable.has(blockId))], unlisted: unlisted.length, lastShotOn: recording.lastShotOn,
     needed: recording.entries, hasWords: recording.sentences.length > 0,
     passages: script.passages.map(({ reasons, ...passage }) => ({ ...passage, entries: reasons.map((reason) => {
-      const { kind, picture, sentences, hasTakes, cutaway, availability, changedAt, addedAt, startTokenId } = entries.get(key(reason))!;
-      return { kind, picture, sentences, hasTakes, cutaway, availability, changedAt, addedAt, recordedOn: shot.get(startTokenId) ?? null };
+      const { kind, picture, sentences, hasTakes, cutaway, availability, changedAt, addedAt, startTokenId, endTokenId } = entries.get(key(reason))!;
+      return { kind, picture, sentences, hasTakes, cutaway, availability, changedAt, addedAt,
+        startTokenId, endTokenId, recordedOn: shot.get(startTokenId) ?? null };
     }) })),
   } };
 }

@@ -1,7 +1,7 @@
 /* S04 (S04-S06 Prompter Runtime) for the page, its options, paper and action bar;
    the approved r3 pictures (docs/prototypes/issue-153/r3) for the Back row, the
    in-line OC and VO, the warning and the created line. The shared header stays. */
-#next-frame:has(> [data-z77-prompter]) :is(#next-z11-row2, #next-script-lock, #next-footer) { display: none; }
+#next-frame:has(> [data-z77-prompter]) :is(#next-z11-row2, #next-script-lock, #next-footer, [data-z72-panel], [data-z73-panel]) { display: none; }
 /* The script and its panel keep their size and every scroll position under this page (#2010),
    but nothing in them is drawn, reached by keyboard or read out. */
 #next-frame:has(> [data-z77-prompter]) { position: relative; }

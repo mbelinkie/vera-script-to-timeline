@@ -1,6 +1,7 @@
 import * as unused from "./z41-footage-unused-default.generated.js";
 import * as single from "./z41-footage-used-single-default.generated.js";
 import * as multiple from "./z41-footage-used-multiple-default.generated.js";
+import { appendImportMark } from "./library-import-mark.js";
 import { labelColors, loggedDate } from "./z41-library-data.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { mountLibraryLabels } from "./z41-library-labels.js";
@@ -26,7 +27,8 @@ export function cardText(card) {
     aria: title + ". " + (count ? usedLabel(count) : "Not in the script yet") + ". " +
       (labels.length ? "Labels: " + labels.join(", ") : "No labels") + ".",
     // Use only the authorized roster display name.
-    meta: [seconds, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
+    // r3: the import mark takes the place of who logged it.
+    meta: card.importMark ? (seconds ? seconds + " · " : "") : [seconds, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
     preview: "Preview " + title + " at its logged range",
     used: usedLabel(count),
     goAria: count === 1 ? "Used once. Go to it in the script" : "Used " + count + " times. Show the " + count + " script locations",
@@ -107,6 +109,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
         part.append(document.createTextNode(child.whitespace));
       }
     }
+    if (node.path === "0.0.1.1") appendImportMark(document, part, card.importMark);
     return part;
   }
   const root = build(tree);

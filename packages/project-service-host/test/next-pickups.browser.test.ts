@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { presenterWordMarkV2 } from "@vera/contracts/presenter-choices";
+import type { PresenterStatusView } from "@vera/project-documents";
 import { chromium, type Browser, type Page } from "playwright";
 import { PNG } from "pngjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -120,6 +123,7 @@ describe.each([1400, 1024])("the approved pictures at %i wide", width => {
     await passage(page, ENTRY).getByRole("button", { name: /^Don’t read this/u }).click();
     await page.getByRole("button", { name: "Choose all" }).click();
     await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 12 of 12 passages");
+    await chosen.db.query("UPDATE test_clock SET at=$1", ["2026-12-13T14:40:00Z"]);
     await create(page).click();
     await copy(page).waitFor();
     await page.locator(".z77-text").evaluate(node => { node.scrollTop = 0; });
@@ -252,7 +256,7 @@ it("works from the keyboard and says what it did", async () => {
   for (const box of await page.locator(".z77-check").all()) await box.click();
   await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 0 of 12 passages");
   expect(await create(page).getAttribute("aria-disabled")).toBe("true");
-  expect(await page.locator("#s04-create-note").innerText()).toBe("Choose at least one passage to read.");
+  expect(await page.locator("#s04-create-note > span").first().innerText()).toBe("Choose at least one passage to read.");
   await create(page).click({ force: true });
   expect(await copy(page).count()).toBe(0);
   await page.getByRole("button", { name: "Choose all" }).press("Enter");
@@ -306,6 +310,131 @@ it("opens on the full script before the first shoot, and lists every row in Pick
     { headers: { authorization: unshot.bearers.editor! } })).json() as { entries: unknown[] };
   expect(await passages(page).count()).toBe(entries.length);
   await page.context().close();
+});
+
+it.each([1400, 1024])("opens the five on-camera pickups from Recording and returns to the same filter at %i wide", async width => {
+  const page = await open(chosen, { width, query: "&panel=recording" });
+  const picture = page.locator('[data-z75-filter="picture"]');
+  const entries = page.locator("[data-z75-entry]");
+  await entries.nth(11).waitFor();
+  await picture.click();
+  await page.getByRole("menuitemradio", { name: "On camera" }).click();
+  expect(await page.locator(".z75-count").innerText()).toBe("5 of 12");
+  const marked = entries.filter({ hasText: ENTRY });
+  expect(await marked.innerText()).toContain("Note: " + NOTE);
+  await marked.click();
+  await page.getByRole("button", { name: "Pickup script", exact: true }).click();
+  await expect.poll(() => count(page)).toBe("Pickups · 5 of 12 passages");
+  expect(await page.locator(".z77-check:checked").evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label"))))
+    .toEqual([expect.stringMatching(/^Read “The band is the line/u), expect.stringMatching(/^Read “Across the channel/u),
+      expect.stringMatching(/^Read “We still need a closer view/u), expect.stringMatching(/^Read “This entry was written/u),
+      expect.stringMatching(/^Read “The lesson is simple/u)]);
+  await page.getByRole("button", { name: "← Back to script" }).click();
+  await page.getByRole("button", { name: "Picture: On camera" }).waitFor();
+  const shortcut = page.getByRole("button", { name: "Pickup script", exact: true });
+  await expect.poll(() => shortcut.evaluate(node => node === document.activeElement)).toBe(true);
+  expect(await page.locator(".z75-count").innerText()).toBe("5 of 12");
+  expect(await marked.getAttribute("aria-current")).toBe("true");
+  await page.locator("[data-prompter-btn]").click();
+  await expect.poll(() => count(page)).toBe("Pickups · 12 of 12 passages");
+  await page.context().close();
+});
+
+it("retries a failed Recording shortcut preview before allowing Create", async () => {
+  const page = await open(chosen, { query: "&panel=recording" });
+  await page.locator('[data-z75-filter="picture"]').click();
+  await page.getByRole("menuitemradio", { name: "On camera" }).click();
+  const requests: unknown[] = [];
+  await page.route(/prompter-export$/u, async route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) await route.abort();
+    else await route.continue();
+  });
+  await page.getByRole("button", { name: "Pickup script", exact: true }).click();
+  await page.getByText("Could not read the saved script.", { exact: false }).first().waitFor();
+  expect(await create(page).isDisabled()).toBe(true);
+  await page.getByRole("button", { name: "Retry preview" }).click();
+  await expect.poll(() => count(page)).toBe("Pickups · 5 of 12 passages");
+  expect(requests).toHaveLength(3);
+  expect(requests.every(body => !Object.hasOwn(body as object, "make"))).toBe(true);
+  await create(page).click();
+  await copy(page).click();
+  expect(await copied(page)).not.toContain("[VO] The final maintenance report arrived");
+  expect(requests.at(-1)).toMatchObject({ make: true });
+  await page.context().close();
+});
+
+it("keeps the Recording shortcut selection and return filter across reload", async () => {
+  const page = await open(chosen, { query: "&panel=recording" });
+  await page.locator('[data-z75-filter="picture"]').click();
+  await page.getByRole("menuitemradio", { name: "On camera" }).click();
+  await page.getByRole("button", { name: "Pickup script", exact: true }).click();
+  await expect.poll(() => count(page)).toBe("Pickups · 5 of 12 passages");
+  await page.reload();
+  await expect.poll(() => count(page)).toBe("Pickups · 5 of 12 passages");
+  await page.getByRole("button", { name: "← Back to script" }).click();
+  await page.getByRole("button", { name: "Picture: On camera" }).waitFor();
+  expect(await page.locator(".z75-count").innerText()).toBe("5 of 12");
+  await page.locator("[data-prompter-btn]").click();
+  await expect.poll(() => count(page)).toBe("Pickups · 12 of 12 passages");
+  await page.context().close();
+});
+
+it("calls the Recording shortcut Prompter script before the first shoot and opens the full script", async () => {
+  const page = await open(unshot, { query: "&panel=recording" });
+  await page.getByRole("button", { name: "Prompter script", exact: true }).click();
+  await page.locator(".z77-row").first().waitFor();
+  expect(await page.getByRole("button", { name: "Full script" }).getAttribute("aria-pressed")).toBe("true");
+  await page.getByRole("button", { name: "← Back to script" }).click();
+  await page.getByRole("button", { name: "Prompter script", exact: true }).waitFor();
+  await page.context().close();
+});
+
+it("dates pickup exports, labels missing words and counts a new pickup without changing what is recorded", async () => {
+  const h = await pickupScript();
+  try {
+    const page = await open(h);
+    await passages(page).nth(11).waitFor();
+    await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
+    await expect.poll(() => count(page)).toBe("Pickups · 11 of 12 passages");
+    await h.db.query("UPDATE test_clock SET at=$1", ["2026-12-12T21:10:00Z"]);
+    await create(page).click();
+    await copy(page).waitFor();
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = document.activeDraft.blocks.find(block => block.id === "00000000-0000-4000-8000-000000000018");
+    if (row?.type !== "narration" || !row.presenterPickups?.length) throw Error("Fixture needs a marked pickup");
+    const status = await (await fetch(`${h.origin}/v1/projects/${h.projectId}/presenter-recordings/status`,
+      { headers: { authorization: h.bearers.editor! } })).json() as PresenterStatusView;
+    const markedStart = row.presenterPickups[0]?.words.startTokenId;
+    const sentence = status.sentences.find(line => line.rowId === row.id && line.state === "recorded" &&
+      line.startTokenId !== markedStart);
+    if (!sentence) throw Error("Fixture needs another recorded sentence");
+    const { startTokenId, endTokenId } = sentence;
+    const from = row.tokens.findIndex(token => token.id === startTokenId);
+    const to = row.tokens.findIndex(token => token.id === endTokenId);
+    row.presenterPickups.push({ id: randomUUID(), note: "Read this more slowly.",
+      words: { startTokenId, endTokenId, wordMarks: row.tokens.slice(from, to + 1)
+        .filter(token => token.spoken !== false).map(token => presenterWordMarkV2(token.id)).join("") } });
+    await h.save(document, "2026-12-13T14:40:00Z");
+    await page.reload();
+    await page.getByText("The last one was made 12 Dec, 4:10 pm. 1 line has changed since then.").waitFor();
+    await passage(page, MAINTENANCE).getByText("Not in the 12 Dec script").waitFor();
+    expect(await passage(page, ENTRY).getByText(NOTE, { exact: false }).count()).toBe(1);
+    await page.getByRole("button", { name: "← Back to script" }).click();
+    const prompter = page.locator("[data-prompter-btn]");
+    expect(await prompter.locator("[data-prompter-count]").innerText()).toBe("1");
+
+    await prompter.click();
+    await passage(page, MAINTENANCE).getByText("Not in the 12 Dec script").waitFor();
+    await create(page).click();
+    await copy(page).click();
+    expect(await copied(page)).toContain(MAINTENANCE);
+    expect(await copied(page)).not.toContain("Not in the 12 Dec script");
+    expect(await count(page)).toBe("Pickups · 13 of 13 passages");
+    await page.getByRole("button", { name: "← Back to script" }).click();
+    await expect.poll(() => prompter.locator("[data-prompter-count]").count()).toBe(0);
+    await page.context().close();
+  } finally { await h.stop(); }
 });
 
 it("follows someone else's change and a new shoot, and takes the older script away", async () => {
