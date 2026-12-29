@@ -1668,6 +1668,10 @@
         "selectedPage": {
           "$ref": "#/$defs/SelectedPageIdentityV2"
         },
+        "researchStill": {
+          "$ref": "script-document-v2.schema.json#/$defs/ResearchStillSnapshotV2",
+          "description": "Verified kept-image pin, independently of the content hash of the normalized build image."
+        },
         "sourceSnapshot": {
           "type": "object",
           "additionalProperties": false,

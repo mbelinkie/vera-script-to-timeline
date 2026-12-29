@@ -456,6 +456,7 @@ export type OccurrenceMediaResolutionV2 = {
     | LocalPageCaptureIdentityV2
     | ResearchPageRevisionSourceV2
     | ResearchSavedPageSourceV2;
+  researchStill?: ResearchStillSnapshotV23;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -2507,6 +2508,21 @@ export interface MissingMusicBindingV2 {
   source: RowAudioSourceV2;
   displayFilename: string;
   status: "missing";
+}
+/**
+ * Verified kept-image pin, independently of the content hash of the normalized build image.
+ */
+export interface ResearchStillSnapshotV23 {
+  researchProjectId: string;
+  itemId: string;
+  itemVersion: number;
+  sourceId: string;
+  title: string;
+  credit?: string;
+  licence?: string;
+  usageNote?: string;
+  provenance: ResearchStillProvenanceV2;
+  original: ResearchStillAssetV2;
 }
 export interface LogicalSourceBoundsV2 {
   startFrame: number;

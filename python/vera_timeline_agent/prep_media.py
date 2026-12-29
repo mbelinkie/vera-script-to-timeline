@@ -346,10 +346,17 @@ def _research_still_occurrences(document: Json) -> list[tuple[Json, Json]]:
     draft = document.get("activeDraft")
     blocks = draft.get("blocks") if isinstance(draft, dict) else None
     for block in blocks if isinstance(blocks, list) else []:
-        if not isinstance(block, dict) or (block.get("type"), block.get("state")) != (
-            "narration",
-            "active",
-        ):
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "visual_only":
+            owner = {"kind": "visual_only_block", "blockId": block.get("id")}
+            add(block.get("payload"), owner)
+            additional = block.get("additionalVisuals")
+            for visual in additional if isinstance(additional, list) else []:
+                if isinstance(visual, dict):
+                    add(visual.get("payload"), owner)
+            continue
+        if block.get("type") != "narration" or block.get("state") != "active":
             continue
         sequence = block.get("primaryVisualSequence")
         if isinstance(sequence, dict) and isinstance(
@@ -456,6 +463,8 @@ def _prepare_research_stills(
                 reader=reader,
                 research_origin=research_origin,
             )
+            if owner["kind"] == "visual_only_block":
+                descriptor["researchStill"] = snapshot
         else:
             raise ResearchStillError("Research picture pin is invalid")
         dependencies["occurrenceResolutions"][index] = bind_research_still_descriptor(
