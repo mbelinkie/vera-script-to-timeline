@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { applyVisualSequenceEditV2 } from "@vera/contracts/authoring-v2";
+import { applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
 import { presenterEdit } from "@vera/contracts/presenter-edit";
 import { ProjectCommentService } from "@vera/project-documents";
 import { chromium, type Browser, type Page } from "playwright";
@@ -14,12 +14,12 @@ let editable: ReturnType<typeof addEditableRow> | undefined;
 beforeAll(async () => { [browser, h] = await Promise.all([chromium.launch(), takesFixture(true)]); });
 afterAll(async () => { await browser?.close(); await h?.stop(); });
 
-async function open(width: number, height: number, who = "viewer", query = "") {
+async function open(width: number, height: number, who = "viewer", query = "", fixture = h) {
   const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
-  await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+  await context.addCookies([{ name: "qa_account", value: fixture.cookies[who]!.slice(11), url: fixture.origin, httpOnly: true, sameSite: "Strict" }]);
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
-  await page.goto(h.origin + "/next/?project=" + h.projectId + query);
+  await page.goto(fixture.origin + "/next/?project=" + fixture.projectId + query);
   await page.locator('#next-frame[data-state="ready"]').waitFor();
   return page;
 }
@@ -289,4 +289,156 @@ it("keeps the stale notice and Done focused after another member's script redraw
     await bar.waitFor({ state: "detached" });
     expect(await opener(viewer).evaluate(node => node === document.activeElement)).toBe(true);
   } finally { await Promise.all([viewer.context().close(), editor.context().close()]); }
+});
+
+const box = (page: Page, take: number, sentence: number) =>
+  panel(page).getByRole("button", { name: new RegExp("^Take " + take + ", sentence " + sentence + "(?:, chosen)?$") });
+const choice = (page: Page, name: string) => panel(page).getByRole("button", { name, exact: true });
+const strip = (page: Page) => panel(page).locator(".takes-strip .takes-segment");
+const fills = (page: Page) => panel(page).locator("tbody .takes-box").evaluateAll(nodes =>
+  nodes.map(node => getComputedStyle(node).backgroundColor));
+const actionStatus = (page: Page) => page.locator(".takes-bar-status");
+const untilSaved = async (page: Page) => {
+  await expect.poll(() => actionStatus(page).textContent()).toBe("Presenter choice saved.");
+};
+
+it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at %i × %i", async (width, height) => {
+  const fixture = await takesFixture(false, true);
+  try {
+    await fixture.publish(0);
+    const page = await open(width, height, "owner", "", fixture);
+    try {
+      await tabTo(page, "Presenter takes");
+      await page.keyboard.press("Enter");
+      await tabTo(page, "Use suggested take");
+      await page.keyboard.press("Enter");
+      await untilSaved(page);
+      expect(await strip(page).allTextContents()).toEqual(["1"]);
+      const before = await fixture.saved();
+      const committed = await fills(page);
+      expect(await panel(page).getByRole("checkbox", { name: /Shortlist Take 1.*In use/u }).isDisabled()).toBe(true);
+
+      await box(page, 2, 2).click();
+      await panel(page).getByText("Replaces Take 1 (sentence 2)", { exact: true }).waitFor();
+      expect(await fills(page)).toEqual(committed);
+      expect(await strip(page).allTextContents()).toEqual(["1"]);
+      await choice(page, "Use sentence 2").click();
+      await untilSaved(page);
+      expect(await strip(page).allTextContents()).toEqual(["1", "2", "1"]);
+      expect(await box(page, 1, 1).getAttribute("aria-label")).toContain("chosen");
+      expect(await box(page, 1, 3).getAttribute("aria-label")).toContain("chosen");
+      expect((await fixture.saved()).revision).toBe(before.revision + 1);
+      await page.locator("[data-undo]").click();
+      await expect.poll(async () => (await fixture.saved()).revision).toBe(before.revision + 2);
+      expect(serializeAuthoringDocumentV2((await fixture.saved()).document)).toBe(serializeAuthoringDocumentV2(before.document));
+      await expect.poll(() => strip(page).allTextContents()).toEqual(["1"]);
+
+      const start = (await box(page, 2, 2).boundingBox())!;
+      const end = (await box(page, 2, 5).boundingBox())!;
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 12 });
+      await page.mouse.up();
+      await choice(page, "Use sentences 2–3").waitFor();
+      expect(await box(page, 2, 5).getAttribute("aria-pressed")).toBe("false");
+      expect(await fills(page)).toEqual(committed);
+      expect(await page.evaluate(() => {
+        const passage = CSS.highlights.get("presenter-takes-selection")?.values().next().value;
+        return passage instanceof Range ? passage.toString().trim() : null;
+      })).toBe("We crossed slowly. The bell rang.");
+      await box(page, 1, 4).click({ modifiers: ["Shift"] });
+      expect(await box(page, 1, 4).getAttribute("aria-pressed")).toBe("false");
+      await box(page, 2, 2).click();
+      await box(page, 2, 5).click({ modifiers: ["Shift"] });
+      await choice(page, "Use sentences 2–3").waitFor();
+      expect(await panel(page).locator('[aria-pressed="true"].takes-box').count()).toBe(2);
+      await page.keyboard.press("Escape");
+
+      await tabTo(page, "Take 3, sentence 2");
+      await page.keyboard.press("Enter");
+      await panel(page).getByText("This cut has no measured word time.").waitFor();
+      expect(await choice(page, "Use sentence 2").isDisabled()).toBe(true);
+      await page.keyboard.press("Shift+ArrowRight");
+      await expect.poll(() => choice(page, "Use sentences 2–3").isEnabled()).toBe(true);
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Enter");
+      await untilSaved(page);
+      expect(await strip(page).allTextContents()).toEqual(["1", "3", "1"]);
+      await box(page, 3, 2).click();
+      await choice(page, "Don’t use").click();
+      await untilSaved(page);
+      expect(await strip(page).allTextContents()).toEqual(["1", "–", "3", "1"]);
+
+      const tick = panel(page).getByRole("checkbox", { name: "Shortlist Take 2", exact: true });
+      await tick.click();
+      await untilSaved(page);
+      expect(await tick.isChecked()).toBe(true);
+      await box(page, 2, 2).click();
+      await choice(page, "Use whole take").click();
+      await untilSaved(page);
+      expect(await strip(page).allTextContents()).toEqual(["1", "2", "1", "2"]);
+      expect(await panel(page).getByRole("checkbox", { name: /Shortlist Take 2.*In use/u }).isDisabled()).toBe(true);
+      expect(await pageHasNoSideScroll(page)).toBe(true);
+    } finally { await page.context().close(); }
+  } finally { await fixture.stop(); }
+});
+
+it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads a competing write at %i × %i", async (width, height) => {
+  const fixture = await takesFixture(false, true);
+  try {
+    await fixture.publish(0);
+    await fixture.addResearcher();
+    const [owner, editor] = await Promise.all([open(width, height, "owner", "", fixture), open(width, height, "editor", "", fixture)]);
+    try {
+      await opener(owner).click();
+      await opener(editor).click();
+      const before = await fixture.saved();
+      const documentRoute = "**/authoring/projects/*/document";
+      const refuse = async (route: import("playwright").Route) => {
+        if (route.request().method() === "PUT") await route.fulfill({ status: 422, json: { error: "fixture_refusal" } });
+        else await route.continue();
+      };
+      await owner.route(documentRoute, refuse);
+      await box(owner, 2, 2).click();
+      await choice(owner, "Use sentence 2").click();
+      await expect.poll(() => actionStatus(owner).textContent()).toContain("could not be saved");
+      expect(await strip(owner).allTextContents()).toEqual(["–", "–", "–", "–", "–"]);
+      expect(await fixture.saved()).toEqual(before);
+      expect(await owner.locator("[data-undo]").getAttribute("aria-disabled")).toBe("true");
+      await owner.unroute(documentRoute, refuse);
+
+      let release = () => {};
+      const wait = new Promise<void>(resolve => { release = resolve; });
+      let requested = false;
+      await owner.route(documentRoute, async route => {
+        if (route.request().method() === "PUT") {
+          requested = true;
+          await wait;
+        }
+        await route.continue();
+      });
+      try {
+        await choice(owner, "Use sentence 2").click();
+        await expect.poll(() => requested).toBe(true);
+        await box(editor, 1, 2).click();
+        await choice(editor, "Use sentence 2").click();
+        await untilSaved(editor);
+      } finally { release(); }
+      await expect.poll(() => actionStatus(owner).textContent()).toContain("changed elsewhere");
+      expect(await box(owner, 1, 2).getAttribute("aria-label")).toContain("chosen");
+      expect(await owner.locator("[data-undo]").getAttribute("aria-disabled")).toBe("true");
+      expect((await fixture.saved()).revision).toBe(before.revision + 1);
+    } finally { await Promise.all([owner.context().close(), editor.context().close()]); }
+
+    for (const role of ["viewer", "researcher"]) {
+      const reader = await open(width, height, role, "", fixture);
+      try {
+        await opener(reader).click();
+        await panel(reader).getByText("Current edit").waitFor();
+        expect(await panel(reader).locator("td .takes-box.chosen").count()).toBe(1);
+        expect(await panel(reader).getByRole("button").count()).toBe(0);
+        expect(await panel(reader).getByRole("checkbox").count()).toBe(0);
+      } finally { await reader.context().close(); }
+    }
+  } finally { await fixture.stop(); }
 });
