@@ -27,8 +27,8 @@ const opener = (page: Page) => page.getByRole("button", { name: "Presenter takes
 const panel = (page: Page) => page.getByRole("region", { name: "Takes panel" });
 const pageHasNoSideScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth === window.innerWidth);
 
-async function tabTo(page: Page, label: string) {
-  const target = page.getByRole("button", { name: label, exact: true });
+async function tabTo(page: Page, label: string, role: "button" | "checkbox" = "button") {
+  const target = page.getByRole(role, { name: label, exact: true });
   for (let index = 0; index < 100; index++) {
     if (await target.evaluate(node => node === document.activeElement)) return;
     await page.keyboard.press("Tab");
@@ -301,6 +301,48 @@ const actionStatus = (page: Page) => page.locator(".takes-bar-status");
 const untilSaved = async (page: Page) => {
   await expect.poll(() => actionStatus(page).textContent()).toBe("Presenter choice saved.");
 };
+
+it.each([
+  { width: 1024, height: 768, activation: "click", undo: "Control+z" },
+  { width: 1280, height: 800, activation: "Space", undo: "Meta+z" },
+] as const)("undoes a shortlist $activation with $undo while its checkbox has focus", async ({ width, height, activation, undo }) => {
+  const fixture = await takesFixture(false, { choices: true });
+  try {
+    const analysis = await fixture.publish(0);
+    const initiallyChecked = activation === "Space";
+    if (initiallyChecked) {
+      const { document } = await fixture.saved();
+      narrationRow(document, 0).presenterShortlist = [{ id: analysis.takes.find(take => take.number === 2)!.takeId }];
+      await fixture.save(document);
+    }
+    const before = await fixture.saved();
+    const page = await open(width, height, "editor", "", fixture);
+    try {
+      await tabTo(page, "Presenter takes");
+      await page.keyboard.press("Enter");
+      const name = "Shortlist Take 2";
+      const tick = panel(page).getByRole("checkbox", { name, exact: true });
+      expect(await tick.isChecked()).toBe(initiallyChecked);
+      if (activation === "click") {
+        await tick.click();
+      } else {
+        await tabTo(page, name, "checkbox");
+        await page.keyboard.press("Space");
+      }
+      await untilSaved(page);
+      expect(await tick.isChecked()).toBe(!initiallyChecked);
+      expect((await fixture.saved()).revision).toBe(before.revision + 1);
+      await expect.poll(() => tick.evaluate(node => node === document.activeElement)).toBe(true);
+
+      await page.keyboard.press(undo);
+      await expect.poll(() => tick.isChecked()).toBe(initiallyChecked);
+      const after = await fixture.saved();
+      expect(after.revision).toBe(before.revision + 2);
+      expect(serializeAuthoringDocumentV2(after.document)).toBe(serializeAuthoringDocumentV2(before.document));
+      expect(await page.locator("[data-undo]").getAttribute("aria-disabled")).toBe("true");
+    } finally { await page.context().close(); }
+  } finally { await fixture.stop(); }
+});
 
 it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at %i × %i", async (width, height) => {
   const fixture = await takesFixture(false, { choices: true });

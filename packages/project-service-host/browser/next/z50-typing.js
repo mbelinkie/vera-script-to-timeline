@@ -1235,7 +1235,9 @@ export function mountUndoKeys(document, edits) {
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;
-    const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
+    // The shortlist checkbox saves to script history, just like a sentence button.
+    const field = target?.closest?.("input:not(.takes-tick[type=checkbox]), textarea, select") ||
+      (target?.isContentEditable && !editableProse(target));
     // The hidden input that holds typing during a remount is the controller's own, not another field.
     if (field && !edits.writingTarget(target)) return;
     event.preventDefault();
