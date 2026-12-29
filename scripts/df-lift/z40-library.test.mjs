@@ -967,25 +967,29 @@ test("r3 import entry opens the shared dialog, also for a Viewer and an empty Li
   assert.equal(opened[0].current(), false);
 });
 
-test("r3 controls appear when the dialog arrives after the Library", () => {
+test("r3 controls appear when the dialog arrives after the Library, and leave with it", () => {
   const library = importLibrary();
   library.slots.set("libraryImportDialog", { open: () => () => {} });
   library.apply();
   assert.ok(library.panel.querySelector("[data-imp-entry]"));
   assert.ok(library.panel.querySelector("[data-fp-from]"));
   assert.equal(library.panel.querySelector("[data-fp-logger]").children[0].textContent, "Logged by: anyone");
-  // Without the dialog its buttons go; the filters stay, so nobody's typing is replaced.
   library.slots.delete("libraryImportDialog");
   library.apply();
-  assert.equal(library.panel.querySelector("[data-imp-entry]"), null);
+  for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, marker);
   assert.equal(library.panel.querySelector("[data-imp-entry-carry]").hasAttribute("data-z40-hidden"), true);
   library.dispose();
 });
 
 test("r3 controls stay the same nodes, with nothing lost, while a redraw reloads the lists", () => {
-  const library = importLibrary({ port: { open: () => () => {} } });
+  const library = importLibrary(), sound = document.createElementNS("", "div"), list = library.slots.get("libraryFootage");
+  sound.setAttribute("data-z71-audio-item", "Ferry horn");
+  audioMarks.set(sound, { originProjectId: "ferry", originProjectName: "Ferry" });
+  list.parentElement.insertBefore(sound, list);
+  library.apply();
   const search = library.panel.querySelector("[data-fp-q]"), quotes = library.slots.get("libraryQuotes");
-  library.slots.delete("libraryImportDialog");
+  assert.ok(library.panel.querySelector("[data-fp-from]"));
+  sound.remove();
   for (const state of ["loading", "unavailable", "available"]) {
     quotes.setAttribute("data-z42-state", state);
     library.apply();

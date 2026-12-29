@@ -87,11 +87,12 @@ export function mountLibrary(ctx) {
     const audio = [...interior.querySelectorAll("[data-z71-audio-item]")].map(node => ({ node, importMark: audioMarks.get(node) }));
     options = { ...libraryFilterOptions(cards), from: importOrigins([...cards, ...audio], origins) };
     // TL1258 r3's extra controls have a use only with the import dialog or an
-    // imported item; any other Library keeps the approved r36 controls. Once
-    // shown they stay: a script redraw empties the lists for a moment, and
-    // must not replace a box someone is typing in.
-    if (!imports && (importPort() || options.from.length)) {
-      imports = true;
+    // imported item; any other Library keeps the approved r36 controls. A
+    // script redraw empties the lists for a moment, so `origins` remembers what
+    // was imported: a box someone is typing in is not replaced.
+    const wanted = importPort() !== null || options.from.length > 0;
+    if (wanted ? !imports : imports && !ctx.scriptRemountToken) {
+      imports = wanted;
       redrawControls();
     }
     // Once both catalogs settle, an obsolete option cannot silently keep
