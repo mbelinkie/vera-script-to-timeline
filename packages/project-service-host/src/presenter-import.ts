@@ -491,6 +491,7 @@ export class PresenterImport {
             find: "finding_takes", publish: "publishing", done: "done" } as const)[file.stage]
             : file.stage === "done" ? "done" : "waiting"),
           reason: file.hold?.reason ?? null,
+          working: active || canAdvance(file),
           progress: active ? running.step : null,
           remainingMs: estimates[index]!,
           durationMs: file.facts?.durationMs ?? null, shotOn: file.facts?.shotOn ?? null, shotAt: file.facts?.shotAt ?? null,
@@ -590,7 +591,7 @@ export class PresenterImport {
   private next(): { projectId: string; file: ImportFile } | undefined {
     for (const projectId of this.lists.keys()) this.settleSounds(projectId);
     const ready = [...this.lists].flatMap(([projectId, { files }]) => files
-      .filter((file) => !file.hold && file.stage !== "done" && !(file.stage === "pair" && file.facts?.kind === "sound"))
+      .filter(canAdvance)
       .map((file) => ({ projectId, file })));
     return ready.find(({ file }) => file.stage === "check") ?? ready[0];
   }
@@ -791,6 +792,11 @@ class StepRefused extends Error {
 }
 
 const chosenTogether = (a: ImportFile, b: ImportFile) => a.pickIds.some((pickId) => b.pickIds.includes(pickId));
+
+/** Separate sound at the pairing stage waits for the clips rather than running its own step. */
+function canAdvance(file: ImportFile): boolean {
+  return !file.hold && file.stage !== "done" && !(file.stage === "pair" && file.facts?.kind === "sound");
+}
 
 /** The separate sound this clip plays, or null for its own. */
 const soundInUse = (sync: Sync): string | null =>

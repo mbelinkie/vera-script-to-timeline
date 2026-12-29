@@ -519,7 +519,8 @@ How to read the result:
 VERA does the whole job from chosen files: checks each one, makes previews,
 pairs separate sound, finds the takes and lists them in the project. The local
 authoring service runs it, one step of one file at a time. Editors and producers
-only; viewers are refused, for looking too. There is no screen yet.
+only; viewers are refused, for looking too. In Presenter takes, open
+**Recordings → Add recordings** and choose the local files.
 
 **Where things are.** Originals are read in place and never copied, changed or
 uploaded. A private folder beside the identity file
@@ -532,7 +533,7 @@ be used, importing is unavailable and writing still works.
 
 | Request | What it does |
 |---|---|
-| `GET` | Every file with its status, progress, time left and sync |
+| `GET` | Every file with its status, progress, time left and sync. `working` tells the screen whether the file is running or queued for a worker step. A sound file waiting for its clip to be paired can have status `waiting` with `working: false`. |
 | `POST /choose` | Opens this Mac's file chooser; answers when it closes |
 | `POST /cancel`, `/files/<id>/cancel` | Stops everything unfinished, or one file |
 | `POST /files/<id>/retry` | Carries on from the step that stopped |

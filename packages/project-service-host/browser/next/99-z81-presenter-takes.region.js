@@ -1,6 +1,7 @@
 import { renderTakesGrid, takesElement } from "./presenter-takes-grid.js";
 import { wordElement } from "./narration-region.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
+import { mountRecordings } from "./z82-recordings.js";
 
 const BUTTON = "[data-takesbtn]";
 const ROW = '[data-rowband][data-z20-row-kind="narration"]';
@@ -12,7 +13,7 @@ export default {
   id: "z81-presenter-takes",
   persistOnScriptRemount: true,
   styleOrder: 181,
-  styles: ["presenter-takes.css"],
+  styles: ["presenter-takes.css", "z82-recordings.css"],
   mount(ctx) {
     const { frame, document, savedProject: saved } = ctx;
     const view = document.defaultView;
@@ -42,6 +43,8 @@ export default {
     panel.append(divider, content);
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
+    const recordings = mountRecordings(ctx, { bar, body, button, done, back: () => close(),
+      reloadTakes: () => { if (openedAt?.ready && stillCurrent()) void readTakes(); }, refreshRows });
     const controls = new Map();
     const inert = new Set();
     const restoreProse = [];
@@ -63,6 +66,7 @@ export default {
       }
     }
     function clearRows() {
+      recordings?.clearRows();
       delete frame.dataset.takesRows;
       panel.remove();
       for (const [node, control] of controls) {
@@ -84,6 +88,7 @@ export default {
       const hadRows = controls.size > 0;
       bar.remove();
       clearRows();
+      recordings?.close();
       frame.style.removeProperty("--takes-width");
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       if (restoreFocus) button()?.focus({ preventScroll: true });
@@ -94,6 +99,7 @@ export default {
       const hadRows = controls.size > 0;
       result = null;
       clearRows();
+      recordings?.resetRows();
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       status.textContent = message;
       if (restore) done.focus({ preventScroll: true });
@@ -157,12 +163,13 @@ export default {
     function showRows() {
       const rowsById = new Map(result.edit.rows.map(row => [row.rowId, row]));
       const rows = [...frame.querySelectorAll("[data-rowband]")];
+      const matching = recordings?.filterRows(result, rows);
       frame.dataset.takesRows = "";
       const visible = scroller().getBoundingClientRect();
       let first, inSight, picked;
       for (const [index, node] of rows.entries()) {
         const row = rowsById.get(node.getAttribute("data-rowband"));
-        if (!row || !node.matches(ROW)) continue;
+        if (!row || !node.matches(ROW) || (matching && !matching.has(row.rowId))) continue;
         const number = index + 1;
         const prose = node.querySelector("[data-prose]");
         const audio = row.sentences.every(sentence => sentence.pictures.every(picture => picture.shows !== "on_camera"));
@@ -206,14 +213,20 @@ export default {
       if (!picked && !inSight) initial.node.scrollIntoView({ block: "nearest" });
     }
 
-    async function open() {
+    function open() {
       openedAt = script();
       previousScroll = scroller().scrollTop;
       body().before(bar);
       syncPresenterTakesToolbar(frame);
       done.focus({ preventScroll: true });
+      recordings?.openIfRunning();
       if (!openedAt.ready) { notice(STALE); return; }
       status.textContent = "Reading presenter takes…";
+      void readTakes();
+    }
+
+    async function readTakes() {
+      request?.abort();
       const pending = request = new AbortController();
       try {
         const path = "/authoring/projects/" + saved.project.projectId +
@@ -234,7 +247,7 @@ export default {
         }
         result = answer;
         status.textContent = answer.edit.readingsNotFound.length ? "Some chosen readings are missing." : "";
-        if (!ctx.scriptRemountToken) showRows();
+        if (!ctx.scriptRemountToken) refreshRows();
       } catch {
         if (!pending.signal.aborted) notice("Presenter takes couldn’t be loaded.");
       }
@@ -267,6 +280,7 @@ export default {
     }
     ctx.onResize(refreshRows);
     ctx.onRedrawSettled(() => {
+      recordings?.syncToolbar();
       if (!openedAt) return;
       if (!button() || ctx.opensView("panel") || ctx.opensView("float") || ctx.opensView("sorting")) {
         close(false);
