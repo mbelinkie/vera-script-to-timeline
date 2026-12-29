@@ -212,11 +212,11 @@ it("reopens finished sync by keyboard and shifts by whole frames with no choice 
       { headers: { authorization: h.bearers.editor! } });
     expect(answer.status).toBe(200);
     const analysis = await answer.json() as PresenterAnalysisV1;
-    const { document } = await h.saved();
-    const row = narrationRow(document, 0);
+    const { document: script } = await h.saved();
+    const row = narrationRow(script, 0);
     const reading = analysis.takes[0]!.readings[0]!;
     choose(row, reading.readingId, analysis.sentences[0]!.words);
-    await h.save(document);
+    await h.save(script);
     const before = await h.saved(), runs = await h.runs();
     await page.reload();
     await opener(page).click();
