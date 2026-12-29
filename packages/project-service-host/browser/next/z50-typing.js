@@ -149,7 +149,7 @@ export function createEdits({ document, status, remount }) {
   let notice = () => "";
   let receiptSequence = 0;
   const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
-  async function actionReceipt(owner, sequence, result, message, loggedClip = false) {
+  async function actionReceipt(owner, sequence, result, message, loggedClip = false, addNote) {
     await owner.settled();
     if (owner !== writer || sequence !== receiptSequence) return;
     const state = owner.read();
@@ -160,7 +160,7 @@ export function createEdits({ document, status, remount }) {
       publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
         state.message || result.message || "The action could not be completed." });
     } else {
-      publish({ kind: "action", message, undoToken: result.undoToken });
+      publish({ kind: "action", message, undoToken: result.undoToken, ...(addNote && { addNote }) });
     }
   }
   const notify = () => {
@@ -379,13 +379,13 @@ export function createEdits({ document, status, remount }) {
       if (head && owner === writer && !owner.live) await redraw();
       return owner === writer ? head : null;
     },
-    async presenterChoice(basis, command, label) {
+    async presenterChoice(basis, command, label, { message = label + " saved.", addNote } = {}) {
       const owner = writer;
       if (!owner?.read().writable) return { ok: false };
       const sequence = ++receiptSequence;
       const result = await owner.presenterChoice(basis, command, label);
       if (result.ok && owner === writer) await redraw();
-      await actionReceipt(owner, sequence, result, label + " saved.");
+      await actionReceipt(owner, sequence, result, message, false, addNote);
       return result;
     },
     setScriptLock: on => writer?.setScriptLock?.(on) ?? Promise.resolve(false),
