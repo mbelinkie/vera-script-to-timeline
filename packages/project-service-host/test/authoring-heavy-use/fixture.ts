@@ -35,7 +35,7 @@ async function seed(projectId: string, documentId: string) {
   const [bracket, note, visual] = await Promise.all([
     compilerFixture("root-child-overlay-return"),
     compilerFixture("editor-note-marker"),
-    compilerFixture("visual-only-default-25fps"),
+    compilerFixture("selected-clip-ntsc"),
   ]);
   const rich = bracket.activeDraft.blocks[0] as NarrationBlockV2;
   const clip = (extrasDocumentFor(projectId).document.activeDraft.blocks[1] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
@@ -65,8 +65,7 @@ async function seed(projectId: string, documentId: string) {
       placement: { kind: "point", anchor: { kind: "word", anchor: anchor(2) } } });
   }
   const clipRow = (visual.activeDraft.blocks[0] as VisualOnlyBlockV2);
-  clipRow.payload = clip.payload;
-  clipRow.visualOnlyTiming = { kind: "visual_only", selectedSourceRange };
+  clipRow.payload.audioPolicy = "mute";
   const extra = narration("The deck log records a second crossing as the fog begins to lift.");
   const noteRow = narration("Check whether the bell can be heard from the far side of the harbor.");
   full.projectId = projectId;
