@@ -1203,9 +1203,11 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
     expect(await card(page).evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     const slot = (await card(page).getAttribute("data-z33-card"))!;
     const lane = page.locator(`[data-z34-lane="${slot}"]`).first();
+    // The lane itself has no height: its drawn parts carry the line to the card's left edge.
     await expect.poll(() => lane.evaluate((node, cardId) => {
-      const line = node.getBoundingClientRect(), box = document.querySelector(`[data-z33-card="${cardId}"]`)!.getBoundingClientRect();
-      return line.top <= box.bottom && line.bottom >= box.top;
+      const box = document.querySelector(`[data-z33-card="${cardId}"]`)!.getBoundingClientRect();
+      return [...node.querySelectorAll("*")].map(part => part.getBoundingClientRect()).some(part =>
+        part.height > 0 && part.top <= box.bottom && part.bottom >= box.top && part.left <= box.left + 1 && part.right >= box.left - 1);
     }, slot)).toBe(true);
 
     // Leaving a field saves it. Typing goes on in the next one while the script is drawn again.
