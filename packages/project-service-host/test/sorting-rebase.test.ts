@@ -102,4 +102,12 @@ describe("#2241 outgoing Sorting sources", () => {
     const head = script(["S1", "S2", "a", "b", "c", "d"]);
     expect(sortingConflict(baseline, head, stash(["b"]))).toEqual({ rowIds: ["b"] });
   });
+  it("lets a plain move follow a heading a peer adds or deletes above its row", () => {
+    const plain = script(["S1", "a", "b"]), headed = script(["S1", "a", "S2", "b"]);
+    for (const [baseline, head] of [[plain, headed], [headed, plain]] as const) {
+      expect(sortingConflict(baseline, head, [move(["b"], null, "a")])).toBeNull();
+      expect(sortingConflict(baseline, head, [move(["b"], null, "a"), ...stash(["b"])])).toEqual({ rowIds: ["b"] });
+      expect(sortingConflict(baseline, head, [move(["b"], null, "a"), ...stash(["a"])])).toBeNull();
+    }
+  });
 });

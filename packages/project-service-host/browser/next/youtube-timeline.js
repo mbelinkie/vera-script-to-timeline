@@ -457,7 +457,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     const display = state && timeDisplay(state.use, state.sourceTimeSeconds);
     elapsed.textContent = display ? `${display.elapsed} / ${display.duration} s` : "— / —";
     source.textContent = display ? `Source ${display.source} s` : "Source unavailable";
-    status.textContent = !state ? "Timeline data unavailable" : !state.words.length ? "Word timing unavailable"
+    status.textContent = !state ? callbacks.unavailableText ?? "Timeline data unavailable" : !state.words.length ? "Word timing unavailable"
       : !state.clockAvailable ? "Playback unavailable" : "";
     status.hidden = !status.textContent;
     const playable = canPlay();

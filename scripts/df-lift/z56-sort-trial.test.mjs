@@ -560,7 +560,7 @@ function pendingScenario({ linked = false, incoming = false, liveMode = false, i
           blocks.splice(index > start ? index - ids.length : index, 0, ...removed);
         } else {
           const last = document.stashOutline?.at(-1)?.rowId ?? null;
-          if (c.destination.afterRowId !== last || c.destination.beforeRowId !== null) return invalid("Invalid Stash gap");
+          if (c.destination.afterRowId !== last || c.destination.beforeRowId !== null) return invalid("Invalid Stash gap", "STASH_ORIGIN_DESTINATION_INVALID");
           const originalGap = { sectionId: null, afterRowId: blocks[start - 1]?.id ?? null, beforeRowId: blocks[start + ids.length]?.id ?? null };
           const support = document.activeDraft.supportingItems.filter(item => item.rowIds.some(id => ids.includes(id)));
           if (support.some(item => item.rowIds.some(id => !ids.includes(id)))) return invalid("Linked rows", "ROW_REFERENCE_REVIEW_REQUIRED");
@@ -788,4 +788,78 @@ test("Undo of a completed cancellation cannot resurrect a source changed by a pe
   assert.deepEqual(trial.read().pendingOut, []);
   assert.equal(trial.read().document.activeDraft.blocks[1].text, "peer now owns the change");
   assert.deepEqual(commits, []);
+});
+
+const stashItem = id => ({ rows: [{ id, type: "narration", text: id }], id: "peer-" + id, supportingItems: [],
+  originalGap: { sectionId: null, afterRowId: null, beforeRowId: null } });
+const peerStashes = id => doc => {
+  (doc.stash ??= []).push(stashItem(id));
+  (doc.stashOutline ??= []).push({ rowId: id, kind: "row", sectionId: null, parentRowId: null });
+};
+const peerRemoves = id => doc => {
+  doc.stash = doc.stash.filter(bundle => bundle.rows[0].id !== id);
+  doc.stashOutline = doc.stashOutline.filter(entry => entry.rowId !== id);
+};
+const follows = trial => new Promise(resolve => {
+  const stop = trial.subscribe(() => { stop(); resolve(); });
+  trial.sync();
+});
+const outlineIds = document => document.stashOutline.map(entry => entry.rowId);
+
+test("#2241 pending Stash rows follow a collaborator's own Stash changes, through Undo, Put back and Accept", async () => {
+  const { trial, peer, at, commits } = pendingScenario({ liveMode: true });
+  assert.ok((await trial.move(moveBetween(["e"], null, "a"))).ok);
+  assert.ok((await trial.stageStash(["b"])).ok);
+  peer(peerStashes("theirs"));
+  await follows(trial);
+  assert.equal(trial.read().stale, false);
+  // The next action works on the newer Stash and keeps everything already pending.
+  assert.ok((await trial.stageStash(["d"])).ok);
+  assert.deepEqual(outlineIds(trial.read().document), ["theirs", "b", "d"]);
+  peer(peerRemoves("theirs"));
+  assert.ok((await trial.undo()).ok);
+  assert.deepEqual(listIds(trial), ["e", "a", "c", "d"]);
+  assert.deepEqual(outlineIds(trial.read().document), ["b"]);
+  assert.ok((await trial.stageStash(["d"])).ok);
+  peer(peerStashes("again"));
+  await follows(trial);
+  assert.ok((await trial.putBack("d")).ok);
+  assert.deepEqual(trial.read().pendingOut.map(entry => entry.rowIds), [["b"]]);
+  assert.ok((await trial.undo()).ok);
+  assert.deepEqual(trial.read().pendingOut.map(entry => entry.rowIds), [["b"], ["d"]]);
+  peer(peerStashes("last"));
+  assert.ok((await trial.accept()).ok);
+  assert.deepEqual(commits, ["Sort rows"]);
+  assert.deepEqual(outlineIds(at.document), ["again", "last", "b", "d"]);
+  assert.deepEqual(at.document.activeDraft.blocks.map(row => row.id), ["e", "a", "c"]);
+});
+
+test("#2241 a refusal for any other reason is not retried at a new Stash place", async () => {
+  const { trial, peer, calls } = pendingScenario({ liveMode: true });
+  assert.ok((await trial.move(moveBetween(["c"], null, "a"))).ok);
+  assert.ok((await trial.stageStash(["b"])).ok);
+  // Their deletion takes away the place the first move needs, whatever Stash looks like.
+  peer(doc => { peerStashes("theirs")(doc); doc.activeDraft.blocks.splice(0, 1); });
+  const before = calls.length, sent = calls.at(-1).body.operations;
+  assert.equal((await trial.accept()).ok, false);
+  assert.equal(trial.read().stale, true);
+  assert.ok(calls.length > before);
+  for (const call of calls.slice(before)) assert.deepEqual(call.body.operations, sent);
+  assert.deepEqual(trial.read().pendingOut.map(entry => entry.rowIds), [["b"]]);
+});
+
+test("#2241 a stash after a pending placement from Stash also follows a collaborator's Stash change", async () => {
+  const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const { trial, initial, peer, at } = pendingScenario({ incoming: true, liveMode: true });
+  assert.ok(trial.holdExtra(captureExtraSource(initial, "extra")));
+  assert.ok((await trial.stageExtra("extra", { gap: initial.stash[0].originalGap })).ok);
+  assert.ok((await trial.stageStash(["b", "c"])).ok);
+  peer(peerStashes("theirs"));
+  await follows(trial);
+  assert.equal(trial.read().stale, false);
+  assert.deepEqual(trial.read().placed, ["extra"]);
+  assert.deepEqual(outlineIds(trial.read().document), ["theirs", "b", "c"]);
+  assert.ok((await trial.accept()).ok);
+  assert.deepEqual(outlineIds(at.document), ["theirs", "b", "c"]);
+  assert.deepEqual(at.document.activeDraft.blocks.map(row => row.id), ["a", "d", "extra", "e"]);
 });

@@ -1,4 +1,5 @@
 import { renderPendingStash, renderStashDrop, sortingStashWritable } from "./z56-pending-stash.js";
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { wireStashSize } from "./view-preferences.js";
 // DF-68 (#1171): the Extras view, Stash's "From the script" (TL1107 r4).
 // Lifted shapes from the locked design, bound only to the saved project.
@@ -191,7 +192,10 @@ function renderItem(document, viewport, item, parentWhere, writable, restore, me
 // Controls without a writable owner keep the inert design state.
 function inert(control) {
   control.removeAttribute("disabled");
-  control.setAttribute("data-z68-unwired", "");
+  markUnavailable(control, "data-z68-unwired", controlDescriptor(control, {
+    "data-xrestore": condition("extras.restore.not-editing"),
+    "data-more": condition("extras.menu.not-editing"),
+  }));
   control.addEventListener("click", event => event.preventDefault());
 }
 
@@ -281,6 +285,7 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     pick(views[(views.indexOf("script") + step) % 3]);
   });
   root.setAttribute("data-z68-extras", "");
+  root.setAttribute("data-audit-stash-writable", String(!!writable));
   wireStashSize(root, preferences);
   return root;
 }

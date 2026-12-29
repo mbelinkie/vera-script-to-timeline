@@ -838,6 +838,10 @@ it("#2259 saves and reloads capped and uncapped limits, validates dollars and re
   try {
     await section(page, "paid");
     expect(await capped(page).getAttribute("data-ps-na")).toBeNull();
+    for (const control of [capped(page), uncapped(page)]) {
+      expect(await control.getAttribute("data-unavailable-condition")).toBeNull();
+      expect(await control.getAttribute("data-unavailable-control")).toBeNull();
+    }
     await expect.poll(() => uncapped(page).isEnabled()).toBe(true);
     expect(await uncapped(page).isChecked()).toBe(true);
     await capped(page).check();
@@ -916,6 +920,8 @@ it.each([
   try {
     await section(page, "paid");
     expect(await selector(page).getAttribute("data-ps-na")).toBeNull();
+    expect(await selector(page).getAttribute("data-unavailable-condition")).toBeNull();
+    expect(await selector(page).getAttribute("data-unavailable-control")).toBeNull();
     await expect.poll(() => selector(page).inputValue()).toBe("approval_required");
     expect(await row(page).innerText()).toContain("Job approvals are unavailable");
     let releaseSave!: () => void;
@@ -976,6 +982,7 @@ it("#2260 keeps Prefer captions unavailable until Research intake honors the pro
     await section(page, "paid");
     const checkbox = page.getByRole("checkbox", { name: "Prefer captions that come with the source" });
     expect(await checkbox.getAttribute("data-ps-na")).toBe("");
+    expect(await checkbox.getAttribute("data-unavailable-control")).toBe("settings.paid.prefer-captions");
     expect(await checkbox.isDisabled()).toBe(true);
     await checkbox.press("Space");
     expect(await checkbox.isChecked()).toBe(true);

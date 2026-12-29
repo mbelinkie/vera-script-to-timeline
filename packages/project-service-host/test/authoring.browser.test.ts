@@ -28,7 +28,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
-  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
+  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, applyProjectPresenterRecordingsMigration,
 } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
@@ -152,6 +152,7 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
     await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
@@ -5341,7 +5342,7 @@ describe("browser authoring over the local project service", () => {
         // The stale request must reach the host and be refused there; a Place
         // that exits before enqueueing cannot satisfy this.
         const staleResponse = page.waitForResponse(response =>
-          response.url().includes("research-audio-insert") && response.request().method() === "POST");
+          response.url().includes("research-audio-prepare") && response.request().method() === "POST");
         await stale.click();
         const staleReply = await staleResponse;
         expect(staleReply.status()).toBe(409);

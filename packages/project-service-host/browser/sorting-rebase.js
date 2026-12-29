@@ -129,9 +129,12 @@ export function sortingConflict(baseline, head, operations) {
   const beforeDraft = new Set(draftBlocks(baseline).map(block => block.id));
   const afterDraft = new Set(draftBlocks(head).map(block => block.id));
   const beforeSection = sectionMembership(baseline), afterSection = sectionMembership(head);
+  // Only a row leaving for Stash remembers the section it left; a plain move names its own destination.
+  const stashed = new Set(flatten(operations).flatMap((item) =>
+    item.command?.kind === "stash_rows" ? item.command.rowIds ?? [] : []));
   for (const id of moved) {
     if (before.has(id) && (!after.has(id) || relocated.has(id) || beforeDraft.has(id) !== afterDraft.has(id) ||
-        beforeSection.get(id) !== afterSection.get(id))) clash.add(id);
+        stashed.has(id) && beforeSection.get(id) !== afterSection.get(id))) clash.add(id);
   }
   for (const id of edited) {
     if (before.has(id) && (!after.has(id) || before.get(id) !== after.get(id) || beforeDraft.has(id) !== afterDraft.has(id))) clash.add(id);

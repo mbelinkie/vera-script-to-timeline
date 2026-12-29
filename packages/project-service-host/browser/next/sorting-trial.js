@@ -203,9 +203,40 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     }
     return result;
   };
-  const replay = async (action, history) => {
+  // A pending row goes to the bottom of Stash, wherever that is by now. Its operation keeps the bottom
+  // seen when it was staged; once a collaborator's Stash change has moved that, its new one is here.
+  let bottoms = new Map();
+  const placedAt = (history, places) => history.map(item => places.has(item)
+    ? { ...item, command: { ...item.command, destination: copy(places.get(item)) } } : item);
+  const findBottoms = async history => {
+    const places = new Map();
+    let bottom = rootStashGap(basis.document);
+    for (const [index, item] of history.entries()) {
+      const { kind, rowIds } = item.command ?? {};
+      if (kind === "stash_rows") {
+        // Only the row engine knows what an earlier placement or return left in Stash.
+        bottom ??= rootStashGap((await ask("preview", history.slice(0, index), places)).document);
+        places.set(item, bottom);
+        bottom = { ...bottom, afterRowId: rowIds.at(-1) };
+      } else if (!["move_rows", "move_section"].includes(kind)) bottom = null;
+    }
+    return places;
+  };
+  // `follows`: these are gestures already made, on a newer script or going back a step. A history with
+  // one gesture taken out of the middle is refused instead, as it changes what the later ones meant.
+  const replay = async (action, history, follows = false) => {
+    try { return await ask(action, history, bottoms); }
+    catch (error) {
+      if (!follows || error.code !== "STASH_ORIGIN_DESTINATION_INVALID") throw error;
+      const places = await findBottoms(history);
+      const result = await ask(action, history, places);
+      bottoms = new Map([...bottoms, ...places]);
+      return result;
+    }
+  };
+  const ask = async (action, history, places) => {
     const result = await send("/sorting-trial", "POST", {
-      expectedRevision: basis.revision, expectedDigest: basis.digest, operations: history, action,
+      expectedRevision: basis.revision, expectedDigest: basis.digest, operations: placedAt(history, places), action,
       ...(action === "accept" ? { outcome: "all" } : {}),
     });
     if (result?.ok !== true || !validDocument(result.document, action === "discard" ? [] : history) ||
@@ -246,7 +277,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     const previous = [basis, blockTypes];
     [basis, blockTypes] = [next, typesOf(next.document)];
     try {
-      const result = operations.length ? await replay("preview", operations) : { document: next.document, movedRowIds: [] };
+      const result = operations.length ? await replay("preview", operations, true) : { document: next.document, movedRowIds: [] };
       [document, movedRowIds, source, stale, message] = [copy(result.document), [...result.movedRowIds], at.document, false, ""];
       for (const [id, heldSource] of held) if (!sameExtraSource(document, heldSource)) {
         held.delete(id); message = "A waiting item is no longer in Stash or has changed.";
@@ -280,9 +311,9 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     });
   }
   /** Ask again on the newest saved script when someone else's save came between. */
-  async function replayCurrent(action, history) {
+  async function replayCurrent(action, history, follows = false) {
     for (let attempt = 0; ; attempt++) {
-      try { return await replay(action, history); }
+      try { return await replay(action, history, follows); }
       catch (error) {
         if (!live || error.status !== 409 || attempt === followAttempts) throw error;
         const before = basis.document;
@@ -397,9 +428,9 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
   // #2229: Accept when a placed item uses the range now in Research. The host updates the
   // chosen ranges and makes the same moves in one revision; until then nothing is written.
   const acceptRanges = views => run(async () => {
-    const moves = operations.flatMap(item => item.kind === "batch" ? item.operations : [item]);
     for (let attempt = 0; ; attempt++) {
       const result = await replayCurrent("accept", operations);
+      const moves = flatten(placedAt(operations, bottoms));
       if (!same(content(result.document), content(document))) throw new Error("The accepted Sorting document could not be verified.");
       const saved = await lease.acceptRanges(basis, views, copy(moves));
       requireCurrent();
@@ -535,7 +566,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
         if (sortingConflict(previous.basis, basis.document, previous.operations) ||
             [...previous.transfers.values()].some(({ source }) => !sameExtraSource(basis.document, source)))
           throw Error("Someone else changed the source of that previous Sorting action.");
-        const result = await replayCurrent("preview", previous.operations);
+        const result = await replayCurrent("preview", previous.operations, true);
         return install(previous.operations, result, () => {
           steps.pop();
           transfers = new Map(previous.transfers);
