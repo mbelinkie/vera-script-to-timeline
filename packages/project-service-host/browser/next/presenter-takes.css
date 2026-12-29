@@ -294,7 +294,8 @@ button.takes-box {
 #next-frame[data-takes-rows] [data-cmt-selbar],
 #next-frame[data-takes-rows] :is(#next-sort-toolbar, #next-sort-body, #next-sort-status) { display: none; }
 #next-frame[data-takes-rows]:has(#next-sort-body) #next-script-panel { display: block !important; }
-#next-frame[data-takes-rows] #next-body-row { position: relative; }
+#next-frame[data-takes-rows] #next-body-row,
+#next-body-row:has(> .takes-cover-notice) { position: relative; }
 #next-frame[data-takes-rows] #z20-script [data-leftcell] {
   max-width: max(170px, calc(100% - var(--takes-width) - 24px));
 }
