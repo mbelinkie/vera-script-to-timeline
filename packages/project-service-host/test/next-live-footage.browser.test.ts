@@ -609,6 +609,68 @@ it("leaves the caret with the writer while a label saves, and undoes past a labe
   }, quoteText, true);
 }, 120_000);
 
+// #2476: the real Library and verified player, not the approved prototype.
+for (const edge of ["in", "out"] as const) {
+  it(`adds the selected words directly after previewing and setting ${edge} (#2476)`, async () => {
+    await footage(true, async ({ h, rows, open }) => {
+      const page = await open("owner", "&panel=library");
+      const card = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
+      const place = card.locator("[data-fplace]");
+      const before = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+      const row = before.activeDraft.blocks.find(block => block.id === rows[2]);
+      if (row?.type !== "narration") throw new Error("Missing target narration");
+      await caret(page, row.id, 0, 7);
+      await card.locator("[data-ftitle]").click();
+      const player = page.getByRole("dialog", { name: "Clip player" });
+      await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+      const slider = player.getByRole("slider", { name: edge === "in" ? "Trim in" : "Trim out" });
+      await slider.press(edge === "in" ? "ArrowRight" : "ArrowLeft");
+      const point = edge === "in" ? 1 : 7;
+      await expect.poll(() => player.getAttribute(`data-z55-${edge === "in" ? "start" : "end"}-frame`)).toBe(String(point));
+      await player.getByRole("button", { name: "Close the clip player" }).click();
+      await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
+      await place.click();
+      expect(await page.getByRole("dialog", { name: "Place in script" }).count()).toBe(0);
+      const attached = async () => {
+        const doc = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+        const target = doc.activeDraft.blocks.find(block => block.id === row.id);
+        return target?.type === "narration" ? target.primaryVisualSequence?.slots.find(slot =>
+          slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.researchClip?.clipId === researchCandidate().id) : undefined;
+      };
+      await expect.poll(attached, { timeout: 20_000 }).toBeDefined();
+      const slot = await attached();
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing inserted visual");
+      expect(slot.payload.selectedSourceRange?.startFrame).toBeDefined();
+      if (edge === "in") expect(slot.payload.sourceUsage).toEqual({ sourceInFrame: point });
+      else expect(slot.payload.sourceUsage).toEqual({ sourceOutFrame: point });
+      await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
+      await page.locator("[data-undo]").click();
+      await expect.poll(attached, { timeout: 20_000 }).toBeUndefined();
+    });
+  }, 120_000);
+}
+
+it("keeps Library card and button geometry while selecting words and setting a point (#2476)", async () => {
+  await footage(true, async ({ rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const card = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
+    const place = card.locator("[data-fplace]");
+    const geometry = () => page.locator("#next-side-panel :is([data-z41-card], [data-z42-card], button, input, select)")
+      .evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
+    expect(await place.isVisible()).toBe(true);
+    const before = await geometry();
+    await caret(page, rows[2]!, 0, 11);
+    await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
+    expect(await geometry()).toEqual(before);
+    await card.locator("[data-ftitle]").click();
+    const player = page.getByRole("dialog", { name: "Clip player" });
+    await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+    await player.getByRole("slider", { name: "Trim in" }).press("ArrowRight");
+    await player.getByRole("button", { name: "Close the clip player" }).click();
+    expect(await geometry()).toEqual(before);
+  });
+}, 120_000);
+
 it("places Library footage at exact destinations and jumps to each saved use (#2227)", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const page = await open("owner", "&panel=library");
