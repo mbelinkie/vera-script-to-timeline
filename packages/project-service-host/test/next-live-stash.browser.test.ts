@@ -330,6 +330,53 @@ it.each([["another picture", "signed in"], ["On Camera", "local"]] as const)("#2
   } finally { await browser.close(); await f.stop(); }
 }, 120_000);
 
+it("#2239 restores either of two cutaways that sit side by side in one clip", async () => {
+  const f = await researchRangeFixture({ signedIn: true, singleUse: true });
+  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  try {
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(), errors: string[] = [];
+    page.setDefaultTimeout(15_000);
+    page.on("pageerror", error => errors.push(error.message));
+    await page.context().addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11),
+      url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+    const ids = [randomUUID(), randomUUID()];
+    for (const [at, payloadId] of ids.entries()) {
+      const head = await f.head();
+      const row = head.document.activeDraft.blocks.find(row => row.id === f.rowId);
+      if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("Missing original narration");
+      const words = row.tokens.filter(token => token.spoken !== false);
+      const result = applyVisualSequenceEditV2(head.document, row.primaryVisualSequence.version, { kind: "add_visual_on_selection",
+        blockId: row.id, slotId: randomUUID(), payloadId, visualType: "onscreen_placeholder",
+        startTokenId: words[at + 2]!.id, endTokenId: words[at + 2]!.id });
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      await f.host.documents.putDocument(f.host.projectId, f.host.actors.owner!, {
+        expectedRevision: head.revision, clientMutationId: randomUUID(), document: result.document });
+    }
+    const cards = async () => projectPrimarySequenceV2((await f.head()).document).rows.find(row => row.blockId === f.rowId)!.cards
+      .map(card => [card.kind, card.payloadId, card.startTokenIndex, card.endTokenIndexExclusive]);
+    const before = await cards(), clipId = before[0]![1];
+    expect(before.map(card => card.slice(1))).toEqual([[clipId, 0, 2], [ids[0], 2, 3], [ids[1], 3, 4],
+      [clipId, 4, expect.any(Number)]]);
+    const poll = { timeout: 20_000 };
+    for (const [at, payloadId] of ids.entries()) {
+      await page.goto(`${f.host.origin}/next/?project=${f.host.projectId}&panel=stash&stash-view=script`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      const card = page.locator(`[data-z32-row="${f.rowId}"][data-z32-kind="placeholder"]`).nth(at);
+      await card.hover();
+      await card.locator("[data-vmore]").click();
+      await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+      await expect.poll(async () => (await cards()).some(card => card[1] === payloadId), poll).toBe(false);
+      const stashed = await f.head();
+      const restore = page.locator("[data-xrestore]");
+      expect(await restore.innerText()).toBe("Restore");
+      await restore.click();
+      await expect.poll(cards, poll).toEqual(before);
+      expect((await f.head()).revision).toBe(stashed.revision + 1);
+    }
+    expect(errors).toEqual([]);
+  } finally { await browser.close(); await f.stop(); }
+}, 90_000);
+
 it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, and creates its visual-only row in one Undo step, %s", async mode => {
   const f = await researchRangeFixture({ signedIn: mode === "signed in" });
   const browser = await chromium.launch();

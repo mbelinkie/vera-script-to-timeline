@@ -397,11 +397,13 @@ export function matchesExtraCueRestore(before, batch, result) {
     for (const existing of prior.primaryVisualSequence.slots.filter(item => item.kind === "content" && item.payload.kind !== "on_camera")) {
       const nextSlot = row.primaryVisualSequence.slots.find(item => item.kind === "content" && item.id === existing.id);
       if (!nextSlot || !same(nextSlot.payload, existing.payload)) return false;
-      // If the restored card is inside a surviving parent, it makes a hole in
-      // that parent's appearance, not in any of the other pictures.
+      // If the restored card is inside a surviving parent, it takes its words back from
+      // that parent, not from any of the other pictures. The parent shows on both sides of
+      // the card, but maybe not right beside it: another cutaway can be its neighbour.
       const old = intervals(previous.cards, existing.id);
-      const expected = old.flatMap(([from, to]) => from < start && end + 1 < to
-        ? [[from, start], [end + 1, to]] : [[from, to]]);
+      const parent = old.length > 0 && old[0][0] < start && end + 1 < old.at(-1)[1];
+      const expected = !parent ? old : old.flatMap(([from, to]) => to <= start || end + 1 <= from ? [[from, to]]
+        : [[from, start], [end + 1, to]].filter(([first, last]) => first < last));
       if (!same(intervals(projection.cards, existing.id), expected)) return false;
     }
     for (const range of attach.restoreCutaways) {

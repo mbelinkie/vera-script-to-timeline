@@ -311,3 +311,26 @@ test("a trusted choice for another occurrence cannot travel with the saved visua
   assert.match(result.message, /does not belong/);
   assert.equal(calls.length, 0);
 });
+
+test("a restored cutaway may only take back its own words, from the picture around it", () => {
+  const before = fixture(), row = target(before), words = row.tokens;
+  const picture = payloadId => ({ ...footage, payloadId });
+  const anchor = index => ({ blockId: row.id, tokenId: words[index].id, quotedWord: words[index].value, affinity: "before" });
+  const cutaway = index => [{ kind: "spoken_word", anchor: anchor(index) }, { kind: "cutaway", parentSlotId: "around" }];
+  const back = index => ({ id: "back", kind: "return", parentSlotId: "around", inpoint: anchor(index), version: 1 });
+  // "one [two] [three] four": the cutaway on "two" was stashed, and "three" is still there.
+  before.stash[0].originalVisualCue = { rowId: row.id, sectionId: "original-section", startTokenId: words[1].id, endTokenId: words[1].id, tokenIds: [words[1].id] };
+  row.primaryVisualSequence.slots = [slot("around", picture("around")),
+    slot("neighbour", picture("neighbour"), ...cutaway(2)), back(3)];
+  const { batch } = resolveExtraCueRestore(before, captureExtraRestore(before, "saved"), () => "restored-slot");
+  const reply = neighbourAt => {
+    const result = accepted(before, batch);
+    const restored = target(result.document).primaryVisualSequence.slots[0].payload;
+    target(result.document).primaryVisualSequence.slots = [slot("around", picture("around")),
+      slot("restored-slot", restored, ...cutaway(1)),
+      ...(neighbourAt ? [slot("neighbour", picture("neighbour"), ...cutaway(neighbourAt))] : []), back(neighbourAt === 2 ? 3 : 2)];
+    return result;
+  };
+  assert.equal(matchesExtraCueRestore(before, batch, reply(2)), true);
+  assert.equal(matchesExtraCueRestore(before, batch, reply(null)), false, "the neighbour must survive on its own word");
+});
