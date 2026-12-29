@@ -1,7 +1,5 @@
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { Page } from "playwright";
 import { caret, prose, status } from "../next-live-studio.js";
-import { scriptOf } from "./fixture.js";
 import type { Person, Script } from "./model.js";
 import type { Action, HeavyUseReport } from "./report.js";
 
@@ -10,15 +8,16 @@ export const ready = '#next-frame[data-state="ready"]';
 export async function visibleScript(page: Page): Promise<Script> {
   // Read the page's full Stash snapshot using the export already used by long-script.mjs.
   // Read Draft from the rendered editor so a dropped render is visible in the results.
-  const { draft, document } = await page.evaluate<{ draft: Script["draft"]; document: ScriptDocumentV2 }>(`(async () => {
+  return await page.evaluate<Script>(`(async () => {
     const { currentEdits } = await import("/next/app.js");
+    const stash = (currentEdits().document.stash ?? []).flatMap(bundle => bundle.rows).flatMap(row =>
+      row.type === "narration" ? [{ id: row.id, text: row.text }] : []);
     return {
-      document: currentEdits().document,
+      stash,
       draft: [...window.document.querySelectorAll("#z20-script [data-prose]")].map(node =>
         ({ id: node.getAttribute("data-prose"), text: node.textContent })),
     };
   })()`);
-  return { draft, stash: scriptOf(document).stash };
 }
 
 export function watch(page: Page, actor: Person, report: HeavyUseReport, current: () => Action | undefined, offline: () => boolean) {
