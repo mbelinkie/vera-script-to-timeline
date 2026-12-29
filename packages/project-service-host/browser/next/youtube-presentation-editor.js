@@ -281,14 +281,17 @@ export function createPresentationEditorController({ projection, current, publis
         const g = gesture;
         if (!g || g.pointerId !== sample.pointerId ||
             (g.draw ? sample.hit !== null : !sameTarget(target, g.target) || sample.hit.role !== g.role)) return;
-        sample = { ...sample, start: g.sample.start, startScreen: g.sample.startScreen,
-          pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, maxCameraWidth: projection.maxCameraWidth };
+        sample = { ...sample, start: g.sample.start, startScreen: g.sample.startScreen };
         g.sample = sample;
         const terminal = sample.phase === "end" || sample.phase === "cancel";
         if (terminal) gesture = null;
         if (!commit) {
           emit({ type: "geometry", selection: g.target, sample }); return;
         }
+        // Bounds belong to the acknowledged projection for local proposals, not
+        // to the public viewport gesture intent or its cancellation sample.
+        sample = { ...sample, pageWidth: projection.pageWidth, pageHeight: projection.pageHeight,
+          maxCameraWidth: projection.maxCameraWidth };
         if (g.target?.kind === "camera") {
           const { frames, ...guides } = sample.phase === "cancel" ? { frames: null } :
             cameraCropProposal(saved, g.target.id, { ...sample, videoCenterY: projection.videoCenterY });
