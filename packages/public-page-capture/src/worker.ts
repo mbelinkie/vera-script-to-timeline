@@ -72,6 +72,8 @@ export interface LocalCaptureWorkerDependencies {
   readonly guardFactory: (profile: CaptureProfileV1) => PublicEgressGuard;
   readonly protocol: CaptureWorkerProtocolPort;
   readonly runtime: CaptureWorkerRuntime;
+  /** Operator admission for live watch capture; qualification remains synthetic-only. */
+  readonly youtubeWatchCaptureEnabled?: boolean;
   readonly youtubePdfQualification?: PdfObservationQualification;
   readonly browserType?: typeof chromium;
   readonly delay?: (milliseconds: number) => Promise<void>;
@@ -577,7 +579,10 @@ function buildRevisionProvenance(
                 reason: "Synthetic transport does not create a real connection.",
               },
             ]
-          : [],
+          : assignment.profile.profileVersion === 4 &&
+              input.network.responses.reduce((count, response) => count + response.trace.actualConnectionCount, 0) > 512
+            ? [{ field: "network.actualConnectionCount", reason: "Only the first 512 verified peer connections were retained." }]
+            : [],
       redactionPolicyVersion: "vera-url-redaction-v1",
     },
     terminal: null,
@@ -687,6 +692,10 @@ function buildTerminalProvenance(
           field: "network.response",
           reason: "The attempt ended before a committable response was observed.",
         },
+        ...(assignment.profile.profileVersion === 4 && runtime.evidenceClass === "live" ? [{
+          field: "network.actualConnectionCount",
+          reason: "No verified connection evidence was retained for this terminal attempt; zero is not a count of all attempted connections.",
+        }] : []),
       ],
       redactionPolicyVersion: "vera-url-redaction-v1",
     },
@@ -735,10 +744,13 @@ export class LocalPublicPageCaptureWorker {
 
   private async executeOnce(): Promise<CaptureWorkerRunResult> {
     const { protocol, runtime } = this.dependencies;
-    // Watch provenance v2 is synthetic only, so a live worker never offers the
-    // profile. The PDF is a further opt-in; without it the capture keeps its PNG.
-    const watchAdmitted = runtime.evidenceClass === "synthetic" && runtime.sandbox === "synthetic_fixture";
-    const qualification = watchAdmitted ? this.dependencies.youtubePdfQualification : undefined;
+    const syntheticWatch = runtime.evidenceClass === "synthetic" && runtime.sandbox === "synthetic_fixture";
+    const liveWatch = runtime.evidenceClass === "live" &&
+      (runtime.sandbox === "process" || runtime.sandbox === "container");
+    const watchAdmitted = syntheticWatch
+      ? this.dependencies.youtubeWatchCaptureEnabled !== false
+      : this.dependencies.youtubeWatchCaptureEnabled === true && liveWatch;
+    const qualification = watchAdmitted && syntheticWatch ? this.dependencies.youtubePdfQualification : undefined;
     const claimed = await protocol.claimLease({
       schemaVersion: "public-page-capture-worker/v1",
       messageType: "claim_lease",

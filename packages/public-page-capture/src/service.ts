@@ -60,7 +60,7 @@ import {
   type CapabilityClaims,
   type JsonValue,
 } from "./crypto.js";
-import type { CaptureDatabase, SqlClient } from "./database.js";
+import { pdfRepresentationMigrationInstalled, type CaptureDatabase, type SqlClient } from "./database.js";
 import { pdfPageManifestDigest, readPdfPageManifest, verifyPdfPagePin,
   type PdfPagePinV1, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
 import type { YouTubePresentationCapturePinV2 } from "@vera/contracts/v2";
@@ -370,6 +370,8 @@ export interface CaptureServiceDependencies {
   readonly objects: ImmutableObjectStorePort;
   readonly references: AuthoringReferencePort;
   readonly workerAuthorization: WorkerAuthorizationPort;
+  /** Trusted host capability, off unless explicitly enabled. Reads are unaffected. */
+  readonly youtubeWatchCaptureEnabled?: boolean;
   /** Explicit internal qualification; the normal v1 wire/worker cannot opt in. */
   readonly inspectQualifiedPdf?: PdfObservationQualification["inspect"];
   readonly id?: () => string;
@@ -505,6 +507,8 @@ export class CaptureService {
       throw new TypeError("Denial fingerprint keys must contain at least 32 bytes.");
     }
   }
+
+  get youtubeWatchCaptureEnabled(): boolean { return this.dependencies.youtubeWatchCaptureEnabled === true; }
 
   async createCapture(
     request: CreateCaptureRequest,
@@ -1021,10 +1025,14 @@ export class CaptureService {
             "The capture changed before this job was requested.",
           );
         }
-        this.assertProfile(
+        await this.assertProfileAdmitted(
           current.capture_profile_id,
           integer(current.capture_profile_version),
+          client,
         );
+        if (integer(current.capture_profile_version) === 4 && request.trigger.kind === "on_build") {
+          throw new CaptureServiceError("request_invalid", "Watch captures require an explicit authoring request.", false);
+        }
         const profile = profileFor(
           current.capture_profile_id,
           integer(current.capture_profile_version),
@@ -2136,6 +2144,12 @@ export class CaptureService {
           request.clientRequestId,
         );
 
+        // A disabled or uninstalled watch profile must never win a lease,
+        // even if a worker offers it or an earlier process queued a job.
+        const watchDigest = YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest.slice("sha256:".length);
+        const admittedDigests = supported.includes(watchDigest) &&
+          (!this.youtubeWatchCaptureEnabled || !await pdfRepresentationMigrationInstalled(client))
+          ? supported.filter(digest => digest !== watchDigest) : supported;
         const queued = await client.query<
           JobRow &
             ConfigurationSecretRow & {
@@ -2157,7 +2171,7 @@ export class CaptureService {
             ORDER BY j.available_at, j.requested_at, j.job_id
             FOR UPDATE OF j SKIP LOCKED
             LIMIT 1`,
-          [now, supported],
+          [now, admittedDigests],
         );
         const job = queued.rows[0];
         if (!job) {
@@ -2871,7 +2885,7 @@ export class CaptureService {
     // This argument is only available to the internal in-process worker, not
     // the v1 wire. Never publish an unqualified or non-full-viewport PDF.
     const representation = expectedProfile.profileVersion === 4
-      ? this.dependencies.inspectQualifiedPdf
+      ? provenance.network.evidenceClass === "synthetic" && this.dependencies.inspectQualifiedPdf
         ? await verifyOptionalPdf(optionalPdf ?? { outcome: "raster_only", reason: "not_qualified" }, rasterCandidate.bytes, expectedProfile, this.dependencies.inspectQualifiedPdf)
         : { outcome: "raster_only", reason: "not_qualified" } as const
       : undefined;
@@ -5100,11 +5114,12 @@ export class CaptureService {
 
   /** The watch profile's records need the opt-in representation tables. It does
    * not need a PDF inspector: without one, a watch capture keeps only its PNG. */
-  private async assertProfileAdmitted(profileId: string, profileVersion: number): Promise<void> {
+  private async assertProfileAdmitted(profileId: string, profileVersion: number, client?: SqlClient): Promise<void> {
     this.assertProfile(profileId, profileVersion);
     if (profileVersion !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileVersion) return;
-    const installed = await this.dependencies.database.transaction(
-      client => this.representationTableInstalled(client));
+    const installed = this.youtubeWatchCaptureEnabled && (client
+      ? await pdfRepresentationMigrationInstalled(client)
+      : await this.dependencies.database.transaction(pdfRepresentationMigrationInstalled));
     if (!installed) throw new CaptureServiceError(
       "request_invalid", "The capture profile is not supported.", false, ["/captureProfileId"]);
   }

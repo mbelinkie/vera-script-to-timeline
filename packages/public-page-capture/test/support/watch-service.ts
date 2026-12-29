@@ -70,6 +70,7 @@ export interface WatchServiceOptions {
   readonly inspect?: PdfObservationQualification["inspect"];
   /** False leaves out the opt-in representation migration. */
   readonly representation?: boolean;
+  readonly youtubeWatchCaptureEnabled?: boolean;
   readonly authorization?: ProjectAuthorizationPort;
   readonly references?: AuthoringReferencePort;
 }
@@ -91,6 +92,7 @@ export async function watchService(options: WatchServiceOptions = {}) {
   const objects = options.objects ?? new MemoryImmutableObjectStore();
   const service = new CaptureService({
     authorization: options.authorization ?? everyone,
+    youtubeWatchCaptureEnabled: options.youtubeWatchCaptureEnabled ?? true,
     ...(options.inspect && { inspectQualifiedPdf: options.inspect }),
     capabilities: new CapabilitySigner(Buffer.alloc(32, 2)),
     cipher: new RestrictedRequestCipher(Buffer.alloc(32, 1)),
