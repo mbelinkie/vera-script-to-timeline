@@ -104,6 +104,17 @@ export function renderTakesGrid(panel, view, row, number, actions) {
     segment.title = label;
     segment.setAttribute("aria-label", part.kind === "takes" ? "Take " + label : label);
     cell.append(segment);
+    for (const item of row.cuts.filter(item => (item.jumpCut === "warns" || item.cover?.overTheCut || item.at.tokenId === actions.cutToken) &&
+      item.into.sentence >= part.from && item.into.sentence <= part.to)) {
+      const notch = add("button", "takes-cut-notch", item.jumpCut === "warns" ? "⚠" : "│");
+      notch.toggleAttribute("data-warning", item.jumpCut === "warns");
+      notch.type = "button";
+      notch.setAttribute("aria-label", actions.cutLabel(item));
+      notch.setAttribute("aria-expanded", String(item.at.tokenId === actions.cutToken));
+      notch.style.setProperty("--takes-notch-offset", (item.into.sentence - part.from) / cell.colSpan * 100 + "%");
+      notch.addEventListener("click", () => actions.openCut(item));
+      cell.append(notch);
+    }
   }
 
   function heading(group, label, note) {

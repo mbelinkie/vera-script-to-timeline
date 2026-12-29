@@ -21,7 +21,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
       const recording = sources.get(span.recordingId), rate = sourceRate(recording);
       return { ...span, recording, rate, length: ticks((span.endFrame - span.startFrame) / rate), trim: 0 };
     }
-    const first = oldRow?.words.find(word => word.tokenId === span.startTokenId);
+    const first = span.rowId === row.rowId ? oldRow?.words.find(word => word.tokenId === span.startTokenId) : null;
     const last = oldRow?.words.find(word => word.tokenId === span.endTokenId);
     const start = first ? Math.max(0, first.startFrame - (voice?.startFrame ?? 0)) : 0;
     const end = last ? Math.min(last.endFrame, voice?.endFrame ?? Infinity) - (voice?.startFrame ?? 0) : start;
@@ -32,8 +32,8 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
       ...(narrated && { voice, audioStart: (voice.sourceStartFrame ?? 0) / oldRate + start / oldRate }) };
   });
   const selected = range ? pieces.filter(piece => piece.sentence >= range.from && piece.sentence <= range.to) : pieces;
-  const context = (candidates, before) => {
-    let room = ticks(3);
+  const context = (candidates, before, seconds = 3) => {
+    let room = ticks(seconds);
     const nearby = [];
     for (const piece of candidates) {
       if (room <= 0) break;
@@ -43,7 +43,10 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     }
     return before ? nearby.reverse() : nearby;
   };
-  const sequence = range ? [
+  const sequence = playback.joinIndex !== undefined ? [
+    ...context(pieces.slice(0, playback.joinIndex).reverse(), true, 4),
+    ...context(pieces.slice(playback.joinIndex), false, 4),
+  ] : range ? [
     ...context(pieces.filter(piece => piece.sentence < range.from).reverse(), true),
     ...selected, ...context(pieces.filter(piece => piece.sentence > range.to), false),
   ] : selected;
@@ -107,7 +110,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     moments.push({ ...piece, ...entry, available, waveform, zoom });
     at += length;
   }
-  for (const group of Map.groupBy(moments, moment => moment.sentence).values()) {
+  for (const group of Map.groupBy(moments, moment => moment.rowId + "/" + moment.sentence).values()) {
     const first = group[0].startFrame, length = group.at(-1).endFrame - first;
     for (const moment of group) { moment.sentenceStart = first; moment.sentenceLength = length; }
   }

@@ -56,8 +56,8 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   const upcoming = add("span", "takes-player-next", "", transport);
   const cancel = button(transport, "Cancel", "Cancel", () => dismiss(), "takes-player-cancel");
   const use = button(transport, "Use", "Use", () => {
-    if (!command || !config.range) return;
-    const action = command, label = "Use " + scopeName(config.range), source = config.source;
+    if (!command) return;
+    const action = command, label = config.label ?? "Use " + scopeName(config.range), source = config.source;
     dismiss(false);
     void save(action, label, source);
   }, "primary");
@@ -106,9 +106,9 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   }
   function step(direction) {
     if (!active) return;
-    const sentences = [...new Set(built.moments.map(moment => moment.sentence))];
-    const wanted = sentences[Math.max(0, sentences.indexOf(active.sentence) + direction)];
-    const to = built.moments.find(moment => moment.sentence === wanted);
+    const sentences = [...Map.groupBy(built.moments, moment => moment.rowId + "/" + moment.sentence).values()];
+    const wanted = sentences[Math.max(0, sentences.findIndex(group => group.includes(active)) + direction)];
+    const to = wanted?.[0];
     if (to) void player.seek(to.startFrame);
   }
   function updateEdges() {
@@ -177,31 +177,33 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       const take = readingName(moment);
       const framing = frameName(moment.framing);
       const saved = frameName(committedFraming.get(moment.sentence));
-      const proposed = config.range && moment.sentence >= config.range.from && moment.sentence <= config.range.to;
+      const proposed = config.cut ? Boolean(command) : config.range && moment.sentence >= config.range.from && moment.sentence <= config.range.to;
       setText(caption, moment.waveform ? "Audio only" : proposed && framing && saved && framing !== saved
         ? "Plays " + framing + " · script has " + saved + " for " + moment.sentence
         : moment.kind === "take" ? [take, framing].filter(Boolean).join(" · ") : framing);
       caption.hidden = !caption.textContent;
-      setText(now, "Sentence " + moment.sentence + " of " + row.sentences.length + " · " +
+      setText(now, "Sentence " + moment.sentence + " of " + (moment.rowId === row.rowId ? row.sentences.length : config.cut.after.sentence) + " · " +
         (moment.kind === "take" ? "from " + take : moment.message) + (framing ? " · " + framing : ""));
       const cell = stripCells.find(item => item.start <= frame && frame < item.end) ?? stripCells.at(-1);
       if (playing !== cell) { playing?.node.removeAttribute("data-playing"); playing = cell; playing?.node.setAttribute("data-playing", ""); }
-      const following = moments.find(item => item.sentence > moment.sentence);
+      const following = moments.slice(moments.indexOf(moment) + 1).find(item => item.sentence !== moment.sentence || item.rowId !== moment.rowId);
       setText(upcoming, following ? "Next: sentence " + following.sentence + " · " + readingName(following) : "");
       upcoming.title = upcoming.textContent;
       showWave(moment, signal);
     }
-    if (moment) onPosition(moment, Math.min(1, (frame - moment.sentenceStart) / moment.sentenceLength), config.range);
+    if (moment && moment.rowId === row.rowId) onPosition(moment, Math.min(1, (frame - moment.sentenceStart) / moment.sentenceLength), config.range);
     setText(time, formatTime(frame / plan.frameRate.numerator) + " / " + formatTime(plan.durationFrames / plan.frameRate.numerator));
   }
   function drawStrip(moments, range) {
     strip.replaceChildren();
-    stripCells = [...Map.groupBy(moments, moment => moment.sentence)].map(([sentence, parts]) => {
+    stripCells = [...Map.groupBy(moments, moment => moment.rowId + "/" + moment.sentence).values()].map(parts => {
       const moment = parts[0];
       const proposed = range && moment.sentence >= range.from && moment.sentence <= range.to;
       const label = [...new Set(parts.map(part => part.kind === "take" ? String(part.takeNumber ?? "Earlier") : "–"))].join(" / ");
-      const node = add("span", proposed ? "proposed" : "", label, strip);
-      node.title = "Sentence " + sentence + " · " + [...new Set(parts.map(readingName))].join(" / ");
+      const changed = config.cut && (config.repair === "reading" || parts.some(part =>
+        part.rowId === row.rowId && part.framing !== committedFraming.get(part.sentence)));
+      const node = add("span", proposed || changed ? "proposed" : "", label, strip);
+      node.title = "Sentence " + moment.sentence + " · " + [...new Set(parts.map(readingName))].join(" / ");
       const start = moment.startFrame, end = parts.at(-1).endFrame;
       node.style.flexGrow = String(end - start);
       return { node, start, end };
@@ -211,15 +213,18 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     stop();
     config = change;
     command = null;
-    const { range, take, kind } = change;
+    const { range, take, kind, cut, repair } = change;
+    const cutPreview = cut && repair !== "current";
     const run = loading = new AbortController(), { signal } = run;
-    const scope = { rowId: row.rowId, play: kind === "current" ? "current" : "proposed",
+    const scope = cut ? { rowId: row.rowId, cut: cut.at.tokenId, repair } : { rowId: row.rowId, play: kind === "current" ? "current" : "proposed",
       ...(range && { takeId: take.takeId, ...range }) };
     updateEdges();
-    cancel.hidden = use.hidden = !range;
-    replay.hidden = !range;
+    cancel.hidden = use.hidden = !range && !cutPreview;
+    replay.hidden = !range && !cut;
+    use.textContent = cutPreview ? "Apply" : "Use";
+    use.setAttribute("aria-label", use.textContent);
     use.disabled = toggle.disabled = back.disabled = next.disabled = replay.disabled = true;
-    setText(title, range ? "Trying: " + nameOfTake(take.number) + " · " + scopeName(range) :
+    setText(title, cut ? change.title : range ? "Trying: " + nameOfTake(take.number) + " · " + scopeName(range) :
       kind === "suggested" ? "Row " + number + " · Suggested readings" : "Play row " + number);
     status.hidden = false;
     setText(status, "Getting the row ready…");
@@ -255,10 +260,14 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       if (signal.aborted) return;
       if (!ready.plan.durationFrames) throw new Error("There is nothing to play in this row.");
       built = ready;
-      command = answer.options?.use?.command;
+      command = cut ? answer.command : answer.options?.use?.command;
       use.disabled = !command;
       toggle.disabled = replay.disabled = back.disabled = next.disabled = false;
       drawStrip(built.moments, range);
+      if (cut) {
+        const stillJumps = answer.playback.jumpCuts.some(join => join.after === cut.after.sentence && join.into === cut.into.sentence);
+        setText(warning, stillJumps ? "⚠ Jump cut" : "✓ Ordinary join");
+      }
       if (range) {
         const joins = answer.playback.jumpCuts.filter(cut => cut.into >= range.from && cut.after <= range.to);
         const uncertain = [...new Set(answer.playback.uncertain.filter(sentence => sentence >= range.from && sentence <= range.to))];

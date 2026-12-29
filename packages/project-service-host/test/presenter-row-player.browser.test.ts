@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
@@ -199,6 +200,9 @@ it("plays the saved row and auditions an alternate in step, with steppers, Cance
   const h = await takesFixture(false, { choices: true });
   let page: Page | undefined;
   try {
+    await h.documents.patchSetting(h.projectId, h.actors.owner!, {
+      baseSettingsRevision: 0, clientMutationId: randomUUID(), setting: "allowJumpCuts", value: true,
+    });
     const analysis = await h.publish(0), { document: script } = await h.saved();
     const row = narrationRow(script, 0);
     const [first, second] = analysis.takes;
@@ -371,4 +375,42 @@ it("plays and displays a suggestion published after the grid opened", async () =
     expect(await exact(p, "Play suggestion").evaluate(node => node === document.activeElement)).toBe(true);
     expect((await h.saved()).revision).toBe(saved.revision);
   } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("previews the framing fix across a saved cut and applies it as hand framing in one Undo", async () => {
+  const h = await takesFixture(false, { choices: true });
+  let page: Page | undefined;
+  try {
+    const analysis = await h.publish(0);
+    const { document } = await h.saved();
+    const row = narrationRow(document, 0);
+    for (const [index, sentence] of analysis.sentences.entries()) {
+      const take = analysis.takes[index === 1 || index === 2 ? 1 : 0]!;
+      const reading = take.readings.find(reading => reading.sentenceIndex === index)!;
+      choose(row, reading.readingId, sentence.words);
+    }
+    await h.save(document);
+    const before = await h.saved();
+    page = await open(h, analysis.recordings);
+    const p = page;
+    await exact(p, "Next jump cut").click();
+    const dock = p.getByRole("region", { name: "Jump cut after 1", exact: true });
+    await dock.getByRole("button", { name: "Tight after", exact: true }).waitFor();
+    await expect.poll(() => dock.locator("video").first().evaluate(video => video.style.visibility)).toBe("visible");
+    await dock.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect.poll(() => exact(p, "Apply").isEnabled()).toBe(true);
+    expect(await h.saved()).toEqual(before);
+    await expect.poll(async () => (await probeFrame(p))?.zoom).toBe("matrix(2, 0, 0, 2, 0, 0)");
+    await exact(p, "Apply").click();
+    const fixed = p.getByRole("region", { name: "Join after 1", exact: true });
+    await fixed.getByText("Take 2 · Tight", { exact: true }).waitFor();
+    expect(narrationRow((await h.saved()).document, 0).primaryVisualSequence!.slots)
+      .toContainEqual(expect.objectContaining({ payload: { kind: "on_camera", presenterChoiceId: null, framing: "tight" } }));
+    await fixed.getByRole("button", { name: "Undo", exact: true }).click();
+    await dock.getByRole("button", { name: "Preview", exact: true }).waitFor();
+    expect(serializeAuthoringDocumentV2((await h.saved()).document)).toBe(serializeAuthoringDocumentV2(before.document));
+  } finally {
+    await page?.context().close();
+    await h.stop();
+  }
 });

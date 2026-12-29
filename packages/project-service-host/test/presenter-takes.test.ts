@@ -133,6 +133,9 @@ it("checks the proposed cuts on one saved revision before offering a reading com
 it("projects Wide for an alternate over saved Tight and warns at both joins", async () => {
   const h = await takesFixture(false, { choices: true });
   try {
+    await h.documents.patchSetting(h.projectId, h.actors.owner!, {
+      baseSettingsRevision: 0, clientMutationId: randomUUID(), setting: "allowJumpCuts", value: true,
+    });
     const analysis = await h.publish(0);
     const { document } = await h.saved();
     const row = narrationRow(document, 0);

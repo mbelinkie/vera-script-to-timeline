@@ -3,6 +3,7 @@ import { wordElement } from "./narration-region.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { createPresenterRowPlayer } from "./presenter-row-player.js";
+import { cutCaption, renderCutDock } from "./presenter-cut-dock.js";
 import { mountRecordings } from "./z82-recordings.js";
 
 const BUTTON = "[data-takesbtn]";
@@ -12,6 +13,7 @@ const MIN_WIDTH = 340;
 const STALE = "The script has changed. Return to the script and reopen Presenter takes once it is saved.";
 const UPDATED = "The script changed elsewhere. Presenter takes are up to date.";
 const HIGHLIGHT = "presenter-takes-selection";
+const cutLabel = cut => (cut.jumpCut === "warns" ? "Jump cut " : "Join ") + cutCaption(cut);
 
 export default {
   id: "z81-presenter-takes",
@@ -34,7 +36,17 @@ export default {
     status.setAttribute("role", "status");
     const done = add("button", "takes-done", "Done");
     done.type = "button";
-    bar.append(add("strong", "", "Presenter takes"), status, done);
+    const fix = add("div", "takes-fix");
+    const previousFix = add("button", "", "‹"), nextFix = add("button", "", "›");
+    const toFix = add("span", "");
+    for (const [control, label, direction] of [[previousFix, "Previous jump cut", -1], [nextFix, "Next jump cut", 1]]) {
+      control.type = "button";
+      control.setAttribute("aria-label", label);
+      control.addEventListener("click", () => stepCut(direction));
+    }
+    fix.append(previousFix, toFix, nextFix);
+    fix.hidden = true;
+    bar.append(add("strong", "", "Presenter takes"), status, fix, done);
 
     const panel = add("section", "takes-panel");
     panel.setAttribute("aria-label", "Takes panel");
@@ -48,7 +60,8 @@ export default {
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
     let rowLifetime, endSelection, player, passage, writing = false, refreshing = false;
-    let recordingsChanged = false;
+    let recordingsChanged = false, openCut, cutUndo, coverNotice;
+    const addedCovers = new Set();
     const recordings = mountRecordings(ctx, { bar, body, done, back: () => close(),
       reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows });
     const controls = new Map();
@@ -133,7 +146,8 @@ export default {
     function close(restoreFocus = true) {
       if (!openedAt) return;
       request?.abort();
-      openedAt = result = selected = null;
+      openedAt = result = selected = openCut = cutUndo = null;
+      addedCovers.clear();
       recordingsChanged = false;
       const hadRows = controls.size > 0;
       bar.remove();
@@ -180,11 +194,54 @@ export default {
       divider.addEventListener("lostpointercapture", () => divider.removeEventListener("pointermove", move), { once: true });
     });
     divider.addEventListener("dblclick", () => fit(DEFAULT_WIDTH));
-    done.addEventListener("click", () => close());
+    done.addEventListener("click", () => {
+      const covers = result?.edit.cuts.flatMap(cut => cut.cover?.toFill && addedCovers.has(cut.cover.payloadId)
+        ? [cut.cover.payloadId] : []) ?? [];
+      close();
+      if (!covers.length) return;
+      coverNotice?.remove();
+      coverNotice = add("div", "takes-cover-notice");
+      const message = add("span", "", covers.length + (covers.length === 1 ? " card to fill" : " cards to fill"));
+      message.setAttribute("role", "status");
+      const show = add("button", "takes-action", "Show");
+      show.type = "button";
+      show.addEventListener("click", () => {
+        const card = frame.querySelector(covers.map(id => '[data-next-card-payload="' + id + '"]').join(","));
+        card?.scrollIntoView({ block: "nearest" });
+        (card?.querySelector("button") ?? button())?.focus();
+        coverNotice?.remove();
+      });
+      coverNotice.append(message, show);
+      frame.append(coverNotice);
+      const notice = coverNotice;
+      view.setTimeout(() => { if (!notice.contains(document.activeElement)) notice.remove(); }, 8000);
+    });
+
+    function focusCut(cut) {
+      const node = [...controls.keys()].find(node => node.getAttribute("data-rowband") === cut.rowId);
+      const row = result?.edit.rows.find(row => row.rowId === cut.rowId);
+      if (!node || !row) return;
+      const number = [...frame.querySelectorAll("[data-rowband]")].indexOf(node) + 1;
+      openCut = cut.at;
+      showRow(node, row, number);
+      node.scrollIntoView({ block: "nearest" });
+      content.querySelector(".takes-cut-dock button")?.focus({ preventScroll: true });
+    }
+    function warnings() {
+      const shown = new Set([...controls.keys()].map(node => node.getAttribute("data-rowband")));
+      return result?.edit.cuts.filter(cut => cut.jumpCut === "warns" && shown.has(cut.rowId)) ?? [];
+    }
+    function stepCut(direction) {
+      const cuts = warnings();
+      if (!cuts.length) return;
+      const at = cuts.findIndex(cut => cut.at.tokenId === openCut?.tokenId);
+      focusCut(cuts[(at === -1 && direction === -1 ? 0 : at + direction + cuts.length) % cuts.length]);
+    }
 
     function showRow(node, row, number) {
       clearSelection();
       selected = row.rowId;
+      if (openCut && !row.cuts.some(cut => cut.at.tokenId === openCut.tokenId)) openCut = null;
       for (const [other, control] of controls) {
         const active = other === node;
         other.toggleAttribute("data-takes-selected", active);
@@ -211,7 +268,7 @@ export default {
         } catch { /* The menu explains when the cuts couldn't be checked. */ }
       }
       const save = (command, label, focus) => saveChoice(basis, command, label, focus);
-      let playRow, lastSentence, lastTake, ring, head;
+      let playRow, lastSentence, lastTake, ring, head, dockLifetime;
       const playLabel = "Play row " + number;
       function position(moment, fraction, range, take) {
         if (!moment && range) {
@@ -252,7 +309,7 @@ export default {
               player = null;
               position(null);
               endSelection?.audition(null);
-              highlight();
+              highlightCut();
               playRow.removeAttribute("data-stopping");
               playRow.textContent = "▶ " + playLabel;
               playRow.setAttribute("aria-label", playLabel);
@@ -270,6 +327,51 @@ export default {
         void player.start(change);
         player.focus();
       }
+      function highlightCut(cut = row.cuts.find(cut => cut.at.tokenId === openCut?.tokenId)) {
+        if (!cut) { highlight(); return; }
+        highlight(node, row, { from: cut.betweenRows ? cut.into.sentence : cut.after.sentence, to: cut.into.sentence });
+      }
+      function renderDock(cut, signal) {
+        dockLifetime?.abort();
+        dockLifetime = new AbortController();
+        const scope = AbortSignal.any([signal, dockLifetime.signal]);
+        const root = path.replace(/\/takes$/u, "");
+        const media = new Map();
+        const thumbnail = (video, side, before) => {
+          const address = root + "/" + side.recordingId + "/preview";
+          if (!media.has(address)) media.set(address, view.fetch(address, { headers: { ...saved.requestHeaders },
+            credentials: "same-origin", redirect: "error", signal: AbortSignal.any([scope, AbortSignal.timeout(6000)]) })
+            .then(response => response.ok ? response.json() : null).catch(() => null));
+          void media.get(address).then(asset => {
+            if (!asset || scope.aborted) return;
+            const seconds = time => Number(time.numerator) / Number(time.denominator);
+            const frame = side.frame - (before ? 1 : 0);
+            if (frame < 0 || frame >= asset.frameCount) return;
+            video.addEventListener("loadedmetadata", () => {
+              video.currentTime = Math.max(0, (frame + 0.5) / seconds(asset.frameRate) + seconds(asset.atFrameZero.video));
+            }, { once: true, signal: scope });
+            video.addEventListener("seeked", () => { video.style.visibility = "visible"; }, { once: true, signal: scope });
+            scope.addEventListener("abort", () => { video.removeAttribute("src"); video.load(); }, { once: true });
+            video.src = address + "/video";
+          });
+        };
+        const undo = cutUndo?.tokenId === cut.at.tokenId && cutUndo.undoEpoch === script().undoEpoch
+          ? () => ctx.edits.undoAction(cutUndo.undoEpoch) : null;
+        renderCutDock(content, cut, {
+          thumbnail, undo,
+          close: () => {
+            openCut = null;
+            player?.close(false);
+            renderGrid(row);
+            content.querySelector(".takes-cut-notch")?.focus();
+          },
+          options: writable() ? async () => (await answers({ rowId: row.rowId, cut: cut.at.tokenId }, scope))?.repairs : null,
+          save,
+          play: (repair, label, source) => play({ kind: "cut", cut, repair, source,
+            title: repair === "current" ? label : "Preview · " + label, label: repair === "reading" ? "Use reading through the cut" : label }),
+        });
+        highlightCut(cut);
+      }
       let gridLifetime;
       function renderGrid(line) {
         gridLifetime?.abort();
@@ -281,16 +383,35 @@ export default {
         const grid = renderTakesGrid(content, result, line, number, {
           signal, highlight: range => highlight(node, line, range),
           options: async (scope, pending = signal) => (await answers(scope, pending))?.options,
-          save: writable() ? save : null, play,
+          save: writable() ? save : null, play, cutLabel, cutToken: openCut?.tokenId,
+          openCut: cut => {
+            openCut = cut.at;
+            renderGrid(line);
+            content.querySelector(".takes-cut-dock button")?.focus({ preventScroll: true });
+          },
         });
         playRow = grid.playRow;
         endSelection = grid.selection;
         if (position) content.querySelector(".takes-grid-scroll").scrollTo(...position);
+        const cut = line.cuts.find(item => item.at.tokenId === openCut?.tokenId);
+        if (cut) renderDock(cut, signal);
+        else highlight();
       }
       renderGrid(row);
     }
 
     function showFraming(prose, row) {
+      for (const cut of row.cuts) {
+        if (cut.jumpCut !== "warns" && !(cut.cover?.overTheCut && cut.cover.toFill)) continue;
+        const word = wordElement(prose, cut.at.tokenId, framingSplits);
+        if (!word) continue;
+        const chip = add("button", "takes-cut-chip", cut.jumpCut === "warns" ? "⚠ jump cut" : "footage to add");
+        chip.type = "button";
+        chip.setAttribute("aria-label", cut.jumpCut === "warns" ? cutLabel(cut) : "Footage to add");
+        chip.addEventListener("click", () => focusCut(cut));
+        word.before(chip);
+        framingLabels.push(chip);
+      }
       let previous = null;
       for (const { pictures } of row.sentences) {
         for (const picture of pictures) {
@@ -298,7 +419,7 @@ export default {
           if (framing && framing !== previous) {
             const word = wordElement(prose, picture.startTokenId, framingSplits);
             if (word) {
-              const label = add("span", "takes-framing", framing === "tight" ? "Tight" : "Wide");
+              const label = add("span", "takes-framing" + (picture.framingBy === "hand" && framing === "tight" ? " takes-framing-changed" : ""), framing === "tight" ? "Tight" : "Wide");
               word.before(label);
               framingLabels.push(label);
             }
@@ -340,11 +461,14 @@ export default {
           if (!inSight && bounds.bottom > visible.top && bounds.top < visible.bottom) inSight = choice;
         }
       }
+      const count = warnings().length;
+      fix.hidden = count === 0;
+      toFix.textContent = "To fix " + count;
       const initial = picked ?? inSight ?? first;
       if (!initial) { notice("No takes match this script."); return; }
       // Keep the live script, but prevent its authoring controls and the covered sidebar from receiving input.
       for (const node of frame.querySelectorAll(
-        "#z20-script :is(button, a, input, select, textarea, [contenteditable], [tabindex]):not(.takes-row-button, [data-prose]), " +
+        "#z20-script :is(button, a, input, select, textarea, [contenteditable], [tabindex]):not(.takes-row-button, .takes-cut-chip, [data-prose]), " +
         "#next-side-panel, #next-footer, [data-stdiv]",
       )) disable(node);
       for (const prose of frame.querySelectorAll("#z20-script [data-prose][role=textbox]")) {
@@ -389,6 +513,7 @@ export default {
     }
     async function open() {
       const basis = openedAt = script();
+      coverNotice?.remove();
       previousScroll = scroller().scrollTop;
       body().before(bar);
       syncPresenterTakesToolbar(frame);
@@ -435,15 +560,20 @@ export default {
         if (selected !== startRow) return;
         const target = cell ? content.querySelector(`[data-takes-take="${cell.dataset.takesTake}"][data-takes-sentence="${cell.dataset.takesSentence}"] button`) :
           tick ? [...content.querySelectorAll(".takes-tick")].find(box => box.getAttribute("aria-label") === tick) : null;
-        (target ?? frame.querySelector("[data-takes-selected] .takes-row-button"))?.focus({ preventScroll: true });
+        (target ?? (openCut && content.querySelector(".takes-cut-dock button")) ?? frame.querySelector("[data-takes-selected] .takes-row-button"))?.focus({ preventScroll: true });
       };
       content.setAttribute("aria-busy", "true");
       status.textContent = "Saving presenter choice…";
       try {
         const answer = await ctx.edits.presenterChoice(result.script, command, label);
         if (basis !== openedAt) return;
+        if (answer.ok && openCut) cutUndo = { tokenId: openCut.tokenId, undoEpoch: answer.undoToken };
+        if (answer.ok) for (const change of command.changes) if (change.kind === "cover_cut") addedCovers.add(change.coverPayloadId);
         if (answer.stale || answer.ok) {
-          await reload(answer.stale ? UPDATED : "Presenter choice saved.",
+          const surviving = new Set(script().document?.activeDraft.blocks.flatMap(row =>
+            (row.presenterCuts ?? []).map(cut => cut.coverPayloadId)) ?? []);
+          const removed = answer.ok && result.edit.cuts.some(cut => cut.cover?.toFill && !surviving.has(cut.cover.payloadId));
+          await reload(answer.stale ? UPDATED : removed ? "The unused cover card was removed." : "Presenter choice saved.",
             answer.stale || answer.arrived === false || !script().ready, restoreFocus);
         } else {
           status.textContent = answer.message || "The reading change could not be saved.";
@@ -465,7 +595,9 @@ export default {
     frame.addEventListener("keydown", event => {
       if (!openedAt || event.defaultPrevented || event.key !== "Escape") return;
       event.preventDefault();
-      if (player) player.close(); else close();
+      if (player) player.close();
+      else if (openCut) content.querySelector('[aria-label="Close the join"]')?.click();
+      else close();
     }, { signal: listeners.signal });
     function refreshRows(keepFocus) {
       if (!result) return;
@@ -506,6 +638,6 @@ export default {
       } else if (frame.hasAttribute("data-takes-editable") !== !!writable()) refreshRows();
     }
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(followSavedHead));
-    ctx.defer(() => { listeners.abort(); close(false); });
+    ctx.defer(() => { listeners.abort(); close(false); coverNotice?.remove(); });
   },
 };

@@ -576,3 +576,53 @@ it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads
     }
   } finally { await fixture.stop(); }
 });
+
+it("shares the cover with an Editor, keeps the Viewer read-only, and undoes the card and link together", async () => {
+  const fixture = await takesFixture(false, { choices: true });
+  try {
+    const analysis = await fixture.publish(0);
+    const { document } = await fixture.saved();
+    for (const [index, sentence] of analysis.sentences.entries()) {
+      const take = analysis.takes[index === 1 || index === 2 ? 1 : 0]!;
+      choose(narrationRow(document, 0), take.readings.find(reading => reading.sentenceIndex === index)!.readingId, sentence.words);
+    }
+    await fixture.save(document);
+    const [owner, editor, viewer] = await Promise.all([
+      open(1024, 768, "owner", "", fixture), open(1280, 800, "editor", "", fixture),
+      open(1024, 768, "viewer", "", fixture),
+    ]);
+    const nextCut = (page: Page) => page.getByRole("button", { name: "Next jump cut", exact: true });
+    const dock = (page: Page) => page.getByRole("region", { name: "Jump cut after 1", exact: true });
+    try {
+      for (const page of [owner, editor, viewer]) {
+        await opener(page).click();
+        await nextCut(page).click();
+      }
+      await dock(viewer).getByRole("button", { name: "Play cut", exact: true }).waitFor();
+      expect(await dock(viewer).getByRole("button", { name: "Cover with footage later", exact: true }).count()).toBe(0);
+      await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).click();
+      const fixed = (page: Page) => page.getByRole("region", { name: "Join after 1", exact: true });
+      for (const page of [owner, editor]) await fixed(page).getByText(/Cover card added/u).waitFor();
+      const linked = narrationRow((await fixture.saved()).document, 0).presenterCuts![0]!.coverPayloadId!;
+      expect(linked).toBeTruthy();
+      // A second editor's independent write must survive the first editor's Undo.
+      await editor.getByRole("checkbox", { name: "Shortlist Take 3", exact: true }).click();
+      await untilSaved(editor);
+      await fixed(owner).getByRole("button", { name: "Undo", exact: true }).click();
+      await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).waitFor();
+      const undone = narrationRow((await fixture.saved()).document, 0);
+      expect(undone.presenterShortlist).toContainEqual({ id: analysis.takes[2]!.takeId });
+      expect(undone.presenterCuts).toBeUndefined();
+      expect(undone.primaryVisualSequence!.slots.some(slot => slot.kind === "content" && "payloadId" in slot.payload &&
+        slot.payload.payloadId === linked)).toBe(false);
+
+      await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).click();
+      await fixed(owner).getByText(/Cover card added/u).waitFor();
+      await owner.getByRole("button", { name: "Done", exact: true }).click();
+      await owner.getByText("1 card to fill", { exact: true }).waitFor();
+      await owner.getByRole("button", { name: "Show", exact: true }).click();
+      await owner.getByText("Cover the jump cut", { exact: true }).first().waitFor();
+      expect(await pageHasNoSideScroll(owner)).toBe(true);
+    } finally { await Promise.all([owner.context().close(), editor.context().close(), viewer.context().close()]); }
+  } finally { await fixture.stop(); }
+});

@@ -99,6 +99,17 @@ function mergePresenterHistory(current, expected, desired) {
   for (const before of expected.activeDraft.blocks) {
     if (before.type !== "narration") continue;
     const wanted = wantedRows.get(before.id), row = nextRows.get(before.id);
+    if (!same(before.primaryVisualSequence, wanted?.primaryVisualSequence) ||
+        !same(before.unattachedVisuals, wanted?.unattachedVisuals)) {
+      if (row?.type !== "narration" || wanted?.type !== "narration" || !same(row.tokens, before.tokens) ||
+          !same(row.primaryVisualSequence?.slots, before.primaryVisualSequence?.slots) ||
+          row.primaryVisualSequence?.id !== before.primaryVisualSequence?.id || !same(row.unattachedVisuals, before.unattachedVisuals)) return null;
+      if (wanted.primaryVisualSequence) row.primaryVisualSequence = { ...wanted.primaryVisualSequence,
+        version: (row.primaryVisualSequence?.version ?? 0) + 1 };
+      else delete row.primaryVisualSequence;
+      if (wanted.unattachedVisuals) row.unattachedVisuals = wanted.unattachedVisuals;
+      else delete row.unattachedVisuals;
+    }
     for (const field of fields) {
       const old = before[field] ?? [], replacement = wanted[field] ?? [];
       if (same(old, replacement)) continue;
