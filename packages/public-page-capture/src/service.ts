@@ -44,7 +44,6 @@ import type {
   StartAttemptResponse,
   VersionedExternalReference,
 } from "@vera/contracts";
-import type { YouTubePresentationCapturePinV2 } from "@vera/contracts/v2";
 
 import type {
   AuthoringReferencePort,
@@ -1936,7 +1935,7 @@ export class CaptureService {
    * Saved presentations use the original selection for their exact pin. The
    * ordinary artifact readers still authorize that original reference. */
   async findYouTubeWatchSelection(reference: DraftOccurrenceReference, principal: PrincipalRef,
-    target: { videoId: string } | { pin: YouTubePresentationCapturePinV2 }) {
+    target: { videoId: string } | { pin: YouTubePresentationCapturePinV2; videoId?: string }) {
     const { projectId } = reference;
     await this.validateAuthoringReference(projectId, reference, principal);
     const pin = "pin" in target ? target.pin : undefined;
@@ -1957,7 +1956,7 @@ export class CaptureService {
     ));
     if (!row || digestString(row.profile_digest) !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest) return undefined;
     const selectedReference = { ...reference, resourceVersionDigest: digestString(row.target_version_digest) };
-    if ("videoId" in target) {
+    if (target.videoId !== undefined) {
       const { bytes } = await this.readRestrictedProvenance(projectId, row.revision_id, selectedReference, principal);
       if (qualifiedWatchVideoId(this.parseProvenance(bytes).request.requestedUrl) !== target.videoId) return undefined;
     }
@@ -1987,28 +1986,9 @@ export class CaptureService {
    * for the actual artifact read after authorizing the current reference. */
   async readSavedWatchPage(reference: DraftOccurrenceReference, principal: PrincipalRef,
     pin: YouTubePresentationCapturePinV2, videoId: string): Promise<Buffer> {
-    const { projectId } = reference;
-    await this.validateAuthoringReference(projectId, reference, principal);
-    const watchUrl = "https://www.youtube.com/watch?v=" + videoId;
-    if (qualifiedWatchVideoId(watchUrl) !== videoId) this.notFound();
-    const { revision } = await this.getRevision(projectId, pin.revisionId, principal);
-    if (revision.captureId !== pin.captureId || revision.artifact.digest !== pin.rasterDigest ||
-        revision.profileDigest !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest) this.notFound();
-    const selected = await this.dependencies.database.transaction(async client => {
-      const result = await client.query<{ target_version_digest: Uint8Array }>(
-        `SELECT s.target_version_digest FROM capture_revision_selections s
-           JOIN capture_configurations c ON c.project_id=s.project_id AND c.capture_id=$3
-             AND c.configuration_version=$4
-          WHERE s.project_id=$1 AND s.revision_id=$2 AND c.canonical_url_digest=$5
-            AND s.target_kind='draft_occurrence' AND s.target_resource_id=$6 AND s.target_occurrence_id=$7
-          ORDER BY s.selected_at DESC LIMIT 1`,
-        [projectId, pin.revisionId, pin.captureId, revision.configurationVersion,
-          digestBytes(sha256(inspectPublicUrl(watchUrl).canonicalUrl)), reference.resourceId, reference.occurrenceId]);
-      return result.rows[0];
-    });
+    const selected = await this.findYouTubeWatchSelection(reference, principal, { pin, videoId });
     if (!selected) this.notFound();
-    return (await this.readRasterArtifact(projectId, pin.revisionId,
-      { ...reference, resourceVersionDigest: digestString(selected.target_version_digest) }, principal)).bytes;
+    return (await this.readRasterArtifact(reference.projectId, pin.revisionId, selected.reference, principal)).bytes;
   }
 
   async readRestrictedProvenance(
