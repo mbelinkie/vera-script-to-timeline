@@ -82,6 +82,12 @@ test("Members describes Editors using the shared Research wording", async () => 
     const group = descendants(body).find(node => node.className === "ps-group-head" && textOf(node.children[0]) === "Editors · 1");
     assert.ok(group);
     assert.equal(textOf(group.children[1]), "Research and write the script. Can’t change shared settings or manage members.");
+    const role = descendants(body).find(node => node.getAttribute?.("aria-label") === "Role for Edda");
+    assert.ok(role);
+    assert.equal(textOf(role), "Editor");
+    assert.equal(role.hasAttribute("disabled"), true);
+    assert.equal(role.hasAttribute("data-ps-na"), false);
+    assert.equal(role.hasAttribute("data-unavailable-control"), false);
   } finally { release(); }
 });
 

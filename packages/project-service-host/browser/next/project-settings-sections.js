@@ -590,7 +590,9 @@ function members({ h, add, settings, actorId, readOnly }) {
   }
   function memberRole(member, name) {
     const raw = member.catalogMember;
-    if (!catalog || !raw) return unwired(select(h, [roleNames[member.role]], { "aria-label": "Role for " + name }));
+    if (!catalog || !raw) return select(h, [roleNames[member.role]], {
+      "aria-label": "Role for " + name, disabled: true,
+    });
     if (raw.role === "owner") {
       const field = h("select", "ps-select", { "aria-label": "Role for " + name, title: "The owner can’t be demoted.", disabled: true },
         h("option", "", { value: "owner" }, "Producer"));
