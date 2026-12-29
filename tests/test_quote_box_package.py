@@ -36,7 +36,10 @@ from vera_timeline_agent.quote_template_registry import (
     validate_profile,
 )
 from vera_timeline_agent.still_credit import freeze_still_credit_inputs, render_credit
-from vera_timeline_agent.table_native import TABLE_TEMPLATE_REVISION
+from vera_timeline_agent.table_native import (
+    TABLE_TEMPLATE_REVISION,
+    highlight_word_warnings,
+)
 from vera_timeline_agent.v2_package import (
     BUILD_DIRECTORY,
     DELIVERY_VIEW_FILENAME,
@@ -677,6 +680,7 @@ def test_table_packages_exact_source_free_title_and_refuses_tampering(
     assert warning["severity"] == "warning"
     assert warning["entity"]["id"] == overlay["id"]
     assert "not applied yet" in warning["message"]
+    assert highlight_word_warnings(report) == (warning["message"],)
 
     built = case.build()
     verified = verify_v2_package(built.project_root)

@@ -1405,6 +1405,49 @@ def test_named_existing_project_is_used_only_by_explicit_opt_in(
     assert calls == [("preflight", "Review Project"), ("build", "Review Project")]
 
 
+def test_build_says_when_a_table_highlight_word_is_not_applied(
+    tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compiled = _package_inputs(tmp_path)
+    message = "The Table highlight word is not applied yet."
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
+
+    def workflow(
+        _resolve: Any, attestation: Path, digest: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        if kwargs.get("action") != "build":
+            return {"status": "preflight_passed"}
+        # The package is already checked; two Tables give the same report message.
+        report = json.loads(compiled.report.read_bytes())
+        report["diagnostics"] += [
+            {"code": "TABLE_HIGHLIGHT_WORD_UNAPPLIED", "message": message}
+        ] * 2
+        compiled.report.write_text(json.dumps(report))
+        for stage in ("build", "save/reopen", "verify"):
+            kwargs["stage_observer"](stage, 0.01, True)
+        return {
+            "status": "verified",
+            "verified": True,
+            "discrepancies": [],
+            "partialTargetRetained": False,
+            "rowTimelineMap": _verified_native_map(attestation, digest),
+        }
+
+    monkeypatch.setattr(build_timeline_once, "run_workflow_delivery_v2", workflow)
+    monkeypatch.setattr(
+        build_timeline_cli,
+        "build_once",
+        lambda _options, *, timings: deliver_compiled(compiled, timings=timings),
+    )
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    options = _inputs(tmp_path / "inputs")
+    code = build_timeline_cli.main(
+        ["--script", str(options.script), "--output", str(options.output)]
+    )
+    assert code == 0
+    assert capsys.readouterr().out.splitlines().count(message) == 1
+
+
 def test_failed_existing_build_publishes_receipt_and_explicit_retry_passes_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -50,6 +50,17 @@ def verify_installed_table(path: Path | None = None) -> Path:
     return path
 
 
+def highlight_word_warnings(report: Mapping[str, Any]) -> tuple[str, ...]:
+    """What a build says about Table highlight words it could not apply yet."""
+    return tuple(
+        dict.fromkeys(
+            str(diagnostic["message"])
+            for diagnostic in report.get("diagnostics", [])
+            if diagnostic.get("code") == "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+        )
+    )
+
+
 def encode_table_tsv(rows: Sequence[Sequence[str]]) -> str:
     """Inverse of the spreadsheet TSV parser, with no terminal row separator."""
 

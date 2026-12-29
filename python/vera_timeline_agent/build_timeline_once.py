@@ -47,6 +47,7 @@ from .quote_box_inputs import (
 from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
 from .still_credit import freeze_still_credit_inputs
+from .table_native import highlight_word_warnings
 from .v2_package import V2PackageError, build_v2_package, verify_v2_package
 from .workflow_package import sha256
 from .workflow_v2 import (
@@ -109,6 +110,7 @@ class DeliveryResult:
     music_warnings: tuple[str, ...] = ()
     narration_trim_warnings: tuple[str, ...] = ()
     omitted_notes: tuple[str, ...] = ()
+    table_highlight_warnings: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
 
 
@@ -951,6 +953,7 @@ def deliver_compiled(
         ),
         narration_trim_warnings=narration_trim_warnings(_read_json(compiled.report)),
         omitted_notes=omitted_note_warnings(_read_json(compiled.report)),
+        table_highlight_warnings=highlight_word_warnings(_read_json(compiled.report)),
         bar_removal_outcomes=tuple(
             (outcome["eventId"], outcome.get("reason", "applied"))
             for outcome in native.get("barRemovalOutcomes", ())
