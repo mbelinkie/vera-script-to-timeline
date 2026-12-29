@@ -214,6 +214,38 @@ export function consumeResearchStashItemV2(
   return finishResearchStashPlacementV2(document, itemId, result);
 }
 
+export type ResearchQuoteReviewChoiceV2 =
+  | { kind: "current"; version: number }
+  | { kind: "changed"; version: number; choice: "use_current" | "keep_saved" }
+  | { kind: "removed" };
+
+export type ResearchQuoteReviewSourceV2 =
+  | { kind: "found"; quote: AuthorizedResearchQuoteV2 }
+  | { kind: "removed" };
+
+/** Pure mapping of a host-verified exact record. The saved pin is never replaced. */
+export function resolveReviewedResearchQuoteV2(saved: AuthorizedResearchQuoteV2,
+  live: ResearchQuoteReviewSourceV2, review: ResearchQuoteReviewChoiceV2): AuthorizedResearchQuoteV2 | null {
+  if (live.kind === "removed") return review.kind === "removed" ? { ...structuredClone(saved), sourceRemoved: true } : null;
+  const q = live.quote;
+  if (q.researchProjectId !== saved.researchProjectId || q.researchSourceId !== saved.researchSourceId ||
+      q.researchQuoteId !== saved.researchQuoteId || !Number.isSafeInteger(q.researchQuoteVersion) ||
+      q.researchQuoteVersion < saved.researchQuoteVersion || review.kind === "removed" ||
+      review.version !== q.researchQuoteVersion) return null;
+  const next = structuredClone(saved);
+  delete next.sourceRemoved;
+  if (q.researchQuoteVersion === saved.researchQuoteVersion) return review.kind === "current" ? next : null;
+  if (review.kind !== "changed") return null;
+  if (review.choice === "keep_saved") return next;
+  if (review.choice !== "use_current") return null;
+  Object.assign(next, { researchQuoteVersion: q.researchQuoteVersion, spokenText: q.spokenText,
+    displayText: q.displayText, speakerName: q.speakerName, speakerTitle: q.speakerTitle,
+    citationText: q.citationText, italicSpan: structuredClone(q.italicSpan) });
+  delete next.citationOverridden;
+  if (q.citationOverridden) next.citationOverridden = true;
+  return next;
+}
+
 /**
  * Host-only restore after source review. A historical quote is attach-only.
  * The host resolves the approved current/kept/removed wording; this boundary
