@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ScriptDocumentV2, StashResearchQuoteV2, StashResearchStillV2 } from "../src/generated/contracts-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, type RowEditCommandV2 } from "../src/authoring-v2-rows.js";
-import { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, type StashResearchItemV2 } from "../src/research-stash-v2.js";
+import { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, consumeRestoredResearchQuoteV2, type StashResearchItemV2 } from "../src/research-stash-v2.js";
+import { spokenTokensV2 } from "../src/authoring-v2-stage-directions.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import { createSortingTrialV2 } from "../src/authoring-v2-sorting.js";
 import { researchId, researchStashFixture } from "./issue-367-fixture.js";
@@ -122,12 +123,70 @@ describe("saved compact Research Stash", () => {
       id(910013), q.quote.spokenText, null);
     expect(captured.ok, JSON.stringify(captured.diagnostics)).toBe(true);
     expect(captured.document.rowEditRevision).toBe(placed.document.rowEditRevision! + 1);
-    expect(captured.document.stashResearchItems).toEqual([still(), { ...q, id: id(910013) }]);
+    const tokenIds = spokenTokensV2(row).map(token => token.id);
+    const origin = { rowId: row.id, sectionId: null, startTokenId: tokenIds[0]!,
+      endTokenId: tokenIds.at(-1)!, tokenIds };
+    expect(captured.document.stashResearchItems).toEqual([still(), { ...q, id: id(910013), originalQuoteCue: origin }]);
     const after = captured.document.activeDraft.blocks[0]!;
     if (after.type !== "narration") throw new Error("Missing quote row");
     expect(after.tokens).toEqual(row.tokens);
     expect(after.primaryVisualSequence).toEqual(row.primaryVisualSequence);
     expect(after.overlayEvents).toEqual([]);
+    const attachRequest = { expectedDocumentRevision: captured.document.rowEditRevision!, rowId: after.id,
+      expectedRowVersion: after.version, expectedSequenceVersion: after.primaryVisualSequence!.version,
+      destination: { kind: "selected_words" as const, startTokenId: origin.startTokenId, endTokenId: origin.endTokenId } };
+    const snapshotAfter = structuredClone(captured.document);
+    const resolved = { ...q.quote, sourceRemoved: true as const };
+    for (const refused of [
+      consumeResearchStashItemV2(captured.document, id(910013), { kind: "quote", request: attachRequest }),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), { ...attachRequest,
+        destination: request.destination }, resolved),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest,
+        { ...resolved, researchSourceId: id(999999) }),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest,
+        { ...resolved, templateRevision: "different" }),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest, resolved, () => row.id),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), { ...attachRequest,
+        destination: { ...attachRequest.destination, endTokenId: id(999999) } }, resolved),
+    ]) {
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toBe(captured.document);
+    }
+    const restored = consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest, resolved);
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.stashResearchItems).toEqual([still()]);
+    expect(restored.document.rowEditRevision).toBe(captured.document.rowEditRevision! + 1);
+    expect(restored.document.activeDraft.blocks.length).toBe(captured.document.activeDraft.blocks.length);
+    const restoredRow = restored.document.activeDraft.blocks[0]!;
+    if (restoredRow.type !== "narration") throw new Error("Missing restored row");
+    expect(restoredRow.tokens).toEqual(after.tokens);
+    expect(restoredRow.primaryVisualSequence).toEqual(after.primaryVisualSequence);
+    expect(restoredRow.overlayEvents[0]!.quoteBox).toMatchObject({
+      displayText: q.quote.displayText, speakerName: q.quote.speakerName, speakerTitle: q.quote.speakerTitle,
+      citationText: q.quote.citationText, italicSpan: q.quote.italicSpan, sourceRemoved: true,
+      citationOverridden: true, templateRevision: q.quote.templateRevision,
+      backgroundPayloadId: event.quoteBox!.backgroundPayloadId,
+    });
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document))).toEqual({ ok: true, document: restored.document });
+    expect(captured.document).toEqual(snapshotAfter);
+    expect(consumeRestoredResearchQuoteV2(restored.document, id(910013), attachRequest, resolved).ok).toBe(false);
+  });
+
+  it("validates historical quote cues without requiring live row or words", () => {
+    const { doc } = researchStashFixture(false);
+    const cue = { rowId: id(910020), sectionId: id(910021),
+      startTokenId: id(910022), endTokenId: id(910023), tokenIds: [id(910022), id(910023)] as [string, ...string[]] };
+    const saved = capture(doc, { ...quote(), originalQuoteCue: cue });
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(saved))).toEqual({ ok: true, document: saved });
+    for (const invalid of [
+      { ...cue, startTokenId: id(910024) },
+      { ...cue, tokenIds: [cue.startTokenId, cue.startTokenId, cue.endTokenId] as [string, ...string[]] },
+      { ...cue, cameraCutaways: [{ startTokenId: cue.startTokenId, endTokenId: cue.endTokenId }] as [{ startTokenId: string; endTokenId: string }] },
+    ]) {
+      const result = captureResearchStashItemV2(doc, doc.rowEditRevision ?? 0, { ...quote(), originalQuoteCue: invalid });
+      expect(result.ok).toBe(false);
+      expect(result.document).toBe(doc);
+    }
   });
 
   it("retires only the unshared generated quote placeholder and preserves the exact attributed words", () => {
@@ -161,7 +220,10 @@ describe("saved compact Research Stash", () => {
     const savedBox = captureResearchQuoteBoxV2(placed.document, request, location, id(910015), null, null);
     expect(savedBox.ok, JSON.stringify(savedBox.diagnostics)).toBe(true);
     expect(savedBox.document.rowEditRevision).toBe(placed.document.rowEditRevision! + 1);
-    expect(savedBox.document.stashResearchItems).toEqual([{ ...q, id: id(910015) }]);
+    const tokenIds = spokenTokensV2(row).map(token => token.id);
+    expect(savedBox.document.stashResearchItems).toEqual([{ ...q, id: id(910015),
+      originalQuoteCue: { rowId: row.id, sectionId: null, startTokenId: tokenIds[0]!,
+        endTokenId: tokenIds.at(-1)!, tokenIds } }]);
     const after = savedBox.document.activeDraft.blocks[0]!;
     if (after.type !== "narration") throw new Error("Missing quote row");
     expect(after.text).toBe(row.text);

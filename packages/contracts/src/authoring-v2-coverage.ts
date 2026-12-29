@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type {
   ContentSlot,
   NarrationBlockV2,
+  NarratedVisualPayloadV2,
   OriginalVisualCueV2,
   ReturnSlot,
   UnattachedVisualV2,
@@ -284,6 +285,24 @@ export function replaceRangeWithCameraV2(
   const unattached = moved.unattached.flatMap((visual): UnattachedVisualV2[] =>
     visual.slot.payload.kind === "visual" ? [{ slotId: visual.slot.id, payload: visual.slot.payload, version: 1 }] : []);
   return outcome(sequence.slots, slots, moved.unattached, unattached);
+}
+
+/** A single visible visual covering every selected word, without a cutaway. */
+export function coveringVisualV2(
+  row: NarrationBlockV2, startTokenId: string, endTokenId: string,
+): NarratedVisualPayloadV2 | null {
+  const words = spokenTokensV2(row);
+  const start = words.findIndex(word => word.id === startTokenId);
+  const last = words.findIndex(word => word.id === endTokenId);
+  if (start < 0 || last < start) return null;
+  const layout = readLayout(row);
+  if (isCoverageRefusalV2(layout)) return null;
+  const covering = layout.visuals.filter(visual => visual.start <= start && visual.end > last)
+    .sort((a, b) => Number(!!b.parentId) - Number(!!a.parentId));
+  const visual = covering[0];
+  if (!visual || visual.slot.payload.kind !== "visual" ||
+      layout.visuals.some(child => child.parentId === visual.slot.id && child.start <= last && child.end > start)) return null;
+  return visual.slot.payload;
 }
 
 /** Read the authored interval before lifting a visual; never infer a cue for a waiting item. */
