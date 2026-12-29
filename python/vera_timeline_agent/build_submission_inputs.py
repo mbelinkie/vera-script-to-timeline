@@ -243,6 +243,8 @@ def checked_compiler_dependencies(
         if "ordinaryPdfDeliveries" in raw:
             # Only the local PDF step may bind these, after verifying the bytes.
             raise FrozenInputRefusal("unverified PDF pictures in frozen metadata")
+        if "youtubePages" in raw:
+            raise FrozenInputRefusal("unverified YouTube pages in frozen metadata")
         # The submitted project settings own the opt-in. Compiler metadata
         # may be supplied separately but cannot change that decision.
         defaults = dict(raw["authoringDefaults"])

@@ -15,6 +15,7 @@ const mockDocument = {
     tag, localName: tag, attrs: {}, children: [],
     querySelectorAll(selector) { return elements(this).filter(node => selector.split(", ").includes(node.tag)); },
     setAttribute(key, value) { this.attrs[key] = value; },
+    hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
     removeAttribute(key) { delete this.attrs[key]; },
     addEventListener(type, listener) {
       if (!this.events) Object.defineProperty(this, "events", { value: {} });

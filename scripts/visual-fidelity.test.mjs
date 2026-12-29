@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,7 @@ import {
   validateArchiveEntries,
   validateExceptions,
   validateRegionMap,
+  validateReferences,
   validateSourceLock,
   validateStateBook,
   verifyReferences,
@@ -234,7 +236,103 @@ test("the committed references, region map and exception list are valid and ever
   assert.ok(regions.regions.length > 0);
   const result = await verifyReferences(references);
   assert.deepEqual(result.problems, []);
-  for (const id of ["s03-r36", "s03-r30", "s03-r29", "table-card", "clip-breaker", "table-card-r3", "clip-breaker-r2"]) assert.ok(result.checked.includes(id), id);
+  for (const id of ["s03-r36", "s03-r30", "s03-r29", "table-card", "clip-breaker", "table-card-r3", "clip-breaker-r2",
+    "s17-r11", "tl610-wall-of-text-r2", "tl1258-import-r3", "inbound-137-r14", "tl153-prompter-r3",
+    "tl124-presenter-takes-r5g", "tl1531-recording-status-r6-3"]) assert.ok(result.checked.includes(id), id);
+  for (const id of ["tl2000-release-comments-r7", "rs248-pdf-sources-r3", "tl2048-ask-to-build-r1"]) {
+    assert.ok(result.skipped.some((line) => line.startsWith(`${id}: metadata-only`)), id);
+    assert.ok(!result.checked.includes(id), id);
+  }
+});
+
+// #2225: section 2.1/2.2 of Conductor DESIGN-FIDELITY-PLAN, plus the
+// subsequently approved revisions named on the issue. Old IDs encode their
+// revisions; new entries also name the exact revision explicitly.
+const approvedRegister = [
+  ["s03-r36", 59], ["s03-r30", 642], ["s03-r29", 125],
+  ["f19-compare-r3", 60], ["s15-r3", 61], ["s16-r6", 61],
+  ["s16-youtube-r2", 61], ["s17-r11", 1194, "r11"], ["s18-r2", 61],
+  ["table-card", 1041], ["research-r14", 75, null, "research-video-clips"],
+  ["research-pages-r5", 61], ["s04-s05-prompter", 58],
+  ["footage-jump-695", 695], ["inbound-123-r2", 123],
+  ["research-producer-controls", 107, null, "research-video-clips"],
+  ["clip-breaker", 1000], ["tl1104-shell-r2", 1104],
+  ["tl1106-settings-r7", 1106], ["tl1107-extras-r4", 1107],
+  ["tl610-wall-of-text-r2", 610, "r2"], ["rs248-pdf-sources-r3", 248, "r3", "research-video-clips"],
+  ["tl1258-import-r3", 1258, "r3"], ["inbound-137-r14", 137, "r14"],
+  ["tl2000-release-comments-r7", 2000, "r7"], ["tl153-prompter-r3", 153, "r3"],
+  ["tl124-presenter-takes-r5g", 124, "r5G"], ["tl2048-ask-to-build-r1", 2048, "r1"],
+  ["tl1531-recording-status-r6-3", 1531, "r6.3"],
+];
+
+function assertApprovedRegister(references) {
+  for (const [id, issue, revision, repo = "script-to-timeline"] of approvedRegister) {
+    const design = references.designs.find((item) => item.id === id);
+    assert.ok(design, `missing approved design ${id}`);
+    assert.equal(design.accepted.link.split("#")[0], `https://github.com/mbelinkie/vera-${repo}/issues/${issue}`, id);
+    if (revision) assert.equal(design.revision, revision, `${id}: approved revision`);
+  }
+}
+
+test("#2225 register includes all approved table rows and later revisions", async () => {
+  const { references } = await loadFidelityInputs();
+  assertApprovedRegister(references);
+  const missing = globalThis.structuredClone(references);
+  missing.designs = missing.designs.filter(({ id }) => id !== "s17-r11");
+  assert.throws(() => assertApprovedRegister(missing), /missing approved design s17-r11/);
+  const wrong = globalThis.structuredClone(references);
+  wrong.designs.find(({ id }) => id === "tl1531-recording-status-r6-3").revision = "r6.2";
+  assert.throws(() => assertApprovedRegister(wrong), /approved revision/);
+});
+
+test("#2225 preserves historical reference locks, including S17 r10 and inbound r2", async () => {
+  const { references } = await loadFidelityInputs();
+  // Snapshot the existing locks (not authority wording) at the phase-3 parent.
+  // New approvals append references rather than rewriting the historical bytes.
+  const ids = "s03-r36 s03-r30 s03-r29 tl1104-shell-r2 tl1104-shell-r3 tl1104-shell-r3-research-848 f19-compare-r3 s15-r3 s16-r6 s16-youtube-r2 s17-r10 s18-r2 table-card research-r14 research-pages-r5 s04-s05-prompter footage-jump-695 inbound-123-r2 research-producer-controls clip-breaker tl1107-extras-r4 tl1278-comment-types-r2 s01-s03-v3 clip-breaker-r2 table-card-r3 tl1106-settings-r7 s03-r36-1934-row-menu".split(" ");
+  const digest = (input) => createHash("sha256").update(JSON.stringify(ids.map((id) => {
+    const { source, entries, companions, supplements } = input.designs.find((design) => design.id === id);
+    return { id, source, entries, companions, supplements };
+  }))).digest("hex");
+  const historic = "2b60e7ef8a4cf0019009d5a9d55affe61e9c4e4d611724be09a40adbd215bc61";
+  assert.equal(digest(references), historic);
+  const changed = globalThis.structuredClone(references);
+  changed.designs.find(({ id }) => id === "s17-r10").source.sha256 = "0".repeat(64);
+  assert.notEqual(digest(changed), historic);
+});
+
+test("#2225 metadata-only references cannot pretend to be renderable", async () => {
+  const { references } = await loadFidelityInputs();
+  const id = "tl2048-ask-to-build-r1";
+  const metadata = references.designs.find((design) => design.id === id);
+  assert.equal(metadata.source.kind, "metadata-only");
+  for (const [change, message] of [
+    [{ revision: undefined }, /exact approved revision/],
+    [{ accepted: { ...metadata.accepted, link: "https://github.com/mbelinkie/vera-script-to-timeline" } }, /exact VERA issue link/],
+    [{ source: { ...metadata.source, path: "private.zip" } }, /metadata-only source/],
+    [{ source: { ...metadata.source, members: {} } }, /metadata-only source/],
+    [{ entries: {} }, /cannot have entries/],
+    [{ companions: {} }, /cannot have companions/],
+    [{ supplements: {} }, /cannot have supplements/],
+    [{ viewports: ["1280x800"] }, /cannot have viewports/],
+    [{ role: "core" }, /cannot carry design authority/],
+  ]) {
+    const bad = globalThis.structuredClone(references);
+    Object.assign(bad.designs.find((design) => design.id === id), change);
+    assert.throws(() => validateReferences(bad), message);
+  }
+  const carried = globalThis.structuredClone(references);
+  carried.designs.find((design) => design.id === "s03-r36").carries.push(id);
+  assert.throws(() => validateReferences(carried), /cannot carry metadata-only/);
+  const forged = globalThis.structuredClone(references);
+  forged.designs.find((design) => design.id === id).entries = { default: "fake.html" };
+  assert.throws(() => validateRegionMap({ schemaVersion: 1, regions: [region({
+    authority: id, reference: { design: id, entry: "default" },
+  })] }, forged), /metadata-only design is not a renderable/);
+  assert.throws(() => validateStateBook({ schemaVersion: 1, states: [bookState({
+    design: id, governing: id,
+  })] }, forged), /metadata-only design is not renderable/);
+  await assert.rejects(stageDesign(metadata, { stagingRoot: "/unused" }), /only committed designs can be rendered/);
 });
 
 // #1830: retain the historical 1280 references separately from the approved

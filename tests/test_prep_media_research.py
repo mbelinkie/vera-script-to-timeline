@@ -13,6 +13,7 @@ from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.request import build_opener
 
 import pytest
 from vera_timeline_agent import prep_media_research as adapter
@@ -88,6 +89,7 @@ class _ServerState:
     catalog_reads: int = 0
     catalog_status: int = 200
     authorize: Callable[[str | None], bool] | None = None
+    cut_refusals: list[tuple[str, str | None]] = field(default_factory=list)
 
 
 @contextmanager
@@ -96,11 +98,15 @@ def _serve(state: _ServerState) -> Iterator[str]:
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def _send(self, status: int, payload: dict[str, Any]) -> None:
+        def _send(
+            self, status: int, payload: dict[str, Any], retry_after: str | None = None
+        ) -> None:
             body = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            if retry_after is not None:
+                self.send_header("Retry-After", retry_after)
             self.end_headers()
             self.wfile.write(body)
 
@@ -139,6 +145,10 @@ def _serve(state: _ServerState) -> Iterator[str]:
                 self.headers.get("Authorization")
             ):
                 self._send(403, {})
+                return
+            if state.cut_refusals:
+                code, retry_after = state.cut_refusals.pop(0)
+                self._send(503, {"error": {"code": code}}, retry_after)
                 return
             if state.package_path is not None and state.cut_status == 200:
                 if state.package_source is not None:
@@ -998,6 +1008,143 @@ def test_timeout_is_a_transport_error_not_a_typed_download_failure(
         )
 
     assert opener.calls == 2
+
+
+@pytest.mark.parametrize(
+    ("code", "headers", "expected_waits", "error"),
+    [
+        ("clip_cuts_busy", ["30", "20"], [30, 20], None),
+        ("clip_cuts_busy", ["30", "30"], [30, 30], None),
+        ("clip_cuts_busy", ["30", "20", "30"], [30, 20], "Research is busy"),
+        ("clip_cuts_busy", ["30", "30", "30"], [30, 30], "Research is busy"),
+        ("clip_cuts_busy", [None], [30], None),
+        ("clip_cuts_busy", ["not a delay"], [30], None),
+        ("clip_cuts_busy", ["9" * 5000], [], "Research is busy"),
+        ("clip_cut_stopped", ["30"], [], r"failed \(HTTP 503\)"),
+    ],
+)
+def test_cut_busy_waits_only_within_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    headers: list[str | None],
+    expected_waits: list[int],
+    error: str | None,
+) -> None:
+    snapshot = _snapshot()
+    root = tmp_path / "research"
+    package = root / f"{CLIP_ID}-v7"
+    source = _byte_cut(tmp_path / "source", snapshot, content=b"fixture clip")
+    state = _ServerState(
+        [_catalog_record(snapshot)],
+        cut_body=_cut_response(root),
+        package_path=package,
+        package_source=source,
+        cut_refusals=[(code, header) for header in headers],
+    )
+    waits: list[float] = []
+    monkeypatch.setattr(
+        adapter, "monotonic", lambda: sum(waits) + len(state.requests) / 10
+    )
+    monkeypatch.setattr(adapter, "sleep", waits.append)
+
+    with _serve(state) as origin:
+
+        def acquire() -> Path | adapter.ResearchAcquisitionFailure:
+            return adapter.acquire_research_cut(
+                snapshot,
+                root,
+                research_origin=origin,
+                catalog_origin=origin,
+                bearer=lambda: f"fake-token-{len(state.requests)}",
+            )
+
+        if error is None:
+            assert acquire() == package
+        else:
+            with pytest.raises(adapter.ResearchCutError, match=error):
+                acquire()
+            assert not package.exists()
+
+    assert waits == expected_waits
+    attempts = len(expected_waits) + 1
+    assert [request["method"] for request in state.requests] == [
+        "GET",
+        *["POST", "GET"] * attempts,
+    ]
+    assert [request["authorization"] for request in state.requests] == [
+        f"Bearer fake-token-{index}" for index in range(len(state.requests))
+    ]
+
+
+def test_slow_catalog_rechecks_count_against_cut_retry_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = _snapshot()
+    state = _ServerState(
+        [_catalog_record(snapshot)],
+        cut_refusals=[("clip_cuts_busy", "30")] * 3,
+    )
+    now = 0.0
+    catalog_seconds = 23
+    cut_times: list[float] = []
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    class SlowCatalog:
+        def __init__(self, *handlers: Any) -> None:
+            self.opener = build_opener(*handlers)
+
+        def open(self, request: Any, timeout: float) -> Any:
+            if request.get_method() == "GET":
+                advance(min(catalog_seconds, timeout))
+                if timeout < catalog_seconds:
+                    raise TimeoutError
+            else:
+                assert timeout == adapter.REQUEST_TIMEOUT_SECONDS
+                cut_times.append(now)
+            return self.opener.open(request, timeout=timeout)
+
+    monkeypatch.setattr(adapter, "build_opener", SlowCatalog)
+    monkeypatch.setattr(adapter, "monotonic", lambda: now, raising=False)
+    monkeypatch.setattr(adapter, "sleep", advance)
+    with _serve(state) as origin, pytest.raises(adapter.ResearchCutBusyError):
+        adapter.acquire_research_cut(
+            snapshot,
+            tmp_path / "research",
+            research_origin=origin,
+            catalog_origin=origin,
+            bearer="fake-token",
+        )
+
+    assert cut_times == [23, 76]
+    assert now == catalog_seconds + adapter.MAX_CUT_RETRY_WAIT_SECONDS
+
+
+def test_stop_during_cut_busy_wait_does_not_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = _snapshot()
+    state = _ServerState(
+        [_catalog_record(snapshot)], cut_refusals=[("clip_cuts_busy", "30")]
+    )
+
+    def stop_wait(seconds: float) -> None:
+        assert seconds == 30
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(adapter, "sleep", stop_wait)
+    with _serve(state) as origin, pytest.raises(KeyboardInterrupt):
+        adapter.acquire_research_cut(
+            snapshot,
+            tmp_path / "research",
+            research_origin=origin,
+            catalog_origin=origin,
+            bearer="fake-token",
+        )
+    assert [request["method"] for request in state.requests] == ["GET", "POST", "GET"]
 
 
 def test_non_loopback_origins_are_refused() -> None:

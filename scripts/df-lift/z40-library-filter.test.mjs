@@ -18,8 +18,8 @@ const quotes = [
 const filters = patch => ({ ...initialFilters(), ...patch });
 
 test("defaults: All, no query, All usage, newest first; a stored sort is kept", () => {
-  assert.deepEqual(initialFilters(), { kind: "all", query: "", use: "all", logger: "", label: "", sort: "new", short: false, thumb: 40 });
-  assert.deepEqual(initialFilters({ sort: "title" }), { kind: "all", query: "", use: "all", logger: "", label: "", sort: "title", short: false, thumb: 40 });
+  assert.deepEqual(initialFilters(), { kind: "all", query: "", use: "all", logger: "", label: "", from: "", sort: "new", short: false, thumb: 40 });
+  assert.deepEqual(initialFilters({ sort: "title" }), { kind: "all", query: "", use: "all", logger: "", label: "", from: "", sort: "title", short: false, thumb: 40 });
   assert.equal(initialFilters({ sort: "sideways" }).sort, "new");
   assert.deepEqual([KINDS, USES], [["all", "footage", "quotes"], ["all", "unused", "used"]]);
 });
@@ -167,6 +167,28 @@ test("clear resets the search and usage, preserves sort and viable Show, and rec
   assert.deepEqual({ ...g, ...clearMatchFilters(g, [], quotes) }, filters({ sort: "title" }));
 });
 
+test("r3 From filter lists stored origin names and separates native from imported items", async () => {
+  const { importOrigins } = await import("../../packages/project-service-host/browser/next/z40-library-filter.js");
+  const mark = { originProjectId: "origin", originProjectName: "Stored project" };
+  const native = { ...footage[0], loggerId: "ada", loggerName: "Ada", labels: ["Tide"] };
+  const imported = { ...footage[1], importMark: mark, labels: ["Fog"] };
+  const importedQuote = { ...quotes[0], importMark: mark, loggerId: "ada", loggerName: "Ada" };
+  const inventory = [native, imported], qs = [importedQuote, quotes[1]];
+  assert.deepEqual(importOrigins([...inventory, ...qs]), [["origin", "From: Stored project"]]);
+  assert.deepEqual(importOrigins([native]), []);
+  const used = [{ ...native, scriptCount: 1 }, { ...imported, scriptCount: 0 }], unused = [{ ...importedQuote, useCount: 0 }];
+  assert.match(planLibrary(filters({ from: "origin" }), used, unused, { imports: true }).count, /^1 quote · 1 of 2 clips · 0 used in the script/);
+  assert.match(planLibrary(filters({ from: "" }), used, unused, { imports: true }).count, /1 used in the script/);
+  let plan = planLibrary(filters({ from: "origin" }), inventory, qs);
+  assert.deepEqual([...plan.footageShown], [imported.id]);
+  assert.deepEqual([...plan.quotesShown], [importedQuote.id]);
+  plan = planLibrary(filters({ from: "this", logger: "ada", label: "Tide" }), inventory, qs);
+  assert.deepEqual([...plan.footageShown], [native.id]);
+  assert.equal(plan.quotesShown.size, 0);
+  assert.deepEqual(clearMatchFilters(filters({ logger: "ada", label: "Tide", from: "origin" }), inventory, qs),
+    { query: "", use: "all", kind: "all", logger: "", label: "", from: "" });
+});
+
 test("real metadata filters combine by ID and label across authorized cards, not display name", () => {
   const clips = [{ ...footage[0], loggerId: "a", loggerName: "Same", labels: ["Harbor"] },
     { ...footage[1], loggerId: "b", loggerName: "Same", labels: ["Fog"] }];
@@ -180,7 +202,7 @@ test("real metadata filters combine by ID and label across authorized cards, not
   assert.equal(footageShown(clips[1], filters({ logger: "a" })), false);
   assert.equal(quoteShown(q[1], filters({ label: "Harbor" })), false);
   assert.deepEqual(clearMatchFilters(filters({ logger: "a", label: "Harbor" }), clips, q),
-    { query: "", use: "all", logger: "", label: "", kind: "all" });
+    { query: "", use: "all", logger: "", label: "", from: "", kind: "all" });
 });
 
 test("presentation preferences are actor-scoped, validated and do not save filters", () => {

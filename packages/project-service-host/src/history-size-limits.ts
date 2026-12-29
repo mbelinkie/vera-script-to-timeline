@@ -1,13 +1,13 @@
 // Shared by the service, `npm run history:size` and scripts/stt-qa-ops.mjs. The backup tool runs in plain
 // Node, so this file imports nothing.
 
-/** Append-only tables: everything that grows because every saved edit is kept (#540). Builds and presenter recording
- * analyses are not edits; they show only in the size of the whole database. */
+/** Append-only tables that keep saved edits and Prompter snapshots. Builds and presenter recording
+ * analyses show only in the size of the whole database. */
 export const HISTORY_TABLES = [
   "stt_document_revisions", "stt_live_updates", "stt_live_materializations", "stt_live_clients",
   "stt_idea_revisions", "stt_ideas_mutation_receipts", "stt_comment_events", "stt_settings_revisions",
   "stt_project_title_mutations", "stt_document_checkpoints", "stt_checkpoint_approvals",
-  "stt_document_restores", "stt_subtitle_copy_revisions",
+  "stt_document_restores", "stt_subtitle_copy_revisions", "stt_prompter_exports",
 ] as const;
 
 const GB = 1e9;

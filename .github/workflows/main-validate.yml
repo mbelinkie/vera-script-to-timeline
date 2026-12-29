@@ -49,3 +49,21 @@ jobs:
             *) exit 1 ;;
           esac
           gh workflow run validate.yml --ref main
+
+  unavailable-owners:
+    name: Verify unavailable controls have open issues
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check current issue owners
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/df-lift/unavailable-owner-check.mjs

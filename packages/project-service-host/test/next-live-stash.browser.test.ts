@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
+import { decodeMessage } from "@vera/project-collaboration";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
-import { researchRangeFixture } from "./research-range-fixture.js";
-import { caret, prose, savedTexts, shows, studio, undoFocused } from "./next-live-studio.js";
+import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
+import { actAndHold, caret, interceptable, narration, place, prose, savedTexts, shows, studio, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #2229: a Stash item's own actions in a signed-in session, with someone else writing.
 async function stashRow(page: Page, rowId: string) {
@@ -178,6 +180,274 @@ it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, a
   } finally { await browser.close(); await f.stop(); }
 }, 90_000);
 
+it("#2267 creates Stash notes and logged clips at the approved top and section controls", async () => {
+  const f = await researchRangeFixture({ signedIn: true });
+  const browser = await chromium.launch();
+  try {
+    const owner = f.host.actors.owner!, start = await f.head(), sectionId = randomUUID();
+    const document = structuredClone(start.document);
+    document.stashSections = [{ id: sectionId, title: "Later", rowIds: [] }];
+    await f.host.documents.putDocument(f.host.projectId, owner, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document });
+    const address = f.host.origin + "/next/?project=" + f.host.projectId + "&panel=stash";
+    const errors: string[] = [];
+    const open = async (who: "owner" | "viewer") => {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await context.addCookies([{ name: "qa_account", value: f.host.cookies[who]!.slice(11),
+        url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      return page;
+    };
+    const page = await open("owner");
+    const top = page.locator("[data-addnote]"), menu = page.locator("[data-addnotemenu]");
+    const sectionNote = page.locator('[data-secnote="' + sectionId + '"]');
+    const sectionClip = page.locator('[data-secclip="' + sectionId + '"]');
+    const input = page.locator("[data-noteedit]");
+    const outline = async () => (await f.head()).document.stashOutline ?? [];
+    const notes = async () => {
+      const saved = (await f.head()).document;
+      const rows = saved.stash?.flatMap(bundle => bundle.rows) ?? [];
+      return (saved.stashOutline ?? []).filter(entry => entry.kind === "note").map(entry => {
+        const row = rows.find(row => row.id === entry.rowId);
+        return { id: entry.rowId, sectionId: entry.sectionId, text: row?.type === "narration" ? row.text : null };
+      });
+    };
+    const before = await f.head();
+    await top.click();
+    await input.fill("Not saved");
+    await input.press("Escape");
+    await input.waitFor({ state: "detached" });
+    expect(await f.head()).toEqual(before);
+
+    async function addNote(trigger: typeof top, text: string, count: number) {
+      await trigger.click();
+      await input.fill(text);
+      await input.press("Enter");
+      await expect.poll(async () => (await notes()).length).toBe(count);
+      // Enter starts a fresh note; Escape discards that blank draft.
+      await expect.poll(() => input.inputValue()).toBe("");
+      await input.press("Escape");
+      await input.waitFor({ state: "detached" });
+    }
+    const initialNotes = (await notes()).length;
+    await addNote(top, "First thought", initialNotes + 1);
+    await addNote(top, "New first thought", initialNotes + 2);
+    await addNote(sectionNote, "Later thought", initialNotes + 3);
+    const created = await notes();
+    expect(created.slice(0, 2).map(row => [row.sectionId, row.text])).toEqual([
+      [null, "New first thought"], [null, "First thought"],
+    ]);
+    expect(created.at(-1)).toMatchObject({ sectionId, text: "Later thought" });
+
+    const picker = page.locator("[data-picker]");
+    const choices = picker.locator("[data-lib]");
+    const openTopPicker = async () => { await menu.click(); await page.locator("[data-addclip]").click(); };
+    const beforeCancel = await f.head();
+    await openTopPicker();
+    await choices.first().waitFor();
+    await picker.locator("[data-pickerx]").click();
+    await picker.waitFor({ state: "detached" });
+    expect(await f.head()).toEqual(beforeCancel);
+
+    const beforeClips = await outline();
+    await openTopPicker();
+    await choices.first().click();
+    await picker.waitFor({ state: "detached" });
+    await expect.poll(async () => (await outline()).length).toBe(beforeClips.length + 1);
+    const topClip = (await outline())[0]!;
+    expect(topClip).toMatchObject({ kind: "clip", sectionId: null });
+    await sectionClip.click();
+    await choices.first().click();
+    await picker.waitFor({ state: "detached" });
+    await expect.poll(async () => (await outline()).length).toBe(beforeClips.length + 2);
+    const last = (await outline()).at(-1)!;
+    expect(last).toMatchObject({ kind: "clip", sectionId });
+    expect(last.rowId).not.toBe(topClip.rowId);
+    const persisted = await f.head();
+    const clips = persisted.document.stash!.flatMap(bundle => bundle.rows)
+      .filter(row => [topClip.rowId, last.rowId].includes(row.id));
+    expect(clips).toHaveLength(2);
+    for (const row of clips) {
+      expect(row).toMatchObject({ type: "visual_only", researchClip: { clipId: loggedRange.id, researchProjectId: loggedRange.projectId, clipVersion: 3,
+        loggedSelection: { exportStartMs: 24_000, exportEndMs: 32_000 } } });
+    }
+    expect(persisted.document.activeDraft).toEqual(before.document.activeDraft);
+    const reader = await open("viewer");
+    for (const id of [...created.map(row => row.id), topClip.rowId, last.rowId])
+      await reader.locator('[data-sitem="' + id + '"]').waitFor();
+    expect(await reader.locator("[data-addnote], [data-addnotemenu], [data-secnote], [data-secclip]").count()).toBe(0);
+    expect(await f.head()).toEqual(persisted);
+    await page.locator("[data-undo]").click();
+    await expect.poll(outline).toEqual([topClip, ...beforeClips]);
+    expect(await notes()).toEqual(created);
+    await page.locator("[data-undo]").click();
+    await expect.poll(outline).toEqual(beforeClips);
+    await page.locator("[data-undo]").click();
+    await expect.poll(notes).toEqual(created.slice(0, -1));
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await f.stop();
+  }
+}, 90_000);
+
+const noteBox = (page: Page) => page.locator("[data-noteedit]");
+const savedNotes = async (h: Fixture) => {
+  const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+  const rows = document.stash?.flatMap(bundle => bundle.rows) ?? [];
+  return (document.stashOutline ?? []).map(entry => rows.find(row => row.id === entry.rowId))
+    .map(row => row?.type === "narration" ? row.text : null);
+};
+const shownNotes = (page: Page) => page.locator("[data-cmt-stash] [data-sitem]").count();
+
+it("#2267 leaving a blank note leaves the caret where the writer clicked", async () => {
+  await studio(["alpha beta"], async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=stash");
+    await page.locator("[data-addnote]").click();
+    await noteBox(page).fill("Kept");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => savedNotes(h)).toEqual(["Kept"]);
+    expect(await noteBox(page).inputValue()).toBe("");
+    await prose(page, rows[0]!).click();
+    await noteBox(page).waitFor({ state: "detached" });
+    // The click's own caret, not one the test puts back.
+    await expect.poll(async () => (await place(page))?.[0]).toBe(rows[0]);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" gamma");
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha beta gamma"]);
+    expect(await savedNotes(h)).toEqual(["Kept"]);
+    // Leaving the script draws the saved note as an ordinary Stash item.
+    await page.keyboard.press("Escape");
+    await expect.poll(() => shownNotes(page)).toBe(1);
+    expect(await page.locator("[data-z44-note-line]").count()).toBe(0);
+  });
+}, 60_000);
+
+it("#2267 a note saved by clicking away leaves the caret in the script", async () => {
+  await studio(["alpha beta"], async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=stash", interceptable);
+    await page.locator("[data-addnote]").click();
+    await noteBox(page).fill("Clicked away");
+    const save = await actAndHold(page, "command", "the note", () => prose(page, rows[0]!).click());
+    await caret(page, rows[0]!, 10);
+    await page.keyboard.type(" ga");
+    await save.continue();
+    await expect.poll(() => savedNotes(h)).toEqual(["Clicked away"]);
+    await page.keyboard.type("mma");
+    // A redraw after the pause above holds typing in a hidden box for a moment, then puts the caret back.
+    await expect.poll(() => place(page), { timeout: 10_000 }).toEqual([rows[0], 16, 16]);
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha beta gamma"]);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => shownNotes(page)).toBe(1);
+  });
+}, 60_000);
+
+it("#2267 words typed straight after Enter reach the next note", async () => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const page = await open("owner", "&panel=stash", interceptable);
+    await page.locator("[data-addnote]").click();
+    await page.keyboard.type("First");
+    const save = await actAndHold(page, "command", "the note", () => page.keyboard.press("Enter"));
+    await page.keyboard.type("Sec");
+    await save.continue();
+    await expect.poll(() => savedNotes(h)).toEqual(["First"]);
+    await page.keyboard.type("ond");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Third");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => savedNotes(h)).toEqual(["First", "Second", "Third"]);
+    await page.keyboard.press("Escape");
+    await noteBox(page).waitFor({ state: "detached" });
+    await expect.poll(() => shownNotes(page)).toBe(3);
+  });
+}, 60_000);
+
+it("#2267 a refused note keeps its words, and a collaborator's own Stash note does not refuse it", async () => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const page = await open("owner", "&panel=stash", interceptable), peer = await open("editor", "&panel=stash");
+    await page.locator("[data-addnote]").click();
+    await page.keyboard.type("Mine");
+    const save = await actAndHold(page, "command", "the note", () => page.keyboard.press("Enter"));
+    await page.keyboard.type("More");
+    await save.abort();
+    await expect.poll(() => noteBox(page).inputValue()).toBe("Mine\nMore");
+    expect(await savedNotes(h)).toEqual([]);
+    expect(await noteBox(page).evaluate(node => node === document.activeElement)).toBe(true);
+    await peer.locator("[data-addnote]").click();
+    await peer.keyboard.type("Theirs");
+    await peer.keyboard.press("Enter");
+    await expect.poll(() => savedNotes(h)).toEqual(["Theirs"]);
+    // Whether or not their note has arrived here yet, the next Enter keeps or saves the words.
+    await expect.poll(async () => {
+      if (await noteBox(page).inputValue()) await noteBox(page).press("Enter");
+      return (await savedNotes(h)).sort();
+    }).toEqual(["Mine\nMore", "Theirs"]);
+  });
+}, 60_000);
+
+it("#2267 switching windows keeps a half-written note open and unsaved", async () => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const page = await open("owner", "&panel=stash");
+    await page.locator("[data-addnote]").click();
+    await page.keyboard.type("Half ");
+    // What Chromium sends when the window loses focus: the box stays the active element.
+    await noteBox(page).evaluate(node => { node.dispatchEvent(new FocusEvent("blur")); });
+    await page.evaluate(() => new Promise(done => { setTimeout(done, 500); }));
+    expect(await savedNotes(h)).toEqual([]);
+    await page.keyboard.type("written");
+    expect(await noteBox(page).inputValue()).toBe("Half written");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => savedNotes(h)).toEqual(["Half written"]);
+  });
+}, 60_000);
+
+const withSection = async (h: Fixture) => {
+  const { document, revision } = await h.documents.getDocument(h.projectId, h.actors.owner!), id = randomUUID();
+  await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: revision, clientMutationId: randomUUID(),
+    document: { ...document, stashSections: [{ id, title: "Later", rowIds: [] }] } });
+  return id;
+};
+const longNote = "A longer thought that runs on for several lines in the narrow Stash panel, ".repeat(3).trim();
+
+it.each(["+ Note", "+ Clip"])("#2267 one click on %s below a long unsaved note saves it and opens", async label => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const id = await withSection(h), page = await open("owner", "&panel=stash");
+    await page.locator(`[data-secnote="${id}"]`).click();
+    await page.keyboard.type(longNote);
+    const next = page.locator(label === "+ Note" ? `[data-secnote="${id}"]` : `[data-secclip="${id}"]`);
+    const box = (await next.boundingBox())!;
+    // A person holds the button for a moment: nothing may move before they let go.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => new Promise(done => { setTimeout(done, 150); }));
+    expect(await next.boundingBox()).toEqual(box);
+    await page.mouse.up();
+    if (label === "+ Note") await expect.poll(() => noteBox(page).inputValue()).toBe("");
+    else await page.locator("[data-picker]").waitFor();
+    await expect.poll(() => savedNotes(h)).toEqual([longNote]);
+    if (label === "+ Note") {
+      await page.keyboard.type("Next");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => savedNotes(h)).toEqual([longNote, "Next"]);
+    }
+  });
+}, 60_000);
+
+it("#2267 clicking another panel's tab saves the note being written", async () => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const page = await open("owner", "&panel=stash");
+    await page.locator("[data-addnote]").click();
+    await page.keyboard.type("Before I go");
+    await page.locator('[data-z11-tab="comments"]').click();
+    await page.locator("[data-cmt-stash]").waitFor({ state: "hidden" });
+    await expect.poll(() => savedNotes(h)).toEqual(["Before I go"]);
+  });
+}, 60_000);
+
 // #2252: minimal red/green oracle. The old selection button was inert.
 it("#2252 stashes only the selected repeated word as a note, saves and undoes", async () => {
   await studio(["alpha beta alpha delta", "whole row"], async ({ h, rows, open }) => {
@@ -298,5 +568,124 @@ it("#2252 preserves selected visual ownership, whole-row identity, reload and Vi
     expect(denied.status).toBe(403);
     expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(unchanged);
+  });
+}, 120_000);
+
+// #2429: saved preorder, real native keyboard activation, and personal disclosure
+// for both signed-in roles. No document/command write is needed to view a branch.
+it("#2429 folds only a note's descendants with click, Enter and Space, independently for Editor and Viewer", async () => {
+  await studio(["group first", "group second", "script stays"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved(), sectionId = randomUUID(), groupId = randomUUID();
+    const parent = narration("Outer note"), child = narration("Inner note"), deep = narration("Deep note");
+    const leaf = narration("Deep leaf"), sibling = narration("Sibling note");
+    const other = narration("Other branch"), otherLeaf = narration("Other leaf");
+    let edited = start.document;
+    const apply = (command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      edited = result.document;
+    };
+    apply({ kind: "create_stash_section", sectionId, title: "Saved outline" });
+    const note = (row: ReturnType<typeof narration>, parentRowId: string | null, afterRowId: string | null) =>
+      apply({ kind: "create_stash_note", row, bundleId: randomUUID(), sectionId, parentRowId, afterRowId });
+    note(parent, null, null);
+    note(child, parent.id, null);
+    note(deep, child.id, null);
+    note(leaf, deep.id, null);
+    note(sibling, parent.id, child.id);
+    apply({ kind: "stash_group_rows", rowIds: [rows[0]!, rows[1]!], bundleId: randomUUID(),
+      groupId, sectionId, parentRowId: parent.id, afterRowId: sibling.id });
+    note(other, null, parent.id);
+    note(otherLeaf, other.id, null);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: edited });
+    const before = await saved();
+    const all = [parent.id, child.id, deep.id, leaf.id, sibling.id, rows[0]!, rows[1]!, other.id, otherLeaf.id];
+    expect(before.document.stashOutline?.map(entry => entry.rowId)).toEqual(all);
+    const writes: string[] = [];
+    const watch = (page: Page) => {
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.origin === h.origin && !["GET", "HEAD", "OPTIONS"].includes(request.method()) &&
+            /\/(?:document|command|extras-operations|checkpoints|row-operations|comment-operations)$/u.test(url.pathname))
+          writes.push(request.method() + " " + url.pathname);
+      });
+      page.on("websocket", socket => {
+        if (new URL(socket.url()).pathname !== `/authoring/projects/${h.projectId}/collaboration`) return;
+        socket.on("framesent", ({ payload }) => {
+          if (typeof payload !== "string" && decodeMessage(payload)?.type === "clientUpdate")
+            writes.push("collaboration clientUpdate");
+        });
+      });
+      return Promise.resolve();
+    };
+    const editor = await open("editor", "&panel=stash", watch);
+    const viewer = await open("viewer", "&panel=stash", watch);
+    await expect.poll(() => editor.locator("[data-topline1] [data-chip]").getAttribute("aria-label")).toBe("Your role: Editor");
+    await expect.poll(() => viewer.locator("[data-topline1] [data-chip]").getAttribute("aria-label")).toBe("Your role: Viewer, read only");
+    const root = (page: Page) => page.locator("[data-cmt-stash]");
+    const fold = (page: Page, id: string) => root(page).locator(`button[data-z44-note-fold="${id}"]`);
+    const item = (page: Page, id: string) => root(page).locator(`[data-sitem="${id}"]`);
+    const visible = (page: Page, ids: string[]) => expect.poll(() => root(page).locator("[data-sitem]")
+      .evaluateAll(nodes => nodes.map(node => node.getAttribute("data-sitem")))).toEqual(ids);
+    const state = async (page: Page, id: string, title: string, expanded: boolean) => {
+      const button = fold(page, id);
+      await expect.poll(() => button.count()).toBe(1);
+      expect(await button.getAttribute("data-z44-unwired")).toBeNull();
+      expect(await button.getAttribute("data-unavailable-control")).toBeNull();
+      expect(await button.getAttribute("aria-disabled")).not.toBe("true");
+      expect(await button.getAttribute("aria-expanded")).toBe(String(expanded));
+      expect(await item(page, id).getAttribute("aria-expanded")).toBe(String(expanded));
+      expect(await button.getAttribute("aria-label")).toBe((expanded ? "Collapse" : "Expand") + " items under “" + title + "”");
+      expect(await button.innerText()).toBe(expanded ? "▾" : "▸");
+    };
+    const counts = await root(editor).locator("[data-breakdown]").innerText();
+    for (const page of [editor, viewer]) {
+      await visible(page, all);
+      // Exercise the pre-existing chevron first: the pinned baseline must fail
+      // because clicking it leaves descendants visible, not because a new
+      // data-z44-note-fold test selector is absent.
+      const existingArrow = item(page, parent.id).locator(`button[data-chev="${parent.id}"]`);
+      expect(await existingArrow.count()).toBe(1);
+      await existingArrow.click();
+      await visible(page, [parent.id, other.id, otherLeaf.id]);
+      await state(page, parent.id, parent.text, false);
+      await existingArrow.click();
+      await visible(page, all);
+      await state(page, parent.id, parent.text, true);
+      expect(await fold(page, leaf.id).count()).toBe(0);
+    }
+    for (const [page, peer] of [[editor, viewer], [viewer, editor]] as const) {
+      const parentFold = fold(page, parent.id);
+      await fold(page, child.id).click();
+      await visible(page, all.filter(id => id !== deep.id && id !== leaf.id));
+      await state(page, child.id, child.text, false);
+      await parentFold.click();
+      await visible(page, [parent.id, other.id, otherLeaf.id]);
+      await state(page, parent.id, parent.text, false);
+      expect(await parentFold.evaluate(node => node === document.activeElement)).toBe(true);
+      expect(await root(page).locator("[data-breakdown]").innerText()).toBe(counts);
+      await visible(peer, all);
+      expect(await saved()).toEqual(before);
+      // Reopening the outer note restores the nested note's own folded state.
+      await page.keyboard.press("Enter");
+      await visible(page, all.filter(id => id !== deep.id && id !== leaf.id));
+      await state(page, parent.id, parent.text, true);
+      await state(page, child.id, child.text, false);
+      expect(await parentFold.evaluate(node => node === document.activeElement)).toBe(true);
+      await page.keyboard.press("Space");
+      await visible(page, [parent.id, other.id, otherLeaf.id]);
+      await state(page, parent.id, parent.text, false);
+      await page.keyboard.press("Space");
+      await visible(page, all.filter(id => id !== deep.id && id !== leaf.id));
+      await fold(page, child.id).focus();
+      await page.keyboard.press("Enter");
+      await visible(page, all);
+      await state(page, child.id, child.text, true);
+      expect(await saved()).toEqual(before);
+    }
+    expect(writes).toEqual([]);
+    expect(await saved()).toEqual(before);
   });
 }, 120_000);

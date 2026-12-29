@@ -277,7 +277,9 @@ export async function prepareYouTubeWatchPage(
     // Its block is as wide as the column, so measure the lines themselves.
     // A long comment is cut short: only lines in the picture count.
     let cutAt = window.innerHeight;
-    for (let node = text; node; node = node.parentElement) {
+    // The body and root don't clip: theirs is the page's own scroll. The live
+    // page's body scrolls and has no height, which cut off every line.
+    for (let node = text; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
       if (getComputedStyle(node).overflowY !== "visible") cutAt = Math.min(cutAt, node.getBoundingClientRect().bottom);
     }
     const lineEnds = text ? [...lines.getClientRects()].filter(({ width, top, bottom }) => width > 0 && (top + bottom) / 2 < cutAt)
