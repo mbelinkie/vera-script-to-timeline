@@ -86,3 +86,5 @@
   .z77-read-text { position: relative; top: -0.3px; }
   .z77-passage[data-out] { padding-bottom: 12.4px; }
 }
+.z77-last-label { padding: 0 6px; border: 1px solid #e9ae59; border-radius: 4px; background: #fff5e3; color: #7b4506; font: 600 10.5px/16px Inter, sans-serif; }
+.z77-note-line[data-last-prompter] { color: #f0d39b; }
