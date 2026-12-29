@@ -582,10 +582,10 @@ class PublicResolveAdapter:
         self.project = self.manager.CreateProject(name)
         if self.project is None:
             raise StudioSpikeError(f"CreateProject failed for {name}")
+        self.expected_project_name = name
         self.pool = self.project.GetMediaPool()
         if self.pool is None:
             raise StudioSpikeError("created project has no media pool")
-        self.expected_project_name = name
 
     def configure_project(self, settings: Mapping[str, str]) -> None:
         for key, value in settings.items():

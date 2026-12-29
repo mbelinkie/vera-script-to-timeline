@@ -46,18 +46,14 @@ class ParentStudioDriver:
         self.reopened_readback = reopened_readback
         self.wait_seconds = wait_seconds
 
-    def _validate(self, attestation: Path, digest: str, request_id: str) -> None:
+    def _pinned_request(
+        self, attestation: Path, digest: str, request_id: str
+    ) -> dict[str, Any]:
         if request_id != self.request_id:
             raise BuildStageProblem(
                 BuildProblemCode.PACKAGE_MISMATCH, "parent request identity changed"
             )
         request = _request(self.request_path, self.request_sha256)
-        try:
-            package = load_verified_package_v2(attestation, digest)
-        except PackageChangedError as error:
-            raise BuildStageProblem(
-                BuildProblemCode.PACKAGE_CHANGED, str(error)
-            ) from error
         if (
             self.request_path
             != self.request_path.parent.parent / "vera-delivery-v2" / "request.json"
@@ -66,10 +62,26 @@ class ParentStudioDriver:
             or request.get("externalScripting") != "Local"
             or request.get("attestationPath") != str(attestation.absolute())
             or request.get("attestationSha256") != digest
-            or request.get("packageDir") != str(package.root)
+            or request.get("projectName") != request.get("timelineName")
+        ):
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_MISMATCH,
+                "Local parent request is not the exact disposable package",
+            )
+        return request
+
+    def _validate(self, attestation: Path, digest: str, request_id: str) -> None:
+        request = self._pinned_request(attestation, digest, request_id)
+        try:
+            package = load_verified_package_v2(attestation, digest)
+        except PackageChangedError as error:
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_CHANGED, str(error)
+            ) from error
+        if (
+            request.get("packageDir") != str(package.root)
             or request.get("projectName") != package.attestation["projectName"]
             or request.get("timelineName") != package.attestation["timelineName"]
-            or request.get("projectName") != request.get("timelineName")
         ):
             raise BuildStageProblem(
                 BuildProblemCode.PACKAGE_MISMATCH,
@@ -180,7 +192,9 @@ class ParentStudioDriver:
     def inspect_build(
         self, attestation: Path, digest: str, request_id: str
     ) -> Mapping[str, Any]:
-        self._validate(attestation, digest, request_id)
+        # The immutable request and parent evidence can establish what the
+        # worker did even if the package has changed since it was dispatched.
+        self._pinned_request(attestation, digest, request_id)
         return self._terminal_result(
             status(self.request_path, self.request_sha256), digest
         )
