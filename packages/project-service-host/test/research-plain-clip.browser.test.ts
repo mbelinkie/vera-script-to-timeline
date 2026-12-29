@@ -17,7 +17,7 @@ import { narration } from "./next-live-studio.js";
 const browserFile = (name: string) => JSON.stringify(fileURLToPath(new URL(`../browser/${name}`, import.meta.url)));
 
 it("shows plain Research metadata and reports missing or changed local previews without offering transcript trim", async () => {
-  const bundle = await build({ bundle: true, write: false, format: "iife", globalName: "fixture", stdin: {
+  const bundle = await build({ bundle: true, write: false, format: "esm", stdin: {
     resolveDir: fileURLToPath(new URL("../browser", import.meta.url)),
     contents: `export { renderRows } from ${browserFile("view.js")};
       export { mountOccurrenceFootage } from ${browserFile("research-panel.js")};
@@ -33,7 +33,11 @@ it("shows plain Research metadata and reports missing or changed local previews 
     const page = await browser.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+    await page.evaluate(async (source) => {
+      const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+      try { Object.assign(window, { fixture: await import(url) }); }
+      finally { URL.revokeObjectURL(url); }
+    }, bundle.outputFiles[0]!.text);
     const plain = plainOccurrence(800000);
     const logged = researchOccurrence(800100, false);
     const cards = await page.evaluate(({ blocks, stashRow }) => {
