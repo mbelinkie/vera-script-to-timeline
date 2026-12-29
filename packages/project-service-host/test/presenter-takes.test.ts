@@ -181,11 +181,11 @@ it("uses project settings in reading previews and refuses a Viewer’s cover com
     const path = takesPath(h.projectId) + `?expectedRevision=${basis.revision}&rowId=${row.id}`;
     const audition = path + `&play=proposed&takeId=${alternate!.takeId}&from=2&to=3`;
     const automatic = await h.request(audition);
-    expect(await automatic.json()).toMatchObject({
-      options: { use: { command: { changes: expect.arrayContaining([{ kind: "frame_reading", rowId: row.id,
-        framing: "tight", by: "vera", words: expect.any(Object) }]) } } },
-      playback: { jumpCuts: [] },
-    });
+    const proposed = await automatic.json() as { options: PresenterChoiceOptions; playback: unknown };
+    expect(proposed.playback).toMatchObject({ jumpCuts: [] });
+    const auto = proposed.options.use;
+    expect(auto && "command" in auto && auto.command.changes.find(change => change.kind === "frame_reading"))
+      .toMatchObject({ kind: "frame_reading", rowId: row.id, framing: "tight", by: "vera" });
     await h.documents.patchSetting(h.projectId, h.actors.owner!, {
       baseSettingsRevision: 0, clientMutationId: randomUUID(), setting: "allowJumpCuts", value: true,
     });

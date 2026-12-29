@@ -603,7 +603,7 @@ it("shares the cover with an Editor, keeps the Viewer read-only, and undoes the 
       await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).click();
       const fixed = (page: Page) => page.getByRole("region", { name: "Join after 1", exact: true });
       for (const page of [owner, editor]) await fixed(page).getByText(/Cover card added/u).waitFor();
-      const linked = narrationRow((await fixture.saved()).document, 0).presenterCuts![0]!.coverPayloadId;
+      const linked = narrationRow((await fixture.saved()).document, 0).presenterCuts![0].coverPayloadId;
       expect(linked).toBeTruthy();
       // A second editor's independent write must survive the first editor's Undo.
       await editor.getByRole("checkbox", { name: "Shortlist Take 3", exact: true }).click();
