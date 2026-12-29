@@ -168,7 +168,7 @@ describe("capture worker lease lifecycle", () => {
       expectedCaptureRowVersion: capture.rowVersion,
       trigger: { kind: "now", commandId: randomUUID(), selectionIntent: { kind: "none" } },
     }, PRINCIPAL)).rejects.toMatchObject({ code: "request_invalid" });
-    const claim = (supportedProfileDigests: string[]) => disabled.claimLease({
+    const claim = (supportedProfileDigests: [string, ...string[]]) => disabled.claimLease({
       schemaVersion: "public-page-capture-worker/v1", messageType: "claim_lease",
       clientRequestId: randomUUID(), workerInstallationId: WORKER_ID, supportedProfileDigests,
     });

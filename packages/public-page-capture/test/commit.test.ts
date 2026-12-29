@@ -484,8 +484,10 @@ describe("atomic capture commit", () => {
       value.runtime.browser = "chromium";
       value.network.evidenceClass = "live";
       value.network.actualConnectionCount = 1;
-      value.network.peerConnections = [{ host: "www.youtube.com", address: "93.184.216.34", port: 443,
-        addressClass: "public", matchedAdmission: true, connectedAt: "2026-09-08T16:00:01Z" }];
+      // The generated V1 IP union is an intersection type; the strict runtime schema
+      // verifies this fixture's actual string address.
+      Object.assign(value.network, { peerConnections: [{ host: "www.youtube.com", address: "93.184.216.34", port: 443,
+        addressClass: "public", matchedAdmission: true, connectedAt: "2026-09-08T16:00:01Z" }] });
     };
     await queue(service, captureId, 1);
     const staged = await stageForCommit(service, png, [], true, undefined, live);
@@ -495,7 +497,7 @@ describe("atomic capture commit", () => {
       (v: CaptureObservationProvenance) => { v.runtime.sandbox = "synthetic_fixture"; },
       (v: CaptureObservationProvenance) => { v.runtime.browser = "synthetic_fixture"; },
       (v: CaptureObservationProvenance) => { v.network.actualConnectionCount = 2; },
-      (v: CaptureObservationProvenance) => { v.network.peerConnections[0]!.address = "127.0.0.1"; },
+      (v: CaptureObservationProvenance) => { Object.assign(v.network.peerConnections[0]!, { address: "127.0.0.1" }); },
       (v: CaptureObservationProvenance) => { v.network.evidenceClass = "synthetic"; },
       (v: CaptureObservationProvenance) => { v.network.actualConnectionCount = 0; v.network.peerConnections = []; },
     ]) {
