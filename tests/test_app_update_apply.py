@@ -55,8 +55,11 @@ class UpdateTransport(FakeTransport):
         status: str,
         receipt_digest: str | None,
         reason: str | None,
+        *,
+        partial_project_name: str | None = None,
     ) -> None:
         assert (job_id, epoch) == (self.data["jobId"], self.epoch)
+        assert partial_project_name is None  # Update jobs use their own result transport.
         if stage == "update_apply" and self.stale_on_write_check and self.reports:
             raise _AgentStaleSnapshot("head advanced")
         if stage == "update_apply" and self.on_write_check and self.reports:
