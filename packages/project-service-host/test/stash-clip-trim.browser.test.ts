@@ -318,6 +318,8 @@ it.each([
 
     // A real read-only role uses the existing Stash access gate.
     if (signedIn) {
+      // The fixture provisions a Researcher identity, but membership is opt-in.
+      await f.host.addResearcher();
       for (const role of ["viewer", "researcher"] as const) {
         const reader = await browser.newContext({ viewport: { width, height } });
         try {
