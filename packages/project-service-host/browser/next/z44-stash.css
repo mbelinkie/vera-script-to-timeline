@@ -38,6 +38,7 @@
   outline: 2px solid #c49b50;
   outline-offset: -2px;
 }
+[data-df-family="z44-stash"][data-df-variant] [data-z44-note-fold][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-secmorest][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-more][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-done][data-df-node]:focus-visible,

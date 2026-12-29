@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
+import { decodeMessage } from "@vera/project-collaboration";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
-import { actAndHold, caret, interceptable, place, prose, savedTexts, shows, studio, undoFocused, type Fixture } from "./next-live-studio.js";
+import { actAndHold, caret, interceptable, narration, place, prose, savedTexts, shows, studio, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #2229: a Stash item's own actions in a signed-in session, with someone else writing.
 async function stashRow(page: Page, rowId: string) {
@@ -522,5 +524,124 @@ it("#2252 preserves selected visual ownership, whole-row identity, reload and Vi
     expect(denied.status).toBe(403);
     expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(unchanged);
+  });
+}, 120_000);
+
+// #2429: saved preorder, real native keyboard activation, and personal disclosure
+// for both signed-in roles. No document/command write is needed to view a branch.
+it("#2429 folds only a note's descendants with click, Enter and Space, independently for Editor and Viewer", async () => {
+  await studio(["group first", "group second", "script stays"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved(), sectionId = randomUUID(), groupId = randomUUID();
+    const parent = narration("Outer note"), child = narration("Inner note"), deep = narration("Deep note");
+    const leaf = narration("Deep leaf"), sibling = narration("Sibling note");
+    const other = narration("Other branch"), otherLeaf = narration("Other leaf");
+    let edited = start.document;
+    const apply = (command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      edited = result.document;
+    };
+    apply({ kind: "create_stash_section", sectionId, title: "Saved outline" });
+    const note = (row: ReturnType<typeof narration>, parentRowId: string | null, afterRowId: string | null) =>
+      apply({ kind: "create_stash_note", row, bundleId: randomUUID(), sectionId, parentRowId, afterRowId });
+    note(parent, null, null);
+    note(child, parent.id, null);
+    note(deep, child.id, null);
+    note(leaf, deep.id, null);
+    note(sibling, parent.id, child.id);
+    apply({ kind: "stash_group_rows", rowIds: [rows[0]!, rows[1]!], bundleId: randomUUID(),
+      groupId, sectionId, parentRowId: parent.id, afterRowId: sibling.id });
+    note(other, null, parent.id);
+    note(otherLeaf, other.id, null);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: edited });
+    const before = await saved();
+    const all = [parent.id, child.id, deep.id, leaf.id, sibling.id, rows[0]!, rows[1]!, other.id, otherLeaf.id];
+    expect(before.document.stashOutline?.map(entry => entry.rowId)).toEqual(all);
+    const writes: string[] = [];
+    const watch = (page: Page) => {
+      page.on("request", request => {
+        const url = new URL(request.url());
+        if (url.origin === h.origin && !["GET", "HEAD", "OPTIONS"].includes(request.method()) &&
+            /\/(?:document|command|extras-operations|checkpoints|row-operations|comment-operations)$/u.test(url.pathname))
+          writes.push(request.method() + " " + url.pathname);
+      });
+      page.on("websocket", socket => {
+        if (new URL(socket.url()).pathname !== `/authoring/projects/${h.projectId}/collaboration`) return;
+        socket.on("framesent", ({ payload }) => {
+          if (typeof payload !== "string" && decodeMessage(payload)?.type === "clientUpdate")
+            writes.push("collaboration clientUpdate");
+        });
+      });
+      return Promise.resolve();
+    };
+    const editor = await open("editor", "&panel=stash", watch);
+    const viewer = await open("viewer", "&panel=stash", watch);
+    await expect.poll(() => editor.locator("[data-topline1] [data-chip]").getAttribute("aria-label")).toBe("Your role: Editor");
+    await expect.poll(() => viewer.locator("[data-topline1] [data-chip]").getAttribute("aria-label")).toBe("Your role: Viewer, read only");
+    const root = (page: Page) => page.locator("[data-cmt-stash]");
+    const fold = (page: Page, id: string) => root(page).locator(`button[data-z44-note-fold="${id}"]`);
+    const item = (page: Page, id: string) => root(page).locator(`[data-sitem="${id}"]`);
+    const visible = (page: Page, ids: string[]) => expect.poll(() => root(page).locator("[data-sitem]")
+      .evaluateAll(nodes => nodes.map(node => node.getAttribute("data-sitem")))).toEqual(ids);
+    const state = async (page: Page, id: string, title: string, expanded: boolean) => {
+      const button = fold(page, id);
+      await expect.poll(() => button.count()).toBe(1);
+      expect(await button.getAttribute("data-z44-unwired")).toBeNull();
+      expect(await button.getAttribute("data-unavailable-control")).toBeNull();
+      expect(await button.getAttribute("aria-disabled")).not.toBe("true");
+      expect(await button.getAttribute("aria-expanded")).toBe(String(expanded));
+      expect(await item(page, id).getAttribute("aria-expanded")).toBe(String(expanded));
+      expect(await button.getAttribute("aria-label")).toBe((expanded ? "Collapse" : "Expand") + " items under “" + title + "”");
+      expect(await button.innerText()).toBe(expanded ? "▾" : "▸");
+    };
+    const counts = await root(editor).locator("[data-breakdown]").innerText();
+    for (const page of [editor, viewer]) {
+      await visible(page, all);
+      // Exercise the pre-existing chevron first: the pinned baseline must fail
+      // because clicking it leaves descendants visible, not because a new
+      // data-z44-note-fold test selector is absent.
+      const existingArrow = item(page, parent.id).locator(`button[data-chev="${parent.id}"]`);
+      expect(await existingArrow.count()).toBe(1);
+      await existingArrow.click();
+      await visible(page, [parent.id, other.id, otherLeaf.id]);
+      await state(page, parent.id, parent.text, false);
+      await existingArrow.click();
+      await visible(page, all);
+      await state(page, parent.id, parent.text, true);
+      expect(await fold(page, leaf.id).count()).toBe(0);
+    }
+    for (const [page, peer] of [[editor, viewer], [viewer, editor]] as const) {
+      const parentFold = fold(page, parent.id);
+      await fold(page, child.id).click();
+      await visible(page, all.filter(id => id !== deep.id && id !== leaf.id));
+      await state(page, child.id, child.text, false);
+      await parentFold.click();
+      await visible(page, [parent.id, other.id, otherLeaf.id]);
+      await state(page, parent.id, parent.text, false);
+      expect(await parentFold.evaluate(node => node === document.activeElement)).toBe(true);
+      expect(await root(page).locator("[data-breakdown]").innerText()).toBe(counts);
+      await visible(peer, all);
+      expect(await saved()).toEqual(before);
+      // Reopening the outer note restores the nested note's own folded state.
+      await page.keyboard.press("Enter");
+      await visible(page, all.filter(id => id !== deep.id && id !== leaf.id));
+      await state(page, parent.id, parent.text, true);
+      await state(page, child.id, child.text, false);
+      expect(await parentFold.evaluate(node => node === document.activeElement)).toBe(true);
+      await page.keyboard.press("Space");
+      await visible(page, [parent.id, other.id, otherLeaf.id]);
+      await state(page, parent.id, parent.text, false);
+      await page.keyboard.press("Space");
+      await visible(page, all.filter(id => id !== deep.id && id !== leaf.id));
+      await fold(page, child.id).focus();
+      await page.keyboard.press("Enter");
+      await visible(page, all);
+      await state(page, child.id, child.text, true);
+      expect(await saved()).toEqual(before);
+    }
+    expect(writes).toEqual([]);
+    expect(await saved()).toEqual(before);
   });
 }, 120_000);
