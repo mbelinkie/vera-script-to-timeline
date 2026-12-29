@@ -39,6 +39,12 @@ function createSession(document) {
   const cardOf = id => [...script().querySelectorAll("[data-z33-quote]")].find(card => card.getAttribute("data-z33-card") === id);
   const changed = (state, field) => changedWords(field, state.inputs[field].value, state.saved[field]);
 
+  function warnBeforeUnload(event) {
+    if (!open || !FIELDS.some(([field]) => changed(open, field))) return;
+    event.preventDefault();
+    event.returnValue = "";
+  }
+
   function say(state, message = "") {
     state.status?.remove();
     state.status = null;
@@ -53,7 +59,7 @@ function createSession(document) {
   function refresh(state, values) {
     for (const [field] of FIELDS) {
       const input = state.inputs[field];
-      if (input.value === state.saved[field] && input.value !== values[field]) input.value = values[field];
+      if (!changed(state, field) && state.saved[field] !== values[field]) input.value = values[field];
       state.saved[field] = values[field];
     }
   }
@@ -100,6 +106,7 @@ function createSession(document) {
     if (!open) { releaseOverlay(document, close); return; }
     const state = open, card = cardOf(state.basis.eventId);
     open = null;
+    document.defaultView?.removeEventListener?.("beforeunload", warnBeforeUnload);
     for (const [field] of FIELDS) {
       if (!changed(state, field)) continue;
       const { value } = state.inputs[field];
@@ -127,6 +134,7 @@ function createSession(document) {
       release: ctx.edits.holdBlurRefresh() };
     open.node.addEventListener("change", leave);
     open.node.addEventListener("focusout", leave);
+    document.defaultView?.addEventListener?.("beforeunload", warnBeforeUnload);
     claimOverlay(document, close);
     attach(card);
     // The card grows under the script's range lines, and again if the quote's field is made taller.
