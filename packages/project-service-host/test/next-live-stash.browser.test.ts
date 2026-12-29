@@ -215,9 +215,26 @@ it("#2241 stashes Sorting rows by drag and keyboard, puts one back, discards, th
     expect(await saved()).toEqual(initial);
     await shows(b, ["alpha one", "beta two", "gamma three", "delta four"]);
 
+    // The words say which row to put back, so they must be readable on the light Stash.
+    const contrast = () => pending(rows[0]!).locator("[data-z56-pending-text]").evaluate(node => {
+      const parts = (color: string) => color.match(/[\d.]+/gu)!.map(Number);
+      const light = (color: string) => {
+        const [r, g, b] = parts(color).slice(0, 3).map(value => value / 255)
+          .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4) as [number, number, number];
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      let behind: Element | null = node;
+      while (behind && parts(getComputedStyle(behind).backgroundColor)[3] === 0) behind = behind.parentElement;
+      const [low, high] = [getComputedStyle(node).color, getComputedStyle(behind!).backgroundColor].map(light)
+        .sort((x, y) => x - y) as [number, number];
+      return (high + 0.05) / (low + 0.05);
+    });
+    expect(await contrast()).toBeGreaterThan(4.5);
+
     // Changing the Stash view does not accept or discard the trial.
     await a.getByRole("button", { name: "From the script", exact: true }).click();
     await a.waitForURL(/stash-view=script/u);
+    await expect.poll(contrast).toBeGreaterThan(4.5);
     await pending(rows[0]!).locator("[data-more]").click();
     const menu = a.locator("[data-z56-pending-menu]");
     expect(await menu.getByRole("menuitem").allTextContents()).toEqual(["Put back in the list"]);

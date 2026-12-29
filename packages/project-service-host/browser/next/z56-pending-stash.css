@@ -6,7 +6,7 @@
 [data-z56-pending-stash] { margin: 6px 10px; display: grid; gap: 6px; }
 [data-z56-pending-out] { position: relative; padding: 8px 32px 8px 10px; border: 1px dashed #c49b50; border-radius: 5px; }
 [data-z56-pending-label], [data-z56-pending-why] { font-size: 11px; color: #6d5316; }
-[data-z56-pending-text] { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+[data-z56-pending-text] { color: #16181c; margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 [data-z56-pending-more] { position: absolute; top: 5px; right: 5px; cursor: pointer; }
 [data-z56-pending-menu] { margin-top: 6px; }
 [data-z56-pending-menu] button { cursor: pointer; }
