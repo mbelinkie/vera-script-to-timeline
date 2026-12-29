@@ -7,9 +7,9 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { withCapture } from "./capture.mjs";
+import { capture as captureOnce, withCapture } from "./capture.mjs";
 import { emitFamily } from "./emit.mjs";
-import { familyMembers } from "./regenerate.mjs";
+import { familyMembers } from "./recipe.mjs";
 import { driftError } from "./drift-detail.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
@@ -22,7 +22,7 @@ async function read(file) {
   }
 }
 
-export async function emitFromSpec(spec, capture) {
+export async function emitFromSpec(spec, capture = captureOnce) {
   const snapshots = [];
   let rules;
   for (const member of familyMembers(spec)) {
