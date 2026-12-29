@@ -652,9 +652,9 @@ it("serves the exact 29.97 frame range and synced sound through the private prev
         const metadata = await fetch(mediaPath, { headers: { "x-vera-session": sessionProof, "x-vera-authoring": "1" } });
         if (!metadata.ok) throw new Error("Could not read presenter metadata (" + metadata.status + ")");
         await metadata.json();
-        const clip = document.createElement("video");
+        const clip = window.document.createElement("video");
         clip.muted = true;
-        document.body.append(clip);
+        window.document.body.append(clip);
         clip.src = mediaPath + "/video";
         await clip.play();
         return clip.videoWidth;
