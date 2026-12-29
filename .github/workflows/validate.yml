@@ -261,8 +261,9 @@ jobs:
     # fails on a drifted design file, a design state that does not render the
     # same twice, missing Inter, or a locked region that no longer matches.
     # Six shards: each viewport split three ways by render group.
-    # Pull requests skip it when no changed path can reach the pictures
-    # (scripts/ci-areas.mjs); main always runs it.
+    # Pull requests run it only when they change a design, a generated page file,
+    # the comparison itself, config or an unknown path (scripts/ci-areas.mjs);
+    # main always runs it.
     name: Design fidelity (${{ matrix.viewport }}, ${{ matrix.shard }}/3)
     needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' && needs.classify.outputs.fidelity != 'false' }}
