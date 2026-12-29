@@ -726,7 +726,7 @@ export async function handleResearchMedia(
   if (!owner) return response(404, { error: "research_occurrence_unavailable" });
   const pin = owner.pin;
   if (isPlainResearchClipV2(pin)) {
-    if (action !== "saved") return response(422, { error: "research_binding_unsupported" });
+    if (action !== "saved") return response(404, { error: "research_occurrence_unavailable" });
     const result = await previewPlainClip(pin, research.catalog, request.signal);
     const latest = await read();
     if (!latest.ok) return latest;
