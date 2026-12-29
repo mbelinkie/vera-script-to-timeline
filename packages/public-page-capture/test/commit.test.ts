@@ -519,7 +519,27 @@ describe("atomic capture commit", () => {
     expect(await db.query("SELECT count(*)::int AS count FROM capture_revision_pdf_representations")).toMatchObject({ rows: [{ count: 1 }] });
     const target: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
       resourceId: randomUUID(), resourceVersionDigest: sha256("saved"), occurrenceId: randomUUID() };
-    await expect(service.readPageRepresentationManifest(PROJECT_ID, revision.revisionId, target, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
+    const watchPin = { captureId, revisionId: revision.revisionId, rasterDigest: sha256(png) };
+    await expect(service.readSavedWatchPage(target, PRINCIPAL, watchPin, "abcdefghijk"))
+      .rejects.toMatchObject({ code: "resource_not_found" });
+    const use = await service.recordRevisionUseDecision({
+      schemaVersion: "public-page-capture-api/v1", messageType: "record_revision_use_decision", projectId: PROJECT_ID,
+      revisionId: revision.revisionId, context: target, decision: "preview_acknowledged",
+      clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
+    }, PRINCIPAL);
+    await service.selectRevision({
+      schemaVersion: "public-page-capture-api/v1", messageType: "select_revision", projectId: PROJECT_ID,
+      revisionId: revision.revisionId, target, expectedPreviousSelectionId: null, reason: "manual",
+      requiredUseDecisionId: use.effectId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
+    }, PRINCIPAL);
+    const later = { ...target, resourceVersionDigest: sha256("later save") };
+    expect(await service.readSavedWatchPage(later, PRINCIPAL, watchPin, "abcdefghijk")).toEqual(png);
+    await expect(service.readSavedWatchPage(later, PRINCIPAL, watchPin, "otherVideo1"))
+      .rejects.toMatchObject({ code: "resource_not_found" });
+    await expect(service.readSavedWatchPage({ ...later, occurrenceId: randomUUID() }, PRINCIPAL, watchPin, "abcdefghijk"))
+      .rejects.toMatchObject({ code: "resource_not_found" });
+    const unselected = { ...target, occurrenceId: randomUUID() };
+    await expect(service.readPageRepresentationManifest(PROJECT_ID, revision.revisionId, unselected, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
     await service.addExplicitPin({ schemaVersion: "public-page-capture-api/v1", messageType: "add_explicit_pin",
       projectId: PROJECT_ID, revisionId: revision.revisionId, clientRequestId: randomUUID(),
       idempotencyKey: randomUUID(), source: target }, PRINCIPAL);

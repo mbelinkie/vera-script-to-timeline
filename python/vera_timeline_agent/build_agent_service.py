@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -62,14 +63,19 @@ from .build_submission_inputs import (
     frozen_source_file,
 )
 from .build_timeline_once import exclusive_resolve_build
-from .media_preparation import MediaTools
+from .media_preparation import MediaTools, rational
 from .narration.models import canonical_json_bytes
 from .ordinary_pdf_build import (
     OrdinaryPdfBuild,
     authorize_ordinary_pdf,
     freeze_ordinary_pdf,
 )
-from .prep_media_pages import bind_page_captures, cued_page_occurrences
+from .prep_media_pages import (
+    bind_page_captures,
+    cued_page_occurrences,
+    read_frozen_page_raster,
+    watch_page_placements,
+)
 from .timeline_update_baseline import publish
 from .update_apply_job import (
     UpdateRefusal,
@@ -360,6 +366,9 @@ class LoopbackBuildTransport:
                     or response.headers.get("Cache-Control") != "no-store"
                 ):
                     raise AgentTransportRefusal("unsafe agent response")
+                length = response.headers.get("Content-Length")
+                if length is not None and len(raw) < int(length):
+                    raise _AgentTransportUnavailable("incomplete agent response")
             result: Any = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
             if not isinstance(result, dict):
                 raise AgentTransportRefusal("invalid agent response")
@@ -689,14 +698,25 @@ def _freeze_page_inputs(
         for payload, _ in cued_page_occurrences(document)
         if payload["payloadId"] not in delivered
     ]
-    if not payload_ids:
+    watch = watch_page_placements(document)
+    if not payload_ids and not watch:
         return dependencies, {}
-    if read_page is None:
-        raise AgentTransportRefusal("prepared page inputs unavailable")
     media_paths: dict[str, str] = {}
+    watch_paths: dict[str, Path] = {}
     tools = MediaTools()
-    for payload_id in payload_ids:
-        transfer = read_page(payload_id)
+    for payload_id in [*payload_ids, *watch]:
+        outcome = (
+            inputs / f"youtube-outcome-{_uuid(payload_id)}.json"
+            if payload_id in watch
+            else None
+        )
+        retained = outcome is not None and (outcome.exists() or outcome.is_symlink())
+        if retained and outcome is not None:
+            transfer = _read_page_outcome(outcome)
+        elif read_page is not None:
+            transfer = read_page(payload_id)
+        else:
+            raise AgentTransportRefusal("prepared page inputs unavailable")
         page_inputs = transfer.get("pageInputs")
         if (
             transfer.get("snapshotDigest") != manifest["snapshotDigest"]
@@ -709,6 +729,37 @@ def _freeze_page_inputs(
         if not raster_root.is_absolute() or ".." in raster_root.parts:
             raise AgentTransportRefusal("invalid page capture root")
         try:
+            if outcome is not None:
+                handoff = page_inputs["handoff"]
+                raster = _bind_watch_page(
+                    payload_id,
+                    watch[payload_id],
+                    prepared,
+                    handoff,
+                    raster_root,
+                    inputs,
+                )
+                if raster is not None:
+                    watch_paths[f"youtube-page:{payload_id}"] = raster
+                    handoff = {
+                        "youtubePage": handoff["youtubePage"],
+                        "rasterPath": str(raster),
+                    }
+                if not retained:
+                    publish_immutable_output(
+                        outcome,
+                        canonical_json_bytes(
+                            {
+                                "snapshotDigest": manifest["snapshotDigest"],
+                                "pageInputs": {
+                                    "projectRoot": str(inputs),
+                                    "handoff": handoff,
+                                },
+                            }
+                        ),
+                    )
+                watch_paths[f"youtube-outcome:{payload_id}"] = outcome
+                continue
             bind_page_captures(
                 document,
                 prepared,
@@ -729,7 +780,107 @@ def _freeze_page_inputs(
     return canonical_json_bytes(prepared), {
         "build-document": projected,
         **{name: Path(path) for name, path in media_paths.items()},
+        **watch_paths,
     }
+
+
+def _read_page_outcome(path: Path) -> dict[str, Any]:
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("invalid page outcome file")
+        with path.open("rb") as stream:
+            raw = stream.read(_MAX_PAGE_RESPONSE + 1)
+        if len(raw) > _MAX_PAGE_RESPONSE:
+            raise ValueError("page outcome exceeds limit")
+        value = json.loads(raw, object_pairs_hook=_unique)
+        if not isinstance(value, dict):
+            raise ValueError("invalid page outcome")
+        return value
+    except (ValueError, OSError) as error:
+        raise AgentTransportRefusal("frozen page outcome unavailable") from error
+
+
+def _bind_watch_page(
+    payload_id: str,
+    placement: dict[str, Any],
+    dependencies: dict[str, Any],
+    handoff: dict[str, Any],
+    raster_root: Path,
+    inputs: Path,
+) -> Path | None:
+    if set(handoff) == {"youtubePage", "rasterPath"}:
+        page = handoff["youtubePage"]
+        pin = placement["payload"]["youtubePresentation"]["capture"]
+        if (
+            not isinstance(page, dict)
+            or page.get("payloadId") != payload_id
+            or page.get("capture") != pin
+            or not isinstance(handoff["rasterPath"], str)
+        ):
+            raise ValueError("YouTube picture differs from its saved pin")
+        raw = read_frozen_page_raster(
+            {
+                "payloadId": payload_id,
+                "rasterPath": handoff["rasterPath"],
+                "rasterDigest": pin["rasterDigest"],
+            },
+            raster_root,
+        )
+        raster = inputs / f"youtube-page-{_uuid(payload_id)}.png"
+        _immutable(raster, raw, 32 * 1024 * 1024)
+        dependencies.setdefault("youtubePages", []).append(page)
+        return raster
+
+    slate = handoff.get("youtubeSlate")
+    if set(handoff) != {"youtubeSlate"} or not isinstance(slate, dict):
+        raise ValueError("Missing YouTube picture or slate")
+    payload = slate.get("payload")
+    if (
+        not isinstance(payload, dict)
+        or payload.get("payloadId") != payload_id
+        or payload.get("pictureKind") != "intentional_placeholder"
+    ):
+        raise ValueError("Invalid YouTube slate")
+    placement["payload"] = payload
+    if "visualOnlyTiming" in placement:
+        if not isinstance(slate.get("timing"), dict):
+            raise ValueError("Invalid YouTube slate timing")
+        previous = placement["visualOnlyTiming"]
+        selected = previous.get("selectedSourceRange")
+        resolutions = [
+            item
+            for item in dependencies["occurrenceResolutions"]
+            if item["payloadId"] == payload_id
+        ]
+        if (
+            slate.get("sourceRateUnknown")
+            and selected
+            and not previous.get("placementDuration")
+            and len(resolutions) == 1
+        ):
+            # The clip read was refused. Its accepted occurrence metadata
+            # still carries the actual source clock for the placeholder hold.
+            source_rate = rational(
+                resolutions[0]["logicalSourceBounds"]["frameRate"], positive=True
+            )
+            timeline_rate = rational(
+                dependencies["timeline"]["frameRate"], positive=True
+            )
+            frames = math.ceil(selected["durationFrames"] * timeline_rate / source_rate)
+            slate["timing"]["durationOverrideMs"] = math.floor(
+                frames * 1000 / timeline_rate
+            )
+        placement["visualOnlyTiming"] = slate["timing"]
+        placement.pop("researchClip", None)
+        placement.pop("frameBinding", None)
+    else:
+        placement["playoutPolicy"] = "match_structural_interval"
+    dependencies["occurrenceResolutions"] = [
+        item
+        for item in dependencies["occurrenceResolutions"]
+        if item["payloadId"] != payload_id
+    ]
+    return None
 
 
 def project_bar_results(evidence: dict[str, Any], build_id: str) -> dict[str, Any]:
@@ -1261,6 +1412,16 @@ class LocalBuildAgentService:
             if fetch_page is not None
             else None,
         )
+        slated_sources: set[str] = set()
+        if "build-document" in page_inputs:
+            watch_ids = watch_page_placements(json.loads(manifest["documentJson"]))
+            remaining = json.loads(dependencies)["occurrenceResolutions"]
+            remaining_sources = {item["mediaReferenceId"] for item in remaining}
+            slated_sources = {
+                item["mediaReferenceId"]
+                for item in json.loads(checked)["occurrenceResolutions"]
+                if item["payloadId"] in watch_ids
+            } - remaining_sources
         submission = json.dumps(
             {
                 key: manifest[key]
@@ -1366,9 +1527,16 @@ class LocalBuildAgentService:
                 raise AgentTransportRefusal(
                     "The selected countdown could not be retrieved and verified."
                 ) from None
-        try:
-            for source_id, (revision, digest) in pins.items():
-                path = inputs / f"source-{source_id}.bin"
+        unavailable_slates: set[str] = set()
+        for source_id, (revision, digest) in pins.items():
+            try:
+                # A source used solely by a slate is not a build input. A
+                # later successful read cannot change the snapshot identity.
+                destination = (
+                    None
+                    if source_id in slated_sources
+                    else inputs / f"source-{source_id}.bin"
+                )
                 frozen = frozen_source_file(
                     authority,
                     self.project_id,
@@ -1376,15 +1544,17 @@ class LocalBuildAgentService:
                     revision,
                     digest,
                     self.accepted_source_roots,
-                    path,
+                    destination,
                     preserve_image_suffix=True,
                 )
-                assert frozen is not None
-                source_inputs[f"source:{source_id}"] = frozen
-        except FrozenInputRefusal:
-            raise AgentTransportRefusal(
-                "trusted accepted source bytes unavailable"
-            ) from None
+                if frozen is not None:
+                    source_inputs[f"source:{source_id}"] = frozen
+            except FrozenInputRefusal:
+                if source_id not in slated_sources:
+                    raise AgentTransportRefusal(
+                        "trusted accepted source bytes unavailable"
+                    ) from None
+                unavailable_slates.add(source_id)
 
         def current() -> dict[str, Any]:
             live = _checked_frozen(
@@ -1407,6 +1577,8 @@ class LocalBuildAgentService:
                         self.ordinary_pdf, self.project_id, job_id, pdf_requests
                     )
                 for source_id, (revision, digest) in pins.items():
+                    if source_id in unavailable_slates:
+                        continue
                     frozen_source_file(
                         authority,
                         self.project_id,
