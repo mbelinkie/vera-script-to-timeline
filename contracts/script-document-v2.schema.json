@@ -3799,7 +3799,7 @@
           "then": {
             "properties": {
               "pictureKind": { "const": "image" },
-              "source": { "properties": { "kind": { "const": "media_reference" } }, "required": ["kind"] }
+              "source": { "type": "object", "properties": { "kind": { "const": "media_reference" } }, "required": ["kind"] }
             }
           }
         },
