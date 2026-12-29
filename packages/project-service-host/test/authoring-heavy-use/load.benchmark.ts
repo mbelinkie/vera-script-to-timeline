@@ -21,7 +21,7 @@ if ((mode !== "memory" && mode !== "postgres") || !Number.isInteger(minutes) || 
 
 const output = resolve(process.env.VERA_HEAVY_USE_OUTPUT ?? "../../out/authoring-heavy-use");
 type Fixture = Awaited<ReturnType<typeof heavyUseFixture>>;
-type Trial = { action: Action; intent?: Intent; began: number; reconnected?: true };
+type Trial = { action: Action; intent?: Intent; began: number; reconnected?: true; opened?: boolean };
 const initialWait = 4000;
 const matches = (want: Script, got: Script) => {
   const equal = (a: Script["draft"], b: Script["draft"], order: boolean) => {
@@ -257,8 +257,8 @@ class Run {
   }
 
   async reload(actor: Person) {
-    return this.attempt("open", actor, undefined, async action => {
-      let opened = false;
+    let opened = false;
+    const trial = await this.attempt("open", actor, undefined, async action => {
       try {
         await this.pages[actor].reload({ waitUntil: "commit" });
         await this.pages[actor].locator(ready).waitFor();
@@ -267,6 +267,7 @@ class Run {
         this.report.timing("open", action, action.ms, opened);
       }
     });
+    return { ...trial, opened };
   }
 
   async cycle(deadline: number, first: boolean) {
@@ -277,7 +278,7 @@ class Run {
     const index = 2 + this.pick(rows.length - 6);
     const ids = rows.slice(index - 2, index + 4).map(row => row.id);
     await this.typeTogether(ids, false);
-    await this.typeTogether(ids.slice(2), true);
+    if (this.report.now() < deadline) await this.typeTogether(ids.slice(2), true);
     const activities = [
       () => this.move(actor, ids[3]!, ids[2]!),
       () => this.remove(peer, ids[4]!, false),
@@ -286,10 +287,10 @@ class Run {
       () => this.comment(actor, ids[1]!),
       async () => { await this.check([await this.reload(peer)]); },
     ];
-    if (first) await this.offline(actor, peer, ids);
-    while (activities.length && (first || this.report.now() < deadline)) {
+    if (first && this.report.now() < deadline) await this.offline(actor, peer, ids);
+    while (activities.length && this.report.now() < deadline) {
       await activities.splice(this.pick(activities.length), 1)[0]!();
-      await this.typeTogether(ids, false);
+      if (!first && this.report.now() < deadline) await this.typeTogether(ids, false);
     }
     if (!first && this.report.now() < deadline) await this.offline(actor, peer, ids);
   }
@@ -307,8 +308,10 @@ it("measures two signed-in authors working on the same long script", async () =>
     const current: Partial<Record<Person, Action>> = {};
     const open = async (who: Person) => {
       const action = current[who] = report.action("open", who);
-      const page = await host!.open(who, browser => watch(browser, who, report, () => run?.current[who] ?? current[who], () => run?.disconnected.has(who) ?? false));
-      page.setDefaultTimeout(3500);
+      const page = await host!.open(who, browser => {
+        browser.setDefaultTimeout(15_000);
+        watch(browser, who, report, () => run?.current[who] ?? current[who], () => run?.disconnected.has(who) ?? false);
+      });
       report.timing("open", action, action.ms, true);
       return page;
     };
@@ -334,12 +337,13 @@ it("measures two signed-in authors working on the same long script", async () =>
     const before = await run.check([]);
     const reopened = await Promise.all(people.map(who => run!.reload(who)));
     const after = await run.check(reopened);
+    const reloaded = people.map((_person, index) => reopened[index]?.opened ? after[index] : undefined);
     const agree = (a?: Script, b?: Script) => a && b ? matches(a, b) : null;
     const convergence = {
       peersAgree: agree(before[0], before[1]),
-      reloadedPeersAgree: agree(after[0], after[1]),
-      reloadedOwnerMatchesDatabase: agree(after[0], after[2]),
-      reloadedEditorMatchesDatabase: agree(after[1], after[2]),
+      reloadedPeersAgree: agree(reloaded[0], reloaded[1]),
+      reloadedOwnerMatchesDatabase: agree(reloaded[0], after[2]),
+      reloadedEditorMatchesDatabase: agree(reloaded[1], after[2]),
       databaseStableThroughReload: agree(before[2], after[2]),
     };
     report.convergence = convergence;

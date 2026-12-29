@@ -58,7 +58,7 @@ export async function rowMenu(page: Page, row: string, action: "delete" | "stash
   const button = page.locator(`[data-cmt-rm-item="${action}"]`);
   await button.waitFor();
   dispatch();
-  await button.click();
+  await button.click({ noWaitAfter: true });
 }
 export async function moveRow(page: Page, row: string, before: string, dispatch: () => void) {
   const from = page.url();
@@ -76,7 +76,7 @@ export async function moveRow(page: Page, row: string, before: string, dispatch:
     const accept = page.locator("[data-z56-dialog] [data-oaccept]");
     await accept.waitFor();
     dispatch();
-    await accept.click();
+    await accept.click({ noWaitAfter: true });
     await page.locator("#z20-script [data-prose]").first().waitFor();
   } catch (error) {
     if (new URL(page.url()).searchParams.has("z56-state")) {
