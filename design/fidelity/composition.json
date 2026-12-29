@@ -469,15 +469,6 @@
       ]
     },
     {
-      "id": "settings.resolve.check",
-      "area": "header-settings",
-      "control": "Check Resolve again",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2431",
-      "sites": [
-        "project-settings-sections.js#resolveRow"
-      ]
-    },
-    {
       "id": "settings.render-presets.add",
       "area": "header-settings",
       "control": "Add render preset from Resolve",
@@ -538,15 +529,6 @@
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2253",
       "sites": [
         "project-settings-sections.js#delivery"
-      ]
-    },
-    {
-      "id": "settings.paid.prefer-captions",
-      "area": "header-settings",
-      "control": "Prefer source captions",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2260",
-      "sites": [
-        "project-settings-sections.js#paid"
       ]
     },
     {
@@ -688,6 +670,9 @@
     ],
     "settings.catalog.no-limit.no-client": [
       "project-settings-sections.js#limit"
+    ],
+    "settings.catalog.source-captions.no-client": [
+      "project-settings-sections.js#paid"
     ],
     "footer.pace.no-settings": [
       "footer.js#createFooter"

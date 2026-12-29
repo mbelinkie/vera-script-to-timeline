@@ -1,26 +1,34 @@
 import { keepFocus, show, button } from "./settings-dom.js";
+import { catalogProducer } from "./catalog-settings-client.js";
 
 const paidServicesPath = "/paid-services";
 const paidVersion = value => Number.isInteger(value) && value >= 0 && value <= 2147483647;
 const validMicros = value => value === null || Number.isSafeInteger(value) && value >= 0;
-const pendingSaves = new WeakMap();
+const pendingPaidServiceSaves = new WeakMap();
+const pendingSourceCaptionsSaves = new WeakMap();
+
+async function waitForSaves(pendingSaves, client) {
+  const saves = pendingSaves.get(client);
+  if (saves?.size) await Promise.allSettled(saves);
+}
 
 // The three cards share a response. A reopened panel reads it after any saves
 // submitted by the previous mount have settled.
 export function catalogPaidServicesReader(client) {
   let pending;
   return request => pending ??= (async () => {
-    const saves = pendingSaves.get(client);
-    if (saves?.size) await Promise.allSettled(saves);
+    await waitForSaves(pendingPaidServiceSaves, client);
     return request(paidServicesPath);
   })().finally(() => { pending = undefined; });
 }
 
-function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valueKey, draw }) {
+function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valueKey, draw,
+  pendingSaves = pendingPaidServiceSaves }) {
   const client = settings.catalogSettings;
   const lifetime = new AbortController(), { signal } = lifetime;
-  // A submitted save belongs to the project. Closing the card only cancels reads.
-  const request = (path, method, body) => client.settings(path, method ? undefined : signal, method, body);
+  const request = path => client.settings(path, signal);
+  // A submitted save and its confirmation belong to the project.
+  const saveRequest = (path, method, body) => client.settings(path, undefined, method, body);
   const status = h("span", "ps-note", { role: "status" });
   row.append(status);
   const focus = keepFocus(row);
@@ -36,7 +44,7 @@ function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valu
   }
   async function load(message) {
     try {
-      current = await read(request);
+      current = await read(request, signal);
       status.textContent = message;
     } catch {
       current = undefined;
@@ -51,7 +59,7 @@ function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valu
     render();
     let saves = pendingSaves.get(client);
     if (!saves) pendingSaves.set(client, saves = new Set());
-    const submitted = write(request, current.version, value).finally(() => { saves.delete(submitted); });
+    const submitted = write(saveRequest, current.version, value).finally(() => { saves.delete(submitted); });
     saves.add(submitted);
     try {
       const saved = await submitted;
@@ -62,9 +70,15 @@ function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valu
     } catch (error) {
       if (signal.aborted) return;
       refused = error.status === 403;
-      await load(refused ? "The catalog refused the change." : error.status === 409 ?
+      const message = refused ? "The catalog refused the change." : error.status === 409 ?
         "This setting changed. Check the current value and choose again." :
-        "Could not confirm the change. Check the current value before trying again.");
+        "Could not confirm the change. Check the current value before trying again.";
+      if (error.status === 409 && error.current) {
+        current = error.current;
+        status.textContent = message;
+      } else {
+        await load(message);
+      }
     } finally {
       busy = false;
       render();
@@ -205,5 +219,72 @@ export function mountCatalogServicePolicy(context, row, { service, field, meanin
   field.addEventListener("change", () => {
     if (Object.hasOwn(servicePolicies, field.value)) void control.save(field.value);
   });
+  return control.release;
+}
+
+const sourceCaptionsPath = "/settings/source-captions";
+
+function sourceCaptions(value) {
+  if (typeof value?.preferred !== "boolean" || !Number.isSafeInteger(value.version) || value.version < 1) {
+    throw new Error("Invalid source captions preference");
+  }
+  return { preferred: value.preferred, version: value.version };
+}
+
+export function mountCatalogSourceCaptions(context, row, field) {
+  const { settings, readOnly } = context;
+  const client = settings.catalogSettings;
+  const control = mountCatalogControl(context, row, {
+    valueKey: "preferred",
+    pendingSaves: pendingSourceCaptionsSaves,
+    async read(request, signal) {
+      await waitForSaves(pendingSourceCaptionsSaves, client);
+      const [value, project] = await Promise.all([
+        request(sourceCaptionsPath),
+        readOnly ? null : client.project(signal, settings.archived),
+      ]);
+      return { ...sourceCaptions(value), canEdit: catalogProducer(project?.currentUserRole) };
+    },
+    async write(request, expectedVersion, preferred) {
+      const command = { preferred, expectedVersion, idempotencyKey: crypto.randomUUID() };
+      const patch = async () => {
+        try {
+          return sourceCaptions(await request(sourceCaptionsPath, "PATCH", command));
+        } catch (error) {
+          if (error.status !== 409 || error.code !== "stale_change") throw error;
+          let current;
+          try {
+            current = sourceCaptions(error.refusal?.current);
+          } catch {
+            throw error;
+          }
+          if (current.version > expectedVersion) error.current = { ...current, canEdit: true };
+          throw error;
+        }
+      };
+      let receipt;
+      try {
+        receipt = await patch();
+      } catch (error) {
+        if (error?.status < 500 && error.status !== 408) throw error;
+        // Replay the same command so Research can resolve a write still in flight.
+        receipt = await patch();
+      }
+      if (receipt.version !== expectedVersion + 1 || receipt.preferred !== preferred) {
+        throw new Error("Unconfirmed source captions preference");
+      }
+      // Research can return a receipt for an earlier commit. Read today's value.
+      const current = { ...sourceCaptions(await request(sourceCaptionsPath)), canEdit: true };
+      if (current.version > receipt.version) {
+        throw Object.assign(new Error("Newer captions preference"), { status: 409, current });
+      }
+      return current;
+    },
+    draw(current, editable) {
+      field.checked = current?.preferred === true;
+      field.disabled = !editable;
+    },
+  });
+  field.addEventListener("change", () => { void control.save(field.checked); });
   return control.release;
 }
