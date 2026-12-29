@@ -42,7 +42,7 @@ it("shows plain Research metadata and reports missing or changed local previews 
         } }).fixture;
       const rows = document.createElement("div");
       document.body.append(rows);
-      const model = { activeDraft: { blocks, supportingItems: [] },
+      const model = { schemaVersion: "script-document/v2", activeDraft: { blocks, supportingItems: [] },
         stash: [{ id: "saved", rows: [stashRow], supportingItems: [],
           originalGap: { sectionId: null, afterRowId: blocks[0]!.id, beforeRowId: blocks[1]!.id } }],
         stashOutline: [{ rowId: stashRow.id, kind: "clip", parentRowId: null, sectionId: null }] };

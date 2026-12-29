@@ -1821,7 +1821,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
     headers: {
       "X-VERA-Authoring": opts.marker ?? "1", "Sec-Fetch-Site": opts.site ?? "same-origin",
       Origin: opts.origin ?? origin,
-      ...(path === "research-clip-label" ? { "Content-Type": "application/json" } : {}),
+      ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(opts.session ? { "X-VERA-Session": opts.session } : {}),
       ...(opts.launch ? { "X-VERA-Launch": opts.launch } : {}),
     },
@@ -1880,14 +1880,19 @@ describe("Library badge counts", () => {
 
   it("keeps the supported Footage catalog and badge available beside a player-marked row", async () => {
     const { h, head } = await setupCounts();
-    h.fake.state.extraClips = [playerResearchCandidate()];
+    const player = playerResearchCandidate();
+    h.fake.state.extraClips = [player];
     const before = structuredClone(head);
     for (const [include, playerFirst] of [[true, false], [true, true], [false, true]] as const) {
       h.fake.state.clipIncluded = include;
       h.fake.state.extraClipsFirst = playerFirst;
       const list = await h.read(`${catalog}/clips`);
       expect(list.status).toBe(200);
-      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [], labelWrites: true });
+      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [], labelWrites: true,
+        plainClips: [{ form: "player_range", transcriptEvidence: "none", researchProjectId: player.projectId,
+          clipId: player.id, clipVersion: player.version, sourceId: player.catalogVideoId,
+          source: { title: player.video.title, url: player.video.canonicalUrl, youtubeVideoId: player.video.youtubeVideoId },
+          startMs: player.selection.sourceStartMs, endMs: player.selection.sourceEndMs }] });
       const badge = await h.read(path);
       expect(badge.status).toBe(200);
       expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 1 : 0 });
@@ -1936,15 +1941,15 @@ describe("Library badge counts", () => {
 
   it("rechecks Research and Timeline access after complete catalog pagination", async () => {
     const { h } = await setupCounts();
-    const read = h.fake.catalog.clips.bind(h.fake.catalog);
-    h.fake.catalog.clips = async (...args) => {
+    const read = h.fake.catalog.placementCatalog.bind(h.fake.catalog);
+    h.fake.catalog.placementCatalog = async (...args) => {
       const clips = await read(...args);
       h.fake.state.visible = false;
       return clips;
     };
     expect((await h.read(`${catalog}/clips`)).status).toBe(403);
     h.fake.state.visible = true;
-    h.fake.catalog.clips = async (...args) => {
+    h.fake.catalog.placementCatalog = async (...args) => {
       const clips = await read(...args);
       h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
       return clips;
@@ -3539,7 +3544,8 @@ process.stdin.on("end", () => {
       const save = (document: ScriptDocumentV2, expectedRevision: number) => h.read(path, { method: "PUT", body: {
         document, expectedRevision, clientMutationId: randomUUID(),
       } });
-      expect((await save(placed.document, head.revision)).status).toBe(200);
+      const saved = await save(placed.document, head.revision);
+      expect(saved.status, await saved.clone().text()).toBe(200);
       const reload = await (await h.read(path)).json() as DocumentView;
       expect(reload.document.activeDraft.blocks[1]).toEqual(row);
       const preview = () => h.read("research-media", { method: "POST", body: {
