@@ -1469,3 +1469,131 @@ it("#2268 confirms populated deletion even when folded, preserves nesting and ID
     expect((await saved()).document.stash).toEqual(before.document.stash);
   });
 }, 90_000);
+
+it("#2269 completes and reopens saved notes, filters without deleting, reloads, undoes and refuses viewer edits", async () => {
+  await studio(["Script stays"], async ({ h, open, errors }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved(), sectionId = randomUUID();
+    const parent = narration("Parent idea"), child = narration("Child idea"), loose = narration("Loose idea");
+    let edited = start.document;
+    const apply = (command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      edited = result.document;
+    };
+    apply({ kind: "create_stash_section", sectionId, title: "Ideas" });
+    for (const [row, parentRowId] of [[parent, null], [child, parent.id], [loose, null]] as const) {
+      apply({ kind: "create_stash_note", row, bundleId: randomUUID(), sectionId, parentRowId, afterRowId: null });
+    }
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: edited });
+    const before = await saved();
+    const page = await open("owner", "&panel=stash");
+    const box = (id: string) => page.locator('[data-done="' + id + '"]');
+    const item = (id: string) => page.locator('[data-sitem="' + id + '"]');
+    const hide = page.locator("[data-hidedone]");
+    const ids = () => page.locator("[data-sitem]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-sitem")));
+    const checklist = async (id: string) => {
+      const row = (await saved()).document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === id);
+      return row?.type === "narration" ? row.stashChecklist : undefined;
+    };
+    const complete = async (id: string, checked: boolean, revision: number) => {
+      await box(id).click();
+      await expect.poll(() => checklist(id)).toMatchObject({ completed: checked, manualRevision: revision });
+      await page.locator('#next-frame[data-save="saved"]').waitFor();
+      if (!checked || !(await hide.isChecked())) await expect.poll(() => box(id).isChecked()).toBe(checked);
+    };
+    expect(await box(parent.id).getAttribute("data-z44-unwired")).toBeNull();
+    expect(await hide.getAttribute("data-z44-unwired")).toBeNull();
+    expect(await hide.isChecked()).toBe(false);
+    const initialIds = await ids(), breakdown = await page.locator("[data-breakdown]").innerText();
+    await complete(parent.id, true, 1);
+    expect(await checklist(child.id)).toBeUndefined();
+    const beforeFilter = await saved();
+    await hide.click();
+    await expect.poll(() => hide.isChecked()).toBe(true);
+    expect(await ids()).toEqual(initialIds); // unfinished child keeps the parent
+    expect(await saved()).toEqual(beforeFilter);
+    await complete(child.id, true, 1);
+    await item(parent.id).waitFor({ state: "detached" });
+    await item(child.id).waitFor({ state: "detached" });
+    expect(await ids()).toEqual([loose.id]);
+    expect(await page.locator("[data-breakdown]").innerText()).toBe(breakdown);
+    expect((await saved()).document.stashOutline).toEqual(before.document.stashOutline);
+    await page.locator("[data-undo]").click();
+    await item(child.id).waitFor();
+    expect(await checklist(child.id)).toBeUndefined();
+    expect(await checklist(parent.id)).toMatchObject({ completed: true, manualRevision: 1 });
+    expect(await ids()).toEqual(initialIds);
+    await complete(loose.id, true, 1);
+    await item(loose.id).waitFor({ state: "detached" });
+    const persisted = await saved();
+    await reloadStashSection(page, sectionId, errors);
+    expect(await hide.isChecked()).toBe(true);
+    expect(await ids()).toEqual(initialIds.filter(id => id !== loose.id));
+    expect(await saved()).toEqual(persisted);
+    await hide.click();
+    await item(loose.id).waitFor();
+    expect(await box(loose.id).isChecked()).toBe(true);
+    await complete(loose.id, false, 2);
+    expect(await ids()).toEqual(initialIds);
+    expect((await saved()).document.activeDraft).toEqual(before.document.activeDraft);
+    const viewer = await open("viewer", "&panel=stash");
+    expect(await viewer.locator("[data-done]").count()).toBe(0);
+    const beforeRefusal = await saved();
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const denied = await h.request("/authoring/command", "viewer", {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ document: beforeRefusal.document,
+        command: { kind: "set_stash_completion", rowId: loose.id, completed: true } }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    expect(await saved()).toEqual(beforeRefusal);
+  });
+}, 90_000);
+
+it("#2269 standalone logged clip completion preserves the clip identity and source", async () => {
+  const f = await researchRangeFixture({ signedIn: true });
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11),
+      url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(f.host.origin + "/next/?project=" + f.host.projectId + "&panel=stash");
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.locator("[data-addnotemenu]").click();
+    await page.locator("[data-addclip]").click();
+    await page.locator("[data-picker] [data-lib]").first().click();
+    await page.locator("[data-picker]").waitFor({ state: "detached" });
+    const outline = async () => (await f.head()).document.stashOutline ?? [];
+    await expect.poll(async () => (await outline()).some(entry => entry.kind === "clip")).toBe(true);
+    const clip = (await outline()).find(entry => entry.kind === "clip")!;
+    const row = async () => (await f.head()).document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === clip.rowId);
+    const original = await row(), originalOutline = await outline();
+    expect(original).toMatchObject({ type: "visual_only", researchClip: { clipId: loggedRange.id } });
+    const box = page.locator('[data-done="' + clip.rowId + '"]');
+    const hide = page.locator("[data-hidedone]");
+    await box.click();
+    await expect.poll(row).toMatchObject({ ...original, stashChecklist: { completed: true, manualRevision: 1 } });
+    await expect.poll(() => box.isChecked()).toBe(true);
+    await hide.click();
+    await box.waitFor({ state: "detached" });
+    expect(await outline()).toEqual(originalOutline);
+    await hide.click();
+    await box.waitFor();
+    expect(await box.isChecked()).toBe(true);
+    await page.locator("[data-undo]").click();
+    await expect.poll(row).toEqual(original);
+    await expect.poll(() => box.isChecked()).toBe(false);
+    expect(await outline()).toEqual(originalOutline);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await f.stop();
+  }
+}, 90_000);
