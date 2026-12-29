@@ -30,6 +30,7 @@ from .prep_media_research import (
     DEFAULT_CATALOG_ORIGIN,
     DEFAULT_RESEARCH_ORIGIN,
     ResearchCutAuthorizationError,
+    ResearchCutBusyError,
 )
 from .research_cut_binding import (
     CutGeometry,
@@ -700,6 +701,8 @@ def main() -> int:
         return 5
     except StaleReceiptError:
         return 6
+    except ResearchCutBusyError:
+        return 7
     except FileNotFoundError:
         return 3
     except (

@@ -22,6 +22,7 @@ import {
   PARTIAL_PROJECT_NAME_MIGRATION, PARTIAL_PROJECT_NAME_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
   PROJECT_BUILDS_MIGRATION_DIGEST,
+  UPDATE_APPLY_MIGRATION, UPDATE_APPLY_MIGRATION_DIGEST,
 } from "../src/migration.js";
 
 // PGlite cold initialization on the mounted test filesystem is slower than RAM.
@@ -102,6 +103,7 @@ describe("forward-only checksum-pinned build schema", () => {
       "stt_build_bar_results",
       "stt_resolve_checks", "stt_resolve_computers", "stt_resolve_items",
       "stt_build_requests",
+      "stt_update_plans", "stt_update_plan_observations",
     ].sort());
     const receipts = await db.query<{ checksum: string; version: number }>(
       "SELECT encode(checksum,'hex') AS checksum,schema_version AS version " +
@@ -158,12 +160,17 @@ describe("forward-only checksum-pinned build schema", () => {
       [BUILD_REQUEST_EMAIL_MIGRATION],
     );
     expect(emailReceipt.rows[0]?.checksum).toBe(BUILD_REQUEST_EMAIL_MIGRATION_DIGEST);
+    const updateReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations " +
+        "WHERE migration_name=$1", [UPDATE_APPLY_MIGRATION],
+    );
+    expect(updateReceipt.rows[0]?.checksum).toBe(UPDATE_APPLY_MIGRATION_DIGEST);
     const partialReceipt = await db.query<{ checksum: string }>(
       "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations " +
         "WHERE migration_name=$1", [PARTIAL_PROJECT_NAME_MIGRATION],
     );
     expect(partialReceipt.rows[0]?.checksum).toBe(PARTIAL_PROJECT_NAME_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 12);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 14);
   });
 
   it("adds production notes to an existing database without touching old builds", async () => {

@@ -9,10 +9,11 @@ baseline even when other rows were refused or left out of sync.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
+from .build_stage_receipt import hash_file
 from .production_notes import NOTES_ROW, is_note_event, split_markers
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
@@ -27,6 +28,7 @@ from .workflow_v2 import (
 )
 
 RECORD_NAME = "timeline-update.json"
+BACKUP_NAME = "timeline-update-backup.json"
 RECORD_SCHEMA = "vera-timeline-update/v1"
 # Some rows changed length and the rest kept their earlier clips (#593).
 MIXED_MODE = "mixed"
@@ -44,6 +46,8 @@ class Baseline:
     updated_in_place: bool
     package: VerifiedPackageV2 | None = None
     earlier: Baseline | None = None
+    hand_music_ends: Mapping[str, int] = field(default_factory=dict)
+    backup_of: Baseline | None = None
 
 
 def compose(
@@ -144,9 +148,9 @@ def swapped_document(
 
 def check_chain(baseline: Baseline) -> None:
     """Refuse an update whose own folder would be one too many to load."""
-    links, earlier = 1, baseline.earlier
+    links, earlier = 1, baseline.backup_of or baseline.earlier
     while earlier is not None:
-        links, earlier = links + 1, earlier.earlier
+        links, earlier = links + 1, earlier.backup_of or earlier.earlier
     if links > _MAX_CHAIN:
         raise ValueError("the chain of timeline updates is too long or loops")
 
@@ -163,6 +167,7 @@ def read_record(root: Path) -> dict[str, Any] | None:
     previous = record.get("previousBaseline")
     full = record.get("mode") == "full"
     retained = record.get("retainedMediaPaths", [])
+    music_ends = record.get("handMusicEnds", {})
     if (
         record.get("schemaVersion") != RECORD_SCHEMA
         or record.get("mode") not in (None, "full", MIXED_MODE)
@@ -181,6 +186,11 @@ def read_record(root: Path) -> dict[str, Any] | None:
             for path in retained
         )
         or len(set(retained)) != len(retained)
+        or not isinstance(music_ends, dict)
+        or any(
+            not uid or type(end) is not int or end < 0
+            for uid, end in music_ends.items()
+        )
         or not isinstance(previous, str)
         or not Path(previous).is_absolute()
     ):
@@ -212,6 +222,8 @@ def _dependencies(package: VerifiedPackageV2) -> dict[str, Any]:
 
 def word_timing(baseline: Baseline) -> dict[str, Any]:
     """The word timing each narrated row was built with, by row ID."""
+    if baseline.backup_of is not None:
+        return word_timing(baseline.backup_of)
     if baseline.package is None:
         return {}
     dependencies = _dependencies(baseline.package)
@@ -236,7 +248,12 @@ def finished_row_audio_treatment(output: Path) -> dict[str, Any] | None:
     like edits to its music, ambience, effects and speech. Only the signed inputs
     are read, so media moved since the build does not matter here.
     """
-    package = _load_readback_package(output.absolute(), allow_missing_media=True)
+    if (output / BACKUP_NAME).exists():
+        baseline = load_baseline(output, allow_missing_media=True)
+        assert baseline.package is not None
+        package = baseline.package
+    else:
+        package = _load_readback_package(output.absolute(), allow_missing_media=True)
     return cast(dict[str, Any] | None, _dependencies(package).get("rowAudioTreatment"))
 
 
@@ -254,6 +271,34 @@ def load_baseline(
         raise ValueError("this build has a version 1 row map; it needs a new baseline")
     if saved.get("schemaVersion") != SCHEMA_VERSION_V2:
         raise ValueError("unrecognized Resolve baseline format")
+    backup_path = root / BACKUP_NAME
+    if backup_path.exists() or backup_path.is_symlink():
+        backup = _strict_object(
+            _read_regular(backup_path, "update backup record", max_bytes=_MAX_JSON),
+            "update backup record",
+        )
+        source = Path(backup["source"])
+        original = load_baseline(
+            source, allow_missing_media=allow_missing_media, _depth=_depth + 1
+        )
+        if (
+            baseline_evidence(original) != backup["sourceFiles"]
+            or any(
+                original.saved[key] != saved[key]
+                for key in ("resolveProjectId", "projectName")
+            )
+            or saved["timelineId"] == original.saved["timelineId"]
+        ):
+            raise ValueError("the backup no longer matches its original baseline")
+        validate_saved_row_map(original.manifest, original.view, saved)
+        return replace(
+            original,
+            root=root,
+            saved=saved,
+            backup_of=original,
+            earlier=None,
+            hand_music_ends=backup["handMusicEnds"],
+        )
     package = _load_readback_package(root, allow_missing_media=allow_missing_media)
     record = read_record(root)
     if record is not None and record.get("buildId") != package.manifest["buildId"]:
@@ -284,6 +329,7 @@ def load_baseline(
             document,
             record is not None,
             package,
+            hand_music_ends=(record or {}).get("handMusicEnds", {}),
         )
     try:
         earlier = load_baseline(
@@ -347,4 +393,32 @@ def load_baseline(
         for key in ("timelineId", "timelineName", "resolveProjectId", "projectName")
     ):
         raise ValueError("update baseline is for a different Resolve timeline")
-    return Baseline(root, manifest, view, saved, document, True, package, earlier)
+    return Baseline(
+        root,
+        manifest,
+        view,
+        saved,
+        document,
+        True,
+        package,
+        earlier,
+        hand_music_ends=record.get("handMusicEnds", {}),
+    )
+
+
+def baseline_evidence(baseline: Baseline) -> dict[str, str]:
+    """Pin the comparison records across a mixed or backup baseline chain."""
+    files = {}
+    current: Baseline | None = baseline
+    while current is not None:
+        for name in (
+            "row-timeline-map.json",
+            "v2-attestation.json",
+            RECORD_NAME,
+            BACKUP_NAME,
+        ):
+            path = current.root / name
+            if path.is_file():
+                files[str(path)] = hash_file(path)
+        current = current.backup_of or current.earlier
+    return files

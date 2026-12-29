@@ -88,7 +88,7 @@ export function z44ChromePart(document, template, viewport, marker, breakdown, s
   return template.instantiate(document, viewport, chromeBindings(part, breakdown, shallow), { path: part.path, shallow });
 }
 
-// Not wired yet (Stash actions are DF-57, #1164). Each control keeps r36's look,
+// Unwired controls keep r36's look,
 // semantics and focus order, says "Not available yet" on hover or keyboard focus
 // (z44-stash.css) and changes nothing: no toggle or menu.
 const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
@@ -104,9 +104,9 @@ export function z44Inert(root, writable = false) {
       control.setAttribute("type", "button");
       continue;
     }
-    if (writable && control.hasAttribute("data-more")) {
+    if (writable && ["data-more", "data-addnote", "data-addnotemenu", "data-secnote", "data-secclip"].some(marker => control.hasAttribute(marker))) {
       control.setAttribute("type", "button");
-      control.setAttribute("aria-expanded", "false");
+      if (control.hasAttribute("data-more") || control.hasAttribute("data-addnotemenu")) control.setAttribute("aria-expanded", "false");
       continue;
     }
     markUnavailable(control, "data-z44-unwired", controlDescriptor(control, {

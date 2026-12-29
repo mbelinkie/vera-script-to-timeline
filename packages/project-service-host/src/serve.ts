@@ -31,6 +31,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_P
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import { resolveResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
+import { createPresenterMediaHandler } from "./presenter-media.js";
 import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
@@ -500,7 +501,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector,
         frozenPageInputPreparer(pageInfrastructure ?? {}, () =>
-          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))), watchPages)),
+          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))), watchPages),
+        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
     const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
@@ -520,6 +522,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
     }
     const presenterImport = createPresenterImportHandler(auth, identity, imports);
+    const presenterMedia = createPresenterMediaHandler(auth, identity, recordings, imports);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
@@ -545,6 +548,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       if (imageResponse) return imageResponse;
       const presenterImportResponse = await presenterImport(request);
       if (presenterImportResponse) return presenterImportResponse;
+      const presenterMediaResponse = await presenterMedia(request);
+      if (presenterMediaResponse) return presenterMediaResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||

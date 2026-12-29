@@ -43,6 +43,11 @@ function harness(sharedCatalog = false) {
   const appendProgress = vi.fn(async () => "5");
   const inspectEvidence = vi.fn(async () => "6");
   const reportBarResults = vi.fn(async () => undefined);
+  const readUpdatePlan = vi.fn(async () => ({ status: "out_of_date", plan: null }));
+  const reportUpdatePlan = vi.fn(async () => undefined);
+  const reportUpdateApply = vi.fn(async () => undefined);
+  const readUpdateReport = vi.fn(async () => ({ status: "update_finished", report: { status: "updated" } }));
+  const observeUpdatePlanTarget = vi.fn(async () => undefined);
   const handler = createProjectBuildHttpHandler({
     countdownBytes,
     resolveInventory: {} as ProjectResolveInventoryService,
@@ -52,19 +57,22 @@ function harness(sharedCatalog = false) {
     submissions: { submit, resume } as unknown as ProjectBuildSubmissionService,
     status: { get, cancel, pollQueued, claim, frozenForAgent, frozenPageForAgent, deliverFrozenToAgent, appendProgress,
       latestDisplay, latestMusicWarnings, publishMusicWarnings,
-      inspectEvidence, reportBarResults } as unknown as ProjectBuildStatusService,
+      inspectEvidence, reportBarResults, readUpdatePlan, reportUpdatePlan, observeUpdatePlanTarget,
+      reportUpdateApply, readUpdateReport } as unknown as ProjectBuildStatusService,
   });
   function send(path: string, method = "GET", token = userToken, payload?: unknown,
-    version = "1"): Promise<Response> {
+    version = "1", updatePlan = false, updateApply = false): Promise<Response> {
     const body = payload === undefined ? undefined : JSON.stringify(payload);
     return handler(new Request("http://127.0.0.1:45383" + path, {
       method, headers: { Authorization: `Bearer ${token}`, "X-Agent-Credential-Version": version,
-        ...(body ? { "Content-Type": "application/json" } : {}) },
+        ...(body ? { "Content-Type": "application/json" } : {}),
+        ...(updatePlan ? { "X-Agent-Update-Plan": "v1" } : {}),
+        ...(updateApply ? { "X-Agent-Update-Apply": "v1" } : {}) },
       ...(body ? { body } : {}),
     }));
   }
   return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent, frozenPageForAgent,
-    deliverFrozenToAgent,
+    deliverFrozenToAgent, readUpdatePlan, reportUpdatePlan, observeUpdatePlanTarget, readUpdateReport, reportUpdateApply,
     appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings, countdownBytes };
 }
 
@@ -108,6 +116,39 @@ describe("#382 private build transport boundary", () => {
     h.frozenForAgent.mockResolvedValue(frozen([]));
     expect((await send(1)).status).toBe(404);
     expect(h.countdownBytes).toHaveBeenCalledTimes(2);
+  });
+
+  it("routes update plan reads from the app and accepts observations and results from the leased agent", async () => {
+    const h = harness();
+    const route = `/v1/projects/${projectId}/builds/${jobId}/update-plan`;
+    expect((await h.send(route, "GET", machineToken)).status).toBe(401);
+    const response = await h.send(route);
+    expect(await response.json()).toEqual({ status: "out_of_date", plan: null });
+    expect(h.readUpdatePlan).toHaveBeenCalledWith(projectId, principal, jobId);
+    const root = `/v1/agent/projects/${projectId}`;
+    const observation = { documentId: randomUUID(), baseline: null, timelineDigest: null };
+    expect((await h.send(root + "/queue", "POST", machineToken, observation, "1", true)).status).toBe(200);
+    const credential = { projectId, agentToken: machineToken, credentialVersion: 1, supportsUpdatePlan: true };
+    expect(h.observeUpdatePlanTarget).toHaveBeenCalledWith(credential, observation);
+    const report = { baseline: null, timelineDigest: null, refusal: "no_earlier_build", rows: [] };
+    expect((await h.send(root + `/jobs/${jobId}/leases/2/update-plan`, "POST", machineToken, report, "1", true)).status)
+      .toBe(200);
+    expect(h.reportUpdatePlan).toHaveBeenCalledWith(credential, jobId, 2, report);
+  });
+
+  it("routes apply reports through the authenticated app and agent endpoints", async () => {
+    const h = harness();
+    const route = `/v1/projects/${projectId}/builds/${jobId}/update-report`;
+    expect((await h.send(route, "GET", machineToken)).status).toBe(401);
+    expect(await (await h.send(route)).json()).toEqual({ status: "update_finished", report: { status: "updated" } });
+    expect(h.readUpdateReport).toHaveBeenCalledWith(projectId, principal, jobId);
+    const report = { status: "updated" };
+    const result = await h.send(`/v1/agent/projects/${projectId}/jobs/${jobId}/leases/2/update-report`,
+      "POST", machineToken, report, "1", false, true);
+    expect(result.status).toBe(200);
+    expect(h.reportUpdateApply).toHaveBeenCalledWith(
+      { projectId, agentToken: machineToken, credentialVersion: 1, supportsUpdateApply: true }, jobId, 2, report,
+    );
   });
 
   it("scopes each frozen Page transfer to a lease and caps its size", async () => {

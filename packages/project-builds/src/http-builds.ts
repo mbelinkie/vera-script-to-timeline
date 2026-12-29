@@ -59,7 +59,10 @@ async function body(request: Request, maxBytes = MAX_BODY): Promise<unknown> {
 function machine(request: Request, projectId: string): AgentCredentialInput {
   const bearer = /^Bearer (sttag_[A-Za-z0-9_-]{43})$/u.exec(request.headers.get("authorization") ?? "");
   const rawVersion = request.headers.get("x-agent-credential-version") ?? "";
-  return { projectId, agentToken: bearer?.[1], credentialVersion:
+  return { projectId, agentToken: bearer?.[1],
+    ...(request.headers.get("x-agent-update-plan") === "v1" && { supportsUpdatePlan: true }),
+    ...(request.headers.get("x-agent-update-apply") === "v1" && { supportsUpdateApply: true }),
+    credentialVersion:
     /^[1-9]\d{0,14}$/u.test(rawVersion) ? Number(rawVersion) : undefined };
 }
 
@@ -93,11 +96,11 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const musicWarnings = /^\/v1\/projects\/([^/]+)\/music-warnings$/u.exec(path);
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
       const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
-      const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume)?$/u.exec(path);
+      const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume|\/update-plan|\/update-report)?$/u.exec(path);
       const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review|edit))?)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
-      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|countdown\/(0|[1-9]\d*)|page-inputs\/([^/]+))$/u.exec(path);
+      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|update-plan|update-report|countdown\/(0|[1-9]\d*)|page-inputs\/([^/]+))$/u.exec(path);
       const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       if (requests && deps.requests) {
@@ -161,6 +164,12 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         if (userList && request.method === "POST") {
           return reply(202, await deps.submissions.submit(userList[1]!, principal, await body(request)));
         }
+        if (userJob && request.method === "GET" && userJob[3] === "/update-plan" && request.body === null) {
+          return reply(200, await deps.status.readUpdatePlan(userJob[1]!, principal, userJob[2]!));
+        }
+        if (userJob && request.method === "GET" && userJob[3] === "/update-report" && request.body === null) {
+          return reply(200, await deps.status.readUpdateReport(userJob[1]!, principal, userJob[2]!));
+        }
         if (userJob && request.method === "GET" && !userJob[3] && request.body === null) {
           return reply(200, await deps.status.get(userJob[1]!, principal, userJob[2]!));
         }
@@ -178,6 +187,11 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       if (agentQueue && request.method === "GET" && request.body === null) {
         const credential = machine(request, agentQueue[1]!);
         return machineReply(credential, 200, { jobIds: await deps.status.pollQueued(credential) });
+      }
+      if (agentQueue && request.method === "POST") {
+        const credential = machine(request, agentQueue[1]!);
+        await deps.status.observeUpdatePlanTarget(credential, await body(request));
+        return machineReply(credential, 200, { recorded: true });
       }
       if (agentLease) {
         const epoch = Number(agentLease[3]);
@@ -226,6 +240,14 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
             reasonCode: fields.reasonCode as string | null,
             ...(typeof fields.partialProjectName === "string" && { partialProjectName: fields.partialProjectName }) };
           return machineReply(credential, 202, { eventId: await deps.status.appendProgress(credential, agentLease[2]!, report) });
+        }
+        if (agentLease[4] === "update-plan" && request.method === "POST") {
+          await deps.status.reportUpdatePlan(credential, jobId, epoch, await body(request, 512 * 1024));
+          return machineReply(credential, 200, { recorded: true });
+        }
+        if (agentLease[4] === "update-report" && request.method === "POST") {
+          await deps.status.reportUpdateApply(credential, jobId, epoch, await body(request, 512 * 1024));
+          return machineReply(credential, 200, { recorded: true });
         }
         if (agentLease[4] === "bar-results" && request.method === "POST") {
           await deps.status.reportBarResults(credential, agentLease[2]!, epoch, await body(request, 512 * 1024));
