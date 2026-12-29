@@ -1322,6 +1322,24 @@ describe("authoring v2 document and project-settings schemas", () => {
     expectSettingsInvalid(unknownSettingsField);
   });
 
+  it("accepts optional original visual cues with non-owning stable word references", () => {
+    const document = documentWithBlock();
+    const bundle = {
+      id: "00000000-0000-4000-8000-000000009001",
+      rows: [visualOnlyBlock("clip", { kind: "visual_only", selectedSourceRange: { startFrame: 0, durationFrames: 120 } })],
+      supportingItems: [],
+    };
+    const cue = { rowId: ids.narration, sectionId: null, startTokenId: ids.tokenOne,
+      endTokenId: ids.tokenTwo, tokenIds: [ids.tokenOne, ids.tokenTwo] };
+    expectDocumentValid({ ...document, stash: [bundle] });
+    expectDocumentValid({ ...document, stash: [{ ...bundle, originalVisualCue: cue }] });
+    for (const invalid of [null, {}, { ...cue, tokenIds: [] },
+      { ...cue, tokenIds: [ids.tokenOne, ids.tokenOne] }, { ...cue, startTokenId: "bad" },
+      { ...cue, extra: true }, { ...cue, sectionId: "bad" }]) {
+      expectDocumentInvalid({ ...document, stash: [{ ...bundle, originalVisualCue: invalid }] });
+    }
+  });
+
   it("accepts optional exact historical section-end evidence only on a Stash bundle", () => {
     const document = documentWithBlock();
     const bundle = {

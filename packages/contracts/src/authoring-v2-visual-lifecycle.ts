@@ -135,8 +135,9 @@ export function attachVisualToWordsV2(
   slotId: string,
   startTokenId: string,
   endTokenId: string,
+  restoreCutaways?: { startTokenId: string; endTokenId: string }[],
 ): VisualLifecycleResultV2 {
-  const attached = attachVisualV2(row, slotId, startTokenId, endTokenId);
+  const attached = attachVisualV2(row, slotId, startTokenId, endTokenId, restoreCutaways);
   if (isCoverageRefusalV2(attached)) return attached;
   row.primaryVisualSequence!.slots = attached.slots;
   dropWaiting(row, slotId);

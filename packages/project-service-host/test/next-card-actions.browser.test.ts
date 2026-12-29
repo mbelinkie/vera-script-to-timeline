@@ -203,6 +203,42 @@ it("#2343 a Research still on words is stashed and placed again with its Researc
     await undo(page);
     await expect.poll(returned, poll).toBeUndefined();
     await expect.poll(parked, poll).toMatchObject({ primaryVisualSequence: { slots: [{ payload }] } });
+
+    // #2239: a saved still is an empty narration note, not a visual_only row.
+    // Delete the historic row, then choose new spoken words in the actual Sorting picker.
+    const lost = await saved(h), missing = structuredClone(lost.document);
+    missing.activeDraft.blocks = missing.activeDraft.blocks.filter(block => block.id !== rowId);
+    const target = missing.activeDraft.blocks.find(block => block.id === destinationId);
+    if (target?.type !== "narration") throw new Error("Missing destination narration");
+    const stillId = (await parked())?.id;
+    if (!stillId) throw new Error("Missing saved still");
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: lost.revision, clientMutationId: randomUUID(), document: missing });
+    await page.goto(page.url().replace(/&?stash-view=[^&]*/u, "") + "&stash-view=script");
+    const restore = page.locator(`[data-xrestore="${stillId}"]`);
+    await expect.poll(() => restore.innerText(), poll).toBe("Restore in Sorting…");
+    const baseline = await saved(h);
+    const dialog = page.locator("[data-z56-dialog][open]");
+    await restore.click();
+    await dialog.locator("[data-extra-attach-row]").filter({ hasText: target.text }).click();
+    const selects = dialog.locator("[data-extra-word-picker] select");
+    const words = target.tokens.filter(token => token.spoken !== false);
+    await selects.nth(0).selectOption(words[0]!.id);
+    await selects.nth(1).selectOption(words[1]!.id);
+    await dialog.getByRole("button", { name: "Attach to these words" }).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(await saved(h)).toEqual(baseline);
+    await page.locator("[data-oback]").click();
+    await page.locator("[data-oaccept]").click();
+    const restoredStill = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === destinationId);
+      return row?.type === "narration" ? row.primaryVisualSequence?.slots.find(slot =>
+        slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === payload.payloadId) : undefined;
+    };
+    await expect.poll(restoredStill, poll).toMatchObject({ payload });
+    await expect.poll(parked, poll).toBeUndefined();
+    expect((await saved(h)).revision).toBe(baseline.revision + 1);
+    await undo(page);
+    await expect.poll(parked, poll).toBeTruthy();
   });
 }, 120_000);
 

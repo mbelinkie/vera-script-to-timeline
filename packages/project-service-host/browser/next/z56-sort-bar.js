@@ -51,7 +51,7 @@ export function renderSortToolbar(document, viewport, delta) {
   if (delta?.live) {
     root.setAttribute("data-z56-live", "");
     for (const [marker, enabled] of [["data-omoveto", delta.canMove], ["data-oundo", delta.canUndo],
-      ["data-odiscard", delta.canDiscard], ["data-ostashsel", false]]) {
+      ["data-odiscard", delta.canDiscard], ["data-ostashsel", delta.canStash]]) {
       root.querySelector("[" + marker + "]").setAttribute("aria-disabled", String(!enabled));
     }
   }

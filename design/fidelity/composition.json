@@ -406,15 +406,6 @@
       ]
     },
     {
-      "id": "sorting.toolbar.stash-selected",
-      "area": "sorting",
-      "control": "Stash selected rows",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2241",
-      "sites": [
-        "z56-sorting.js#guardSortChrome"
-      ]
-    },
-    {
       "id": "stash.attachment-preview-thumb",
       "area": "library",
       "control": "Open a note's attached footage from its picture",
@@ -464,60 +455,6 @@
       "area": "header-settings",
       "control": "Play narrator sample",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
-      "sites": [
-        "project-settings-sections.js#video"
-      ]
-    },
-    {
-      "id": "settings.resolve.check",
-      "area": "header-settings",
-      "control": "Check Resolve again",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2431",
-      "sites": [
-        "project-settings-sections.js#resolveRow"
-      ]
-    },
-    {
-      "id": "settings.transitions.add",
-      "area": "header-settings",
-      "control": "Add transition from Resolve",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#video"
-      ]
-    },
-    {
-      "id": "settings.transitions.presenter-broll",
-      "area": "header-settings",
-      "control": "Presenter to B-roll default",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#cut"
-      ]
-    },
-    {
-      "id": "settings.transitions.broll-presenter",
-      "area": "header-settings",
-      "control": "B-roll to Presenter default",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#cut"
-      ]
-    },
-    {
-      "id": "settings.transitions.broll-broll",
-      "area": "header-settings",
-      "control": "B-roll to B-roll default",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
-      "sites": [
-        "project-settings-sections.js#cut"
-      ]
-    },
-    {
-      "id": "settings.transitions.apply-all",
-      "area": "header-settings",
-      "control": "Apply transition default to all three",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
       "sites": [
         "project-settings-sections.js#video"
       ]
@@ -631,15 +568,6 @@
       ]
     },
     {
-      "id": "sorting.row.summary",
-      "area": "sorting",
-      "control": "Sorting row summary",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2266",
-      "sites": [
-        "z56-sorting.js#render"
-      ]
-    },
-    {
       "id": "stash.add-menu",
       "area": "library",
       "control": "More ways to add",
@@ -653,15 +581,6 @@
       "area": "library",
       "control": "Add note",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.add-section",
-      "area": "library",
-      "control": "Add section",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2268",
       "sites": [
         "z44-stash.js#z44Inert"
       ]
@@ -725,15 +644,6 @@
       "area": "library",
       "control": "Add note to section",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.section-menu",
-      "area": "library",
-      "control": "Section actions",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2268",
       "sites": [
         "z44-stash.js#z44Inert"
       ]
@@ -819,6 +729,12 @@
     "library.quote.place.no-capability": [
       "z42-quotes.js#renderQuoteCard"
     ],
+    "stash.add-section.read-only": [
+      "z44-stash.js#z44Inert"
+    ],
+    "stash.section-menu.read-only": [
+      "z44-stash.js#z44Inert"
+    ],
     "stash.item-menu.read-only": [
       "z44-stash.js#z44Inert"
     ],
@@ -846,10 +762,16 @@
     "sorting.toolbar.accept.no-trial": [
       "z56-sorting.js#guardSortChrome"
     ],
+    "sorting.toolbar.stash-selected.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
     "sorting.row.select.no-trial": [
       "z56-sorting.js#render"
     ],
     "sorting.row.move.no-trial": [
+      "z56-sorting.js#render"
+    ],
+    "sorting.row.summary.no-trial": [
       "z56-sorting.js#render"
     ],
     "sorting.section.move.no-trial": [
