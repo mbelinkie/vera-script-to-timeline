@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chromium, type Page, type Route } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { caret, place } from "./next-live-studio.js";
 
 const endpoint = "/api/session/youtube-comments";
 type PersonState = { enabled: boolean; reserved: boolean; presented: boolean };
@@ -67,10 +68,10 @@ it("shares account preference and admission across modes, preserves focus and re
     const writes: string[] = [];
     const errors: string[] = [];
     const path = "/authoring/projects/" + h.projectId;
-    async function open(who: "viewer" | "editor", supported: boolean) {
+    async function open(who: "viewer" | "editor", supported: boolean, options: { live?: boolean; backend?: ReturnType<typeof syntheticBackend> } = {}) {
       const expected = h.actors[who]!.principalId;
       let sessionActor = expected;
-      const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+      const context = await browser.newContext({ viewport: options.live ? { width: 1024, height: 768 } : { width: 1280, height: 800 }, reducedMotion: "reduce" });
       await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       // Keep the real Authoring host, saved project and authorization. The
@@ -79,7 +80,7 @@ it("shares account preference and admission across modes, preserves focus and re
       await context.route(h.origin + "/authoring/account", async route => {
         const response = await h.request("/authoring/account", who);
         const data = await response.json() as object;
-        await route.fulfill({ status: response.status, json: { ...data, membershipManagedByCatalog: true, scriptPresence: false } });
+        await route.fulfill({ status: response.status, json: { ...data, membershipManagedByCatalog: true, ...(!options.live && { scriptPresence: false }) } });
       });
       await context.route(h.origin + path + "/access", async route => {
         const response = await h.request(path + "/access", who);
@@ -91,7 +92,7 @@ it("shares account preference and admission across modes, preserves focus and re
         user: { id: sessionActor, displayName: "Synthetic account" }, csrfToken: "research-" + sessionActor,
       } }));
       await context.route(url => url.origin === h.origin && (url.pathname === endpoint || url.pathname.startsWith(endpoint + "/")),
-        route => fake.handle(route, sessionActor));
+        route => (options.backend ?? fake).handle(route, sessionActor));
       await context.route(h.origin + "/synthetic-research", route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Synthetic Research</title>" }));
       const page = await context.newPage();
       page.on("request", request => {
@@ -199,6 +200,7 @@ it("shares account preference and admission across modes, preserves focus and re
     expect(await card.getByRole("link").getAttribute("target")).toBe("_blank");
     expect(await card.locator(".yt-comment-more").textContent()).toContain("+8 more");
     expect(await card.evaluate(element => element.getBoundingClientRect().bottom <= document.getElementById("next-footer")!.getBoundingClientRect().top)).toBe(true);
+    expect(await card.evaluate(element => getComputedStyle(element).animationName)).toBe("none");
     await card.getByRole("link").focus();
     await eligible.page.keyboard.press("Escape");
     await expect.poll(() => card.count()).toBe(0);
@@ -209,5 +211,42 @@ it("shares account preference and admission across modes, preserves focus and re
     expect(await evidence()).toEqual(beforeEvidence);
     expect(writes).toEqual([]);
     expect(errors).toEqual([]);
+
+    // A separate live-writing session is intentionally excluded from the
+    // no-write interval above: its real collaboration handshake and the words
+    // the editor deliberately types are authorized writes. Keep the same real
+    // Authoring fixture and give this synthetic Research backend fresh state.
+    const liveFake = syntheticBackend();
+    liveFake.enableDelivery();
+    const live = await open("editor", true, { live: true, backend: liveFake });
+    const row = h.document.activeDraft.blocks.find(block => block.type === "narration");
+    if (!row || row.type !== "narration") throw new Error("Missing synthetic narration");
+    const suffix = " there is more";
+    const expected = row.text + suffix;
+    await caret(live.page, row.id, row.text.length);
+    // Actual keys span the controller's first due time (10s). Keep every
+    // character and the caret, then wait for its full 30-second idle guard.
+    await live.page.keyboard.type(suffix, { delay: 850 });
+    expect(liveFake.calls.filter(call => call.path.endsWith("/claim"))).toEqual([]);
+    const savedRow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === row.id);
+    await expect.poll(savedRow, { timeout: 10_000 }).toMatchObject({ text: expected });
+    await expect.poll(() => place(live.page)).toEqual([row.id, expected.length, expected.length]);
+    const liveBefore = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const liveEvidence = await evidence();
+    const smallCard = live.page.locator(".yt-comment-card");
+    expect(await smallCard.count()).toBe(0);
+    await smallCard.waitFor({ timeout: 40_000 });
+    expect(await place(live.page)).toEqual([row.id, expected.length, expected.length]);
+    expect(await smallCard.evaluate(element => {
+      const rect = element.getBoundingClientRect(), footer = document.getElementById("next-footer")!.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0 &&
+        rect.right <= innerWidth && rect.bottom <= footer.top && getComputedStyle(element).animationName === "none";
+    })).toBe(true);
+    await smallCard.getByRole("button", { name: "Close YouTube notification" }).click();
+    await expect.poll(() => smallCard.count()).toBe(0);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(liveBefore);
+    expect(await evidence()).toEqual(liveEvidence);
+    expect(errors).toEqual([]);
+    await live.context.close();
   } finally { await browser.close(); await h.stop(); }
-}, 120_000);
+}, 180_000);
