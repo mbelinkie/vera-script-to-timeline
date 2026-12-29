@@ -9,7 +9,7 @@ import type { Readable, Writable } from "node:stream";
 import type { PrincipalRef } from "@vera/contracts";
 import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
 import { presenterScript } from "@vera/contracts/presenter-sentences";
-import type { MediaFile, PresenterAnalysisSubmissionV1, ReadingEvidence } from "@vera/contracts/v2";
+import type { CatalogueRecording, MediaFile, PresenterAnalysisSubmissionV1, ReadingEvidence } from "@vera/contracts/v2";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { ProjectDocumentError, SAME_READING_FRAMES, videoFormatTimeline, type DocumentView, type PresenterRecordingsService,
   type ProjectDocumentService } from "@vera/project-documents";
@@ -59,7 +59,7 @@ JSON.stringify(chosen.map(String));`;
   });
 });
 
-type Stage = "check" | "prepare" | "pair" | "find" | "publish" | "done";
+type Stage = "check" | "prepare" | "prepare_preview" | "pair" | "find" | "publish" | "done";
 /** Why a file is not moving. Every one of them has a way on. */
 type HoldState = "cancelled" | "cant_read" | "failed" | "check_sync" | "unused_sound" | "not_matched";
 
@@ -323,7 +323,9 @@ export class PresenterImport {
     })) throw new Error("The presenter import folder must be private and outside the checkout");
     for (const projectId of readdirSync(this.root).filter((name) => UUID.test(name))) {
       try {
-        const list = JSON.parse(readFileSync(join(this.root, projectId, "import.json"), "utf8")) as ImportList;
+        const path = join(this.root, projectId, "import.json");
+        if (realpathSync(path) !== path) throw new Error("linked list");
+        const list = JSON.parse(readFileSync(path, "utf8")) as ImportList;
         if (list.schemaVersion !== "presenter-import/v1" || !Array.isArray(list.files)) throw new Error("unknown list");
         this.lists.set(projectId, list);
       } catch (error) {
@@ -411,6 +413,15 @@ export class PresenterImport {
 
   retry(projectId: string, fileId: string, principal: PrincipalRef): void {
     const file = this.file(projectId, fileId);
+    const legacyPreview = file.facts?.kind === "clip" ? !file.previews?.proxy
+      : !file.previews?.audio?.endsWith("-v2/audio.m4a");
+    if (file.facts && (file.stage === "done" && legacyPreview || file.stage === "prepare_preview" && file.hold)) {
+      // Upgrade a legacy preview without running speech recognition or replacing takes.
+      Object.assign(file, { stage: "prepare_preview", hold: null, by: principal });
+      this.save(projectId);
+      this.start();
+      return;
+    }
     if (!file.hold || file.hold.state === "unused_sound") throw conflict("nothing_to_retry");
     if (file.hold.state === "check_sync") { this.pairAgain(projectId, fileId, principal); return; }
     this.restart(file, principal);
@@ -432,7 +443,7 @@ export class PresenterImport {
     { sound, nudgeFrames }: { sound: "separate" | "camera"; nudgeFrames: number }): void {
     const file = this.file(projectId, fileId), sync = file.sync;
     if (!sync || (sound === "separate" && !sync.soundId)) throw conflict("no_separate_sound");
-    if (["check", "prepare"].includes(file.stage) || file.stage === "pair" && file.hold?.state !== "check_sync") throw conflict("not_ready");
+    if (["check", "prepare", "prepare_preview"].includes(file.stage) || file.stage === "pair" && file.hold?.state !== "check_sync") throw conflict("not_ready");
     if (!Number.isSafeInteger(nudgeFrames) || Math.abs(nudgeFrames) > MAX_NUDGE_FRAMES) throw new PresenterImportError("invalid_request", 400);
     if (sound === "separate" && sync.offsetMs === null) throw conflict("no_measured_offset");
     const next: Sync = { ...sync, confirmed: true, useCameraSound: sound === "camera", nudgeFrames };
@@ -487,7 +498,7 @@ export class PresenterImport {
         const active = running?.file === file && !file.hold;
         return {
           fileId: file.fileId, name: file.name, kind: file.facts?.kind ?? null, role: file.role,
-          status: file.hold?.state ?? (active ? ({ check: "checking", prepare: "preparing", pair: "lining_up_sound",
+          status: file.hold?.state ?? (active ? ({ check: "checking", prepare: "preparing", prepare_preview: "preparing", pair: "lining_up_sound",
             find: "finding_takes", publish: "publishing", done: "done" } as const)[file.stage]
             : file.stage === "done" ? "done" : "waiting"),
           reason: file.hold?.reason ?? null,
@@ -504,11 +515,44 @@ export class PresenterImport {
     };
   }
 
-  private async originalAvailable(file: ImportFile): Promise<boolean> {
+  /** Project-scoped local proof used only by the private delivery routes. */
+  previewSource(projectId: string, recording: CatalogueRecording) {
+    const files = this.list(projectId).files;
+    const file = files.find(({ published }) => published?.recordingId === recording.recordingId &&
+      published.analysisId === recording.latestAnalysisId);
+    if (!file?.facts || file.stage !== "done" || file.hold || !UUID.test(file.fileId) ||
+        file.facts.sha256 !== recording.file.sha256 || (file.facts.kind === "clip") !== recording.hasPicture) return null;
+    const fileSync = file.sync;
+    const sync = recording.sync.state === "paired" ? fileSync : null;
+    const sound = sync ? files.find(({ fileId }) => fileId === soundInUse(sync)) : file;
+    if ((recording.sync.state === "paired" && (!sync || sync.offsetMs === null ||
+          offsetInUse(sync) !== recording.sync.offsetMs || sync.frameRate !== recording.frameRate ||
+          sound?.facts?.kind !== "sound" || sound.facts.sha256 !== recording.separateSound?.sha256)) ||
+        !sound?.facts || !UUID.test(sound.fileId)) return null;
+    const preview = ({ facts, previews, previewProblem }: ImportFile) => ({
+      hash: facts!.sha256, videoStream: facts!.videoStream, audioStream: facts!.audioStream, previews, problem: previewProblem,
+    });
+    const videoPreviews = file.previews, audioPreviews = sound.previews;
+    return {
+      cache: join(this.root, projectId, "previews"),
+      file: preview(file),
+      sound: preview(sound),
+      sync: sync && { offsetMs: sync.offsetMs!, nudgeFrames: sync.nudgeFrames },
+      current: async () =>
+        await this.originalAvailable(file, true) && (sound === file || await this.originalAvailable(sound, true)) &&
+        file.stage === "done" && !file.hold && file.sync === fileSync &&
+        file.previews === videoPreviews && sound.previews === audioPreviews &&
+        file.published?.analysisId === recording.latestAnalysisId && file.facts?.sha256 === recording.file.sha256 &&
+        sound.facts?.sha256 === (sync ? recording.separateSound?.sha256 : recording.file.sha256),
+    };
+  }
+
+  private async originalAvailable(file: ImportFile, verify = false): Promise<boolean> {
     const { path, facts } = file;
+    if (verify && (!isAbsolute(path) || resolved(path) !== path)) return false;
     const now = sizeAndTime(path);
     if (!now || now.size !== file.size) return false;
-    if (now.mtimeMs === file.mtimeMs) return true;
+    if (!verify && now.mtimeMs === file.mtimeMs) return true;
     if (!facts) return false;
     // A timestamp change alone is not a new recording. Share the read across
     // polls, and recheck if the filesystem reports another change.
@@ -623,7 +667,8 @@ export class PresenterImport {
 
   /** One step of one file. Whatever goes wrong stays with that file. */
   private async work(projectId: string, file: ImportFile): Promise<void> {
-    const pendingPrefix = file.stage === "prepare" ? `.pending-${randomUUID()}-` : undefined;
+    const preparing = file.stage === "prepare" || file.stage === "prepare_preview";
+    const pendingPrefix = preparing ? `.pending-${randomUUID()}-` : undefined;
     const running = { projectId, file, stop: new AbortController(), cancelled: false, startedAt: Date.now(), pendingPrefix, step: null };
     this.running = running;
     const { stage } = file;
@@ -631,6 +676,7 @@ export class PresenterImport {
       await this.services.auth.authorizeRequest(projectId, file.by, "edit_document");
       if (running.stop.signal.aborted) return;
       await ({ check: () => this.check(projectId, file), prepare: () => this.prepare(projectId, file),
+        prepare_preview: () => this.prepare(projectId, file, "done"),
         pair: () => this.pair(projectId, file), find: () => this.find(projectId, file),
         publish: () => this.publish(projectId, file), done: () => Promise.resolve() })[stage]();
     } catch (error) {
@@ -640,7 +686,7 @@ export class PresenterImport {
         : error instanceof ProjectDocumentError ? (error.status >= 500 ? "unavailable" : "refused_by_catalogue") : "failed";
       file.hold = { state: CANT_READ.has(code) ? "cant_read" : "failed", reason: code };
     } finally {
-      if (stage === "prepare" || stage === "find") file.workMs += Date.now() - running.startedAt;
+      if (preparing || stage === "find") file.workMs += Date.now() - running.startedAt;
       if (running.cancelled) this.cleanFinding(projectId, file);
       if (pendingPrefix) {
         // The worker has exited. Clear this attempt even if a failed preview let the import continue.
@@ -685,11 +731,11 @@ export class PresenterImport {
       previews: null, previewProblem: null, role: null, sync: null, analysed: null, published: null, workMs: 0 });
   }
 
-  private async prepare(projectId: string, file: ImportFile): Promise<void> {
+  private async prepare(projectId: string, file: ImportFile, stage: Stage = "pair"): Promise<void> {
     const { sha256, kind, videoStream, audioStream } = file.facts!;
     const { previews, previewProblem } = await this.step<Pick<ImportFile, "previews" | "previewProblem">>(projectId, file, { action: "prepare",
       sha256, kind, videoStream, audioStream, pendingPrefix: this.running!.pendingPrefix, cache: join(this.root, projectId, "previews"), folder: this.folder(projectId, file) });
-    Object.assign(file, { previews, previewProblem, stage: "pair" });
+    Object.assign(file, { previews, previewProblem, stage });
   }
 
   private async pair(projectId: string, file: ImportFile): Promise<void> {

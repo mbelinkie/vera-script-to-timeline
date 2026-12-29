@@ -578,6 +578,29 @@ while other files carry on:
   done it assumes 1.5 times the recording's length (#45), and
   `remainingBasis` is `earlier_measurement`.
 
+### Private recording previews
+
+Project members can read `GET /authoring/projects/<projectId>/presenter-recordings/<recordingId>/preview`
+through the authoring session. The same resource is available through the local
+bearer API at `/v1/projects/…`. Append `/video`, `/audio` or `/waveform` for the
+media, with ordinary HTTP `Range` headers for byte seeking. Audio-only
+recordings have no video. Responses use `Cache-Control: no-store`.
+
+The metadata gives the recording's exact `frameRate`, `frameCount`,
+`atFrameZero` for picture and sound, and `audioDuration`. Add
+`?startFrame=N&endFrame=M` for the exact endpoints of a zero-based, half-open
+reading range. Times are seconds as fractions with decimal-string numerator
+and denominator. Each frame adds the inverse frame rate to the time at frame
+zero. The sound clock already includes the pairing offset and the whole-frame
+nudge. A negative sound time or time beyond `audioDuration` is outside the
+selected sound's coverage.
+
+A known recording with unavailable local media returns `409 offline` or the
+import's preview problem. A host without imports returns
+`503 presenter_media_unavailable`. Retry on the import file can generate receipts
+for older sound-only previews or make a missing private proxy without finding
+the takes again. Original recording bytes stay on the import host.
+
 ### Mac checks: not yet done
 
 **None of this is proven.** It was built where there is no Mac file chooser and
