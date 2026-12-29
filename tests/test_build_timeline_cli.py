@@ -1157,6 +1157,26 @@ def test_real_package_and_attestation_precede_external_preflight_and_native_buil
         "verify",
         "Resolve step + check",
     ]
+
+    # The CLI must register the actual verified package for the next app plan.
+    from vera_timeline_agent import update_plan_job
+
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    monkeypatch.setattr(update_plan_job, "UpdateBaselines", lambda: registry)
+    monkeypatch.setattr(build_timeline_cli, "build_once", lambda *_args, **_kw: first)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    assert (
+        build_timeline_cli.main(
+            ["--script", str(compiled.inputs.script), "--output", str(compiled.output)]
+        )
+        == 0
+    )
+    document = json.loads(compiled.inputs.script.read_bytes())
+    baseline = registry.get(document["projectId"], document["id"])
+    assert baseline is not None
+    assert baseline.folder == compiled.output
+    assert baseline.timeline_name == first.timeline_name
+
     first_snapshot = dict(created)
     compiled2 = CompileResult(
         compiled.inputs,
