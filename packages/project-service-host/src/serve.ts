@@ -501,7 +501,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector,
         frozenPageInputPreparer(pageInfrastructure ?? {}, () =>
-          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))), watchPages)),
+          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))), watchPages),
+        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
     const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
