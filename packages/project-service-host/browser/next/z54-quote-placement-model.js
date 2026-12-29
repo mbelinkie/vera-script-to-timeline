@@ -52,6 +52,13 @@ export function captureQuoteTarget(model, target) {
     selection: Object.freeze({ start, end }), ...boundary }) : null;
 }
 
+/** Convert an already captured selection, never a new native caret or range. */
+export function quoteTargetFromSelection(model, snapshot) {
+  if (!selectedDropPlacement(model, snapshot)) return null;
+  const target = captureQuoteTarget(model, snapshot);
+  return target?.kind === "selected_words" ? target : null;
+}
+
 /** Resolve at queue turn, not by nearby word or row index. */
 export function resolveQuoteTarget(model, snapshot) {
   if (!snapshot || model?.projectId !== snapshot.projectId || model?.id !== snapshot.documentId) return null;

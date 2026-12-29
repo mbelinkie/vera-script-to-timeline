@@ -1678,7 +1678,7 @@ for (const failure of ["lost response", "invalid receipt"]) {
 }
 
 const quoteUuid = n => "00000000-0000-4000-8000-" + String(n).padStart(12,"0");
-function quoteWriter({ refusal, failSave = false, corrupt, hold, started } = {}) {
+function quoteWriter({ refusal, unavailableTemplate, failSave = false, corrupt, hold, started } = {}) {
   const r = { id: quoteUuid(1), type:"narration",state:"active",text:"First. Next.",
     version: 2, primaryVisualSequence:{id:quoteUuid(2),version:3},
     tokens:[{id:quoteUuid(3),value:"First.",startOffset:0,endOffset:6},
@@ -1702,6 +1702,7 @@ function quoteWriter({ refusal, failSave = false, corrupt, hold, started } = {})
       const body=JSON.parse(init.body); calls.push({path,body,method:init.method,headers:init.headers});
       if(init.method==="POST"){
         started?.(); if(hold) await hold;
+        if (unavailableTemplate) return {ok:false,status:409,json:async()=>({error:"quote_template_unavailable"})};
         return {ok:true,json:async()=>refusal?{ok:false,diagnostics:[{message:"Quote refused"}]}:{ok:true,document:next}};
       }
       if(failSave){failSave=false;return {ok:false,status:503};}
@@ -2500,6 +2501,16 @@ test("direct Restore cannot write during the history restore lock", async () => 
   assert.equal(w.beginRestore({ projectId, documentId: before.id, revision: 4, digest: placementDigest(4) }, {}), true);
   assert.equal((await w.placement(intent, "Restore saved")).ok, false);
   assert.equal(calls.length, 0);
+  assert.equal(w.read().undo.length, 0);
+});
+
+test("#2249 an unavailable configured quote template has a specific refusal and cannot save", async () => {
+  const { w, card, calls, target, document } = quoteWriter({ unavailableTemplate: true });
+  const result = await w.placeQuote(card, await target());
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "The saved quote template is unavailable. New quotes cannot use it.");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(w.read().document, document);
   assert.equal(w.read().undo.length, 0);
 });
 
