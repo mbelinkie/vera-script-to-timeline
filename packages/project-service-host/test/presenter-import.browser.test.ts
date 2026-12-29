@@ -109,6 +109,10 @@ it("shows import and ready in the toolbar, resumes the list on reload, and stops
     expect((await chosen).postData()).toBeNull();
     await entry(page, names.paired).getByText("Finding takes", { exact: true }).waitFor();
     expect(await assertFits(page)).toBe(true);
+    await page.route("**" + h.path, route => route.fulfill({ status: 503, json: { error: "presenter_import_failed" } }), { times: 1 });
+    await page.getByText("Couldn’t read the import status.", { exact: true }).waitFor();
+    expect(await entry(page, names.paired).getByText("Finding takes", { exact: true }).isVisible()).toBe(true);
+    await page.getByText("Couldn’t read the import status.", { exact: true }).waitFor({ state: "detached" });
     await page.reload();
     await page.getByRole("button", { name: /Presenter takes · (\d+ min|Less than a minute|Importing)/u }).waitFor();
     await opener(page).click();
@@ -119,8 +123,16 @@ it("shows import and ready in the toolbar, resumes the list on reload, and stops
     // This worker waits in a child process after entering recognition. Retry after cancel
     // exercises the same project, files and toolbar without restarting the host.
     await opener(page).click();
-    await entry(page, names.paired).getByRole("button", { name: "Cancel", exact: true }).click();
-    await entry(page, names.paired).getByText("⚠ Cancelled", { exact: true }).waitFor();
+    let closeChooser!: () => void;
+    const chooserWait = new Promise<void>(resolve => { closeChooser = resolve; });
+    h.setSelection();
+    await page.route("**" + h.path + "/choose", async route => { await chooserWait; await route.continue(); }, { times: 1 });
+    try {
+      await page.getByRole("button", { name: "Add more recordings…" }).click();
+      await page.getByText("Waiting for the file chooser on this Mac…").waitFor();
+      await entry(page, names.paired).getByRole("button", { name: "Cancel", exact: true }).click();
+      await entry(page, names.paired).getByText("⚠ Cancelled", { exact: true }).waitFor();
+    } finally { closeChooser(); }
     await entry(page, names.paired).getByRole("button", { name: "Try again" }).click();
     await page.getByRole("button", { name: "Presenter takes · ✓ Takes ready", exact: true }).waitFor();
     await page.getByRole("button", { name: "Review available takes" }).click();
@@ -206,10 +218,14 @@ it("reopens finished sync by keyboard and shifts by whole frames with no choice 
     await page.getByRole("menuitem", { name: "Review recordings and sync…" }).press("Enter");
     await file.getByRole("button", { name: "Check sync again" }).press("Enter");
     const sync = file.getByRole("group", { name: "Sync for " + names.paired });
-    await sync.getByRole("button", { name: "Move the sound one frame later" }).press("Space");
+    await page.keyboard.press("Tab");
+    expect(await sync.getByRole("button", { name: "Move the sound one frame later" }).evaluate(node => node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Space");
     expect(await sync.getByText("1 frame later").isVisible()).toBe(true);
     const saved = page.waitForRequest(request => request.url().endsWith("/sync") && request.method() === "POST");
-    await sync.getByRole("button", { name: "Looks in sync" }).press("Enter");
+    await page.keyboard.press("Tab");
+    expect(await sync.getByRole("button", { name: "Looks in sync" }).evaluate(node => node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Enter");
     expect((await saved).postDataJSON()).toEqual({ sound: "separate", nudgeFrames: 1 });
     await file.getByRole("button", { name: "Check sync again" }).waitFor();
     const updated = (await h.status()).files.find(item => item.name === names.paired)!;

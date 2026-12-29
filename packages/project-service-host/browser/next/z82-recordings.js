@@ -1,12 +1,13 @@
 import { canEditAuthoring } from "./authoring-role.js";
 import { takesElement } from "./presenter-takes-grid.js";
+import { syncPresenterTakesToolbar } from "./z11-row2.js";
 import { importSummary, renderRecordingsList, rowCount, unavailable } from "./z82-recordings-list.js";
 
 const POLL_MS = 1000;
+const READ_ERROR = "Couldn’t read the import status.";
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
-const dayName = day => date.format(new Date(day + "T00:00:00Z"));
 
-export function mountRecordings(ctx, { bar, body, button, done, back, reloadTakes, refreshRows }) {
+export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refreshRows }) {
   if (!canEditAuthoring(ctx.savedProject.headerContext?.role)) return;
   const { document, frame, savedProject: saved } = ctx;
   const view = document.defaultView;
@@ -48,21 +49,21 @@ export function mountRecordings(ctx, { bar, body, button, done, back, reloadTake
   scope.append(scopeText, makeButton("Show all shoot days ✕", () => selectDay(null)));
 
   let snapshot, pending, reading, timer, message = "", selectedDay = null, showing = false, hasTakes = false;
+  let choosing = false, statusError = "", readFailures = 0;
   let days = new Map(), allRows = 0;
   const summary = () => importSummary(snapshot?.files ?? [], snapshot?.remainingMs);
+  const dayName = day => {
+    const label = date.format(new Date(day + "T00:00:00Z"));
+    return [...days.keys()].some(other => other !== day && other.slice(5) === day.slice(5)) ? label + " " + day.slice(0, 4) : label;
+  };
 
   function syncToolbar() {
     const { active, ready, warnings, eta } = summary();
-    const opener = button();
     const readyLabel = ready && !active.length && !warnings ? "✓ Takes ready" : "";
     const badge = active.length ? (eta ? eta.replace(/^About /u, "").replace(/ left$/u, "") : "Importing") : readyLabel;
-    if (opener) {
-      const label = "Presenter takes" + (badge ? " · " + badge : "");
-      if (opener.textContent !== label) opener.textContent = label;
-      opener.toggleAttribute("data-z82-import-status", Boolean(badge));
-      if (active.length) opener.title = ["Importing recordings", eta].filter(Boolean).join(" · ");
-      else opener.removeAttribute("title");
-    }
+    frame.dataset.takesImportBadge = badge;
+    frame.dataset.takesImportTitle = active.length ? ["Importing recordings", eta].filter(Boolean).join(" · ") : "";
+    syncPresenterTakesToolbar(frame);
     announcement.textContent = showing ? "" : readyLabel;
     attention.hidden = showing || warnings === 0;
     attention.textContent = warnings ? "⚠ " + warnings : "";
@@ -133,6 +134,26 @@ export function mountRecordings(ctx, { bar, body, button, done, back, reloadTake
     if (!toolbar.contains(event.target)) closeMenu(false);
   }, { signal: life.signal });
 
+  // Keep the control the user is pressing connected until its click can fire.
+  const presses = new Set();
+  let renderAfterPress = false;
+  function release(press) {
+    presses.delete(press);
+    if (renderAfterPress && !presses.size) view.setTimeout(() => {
+      if (renderAfterPress && !presses.size && !life.signal.aborted) render();
+    }, 0);
+  }
+  screen.addEventListener("pointerdown", event => {
+    if (event.target.closest("button")) presses.add(event.pointerId);
+  });
+  screen.addEventListener("keydown", event => {
+    if (event.target.closest("button") && (event.key === " " || event.key === "Enter")) presses.add(event.key);
+  });
+  const events = { signal: life.signal, capture: true };
+  for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, event => release(event.pointerId), events);
+  document.addEventListener("keyup", event => release(event.key), events);
+  view.addEventListener("blur", () => { presses.clear(); release(); }, events);
+
   function selectDay(day) {
     selectedDay = day;
     closeMenu();
@@ -195,12 +216,13 @@ export function mountRecordings(ctx, { bar, body, button, done, back, reloadTake
   }
 
   function render() {
+    renderAfterPress = false;
     syncToolbar();
     if (!showing) return;
     const focus = screen.contains(document.activeElement) ? document.activeElement : null;
     const key = focus?.dataset.z82Action;
     const scroll = screen.scrollTop;
-    renderRecordingsList(screen, { add, action, drafts, snapshot, message, pending, back, review, hasTakes,
+    renderRecordingsList(screen, { add, action, drafts, snapshot, message, statusError, choosing, pending, back, review, hasTakes,
       showSync(file) {
         drafts.set(file.fileId, file.sync?.nudgeFrames ?? 0);
         render();
@@ -222,13 +244,14 @@ export function mountRecordings(ctx, { bar, body, button, done, back, reloadTake
     frame.dataset.takesImportOpen = "";
     render();
     focusAction();
-    if (!pending && !summary().active.length) void read();
+    if (!summary().active.length) void read();
   }
   function hideList() {
     showing = false;
     screen.remove();
     delete frame.dataset.takesImportOpen;
     drafts.clear();
+    presses.clear();
     render();
   }
   function review() {
@@ -239,7 +262,10 @@ export function mountRecordings(ctx, { bar, body, button, done, back, reloadTake
 
   function schedule() {
     view.clearTimeout(timer);
-    if (!life.signal.aborted && !pending && summary().active.length) timer = view.setTimeout(read, POLL_MS);
+    const retryInitialRead = !snapshot && statusError === READ_ERROR && readFailures < 2;
+    if (!life.signal.aborted && (snapshot?.busy || summary().active.length || retryInitialRead)) {
+      timer = view.setTimeout(read, readFailures ? 3 * POLL_MS : POLL_MS);
+    }
   }
   async function request(suffix, method, data) {
     const response = await view.fetch(path + suffix, { method, credentials: "same-origin", cache: "no-store", redirect: "error",
@@ -264,39 +290,44 @@ export function mountRecordings(ctx, { bar, body, button, done, back, reloadTake
   }
 
   function read() {
-    if (reading || pending || life.signal.aborted) return reading;
+    if (reading || life.signal.aborted) return reading;
+    view.clearTimeout(timer);
     reading = request("", "GET").then(answer => {
       if (life.signal.aborted) return;
-      // Keep action errors visible until the next action. A successful read clears only a read error.
-      if (message === unavailable || message === "Couldn’t read the import status.") message = "";
+      statusError = "";
+      readFailures = 0;
       accept(answer);
     }).catch(error => {
       if (life.signal.aborted) return;
-      if (!snapshot || error.status === 403 || error.status === 503) {
+      if (error.status === 403 || error.message === "presenter_import_unavailable" || error.message === "import_list_unreadable") {
         snapshot = undefined;
-        message = unavailable;
-      } else message = "Couldn’t read the import status.";
+        statusError = unavailable;
+      } else {
+        statusError = READ_ERROR;
+        readFailures++;
+      }
     }).finally(() => {
       reading = null;
-      if (!life.signal.aborted) { render(); schedule(); }
+      if (life.signal.aborted) return;
+      if (presses.size) renderAfterPress = true;
+      else render();
+      schedule();
     });
     return reading;
   }
   async function action(op, file, data) {
-    if (pending || life.signal.aborted) return;
-    pending = op;
-    view.clearTimeout(timer);
+    const isChooser = op === "choose";
+    if (life.signal.aborted || (isChooser ? choosing : pending)) return;
+    if (isChooser) choosing = true;
+    else pending = op;
     const focused = screen.contains(document.activeElement) ? document.activeElement.dataset.z82Action : null;
-    message = op === "choose" ? "Waiting for the file chooser on this Mac…" : "";
+    message = "";
     render();
     try {
-      await reading;
       const suffix = file ? "/files/" + file.fileId + "/" + op : "/" + op;
       const answer = await request(suffix, "POST", data);
       if (life.signal.aborted) return;
-      accept(answer);
-      message = "";
-      if (op === "choose" && answer.chosen?.added === 0 && answer.chosen.alreadyListed.length) {
+      if (isChooser && answer.chosen?.added === 0 && answer.chosen.alreadyListed.length) {
         message = "Those files are already in Recordings.";
       }
       if (op === "sync" || op === "pair") drafts.delete(file.fileId);
@@ -309,20 +340,29 @@ export function mountRecordings(ctx, { bar, body, button, done, back, reloadTake
         nudge_out_of_range: "That adjustment would move speech outside the recording. Try fewer frames.",
       }[error.message] ?? "VERA couldn’t make that change. Check the file’s status and try again.";
     } finally {
-      pending = null;
+      // A read already in flight may predate the action. Read again after it settles.
+      await reading;
+      await read();
+      if (isChooser) choosing = false;
+      else pending = null;
       if (!life.signal.aborted) {
-        const restore = screen.contains(document.activeElement);
+        const restore = document.activeElement === screen.querySelector("h2");
         render();
         if (restore && focused) focusAction(focused);
-        schedule();
       }
     }
   }
 
   void read();
-  ctx.defer(() => { life.abort(); view.clearTimeout(timer); });
+  ctx.defer(() => {
+    life.abort();
+    view.clearTimeout(timer);
+    delete frame.dataset.takesImportBadge;
+    delete frame.dataset.takesImportTitle;
+    syncPresenterTakesToolbar(frame);
+  });
   return {
-    clearRows, filterRows, resetRows, syncToolbar,
+    clearRows, filterRows, resetRows,
     openIfRunning() { if (summary().active.length) openList(); },
     close() {
       closeMenu(false);

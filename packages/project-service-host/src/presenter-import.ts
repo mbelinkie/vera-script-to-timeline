@@ -480,6 +480,7 @@ export class PresenterImport {
     return {
       schemaVersion: "presenter-import-view/v1" as const,
       canChooseFiles: this.config.chooseFiles !== undefined,
+      busy: running !== undefined,
       /** Recordings still being checked are not counted yet, so this can grow. */
       remainingMs: estimates.reduce<number>((sum, value) => sum + (value ?? 0), 0),
       remainingBasis: timed.length ? "this_project" as const : "earlier_measurement" as const,
@@ -888,7 +889,7 @@ export function createPresenterImportHandler(auth: ProjectAuthorizationService, 
       return reply(200, { ...await imports.view(projectId), ...(chosen && { chosen }) });
     } catch (error) {
       if (error instanceof PresenterImportError || error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
-      return reply(503, { error: "presenter_import_unavailable" });
+      return reply(503, { error: "presenter_import_failed" });
     }
   };
 }

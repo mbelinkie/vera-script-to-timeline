@@ -21,6 +21,12 @@ export function syncPresenterTakesToolbar(frame) {
   const toolbar = frame.querySelector("#next-z11-row2");
   const opener = toolbar?.querySelector("[data-takesbtn]");
   const bar = frame.querySelector("#next-presenter-takes");
+  if (opener) {
+    const label = "Presenter takes" + (frame.dataset.takesImportBadge ? " · " + frame.dataset.takesImportBadge : "");
+    if (opener.textContent !== label) opener.textContent = label;
+    if (frame.dataset.takesImportTitle) opener.title = frame.dataset.takesImportTitle;
+    else opener.removeAttribute("title");
+  }
   opener?.setAttribute("aria-pressed", String(!!bar));
   if (bar) opener?.setAttribute("aria-controls", bar.id);
   else opener?.removeAttribute("aria-controls");

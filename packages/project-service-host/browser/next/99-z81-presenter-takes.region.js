@@ -43,7 +43,7 @@ export default {
     panel.append(divider, content);
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
-    const recordings = mountRecordings(ctx, { bar, body, button, done, back: () => close(),
+    const recordings = mountRecordings(ctx, { bar, body, done, back: () => close(),
       reloadTakes: () => { if (openedAt?.ready && stillCurrent()) void readTakes(); }, refreshRows });
     const controls = new Map();
     const inert = new Set();
@@ -280,7 +280,6 @@ export default {
     }
     ctx.onResize(refreshRows);
     ctx.onRedrawSettled(() => {
-      recordings?.syncToolbar();
       if (!openedAt) return;
       if (!button() || ctx.opensView("panel") || ctx.opensView("float") || ctx.opensView("sorting")) {
         close(false);

@@ -533,7 +533,7 @@ be used, importing is unavailable and writing still works.
 
 | Request | What it does |
 |---|---|
-| `GET` | Every file with its status, progress, time left and sync. `working` tells the screen whether the file is running or queued for a worker step. A sound file waiting for its clip to be paired can have status `waiting` with `working: false`. |
+| `GET` | Every file with its status, progress, time left and sync. `working` marks files running or queued for a worker step. A sound file waiting for pairing can report `waiting` with `working: false`. Project-level `busy` stays true while a step is finishing, including after cancellation. |
 | `POST /choose` | Opens this Mac's file chooser; answers when it closes |
 | `POST /cancel`, `/files/<id>/cancel` | Stops everything unfinished, or one file |
 | `POST /files/<id>/retry` | Carries on from the step that stopped |

@@ -49,7 +49,7 @@ export function importSummary(files, estimates) {
 
 const shortName = name => name.length > 48 ? name.slice(0, 24) + "…" + name.slice(-23) : name;
 
-export function renderRecordingsList(screen, { add, action, showSync, drafts, snapshot, message, pending, back, review, hasTakes }) {
+export function renderRecordingsList(screen, { add, action, showSync, drafts, snapshot, message, statusError, choosing, pending, back, review, hasTakes }) {
   const files = snapshot?.files.filter(file => file.status !== "done" || file.role !== "separate_sound") ?? [];
   const { active, ready, text } = importSummary(files, snapshot?.remainingMs);
   const card = add("section", "z82-import-card");
@@ -64,13 +64,13 @@ export function renderRecordingsList(screen, { add, action, showSync, drafts, sn
     summary.setAttribute("role", "status");
     card.append(summary);
   }
-  const choose = (label, key = "choose") => button(label, key, () => action("choose"), !snapshot?.canChooseFiles);
+  const choose = (label, key = "choose") => button(label, key, () => action("choose"), choosing || !snapshot?.canChooseFiles);
   if (snapshot?.canChooseFiles && !files.length) {
     card.append(add("p", "", "Choose presenter recordings and any separate sound together. The originals stay where they are."));
   }
-  if (!snapshot?.canChooseFiles && !message) card.append(add("p", "", snapshot ? unavailable : "Reading recordings…"));
-  if (message) {
-    const notice = add("p", "z82-import-message", message);
+  if (!snapshot?.canChooseFiles && !statusError) card.append(add("p", "", snapshot ? unavailable : "Reading recordings…"));
+  for (const text of [statusError, choosing && "Waiting for the file chooser on this Mac…", message].filter(Boolean)) {
+    const notice = add("p", "z82-import-message", text);
     notice.setAttribute("role", "status");
     card.append(notice);
   }
