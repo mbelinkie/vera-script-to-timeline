@@ -10,6 +10,11 @@ import { documentFor, harness, longDocumentFor } from "./helpers.js";
 
 const hash = (digit: string) => "sha256:" + digit.repeat(64);
 
+// The managed Linux validation slot supplies a bounded budget for slow fixture
+// setup and storage round trips. These CAS tests do not measure latency; keep
+// Vitest's normal five-second budget when that allowance is absent.
+const pageCasTestTimeout = process.env.VERA_TEST_TIMEOUT_MS === "120000" ? 120_000 : 5_000;
+
 it("validates saved active occurrence tuples, not a hash or textual candidate alone", async () => {
   const { service, owner, db } = await harness();
   try {
@@ -453,7 +458,7 @@ it("CAS switches one Page, preserves historical/sibling pins, rejects bypass, an
     await h.auth.changeMembership(projectId, h.owner, h.editor.principalId, "viewer");
     expect((await post("/operations", operation)).status).toBe(403);
   } finally { await h.db.close(); }
-});
+}, pageCasTestTimeout);
 
 it("checks saved cue words, group existence and cue-version CAS", async () => {
   const h = await harness();
@@ -565,7 +570,7 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
     await execute({ kind: "apply", expectedPin: await expectation(), target: key(second) });
     expect(await expectation()).toMatchObject({ revision: second.revision, placementVersion: 4, cuedGroupIds: [] });
   } finally { await h.db.close(); }
-});
+}, pageCasTestTimeout);
 
 
 function captureBarrier() {
