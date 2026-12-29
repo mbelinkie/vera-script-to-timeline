@@ -237,6 +237,74 @@ describe("read-only update plans", () => {
   });
 });
 
+describe("applying a reviewed Update", () => {
+  it("pins the request to the reviewed plan and its agent and accepts a report after the script changes", async () => {
+    const h = await buildHarness();
+    const status = h.status();
+    const preview = h.intent([], { mode: "studio" });
+    const plan = await h.submissions.submit(h.projectId, h.producer, { ...preview, jobKind: "update_plan" });
+    const paired = await h.pair(["studio_readback_v1", "update_plan_v1"]);
+    const agent = { ...paired, supportsUpdatePlan: true as const, supportsUpdateApply: true as const };
+    const other = { ...await h.pair(["studio_readback_v1", "update_plan_v1"]),
+      supportsUpdatePlan: true as const, supportsUpdateApply: true as const };
+    await status.claim(agent, plan.jobId);
+    const baseline = { id: randomUUID(), timelineName: "Original" };
+    await status.reportUpdatePlan(agent, plan.jobId, 1, {
+      baseline, timelineDigest: d("original timeline"), inputDigest: d("prepared inputs"), refusal: null,
+      rows: [{ rowId: "row-1", disposition: "will_update", reason: null, moves: [] }],
+    });
+    const ready = await status.readUpdatePlan(h.projectId, h.producer, plan.jobId);
+    const update = { planJobId: plan.jobId, planDigest: ready.plan!.planDigest, rows: ["row-1"] };
+    const apply = { ...preview, idempotencyKey: randomUUID(), jobKind: "update_apply", update };
+
+    for (const actor of [h.editor, h.viewer, h.outsider]) {
+      await expect(h.submissions.submit(h.projectId, actor, apply)).rejects.toMatchObject({ status: 403 });
+    }
+    await expect(h.submissions.submit(h.projectId, h.producer, { ...apply,
+      update: { ...update, planDigest: d("other review") } })).rejects.toMatchObject({ code: "update_plan_changed" });
+    await expect(h.submissions.submit(h.projectId, h.producer, { ...apply,
+      update: { ...update, rows: ["unreviewed"] } })).rejects.toMatchObject({ code: "update_plan_changed" });
+    const job = await h.submissions.submit(h.projectId, h.producer, apply);
+    expect(await h.submissions.submit(h.projectId, h.producer, apply))
+      .toMatchObject({ jobId: job.jobId, duplicateDelivery: true });
+    expect(await status.pollQueued(other)).toEqual([]);
+    expect(await status.pollQueued({ ...paired, supportsUpdatePlan: true })).toEqual([]);
+    expect(await status.pollQueued(agent)).toEqual([job.jobId]);
+    await expect(status.claim(other, job.jobId)).rejects.toMatchObject({ status: 409 });
+    await status.claim(agent, job.jobId);
+    expect(await status.frozenForAgent(agent, job.jobId, 1)).toMatchObject({
+      jobKind: "update_apply", update: { ...update, agentId: paired.agentId },
+    });
+
+    const check = { stageKey: "update_apply", status: "running", receiptDigest: null,
+      reasonCode: null, leaseEpoch: 1 } as const;
+    await status.appendProgress(agent, job.jobId, check);
+    await h.documents.putDocument(h.projectId, h.producer, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: { ...h.document, title: "edited after review" },
+    });
+    const edited = await h.documents.getDocument(h.projectId, h.producer);
+    await expect(h.submissions.submit(h.projectId, h.producer, { ...apply, idempotencyKey: randomUUID(),
+      expectedRevision: edited.revision, expectedDigest: edited.digest }))
+      .rejects.toMatchObject({ code: "stale_snapshot" });
+    await expect(status.appendProgress(agent, job.jobId, check)).rejects.toMatchObject({ code: "stale_snapshot" });
+
+    h.clock.ms += 61_000;
+    expect(await status.pollQueued(agent)).toEqual([job.jobId]);
+    expect(await status.claim(agent, job.jobId)).toMatchObject({ leaseEpoch: 2 });
+    expect(await status.frozenForAgent(agent, job.jobId, 2)).toMatchObject({ update });
+    const stopped = { status: "stopped", reason: "write_unconfirmed", backupTimeline: "Original archive",
+      backupAvailable: true, updated: [], kept: [], moved: [], outOfSync: [], refused: [], uncertain: ["row-1"] };
+    await expect(status.reportUpdateApply(agent, job.jobId, 1, stopped)).rejects.toMatchObject({ status: 409 });
+    await status.reportUpdateApply(agent, job.jobId, 2, stopped);
+    await status.reportUpdateApply(agent, job.jobId, 2, stopped);
+    await expect(status.reportUpdateApply(agent, job.jobId, 2, { ...stopped, uncertain: [] }))
+      .rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect(await status.readUpdateReport(h.projectId, h.viewer, job.jobId))
+      .toMatchObject({ status: "waiting_reconcile", report: stopped });
+    expect(await status.pollQueued(agent)).toEqual([]);
+  });
+});
+
 describe("saved Resolve handoff", () => {
   it("authorizes only the assigned Editor against the Producer-approved snapshot", async () => {
     const h = await buildHarness();

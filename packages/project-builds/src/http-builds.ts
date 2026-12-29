@@ -61,6 +61,7 @@ function machine(request: Request, projectId: string): AgentCredentialInput {
   const rawVersion = request.headers.get("x-agent-credential-version") ?? "";
   return { projectId, agentToken: bearer?.[1],
     ...(request.headers.get("x-agent-update-plan") === "v1" && { supportsUpdatePlan: true }),
+    ...(request.headers.get("x-agent-update-apply") === "v1" && { supportsUpdateApply: true }),
     credentialVersion:
     /^[1-9]\d{0,14}$/u.test(rawVersion) ? Number(rawVersion) : undefined };
 }
@@ -95,11 +96,11 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const musicWarnings = /^\/v1\/projects\/([^/]+)\/music-warnings$/u.exec(path);
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
       const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
-      const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume|\/update-plan)?$/u.exec(path);
+      const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume|\/update-plan|\/update-report)?$/u.exec(path);
       const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review|edit))?)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
-      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|update-plan|countdown\/(0|[1-9]\d*)|page-inputs\/([^/]+))$/u.exec(path);
+      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|update-plan|update-report|countdown\/(0|[1-9]\d*)|page-inputs\/([^/]+))$/u.exec(path);
       const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       if (requests && deps.requests) {
@@ -165,6 +166,9 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         }
         if (userJob && request.method === "GET" && userJob[3] === "/update-plan" && request.body === null) {
           return reply(200, await deps.status.readUpdatePlan(userJob[1]!, principal, userJob[2]!));
+        }
+        if (userJob && request.method === "GET" && userJob[3] === "/update-report" && request.body === null) {
+          return reply(200, await deps.status.readUpdateReport(userJob[1]!, principal, userJob[2]!));
         }
         if (userJob && request.method === "GET" && !userJob[3] && request.body === null) {
           return reply(200, await deps.status.get(userJob[1]!, principal, userJob[2]!));
@@ -234,6 +238,10 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         }
         if (agentLease[4] === "update-plan" && request.method === "POST") {
           await deps.status.reportUpdatePlan(credential, jobId, epoch, await body(request, 512 * 1024));
+          return machineReply(credential, 200, { recorded: true });
+        }
+        if (agentLease[4] === "update-report" && request.method === "POST") {
+          await deps.status.reportUpdateApply(credential, jobId, epoch, await body(request, 512 * 1024));
           return machineReply(credential, 200, { recorded: true });
         }
         if (agentLease[4] === "bar-results" && request.method === "POST") {
