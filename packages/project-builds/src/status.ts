@@ -11,6 +11,7 @@ import {
 } from "@vera/project-authorization";
 
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
+import { buildRecovery, disclosedBuildReason, isBuildProblemCode } from "./build-problems.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
   appendEvent, assertReleaseSource, assertSubmitter, authorizeSubmitter, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
@@ -26,6 +27,7 @@ const LEASE_MS = 60_000;
 interface DispatchRow {
   status: BuildStatus;
   reason_code: string | null;
+  partial_project_name: string | null;
   lease_epoch: number | string;
   assigned_agent_id: string | null;
   lease_expires_at: string | Date | null;
@@ -149,6 +151,7 @@ export interface StageProgress {
   readonly stageKey: string;
   readonly receiptDigest: string | null;
   readonly reasonCode: string | null;
+  readonly partialProjectName?: string;
 }
 export interface VerifiedInspection {
   readonly kind: "synthetic" | "verified_package" | "native_readback";
@@ -186,7 +189,7 @@ function invalid(): never { throw new BuildServiceError("invalid_build_request",
 
 async function dispatchForUpdate(db: SqlClient, projectId: string, jobId: string): Promise<DispatchRow> {
   const row = (await db.query<DispatchRow>(
-    "SELECT status,reason_code,lease_epoch,assigned_agent_id,lease_expires_at " +
+    "SELECT status,reason_code,partial_project_name,lease_epoch,assigned_agent_id,lease_expires_at " +
       "FROM stt_build_dispatches WHERE project_id=$1 AND job_id=$2 FOR UPDATE",
     [projectId, jobId],
   )).rows[0];
@@ -356,7 +359,7 @@ export class ProjectBuildStatusService {
   /** Redacted durable event/evidence readback, authorized on every request. */
   async get(projectId: string, viewer: UserPrincipal, jobId: string) {
     if (!validId(projectId) || !validId(jobId)) return invalid();
-    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
+    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db, _actor, { role }) => {
       const frozen = await loadFrozen(db, projectId, jobId);
       // History describes the submitted snapshot, not today's project head or qualification list.
       const raw = (() => {
@@ -374,16 +377,25 @@ export class ProjectBuildStatusService {
       if ((dispatch.status === "leased" || dispatch.status === "running") &&
           dispatch.lease_expires_at !== null &&
           new Date(dispatch.lease_expires_at).getTime() <= new Date(now).getTime()) {
+        const last = (await db.query<{ stage_key: string | null; receipt_digest: string | null }>(
+          "SELECT stage_key,receipt_digest FROM stt_build_events WHERE project_id=$1 AND job_id=$2 " +
+          "AND lease_epoch=$3 ORDER BY id DESC LIMIT 1",
+          [projectId, jobId, dispatch.lease_epoch],
+        )).rows[0];
+        // This stage was dispatched and no result arrived under the lease.
+        const expiredReason = dispatch.status === "running" &&
+          last?.stage_key === "building_resolve_timeline" && last.receipt_digest === null
+          ? "build_interrupted" : "lease_expired";
         await db.query(
           "UPDATE stt_build_dispatches SET status='waiting_reconcile'," +
-            "reason_code='lease_expired',lease_expires_at=NULL,updated_at=$3 " +
+            "reason_code=$4,lease_expires_at=NULL,updated_at=$3 " +
             "WHERE project_id=$1 AND job_id=$2",
-          [projectId, jobId, now],
+          [projectId, jobId, now, expiredReason],
         );
         await appendEvent(db, projectId, jobId, "waiting_reconcile",
-          safeNumber(dispatch.lease_epoch), now, "lease_expired", dispatch.assigned_agent_id);
+          safeNumber(dispatch.lease_epoch), now, expiredReason, dispatch.assigned_agent_id);
         dispatch.status = "waiting_reconcile";
-        dispatch.reason_code = "lease_expired";
+        dispatch.reason_code = expiredReason;
       }
       const events = (await db.query<{
         id: string; lease_epoch: string | number; status: BuildStatus;
@@ -397,7 +409,7 @@ export class ProjectBuildStatusService {
         eventId: event.id, leaseEpoch: safeNumber(event.lease_epoch),
         status: event.status, stageKey: event.stage_key,
         evidenceKind: event.evidence_kind, receiptDigest: event.receipt_digest,
-        reasonCode: event.reason_code,
+        reasonCode: disclosedBuildReason(event.reason_code, role),
       }));
       const evidence = (await db.query<{
         stage_key: string; receipt_digest: string; output_digest: string;
@@ -439,7 +451,11 @@ export class ProjectBuildStatusService {
         appliedSettings, barHiding,
         snapshotDigest: frozen.row.snapshot_digest,
         selectedSources: frozen.pins,
-        status: dispatch.status, reasonCode: dispatch.reason_code,
+        status: dispatch.status, reasonCode: disclosedBuildReason(dispatch.reason_code, role),
+        ...(role === "producer" && isBuildProblemCode(dispatch.reason_code) && {
+          recovery: buildRecovery(dispatch.reason_code),
+          partialProjectName: dispatch.partial_project_name,
+        }),
         leaseEpoch: safeNumber(dispatch.lease_epoch), events, evidence,
         // Never return raw stored authoring JSON, local paths, credentials or agent tokens.
       };
@@ -602,6 +618,14 @@ export class ProjectBuildStatusService {
         !validStage(report.stageKey) ||
         (report.receiptDigest !== null && !validDigest(report.receiptDigest)) ||
         !validReason(report.reasonCode)) return invalid();
+    const { partialProjectName, reasonCode } = report;
+    if (isBuildProblemCode(reasonCode) && (report.status !== "waiting_reconcile" || report.receiptDigest !== null))
+      return invalid();
+    if (reasonCode === "stopped_partway") {
+      if (typeof partialProjectName !== "string" ||
+          !/^VERA Delivery [0-9a-f-]{36} [0-9a-f]{12}$/u.test(partialProjectName) ||
+          partialProjectName.slice(14, 50) !== jobId.toLowerCase()) return invalid();
+    } else if (partialProjectName !== undefined) return invalid();
     return await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, report.leaseEpoch, now);
@@ -625,8 +649,8 @@ export class ProjectBuildStatusService {
         ? new Date(new Date(now).getTime() + LEASE_MS).toISOString() : null;
       await db.query(
         "UPDATE stt_build_dispatches SET status=$3,reason_code=$4," +
-          "lease_expires_at=$5,updated_at=$6 WHERE project_id=$1 AND job_id=$2 AND lease_epoch=$7",
-        [projectId, jobId, status, report.reasonCode, expires, now, dispatch.lease_epoch],
+          "lease_expires_at=$5,updated_at=$6,partial_project_name=$8 WHERE project_id=$1 AND job_id=$2 AND lease_epoch=$7",
+        [projectId, jobId, status, reasonCode, expires, now, dispatch.lease_epoch, partialProjectName ?? null],
       );
       return await appendEvent(db, projectId, jobId, status, report.leaseEpoch,
         now, report.reasonCode, agentId, report.stageKey, report.receiptDigest);

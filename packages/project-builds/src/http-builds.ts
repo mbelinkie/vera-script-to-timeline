@@ -212,14 +212,19 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
           return frozenReply(new Response(json, { headers: HEADERS }));
         }
         if (agentLease[4] === "progress" && request.method === "POST") {
-          const fields = object(await body(request), ["status", "stageKey", "receiptDigest", "reasonCode"]);
+          const raw = await body(request);
+          const keys = ["status", "stageKey", "receiptDigest", "reasonCode"];
+          if (raw && typeof raw === "object" && Object.hasOwn(raw, "partialProjectName")) keys.push("partialProjectName");
+          const fields = object(raw, keys);
+          if (Object.hasOwn(fields, "partialProjectName") && typeof fields.partialProjectName !== "string") return invalid();
           if (!["running", "needs_action", "waiting_reconcile", "failed"].includes(fields.status as string)) {
             return invalid();
           }
           const report: StageProgress = { leaseEpoch: epoch,
             status: fields.status as StageProgress["status"],
             stageKey: fields.stageKey as string, receiptDigest: fields.receiptDigest as string | null,
-            reasonCode: fields.reasonCode as string | null };
+            reasonCode: fields.reasonCode as string | null,
+            ...(typeof fields.partialProjectName === "string" && { partialProjectName: fields.partialProjectName }) };
           return machineReply(credential, 202, { eventId: await deps.status.appendProgress(credential, agentLease[2]!, report) });
         }
         if (agentLease[4] === "bar-results" && request.method === "POST") {

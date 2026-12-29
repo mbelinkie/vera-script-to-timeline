@@ -11,10 +11,11 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .build_jobs import NeedsAction, UncertainResult
+from .build_jobs import BuildStageProblem, NeedsAction, UncertainResult
+from .build_problems import BuildProblemCode
 from .build_stage_receipt import hash_file
 from .resolve_native_owner import NativeOwnerError
-from .workflow_v2 import load_verified_package_v2
+from .workflow_v2 import PackageChangedError, load_verified_package_v2
 from .workflow_v2_parent import ParentUnresolvedError, _request, start, status, wait
 
 
@@ -47,9 +48,12 @@ class ParentStudioDriver:
 
     def _validate(self, attestation: Path, digest: str, request_id: str) -> None:
         if request_id != self.request_id:
-            raise NeedsAction("parent request identity changed")
+            raise BuildStageProblem(BuildProblemCode.PACKAGE_MISMATCH, "parent request identity changed")
         request = _request(self.request_path, self.request_sha256)
-        package = load_verified_package_v2(attestation, digest)
+        try:
+            package = load_verified_package_v2(attestation, digest)
+        except PackageChangedError as error:
+            raise BuildStageProblem(BuildProblemCode.PACKAGE_CHANGED, str(error)) from error
         if (
             self.request_path
             != self.request_path.parent.parent / "vera-delivery-v2" / "request.json"
@@ -63,11 +67,11 @@ class ParentStudioDriver:
             or request.get("timelineName") != package.attestation["timelineName"]
             or request.get("projectName") != request.get("timelineName")
         ):
-            raise NeedsAction(
-                "Local parent request is not the exact disposable package"
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_MISMATCH, "Local parent request is not the exact disposable package"
             )
         if hash_file(attestation) != digest:
-            raise NeedsAction("Local native attestation changed")
+            raise BuildStageProblem(BuildProblemCode.PACKAGE_CHANGED, "Local native attestation changed")
 
     def preflight(
         self, attestation: Path, digest: str, request_id: str
@@ -90,7 +94,7 @@ class ParentStudioDriver:
         request = _request(self.request_path, self.request_sha256)
         session = Path(request["evidenceDir"]) / "parent.json"
         if session.exists() or session.is_symlink():
-            raise UncertainResult("Local parent request already consumed; inspect only")
+            raise BuildStageProblem(BuildProblemCode.REQUEST_ALREADY_USED, "Local parent request already consumed; inspect only")
         # #302 locks the host and runs the qualified Local worker. Repeated
         # starts are read-only in #302; this adapter refuses to credit them.
         preparing = False
@@ -124,17 +128,25 @@ class ParentStudioDriver:
         if before_dispatch is not None and not preparing:
             if result.get("state") == "busy":
                 raise NeedsAction("another Local parent is dispatching")
+            if session.exists() or session.is_symlink():
+                raise BuildStageProblem(BuildProblemCode.REQUEST_ALREADY_USED, "Local parent request already consumed; inspect only")
             raise UncertainResult("Local parent returned without this attempt's intent")
-        return self._terminal_result(result)
+        return self._terminal_result(result, digest)
 
     @staticmethod
-    def _terminal_result(result: Mapping[str, Any]) -> Mapping[str, Any]:
+    def _terminal_result(result: Mapping[str, Any], digest: str) -> Mapping[str, Any]:
         if (
             result.get("state") == "terminal"
-            and result.get("verified") is True
             and isinstance(result.get("result"), dict)
         ):
             return result["result"]  # type: ignore[no-any-return]
+        if result.get("state") == "not_started":
+            return {
+                "status": "stopped_safely", "verified": False, "attestationSha256": digest,
+                "reasonCode": BuildProblemCode.STOPPED_BEFORE_RESOLVE,
+            }
+        if result.get("interrupted") is True:
+            return {"status": "interrupted", "verified": False, "attestationSha256": digest}
         return {
             "status": "unknown",
             "verified": False,
@@ -145,7 +157,7 @@ class ParentStudioDriver:
         self, attestation: Path, digest: str, request_id: str
     ) -> Mapping[str, Any]:
         self._validate(attestation, digest, request_id)
-        return self._terminal_result(status(self.request_path, self.request_sha256))
+        return self._terminal_result(status(self.request_path, self.request_sha256), digest)
 
     def resume(
         self, attestation: Path, digest: str, request_id: str
@@ -153,7 +165,7 @@ class ParentStudioDriver:
         """Foreground wait, never dispatch; returns UNKNOWN on unresolved exit."""
         self._validate(attestation, digest, request_id)
         return self._terminal_result(
-            wait(self.request_path, self.request_sha256, self.wait_seconds)
+            wait(self.request_path, self.request_sha256, self.wait_seconds), digest
         )
 
     def readback(

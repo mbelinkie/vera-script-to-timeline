@@ -3,6 +3,7 @@ import { ProjectDocumentError, type ProjectDocumentService } from "@vera/project
 
 import { validProjectUuid } from "./pairing.js";
 import type { BuildRequestEmailDelivery, EmailEvent, EmailState } from "./request-email.js";
+import { disclosedBuildReason } from "./build-problems.js";
 import { BuildServiceError, retrySerializable, safeNumber, type BuildStatus, type SavedHeadBuildGuard } from "./submission.js";
 
 type User = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -63,7 +64,7 @@ function view(row: RequestRow, actor: string, role: string, names?: ReadonlyMap<
     id: row.id, producerId: row.producer_id, editorId: row.editor_id, kind: row.kind, note: row.note,
     producerName: names?.get(row.producer_id), editorName: names?.get(row.editor_id),
     checkpointId: row.id, sourceRevision: safeNumber(row.source_revision), sourceDigest: row.source_digest,
-    status, jobId: row.job_id ?? row.reuse_job_id, jobStatus: row.status, reasonCode: row.reason_code,
+    status, jobId: row.job_id ?? row.reuse_job_id, jobStatus: row.status, reasonCode: disclosedBuildReason(row.reason_code, role),
     reusesTimeline: row.reuse_job_id !== null, updateFromJobId: row.update_from_job_id, videoUrl: row.video_url,
     ...(copyMessage && { emailStatus: "copy_message" as const }),
     unread: unreadFor(row, actor, role),

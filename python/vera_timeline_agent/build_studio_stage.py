@@ -26,15 +26,17 @@ from .build_composition import (
 )
 from .build_jobs import (
     BuildJobError,
+    BuildStageProblem,
     NeedsAction,
     StageContext,
     UncertainResult,
     publish_immutable_output,
 )
-from .build_package_stage import VerifyPackageStagePort, package_receipt, package_root
+from .build_package_stage import VerifyPackageStagePort, checked_package, package_receipt
+from .build_problems import BuildProblemCode
 from .build_stage_receipt import canonical_json, hash_file
 from .build_studio_parent_driver import ParentStudioDriver
-from .workflow_v2 import load_verified_package_v2, run_workflow_delivery_v2
+from .workflow_v2 import run_workflow_delivery_v2
 from .workflow_v2_parent import PARENT_STATE_ROOT
 from .workflow_v2_parent import status as parent_status
 
@@ -145,12 +147,7 @@ def _target(
 ) -> tuple[Path, str, dict[str, Any]]:
     attestation = VerifyPackageStagePort.attestation(context, snapshot)
     digest = hash_file(attestation)
-    verified = load_verified_package_v2(attestation, digest)
-    if (
-        verified.root != package_root(context, snapshot)
-        or verified.attestation["buildId"] != snapshot.build_id
-    ):
-        raise BuildJobError("Studio request targets an unrelated package")
+    verified = checked_package(context, snapshot, attestation, digest)
     return attestation, digest, verified.attestation
 
 
@@ -166,6 +163,40 @@ def _verified_result(
         and result.get("projectName") == attestation["projectName"]
         and result.get("timelineName") == attestation["timelineName"]
     )
+
+
+_BEFORE_WRITE = {
+    BuildProblemCode.PACKAGE_CHANGED,
+    BuildProblemCode.UNSUPPORTED_RESOLVE,
+    BuildProblemCode.STOPPED_BEFORE_RESOLVE,
+}
+
+
+def _native_problem(
+    result: Mapping[str, Any], target: Mapping[str, Any], digest: str
+) -> BuildStageProblem | None:
+    if result.get("attestationSha256") != digest or result.get("verified") is not False:
+        return None
+    status = result.get("status")
+    reason = result.get("reasonCode")
+    if status == "stopped_safely" and isinstance(reason, str) and reason in _BEFORE_WRITE:
+        return BuildStageProblem(BuildProblemCode(reason), "native operation stopped before writing")
+    if status == "interrupted":
+        return BuildStageProblem(BuildProblemCode.BUILD_INTERRUPTED, "native operation ended without a saved result")
+    if any(result.get(key) != target[key] for key in ("buildId", "projectName", "timelineName")):
+        return None
+    if status == "verification_failed" and isinstance(result.get("discrepancies"), list) and result["discrepancies"]:
+        return BuildStageProblem(BuildProblemCode.FINISHED_WITH_DIFFERENCES, "native readback has discrepancies")
+    if (
+        status == "mutation_failed" and reason == BuildProblemCode.STOPPED_PARTWAY
+        and result.get("partialTargetRetained") is True
+    ):
+        return BuildStageProblem(
+            BuildProblemCode.STOPPED_PARTWAY,
+            "native build stopped after creating its target",
+            partial_project_name=target["projectName"],
+        )
+    return None
 
 
 def _intent_body(
@@ -198,14 +229,20 @@ def _check_authority(
     if (
         not auth.approved_nonproduction
         or auth.route not in ("None", "Local")
-        or auth.project_id != snapshot.project_id
-        or auth.snapshot_id != snapshot.snapshot_id
-        or auth.attestation_sha256 != digest
-        or (auth.job_id is not None and auth.job_id != snapshot.build_id)
         or (auth.target_id is None) != (auth.job_id is None)
     ):
         raise NeedsAction(
             "explicit exact native job/snapshot/attestation authority required"
+        )
+    if (
+        auth.project_id != snapshot.project_id
+        or auth.snapshot_id != snapshot.snapshot_id
+        or auth.attestation_sha256 != digest
+        or (auth.job_id is not None and auth.job_id != snapshot.build_id)
+    ):
+        raise BuildStageProblem(
+            BuildProblemCode.PACKAGE_MISMATCH,
+            "explicit exact native job/snapshot/attestation authority required",
         )
     if auth.target_id is not None:
         try:
@@ -222,7 +259,9 @@ def _check_authority(
             or submission.get("targetId") != auth.target_id
             or submission.get("mode") != "studio"
         ):
-            raise NeedsAction("native target does not match frozen submission")
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_MISMATCH, "native target does not match frozen submission"
+            )
     if auth.route == "Local" and (
         not auth.job_id
         or not auth.target_id
@@ -269,7 +308,9 @@ class _HostReservation:
         # a new job could silently reuse a completed one-use authorization.
         finished = self.root / f"composition-finished-{request_id}.json"
         if finished.exists() or finished.is_symlink():
-            raise NeedsAction("native request ID was already consumed")
+            raise BuildStageProblem(
+                BuildProblemCode.REQUEST_ALREADY_USED, "native request ID was already consumed"
+            )
         parent = self.root / "active.json"
         if parent.exists():
             active = json.loads(parent.read_bytes())
@@ -287,7 +328,16 @@ class _HostReservation:
                 raise NeedsAction(
                     "another native parent request remains active or uncertain"
                 )
-            if state["state"] == "terminal" and state.get("verified") is not True:
+            if (
+                state["state"] == "terminal"
+                and state.get("verified") is not True
+                and not (
+                    isinstance(result := state.get("result"), dict)
+                    and result.get("status") == "stopped_safely"
+                    and isinstance(reason := result.get("reasonCode"), str)
+                    and reason in _BEFORE_WRITE
+                )
+            ):
                 raise NeedsAction("prior native parent ended unverified")
         record = self.root / "composition-active.json"
         if record.exists():
@@ -320,13 +370,13 @@ class _HostReservation:
         finally:
             os.close(directory)
 
-    def finish(self, request_id: str, digest: str) -> None:
+    def finish(self, request_id: str, digest: str, *, status: str = "verified") -> None:
         finished = self.root / f"composition-finished-{request_id}.json"
         expected = canonical_json(
             {
                 "requestId": request_id,
                 "attestationSha256": digest,
-                "status": "verified",
+                "status": status,
             }
         )
         if finished.exists() or finished.is_symlink():
@@ -370,6 +420,20 @@ class BuildStudioStagePort:
         ):
             raise NeedsAction("injected None route cannot dispatch Local parent")
 
+    def _record_problem(
+        self, result: Mapping[str, Any], target: Mapping[str, Any], digest: str,
+        result_path: Path, context: StageContext,
+    ) -> None:
+        problem = _native_problem(result, target, digest)
+        if problem is None:
+            return
+        context.renew_lease()
+        # Keep only the locally correlated result, never redispatch its intent.
+        publish_immutable_output(result_path, canonical_json(dict(result)))
+        if problem.code in _BEFORE_WRITE:
+            self.reservation.finish(self.authorization.request_id, digest, status="stopped_safely")
+        raise problem
+
     def inspect(
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> Inspection:
@@ -401,6 +465,7 @@ class BuildStudioStagePort:
                 attestation, digest, self.authorization.request_id
             )
             if not _verified_result(live, target, digest):
+                self._record_problem(live, target, digest, result_path, context)
                 return Inspection(
                     EffectState.UNCERTAIN,
                     reason="native intent exists without independently "
@@ -410,6 +475,7 @@ class BuildStudioStagePort:
             publish_immutable_output(result_path, canonical_json(dict(live)))
         stored = json.loads(result_path.read_bytes())
         if not _verified_result(stored, target, digest):
+            self._record_problem(stored, target, digest, result_path, context)
             return Inspection(
                 EffectState.NEEDS_ACTION,
                 reason="unverified/partial native target retained; "
@@ -466,6 +532,7 @@ class BuildStudioStagePort:
             _intent_body(context, snapshot, self.authorization, target, digest)
         )
 
+        result_path = _stage_file(context, snapshot, context.stage, "native-result.json")
         if isinstance(self.driver, ParentStudioDriver):
 
             def prepare_dispatch(root: Path) -> None:
@@ -496,16 +563,15 @@ class BuildStudioStagePort:
                 preflight.get("status") != "preflight_passed"
                 or preflight.get("attestationSha256") != digest
             ):
+                self._record_problem(preflight, target, digest, result_path, context)
                 raise NeedsAction(
                     "read-only native preflight did not pass; reserved target retained"
                 )
             context.renew_lease()
             self._authorized(context, snapshot, digest)
             result = self.driver.start(attestation, digest, request_id)
-        result_path = _stage_file(
-            context, snapshot, context.stage, "native-result.json"
-        )
         if not _verified_result(result, target, digest):
+            self._record_problem(result, target, digest, result_path, context)
             # A Local parent can still be live after this foreground call.
             # Retain intent only; its later status can be reattached read-only.
             raise UncertainResult(
@@ -553,6 +619,8 @@ class VerifyStudioStagePort:
             return Inspection(EffectState.ABSENT)
         saved = json.loads(record.read_bytes())
         if not _verified_result(saved, target, digest):
+            if problem := _native_problem(saved, target, digest):
+                raise problem
             return Inspection(
                 EffectState.NEEDS_ACTION, reason="native readback has discrepancies"
             )
@@ -560,6 +628,8 @@ class VerifyStudioStagePort:
             attestation, digest, self.authorization.request_id
         )
         if not _verified_result(current, target, digest):
+            if problem := _native_problem(current, target, digest):
+                raise problem
             return Inspection(
                 EffectState.UNCERTAIN,
                 reason="independent native readback no longer matches",
@@ -597,6 +667,8 @@ class VerifyStudioStagePort:
             attestation, digest, self.authorization.request_id
         )
         if not _verified_result(result, target, digest):
+            if problem := _native_problem(result, target, digest):
+                raise problem
             raise NeedsAction("native save/reopen discrepancy; retain old target")
         publish_immutable_output(
             _stage_file(context, snapshot, context.stage, "native-readback.json"),

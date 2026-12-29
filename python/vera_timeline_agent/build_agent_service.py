@@ -272,6 +272,8 @@ class BuildTransport(Protocol):
         status: str,
         digest: str | None,
         reason: str | None,
+        *,
+        partial_project_name: str | None = None,
     ) -> None: ...
     def bar_results(self, job_id: str, epoch: int, report: dict[str, Any]) -> None: ...
     def inspect(self, job_id: str, epoch: int, stage: str, digest: str) -> None: ...
@@ -448,6 +450,8 @@ class LoopbackBuildTransport:
         status: str,
         digest: str | None,
         reason: str | None,
+        *,
+        partial_project_name: str | None = None,
     ) -> None:
         if type(epoch) is not int or epoch < 1:
             raise AgentTransportRefusal("invalid lease epoch")
@@ -459,6 +463,7 @@ class LoopbackBuildTransport:
                 "stageKey": stage,
                 "receiptDigest": digest,
                 "reasonCode": reason,
+                **({"partialProjectName": partial_project_name} if partial_project_name is not None else {}),
             },
         )
 
@@ -1150,6 +1155,24 @@ class LocalBuildAgentService:
             )
             if prior is not None and not report_package(prior):
                 return "needs_action"
+        def report_problem(state: Mapping[str, Any]) -> None:
+            problem = state["problem"]
+            stage = next(
+                (s["name"] for s in state["stages"] if s["status"] == state["status"]),
+                None,
+            )
+            if stage is not None:
+                label = "waiting_reconcile" if state["status"] == "waiting" else "failed"
+                self.transport.progress(
+                    job_id, epoch, stage, label, None,
+                    problem["reasonCode"] if problem else "local_stage_unverified",
+                    **({"partial_project_name": problem["partialProjectName"]}
+                       if problem and problem["partialProjectName"] is not None else {}),
+                )
+
+        if before["status"] in ("waiting", "failed"):
+            report_problem(before)
+            return str(before["status"])
         requested = [s["name"] for s in before["stages"] if s["status"] == "requested"]
         if not requested:
             return str(before["status"])
@@ -1187,11 +1210,6 @@ class LocalBuildAgentService:
                         inspector(job_id, epoch, stage, digest)
                     except AgentTransportRefusal:
                         return "needs_action"
-        else:
-            # Local uncertain/partial output and SQLite history survive; there
-            # is no re-dispatch or unverified native success transition.
-            label = "waiting_reconcile" if after["status"] == "waiting" else "failed"
-            self.transport.progress(
-                job_id, epoch, stage, label, None, "local_stage_unverified"
-            )
+        elif after["status"] in ("waiting", "failed"):
+            report_problem(after)
         return str(after["status"])

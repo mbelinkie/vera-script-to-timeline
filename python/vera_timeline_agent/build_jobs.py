@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
+from .build_problems import BuildProblemCode
+
 Mode = Literal["free", "studio"]
 JobKind = Literal["build", "ingest"]
 CORE_STAGES = (
@@ -52,6 +54,19 @@ class NeedsAction(RuntimeError):
 
 class UncertainResult(RuntimeError):
     """The adapter cannot yet prove whether its side effect completed."""
+
+
+class BuildStageProblem(NeedsAction):
+    def __init__(
+        self,
+        code: BuildProblemCode,
+        message: str,
+        *,
+        partial_project_name: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.partial_project_name = partial_project_name
 
 
 def publish_immutable_output(path: Path, content: bytes) -> None:
@@ -261,6 +276,7 @@ class BuildJobStore:
                 ("kind", "TEXT NOT NULL DEFAULT 'build'"),
                 ("source_id", "TEXT"),
                 ("generation_identity", "TEXT"),
+                ("problem_json", "TEXT"),
             ):
                 if name not in columns:
                     connection.execute(
@@ -491,6 +507,7 @@ class BuildJobStore:
                 "leaseEpoch": job["lease_epoch"],
                 "leaseUntil": job["lease_until"],
                 "lastError": job["last_error"],
+                "problem": json.loads(job["problem_json"]) if job["problem_json"] else None,
                 "stages": [dict(row) for row in stages],
                 "attempts": [dict(row) for row in attempts],
                 "events": [dict(row) for row in events],
@@ -805,8 +822,14 @@ class BuildJobStore:
                 self._cancel_idle(connection, lease.job_id, now)
             return True
 
-    def _stop_attempt(self, lease: _Lease, status_value: str, message: str) -> None:
+    def _stop_attempt(self, lease: _Lease, status_value: str, error: Exception) -> None:
         now = self.clock()
+        message = str(error)
+        problem = None
+        if isinstance(error, BuildStageProblem):
+            problem = json.dumps(
+                {"reasonCode": error.code, "partialProjectName": error.partial_project_name}
+            )
         with self._connection(write=True) as connection:
             job = self._job(connection, lease.project_id, lease.job_id)
             if not self._has_lease(job, lease, now):
@@ -826,8 +849,8 @@ class BuildJobStore:
             )
             connection.execute(
                 "UPDATE jobs SET status=?,active_stage=NULL,lease_worker=NULL,"
-                "lease_until=NULL,last_error=?,updated_at=? WHERE id=?",
-                (status_value, message, now, lease.job_id),
+                "lease_until=NULL,last_error=?,problem_json=?,updated_at=? WHERE id=?",
+                (status_value, message, problem, now, lease.job_id),
             )
             self._event(
                 connection,
@@ -880,10 +903,10 @@ class BuildJobStore:
                     raise UncertainResult("stage response has no verified receipt")
             digest, size = self._verify_output(job_id, lease.stage)
         except (NeedsAction, UncertainResult) as error:
-            self._stop_attempt(lease, "waiting", str(error))
+            self._stop_attempt(lease, "waiting", error)
             return False
         except Exception as error:
-            self._stop_attempt(lease, "failed", str(error))
+            self._stop_attempt(lease, "failed", error)
             return False
         return self._finish(lease, digest, size)
 
@@ -899,7 +922,7 @@ class BuildJobStore:
                 (job_id,),
             )
             connection.execute(
-                "UPDATE jobs SET status='queued',last_error=NULL,updated_at=? "
+                "UPDATE jobs SET status='queued',last_error=NULL,problem_json=NULL,updated_at=? "
                 "WHERE id=?",
                 (now, job_id),
             )
