@@ -167,6 +167,30 @@ it("names nobody when the host cannot say who changed the role", async () => {
   });
 }, 60_000);
 
+it.each(["reconnect", "reload"])("#2501 offers the original offline line after a split on %s", async how => {
+  await people(["one two three", "next"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 13, " four");
+    await caret(b, rows[1]!, 0);
+    await caret(a, rows[0]!, 3);
+    await a.keyboard.press("Tab");
+    const split = ["one", "two three", "next"];
+    await expect.poll(() => savedTexts(h)).toEqual(split);
+    if (how === "reload") {
+      leaves(b);
+      await expect.poll(() => heldWords(b)).toEqual(["one two three four"]);
+      await closeAway(b);
+      await load(h, b);
+    } else await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toHaveLength(3);
+    await shows(b, split);
+    await expect.poll(() => status(b)).toBe("Input not applied; copy your pending text here: one two three four");
+    await shows(a, split);
+    expect(await savedTexts(h)).toEqual(split);
+  });
+}, 90_000);
+
 it("saves waiting words after the page is opened again, and only then says so", async () => {
   await people(["one two", "three four"], async ({ h, rows, open }) => {
     let hold = false;
