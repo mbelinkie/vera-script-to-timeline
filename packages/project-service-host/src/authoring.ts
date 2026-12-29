@@ -48,7 +48,7 @@ import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { readAuthorizedAudioSelection, resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
@@ -1505,14 +1505,19 @@ export function createAuthoringHandler(
             (owner.slot?.version ?? null) !== command.expectedSlotVersion) return stale();
         let evidence: TrustedYouTubePresentationV2 | undefined;
         if (command.edit.kind !== "set_enabled" || command.edit.enabled) {
-          if (!research || !researchMedia || !owner.frameBinding || !owner.selectedSourceRange) {
+          if (!research || !researchMedia || researchMedia.projectId !== projectId || owner.payload.pictureKind !== "clip" ||
+              !owner.frameBinding || !owner.selectedSourceRange) {
             return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
           }
           const existing = owner.payload.youtubePresentation;
           // Verify the current Research clip and binding before any acquisition,
           // including status and finalize. No provider URL or pin comes from JSON.
-          const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
+          const { timing, durationSeconds } = await readYouTubePresentationEvidence(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
+          if (timing.status !== "word" && (!(typeof durationSeconds === "number" && Number.isFinite(durationSeconds) && durationSeconds > 0) ||
+              (timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(timing.reason)))) {
+            return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
+          }
           let pins: PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (record(acquisition)) {
             if (existing?.enabled) return stale();
@@ -1534,7 +1539,7 @@ export function createAuthoringHandler(
               // Polling can include a warning preview: recheck both authorities
               // and the exact head before returning candidate bytes.
               await authorizeTimelineProject(projectId, "edit_document");
-              await readYouTubePresentationTiming(research, researchMedia, head.document,
+              await readYouTubePresentationEvidence(research, researchMedia, head.document,
                 command.rowId, command.payloadId, request.signal);
               const latest = await read();
               if (!latest.ok) return latest;
@@ -1547,7 +1552,7 @@ export function createAuthoringHandler(
                 acquisition.acknowledgeWarnings === true);
               // The worker candidate and the selection write are separate
               // from the script CAS; recheck Research authority before saving.
-              await readYouTubePresentationTiming(research, researchMedia, head.document,
+              await readYouTubePresentationEvidence(research, researchMedia, head.document,
                 command.rowId, command.payloadId, request.signal);
             } else return researchResponse(422, { error: "youtube_capture_unavailable" });
           }

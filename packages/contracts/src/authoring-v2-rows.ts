@@ -2589,7 +2589,8 @@ export function applyRowEditV2(
     // A page with no authored word cues needs only the verified source range
     // for its default camera. Never fabricate word timing for cue edits.
     const defaultCameraEnable = edit.kind === "set_enabled" && edit.enabled &&
-      candidate.frames.length === 0 && candidate.groups.length === 0 && proof!.timing.status !== "word";
+      candidate.frames.length === 0 && candidate.groups.length === 0 && proof!.timing.status !== "word" &&
+      !(proof!.timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(proof!.timing.reason));
     if (!disabling && !defaultCameraEnable && resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
       return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
     }

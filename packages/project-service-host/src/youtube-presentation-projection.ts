@@ -131,8 +131,10 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     }
   }
   // No word timing is invented for an un-authored default camera.
-  const defaultCamera = !!candidate && validCandidate && candidate.frames.length === 0 && candidate.groups.length === 0 &&
+  const validUntimedRange = timing.status !== "word" &&
+    !(timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(timing.reason)) &&
     typeof evidence.durationSeconds === "number" && Number.isFinite(evidence.durationSeconds) && evidence.durationSeconds > 0;
+  const defaultCamera = !!candidate && validCandidate && candidate.frames.length === 0 && candidate.groups.length === 0 && validUntimedRange;
   if (!staticPreview && defaultCamera) {
     staticPreview = evaluateYouTubePresentation({ use: { startSeconds: 0, endSeconds: evidence.durationSeconds! },
       frames: [], groups: [] }, 0);
@@ -161,8 +163,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     canEnable: !saved?.enabled && owner.payload.pictureKind === "clip" && !!owner.frameBinding &&
       !!owner.selectedSourceRange && (resolution?.status === "ready" && !!timeline || defaultCamera),
     canAcquireCapture: !saved && !pins && watchCaptureEnabled && owner.payload.pictureKind === "clip" &&
-      !!binding && !!range && (timing.status === "word" ||
-        typeof evidence.durationSeconds === "number" && Number.isFinite(evidence.durationSeconds) && evidence.durationSeconds > 0),
+      !!binding && !!range && (timing.status === "word" || validUntimedRange),
     canDisable: saved?.enabled === true,
     durationSeconds: timing.status === "word" || timing.status === "needs_choice"
       ? seconds(timing.sourceBasis.duration) : evidence.durationSeconds ?? null,
