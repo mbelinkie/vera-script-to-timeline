@@ -253,6 +253,50 @@ it("#2241 stashes Sorting rows by drag and keyboard, puts one back, discards, th
   });
 }, 90_000);
 
+// #2241 with #2266: an opened row still goes to Stash, and Escape closes only the opened row.
+it("#2241 stashes a row opened from its summary, and Escape keeps the pending Sorting changes", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const initial = await saved();
+    const a = await open("owner", "&panel=stash&z56-state=sorting");
+    const row = (id: string) => a.locator(`[data-orow="${id}"]`);
+    const detail = (id: string) => a.locator(`[data-z56-detail="${id}"]`);
+    const pending = a.locator("[data-z56-pending-out]");
+    const order = () => a.locator("[data-orow]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-orow")));
+    const [first, second, third] = rows as [string, string, string];
+
+    await row(second).locator("[data-obody]").click();
+    await detail(second).waitFor();
+    await row(second).locator("[data-ohandle]").dragTo(a.locator("[data-ostashdrop]"));
+    await expect.poll(order).toEqual([first, third]);
+    expect(await pending.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-z56-pending-out")))).toEqual([second]);
+    expect(await a.locator("[data-z56-detail]").count()).toBe(0);
+
+    // Escape closes the opened row, and leaves the pending row and Undo alone.
+    await row(third).focus();
+    await a.keyboard.press("Enter");
+    await detail(third).waitFor();
+    await a.keyboard.press("Escape");
+    await expect.poll(() => detail(third).count()).toBe(0);
+    expect(await a.evaluate(() => document.activeElement?.getAttribute("data-orow"))).toBe(third);
+    await a.keyboard.press("Escape");
+    expect(await order()).toEqual([first, third]);
+    expect(await pending.count()).toBe(1);
+    expect(await a.locator("[data-oundo]").getAttribute("aria-disabled")).toBe("false");
+
+    // The keyboard path stashes an opened row too, and one Undo returns it.
+    await a.keyboard.press("Enter");
+    await detail(third).waitFor();
+    await a.keyboard.press("s");
+    await expect.poll(order).toEqual([first]);
+    await expect.poll(() => pending.count()).toBe(2);
+    await a.locator("[data-oundo]").click();
+    await expect.poll(order).toEqual([first, third]);
+    expect(await pending.count()).toBe(1);
+    expect(await saved()).toEqual(initial);
+  });
+}, 90_000);
+
 // #2252: minimal red/green oracle. The old selection button was inert.
 it("#2252 stashes only the selected repeated word as a note, saves and undoes", async () => {
   await studio(["alpha beta alpha delta", "whole row"], async ({ h, rows, open }) => {
