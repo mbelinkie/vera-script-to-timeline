@@ -838,6 +838,10 @@ it("#2259 saves and reloads capped and uncapped limits, validates dollars and re
   try {
     await section(page, "paid");
     expect(await capped(page).getAttribute("data-ps-na")).toBeNull();
+    for (const control of [capped(page), uncapped(page)]) {
+      expect(await control.getAttribute("data-unavailable-condition")).toBeNull();
+      expect(await control.getAttribute("data-unavailable-control")).toBeNull();
+    }
     await expect.poll(() => uncapped(page).isEnabled()).toBe(true);
     expect(await uncapped(page).isChecked()).toBe(true);
     await capped(page).check();
@@ -916,6 +920,8 @@ it.each([
   try {
     await section(page, "paid");
     expect(await selector(page).getAttribute("data-ps-na")).toBeNull();
+    expect(await selector(page).getAttribute("data-unavailable-condition")).toBeNull();
+    expect(await selector(page).getAttribute("data-unavailable-control")).toBeNull();
     await expect.poll(() => selector(page).inputValue()).toBe("approval_required");
     expect(await row(page).innerText()).toContain("Job approvals are unavailable");
     let releaseSave!: () => void;
@@ -1023,6 +1029,8 @@ it("#2260 saves and reloads both source captions choices", async () => {
     const checkbox = captionsCheckbox(page);
     await expect.poll(() => checkbox.isEnabled(), { timeout: 2500 }).toBe(true);
     expect(await checkbox.getAttribute("data-ps-na")).toBeNull();
+    expect(await checkbox.getAttribute("data-unavailable-control")).toBeNull();
+    expect(await checkbox.getAttribute("data-unavailable-condition")).toBeNull();
     expect(await checkbox.isChecked()).toBe(true);
     for (const preferred of [false, true]) {
       await checkbox.click();
@@ -1037,6 +1045,28 @@ it("#2260 saves and reloads both source captions choices", async () => {
       { preferred: false, expectedVersion: 1 }, { preferred: true, expectedVersion: 2 },
     ]);
     expect(new Set(fake.writes.map(write => write.idempotencyKey)).size).toBe(2);
+  } finally { await page.context().close(); }
+});
+
+it("#2260 keeps source captions unavailable on hosts without the catalog client", async () => {
+  const requests: string[] = [];
+  const fake = catalog("shared", async (page, root) => {
+    await page.route(origin + root + captionsPath, route => {
+      requests.push(route.request().method());
+      return route.fulfill({ json: { preferred: true, version: 1 } });
+    });
+  });
+  const page = await fake.open("owner", "owner", false);
+  try {
+    await section(page, "paid");
+    const checkbox = captionsCheckbox(page);
+    expect(await checkbox.getAttribute("data-ps-na")).toBe("");
+    expect(await checkbox.getAttribute("data-unavailable-control")).toBeNull();
+    expect(await checkbox.getAttribute("data-unavailable-condition")).toBe("settings.catalog.source-captions.no-client");
+    expect(await checkbox.isDisabled()).toBe(true);
+    await checkbox.press("Space");
+    expect(await checkbox.isChecked()).toBe(true);
+    expect(requests).toEqual([]);
   } finally { await page.context().close(); }
 });
 

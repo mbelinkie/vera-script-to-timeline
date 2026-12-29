@@ -10,19 +10,22 @@ let instance = 0;
 
 export function mountContributionsPanel({
   root, projection, role, setFilter, acknowledge, focusTarget,
-  autoOpen = true, sorting = false,
+  autoOpen = true, sorting = false, externalTrigger, onTrail = () => {},
+  // The page's own words for a change's place, its order down the page, and what the reader replaced.
+  placeOf = ref => ref.label, orderOf, replacedOf, nameOf, firstName = person => person.displayName.trim().split(/\s+/)[0],
 }) {
   const doc = root.ownerDocument;
   const name = "contributions-range-" + ++instance;
   const panel = doc.createElement("div");
   panel.className = "contributions-panel";
   root.append(panel);
+  let latestProjection = projection, latestCount = projection.pendingCount;
   let choice = null, range = "rev", actorId = null, showRemoved = true;
   let from = "", to = "", timeframeOpen = false, index = 0;
   let frozen = null, reviewed = null, busy = false, reviewMessage = "", filterError = "";
   let disposed = false, filterVersion = 0, awaitingProjection = false;
 
-  const open = () => !sorting && (choice ?? (autoOpen && projection.pendingCount > 0));
+  const open = () => !sorting && (choice ?? (autoOpen && latestCount > 0));
   const capture = () => {
     if (open() && projection.pendingCount > 0 && !frozen && projection.boundaryToken &&
         projection.boundaryToken !== reviewed) {
@@ -43,13 +46,16 @@ export function mountContributionsPanel({
     active: open() && !!actorId && dates().valid,
   });
   const hasRangeProjection = () => !awaitingProjection && !filterError && dates().valid;
+  // r36: other people by first name, then You.
   const authors = () => !hasRangeProjection() ? [] :
-    projection.contributors.filter(person => range !== "rev" || person.actorId !== projection.selfActorId);
+    projection.contributors.filter(person => range !== "rev" || person.actorId !== projection.selfActorId)
+      .sort((a, b) => (a.actorId === projection.selfActorId) - (b.actorId === projection.selfActorId) || a.displayName.localeCompare(b.displayName));
+  const inOrder = list => orderOf ? list.map(ref => [ref, orderOf(ref)]).sort((a, b) => a[1] - b[1]).map(([ref]) => ref) : list;
   const references = () => !open() || !actorId || !hasRangeProjection() ? [] :
-    projection.visibleReferences.filter(ref => ref.actorId === actorId && (showRemoved || !ref.removed));
+    inOrder(projection.visibleReferences.filter(ref => ref.actorId === actorId && (showRemoved || !ref.removed)));
   const canReview = () => open() && (role === "editor" || role === "producer") &&
     range === "rev" && projection.pendingCount > 0 && !!frozen && frozen !== reviewed &&
-    projection.coverage !== "unavailable";
+    projection.coverage !== "unavailable" && !awaitingProjection;
   const node = (tag, text = "", className = "") => {
     const el = doc.createElement(tag);
     el.className = className;
@@ -64,8 +70,11 @@ export function mountContributionsPanel({
     el.addEventListener("click", action);
     return el;
   };
-  const focus = key => [...panel.querySelectorAll("[data-contribution-control]")]
-    .find(el => el.dataset.contributionControl === key)?.focus({ preventScroll: true });
+  const focus = key => {
+    if (key === "toggle" && externalTrigger) externalTrigger()?.focus({ preventScroll: true });
+    else [...panel.querySelectorAll("[data-contribution-control]")]
+      .find(el => el.dataset.contributionControl === key)?.focus({ preventScroll: true });
+  };
 
   function acceptProjection(next) {
     projection = next;
@@ -83,15 +92,17 @@ export function mountContributionsPanel({
     if (previousActor && !actorId) publish();
     else render();
   }
-  function failFilter(version) {
+  function failFilter(version, quiet) {
     if (disposed || version !== filterVersion) return;
+    // Nobody asked for this read. What is shown is still true of its own boundary.
+    if (quiet && !awaitingProjection && !filterError) return;
     awaitingProjection = false;
     filterError = "Couldn’t load contributions. Try changing the filter again.";
     render();
   }
   // A caller can return a projection (including asynchronously), or publish
   // one via update(). Old asynchronous filter results cannot win a newer query.
-  function publish(needsProjection = false) {
+  function publish(needsProjection = false, quiet = false) {
     if (disposed) return;
     if (needsProjection) awaitingProjection = true;
     const version = ++filterVersion;
@@ -105,20 +116,20 @@ export function mountContributionsPanel({
         Promise.resolve(result).then(next => {
           if (disposed || version !== filterVersion || !next) return;
           applyFilterResult(next);
-        }, () => failFilter(version));
+        }, () => failFilter(version, quiet));
       } else if (result && !disposed && version === filterVersion) {
         applyFilterResult(result);
       }
     } catch {
-      failFilter(version);
+      failFilter(version, quiet);
     }
   }
   function toggle() {
     if (sorting) return;
     choice = !open();
-    if (choice) { frozen = null; capture(); }
+    if (choice) { frozen = null; acceptProjection(latestProjection); capture(); }
     timeframeOpen = false; reviewMessage = "";
-    publish();
+    publish(choice && range !== "rev");
     focus("toggle");
   }
   function close() {
@@ -151,8 +162,8 @@ export function mountContributionsPanel({
       reviewed = token;
       frozen = null; actorId = null; index = 0;
       ++filterVersion;
-      if (next) acceptProjection(next);
-      else capture();
+      if (next) { latestProjection = next; latestCount = next.pendingCount; acceptProjection(next); }
+      else { awaitingProjection = true; }
       reviewMessage = "Marked reviewed. Anything later stays pending.";
     } catch {
       if (disposed) return;
@@ -162,11 +173,23 @@ export function mountContributionsPanel({
     }
   }
 
+  // The bar is drawn afresh as work arrives. Wait for a press to end, or its button would go from under it.
+  let pressing = false, waiting = false;
+  const released = () => {
+    if (!pressing) return;
+    pressing = false;
+    setTimeout(() => { if (waiting) render(); });
+  };
+  panel.addEventListener("pointerdown", () => { pressing = true; });
+  for (const type of ["pointerup", "pointercancel"]) doc.addEventListener(type, released, true);
+
   function render() {
     if (disposed) return;
+    waiting = pressing;
+    if (pressing) return;
     const previous = panel.contains(doc.activeElement) ? doc.activeElement.dataset.contributionControl : null;
     const children = [];
-    const pending = projection.pendingCount;
+    const pending = latestCount;
     const expanded = open();
     // Sorting hides the bar, but the pending alert remains and is not an ack.
     const trigger = button("Show contributions", "toggle", toggle,
@@ -175,24 +198,26 @@ export function mountContributionsPanel({
     trigger.disabled = sorting;
     trigger.hidden = sorting && pending === 0;
     if (pending) trigger.append(node("span", String(pending), "contributions-panel__badge contributions-panel__badge--green"));
-    children.push(trigger);
-    if (sorting && pending) {
+    if (!externalTrigger) children.push(trigger);
+    else externalTrigger()?.setAttribute("aria-expanded", String(expanded));
+    if (!externalTrigger && sorting && pending) {
       children.push(node("span", "Highlights are paused while Sorting. Accept or Discard doesn’t mark anything reviewed.",
         "contributions-panel__paused"));
     }
     if (expanded) {
       const bar = node("section", "", "contributions-panel__bar");
       bar.setAttribute("aria-label", "Contributions");
-      const dismiss = button("×", "close", close, "Hide the contributions bar. Nothing is marked reviewed.");
+      bar.dataset.cxbar = "B";
+      const dismiss = button("✕", "close", close, "Hide the contributions bar. Nothing is marked reviewed.");
       dismiss.className = "contributions-panel__close";
       bar.append(dismiss);
       const top = node("div", "", "contributions-panel__line");
       top.append(node("strong", "See contributions"));
       for (const person of authors()) {
         const self = person.actorId === projection.selfActorId;
-        const label = self ? "You" : person.displayName.trim().split(/\s+/)[0];
+        const label = self ? "You" : firstName(person);
         const chip = button(label, "actor:" + person.actorId, () => selectAuthor(person.actorId),
-          (self ? "You" : person.displayName) + ", " + person.count + " changes");
+          (self ? "You" : nameOf ? nameOf(person.actorId) : person.displayName) + ", " + person.count + " changes");
         chip.className = "contributions-panel__chip";
         chip.setAttribute("aria-pressed", String(actorId === person.actorId));
         chip.append(node("span", String(person.count), "contributions-panel__badge"));
@@ -202,16 +227,20 @@ export function mountContributionsPanel({
         top.append(node("span", "Nothing in this range"));
       }
       const label = ranges.find(([key]) => key === range)[1];
-      const rangeCount = range === "rev" ? pending : projection.rangeCount;
-      const timeframe = button(label + " ▾", "timeframe", () => {
+      const rangeCount = range === "rev" ? projection.pendingCount : projection.rangeCount;
+      const timeframe = button("", "timeframe", () => {
         timeframeOpen = !timeframeOpen; render(); focus("timeframe");
       }, "Timeframe: " + label + (rangeCount && hasRangeProjection() ? ", " + rangeCount + " changes" : ""));
       timeframe.setAttribute("aria-expanded", String(timeframeOpen));
+      timeframe.append(node("span", label, "contributions-panel__range"));
       if (rangeCount && hasRangeProjection()) {
         const green = choice === null && range === "rev" && pending > 0;
         timeframe.append(node("span", String(rangeCount), "contributions-panel__badge" +
           (green ? " contributions-panel__badge--green" : "")));
       }
+      const arrow = node("span", "▾");
+      arrow.setAttribute("aria-hidden", "true");
+      timeframe.append(arrow);
       top.append(timeframe);
       if (canReview()) {
         const ack = button(busy ? "Saving…" : "Mark all reviewed", "review", markReviewed);
@@ -256,23 +285,23 @@ export function mountContributionsPanel({
       if (person) {
         const list = references(), current = list[index];
         const nav = node("div", "", "contributions-panel__line contributions-panel__navigation");
-        const position = node("span", (actorId === projection.selfActorId ? "You" : person.displayName) +
+        const position = node("span", (nameOf ? nameOf(actorId) : actorId === projection.selfActorId ? "You" : person.displayName) +
           " · change " + (list.length ? index + 1 : 0) + " of " + list.length);
         position.setAttribute("role", "status");
         const prev = button("‹ Previous", "previous", () => navigate(-1), "Previous change");
         const next = button("Next ›", "next", () => navigate(1), "Next change");
         prev.disabled = next.disabled = !list.length;
         nav.append(position, prev, next);
-        if (current?.label) nav.append(node("span", current.label));
-        const removal = node("label", "");
+        const place = current && placeOf(current);
+        if (place) nav.append(node("span", place, "contributions-panel__place"));
+        const removal = node("label", "", "contributions-panel__removed");
         const check = node("input");
         check.type = "checkbox"; check.checked = showRemoved; check.dataset.contributionControl = "removed";
         check.addEventListener("change", () => { showRemoved = check.checked; index = 0; publish(); });
         removal.append(check, doc.createTextNode("Show removed")); nav.append(removal);
         bar.append(nav);
-        for (const summary of projection.overwrittenSummaries.filter(item => item.actorId === actorId)) {
-          bar.append(node("p", summary.text, "contributions-panel__summary"));
-        }
+        const replaced = replacedOf ? [replacedOf(actorId)] : projection.overwrittenSummaries.filter(item => item.actorId === actorId).map(item => item.text);
+        for (const text of replaced) if (text) bar.append(node("p", text, "contributions-panel__summary"));
       }
       children.push(bar);
     }
@@ -285,6 +314,7 @@ export function mountContributionsPanel({
     status.setAttribute("role", "status");
     children.push(status);
     panel.replaceChildren(...children);
+    onTrail({ projection, active: expanded && !!actorId && hasRangeProjection(), sorting, actorId, showRemoved });
     if (previous) focus(previous);
   }
   panel.addEventListener("keydown", event => {
@@ -296,19 +326,39 @@ export function mountContributionsPanel({
   capture();
   publish();
   return {
+    toggle,
+    /** Go to the first of these changes that the bar is stepping through. */
+    goTo(referenceIds) {
+      const list = references(), at = list.findIndex(ref => referenceIds.includes(ref.referenceId));
+      if (at < 0) return;
+      index = at; focusTarget(list[at]); render();
+    },
     update(next) {
       if (disposed) return;
       const wasOpen = open(), wasSorting = sorting, previousActor = actorId;
       if (next.role !== undefined) role = next.role;
       if (next.sorting !== undefined) sorting = next.sorting;
       if (next.autoOpen !== undefined) autoOpen = next.autoOpen;
-      if (next.projection) { ++filterVersion; acceptProjection(next.projection); }
+      let reread = false;
+      if (next.projection) {
+        latestProjection = next.projection; latestCount = next.projection.pendingCount;
+        // Keep the displayed filter and boundary stable while newer work arrives.
+        // It always covers "Since last reviewed", so a chosen timeframe is read again instead.
+        if (range !== "rev" && (!frozen || !wasOpen && !wasSorting)) reread = true;
+        else if (!frozen || !wasOpen && !wasSorting || next.projection.boundaryToken === frozen && !awaitingProjection && !actorId && range === "rev") {
+          ++filterVersion; acceptProjection(next.projection);
+        } else if (filterError && next.projection.boundaryToken === frozen) {
+          publish(true); return;
+        }
+      }
       capture();
+      if (reread && open()) { publish(!wasOpen, wasOpen); return; }
       if (wasOpen !== open() || wasSorting !== sorting || previousActor !== actorId) publish();
       else render();
     },
     destroy() {
       disposed = true; ++filterVersion; panel.remove();
+      for (const type of ["pointerup", "pointercancel"]) doc.removeEventListener(type, released, true);
     },
   };
 }

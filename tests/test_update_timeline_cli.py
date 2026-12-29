@@ -5,13 +5,14 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from vera_timeline_agent import timeline_baseline
+from vera_timeline_agent import timeline_baseline, update_plan_job
 from vera_timeline_agent import timeline_retime_native as retime
 from vera_timeline_agent import timeline_update as planning
 from vera_timeline_agent import timeline_update_native as native
@@ -31,6 +32,7 @@ from vera_timeline_agent.transition_delivery_v2 import QUALIFIED_EDGE_WIPE
 from vera_timeline_agent.workflow_v2 import _marker_stamp, _stamp
 
 DOCUMENT = "doc-1"
+PROJECT_ID = "project-1"
 ROWS = ("row-1", "row-2", "row-3")
 FIXTURE = (
     Path(__file__).resolve().parents[1]
@@ -343,7 +345,14 @@ class Timeline:
                 twin.uid = f"{item.uid}-copy{number}"
                 twin.markers = copy.deepcopy(item.markers)
                 # Resolve omits default-valued audio settings on a fresh copy.
-                twin.properties = {k: v for k, v in item.properties.items() if v}
+                twin.properties = {
+                    key: value
+                    for key, value in item.properties.items()
+                    if value
+                    or not key.startswith(
+                        ("AudioVoiceIsolation", "AudioDialogueLeveler")
+                    )
+                }
                 twin.takes = list(item.takes)
                 twin.timeline = clone
                 clone.tracks[slot].append(twin)
@@ -606,7 +615,7 @@ def _build(
     document = {
         "schemaVersion": "script-document/v2",
         "id": DOCUMENT,
-        "projectId": "project-1",
+        "projectId": PROJECT_ID,
         "activeDraft": {
             "blocks": [
                 {"type": "visual_only", "id": row, "text": f"About {row}"}
@@ -620,7 +629,7 @@ def _build(
         "buildId": build,
         "document": {
             "documentId": DOCUMENT,
-            "projectId": "project-1",
+            "projectId": PROJECT_ID,
             "revision": 1,
             "contentHash": f"sha256:{build}",
         },
@@ -649,7 +658,11 @@ def _build(
             }
         ]
     view = {
-        "timeline": {"startFrame": 0, "durationFrames": start},
+        "timeline": {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "startFrame": 0,
+            "durationFrames": start,
+        },
         "tracks": [
             {"id": "v", "kind": "video", "index": 1, "name": "Video"},
             *(
@@ -855,6 +868,28 @@ def _attach_music_warning_marker(
 SWAP = {"row-2": ("new-picture", 10)}
 
 
+@pytest.mark.parametrize("side", ["baseline", "current", "both"])
+def test_update_refuses_unverified_2997_before_connecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    rate = {"numerator": 30000, "denominator": 1001}
+    if side in {"baseline", "both"}:
+        case.package.view["timeline"]["frameRate"] = rate
+    if side in {"current", "both"}:
+        case.view["timeline"]["frameRate"] = rate
+
+    with pytest.raises(
+        NeedsAction, match=r"29\.97 fps in-place Update has not been checked in Resolve"
+    ):
+        cli.update_once(
+            cli.UpdateOptions(case.baseline, case.script, case.output),
+            lambda _: pytest.fail("Update must refuse before asking about edits"),
+            resolve_factory=lambda: pytest.fail("Update must refuse before connecting"),
+            prepare=case.prepare,
+        )
+
+
 @pytest.mark.parametrize("side", ["baseline", "current"])
 def test_issue1034_update_refuses_applied_edge_wipe_before_connecting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str
@@ -960,6 +995,45 @@ def test_same_length_swap_updates_one_row_and_keeps_the_rest(
     assert after.updated_in_place and after.saved["timelineName"] == "T"
     observed = observe_current(case.resolve, after.saved, after.view)
     assert observed["differenceCount"] == 0
+
+
+def test_cli_remembers_the_verified_update_as_the_next_app_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    registry.remember(case.baseline)
+    previous = registry.get(PROJECT_ID, DOCUMENT)
+    assert previous is not None
+    monkeypatch.setattr(update_plan_job, "UpdateBaselines", lambda: registry)
+    update = cli.update_once
+
+    def run(options: cli.UpdateOptions, choose: cli.Chooser) -> dict[str, Any]:
+        return update(
+            options, choose, resolve_factory=lambda: case.resolve, prepare=case.prepare
+        )
+
+    monkeypatch.setattr(cli, "update_once", run)
+    assert (
+        cli.main(
+            [
+                "--baseline-output",
+                str(case.baseline),
+                "--script",
+                str(case.script),
+                "--output",
+                str(case.output),
+                "--all-safe-rows",
+            ]
+        )
+        == 0
+    )
+    remembered = registry.get(PROJECT_ID, DOCUMENT)
+    assert remembered is not None
+    assert remembered.id != previous.id
+    assert remembered.folder == case.output
+    assert remembered.timeline_name == case.timeline.name
+    assert remembered.timeline_uid == previous.timeline_uid
 
 
 def test_retry_after_later_import_reuses_archive_bin_and_first_media(
@@ -1899,6 +1973,7 @@ def test_hand_made_transition_between_rows_that_move_together_goes_along(
 def test_a_reordered_row_and_a_hand_changed_later_clip_no_longer_block_the_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(planning, "ALLOW_ROW_STRUCTURE_CHANGES", True)
     case = Case(
         tmp_path, monkeypatch, {}, version=V212, order=("row-2", "row-1", "row-3")
     )
@@ -2610,3 +2685,393 @@ def test_update_refuses_to_move_a_placed_effect() -> None:
     )
     assert refusal is not None and "Build the timeline afresh" in refusal
     assert edits == []
+
+
+@pytest.mark.parametrize("duration", [10, 14])
+def test_a_reframed_clip_explains_why_its_update_is_refused(
+    duration: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Item, "GetProperty", Item.GetProperties, raising=False)
+    case = Case(
+        tmp_path, monkeypatch, {"row-2": ("new-picture", duration)}, version=V212
+    )
+    case.clip("row-2").properties["ZoomX"] = 1.25
+    report = case.run("safe")
+    refusal = next(row for row in report["rowsRefused"] if row["rowId"] == "row-2")
+    assert "reframed by hand in Resolve" in refusal["reason"]
+    assert len(case.project.timelines) == 1
+
+
+def test_app_plan_reuses_cli_decisions_and_replays_without_resolve_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import pickle
+
+    from test_issue382_build_agent import JOB, PROJECT, SNAPSHOT, FakeTransport
+    from vera_timeline_agent.build_agent_service import (
+        AgentTransportRefusal,
+        LocalBuildAgentService,
+    )
+
+    document_id = "aaa77777-1111-4444-a111-111111111111"
+    monkeypatch.setattr(sys.modules[__name__], "DOCUMENT", document_id)
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ID", PROJECT)
+    monkeypatch.setattr(Item, "GetProperty", Item.GetProperties, raising=False)
+    case = Case(
+        tmp_path,
+        monkeypatch,
+        {
+            "row-1": ("new-picture", 10),
+            "row-2": ("clip-row-2", 14),
+        },
+        version=V212,
+    )
+    case.clip("row-1").properties["ZoomX"] = 1.25
+    monkeypatch.setattr(
+        update_plan_job,
+        "exclusive_resolve_build",
+        lambda: exclusive_resolve_build(tmp_path / "resolve.lock"),
+    )
+
+    def prepare(options: cli.UpdateOptions, timings: StageTimings) -> Any:
+        assert json.loads(options.script.read_bytes()) == case.document
+        return case.prepare(options, timings)
+
+    monkeypatch.setattr(cli, "prepare_current", prepare)
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    closed = update_plan_job.UpdatePlanJob(registry, resolve_factory=lambda: None)
+    request = {"projectId": PROJECT, "documentJson": json.dumps(case.document)}
+    assert closed.plan(request, case.script, tmp_path)["refusal"] == "no_earlier_build"
+    registry.remember(case.baseline)
+    assert closed.plan(request, case.script, tmp_path)["refusal"] == "resolve_closed"
+
+    class Transport(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            script = json.dumps(case.document)
+            self.data.update(
+                jobKind="update_plan",
+                mode="studio",
+                documentJson=script,
+                documentRevision=1,
+                documentDigest="sha256:" + hashlib.sha256(script.encode()).hexdigest(),
+            )
+            self.results: list[dict[str, Any]] = []
+            self.observations: list[dict[str, Any]] = []
+
+        def observe_update_plan_target(self, observation: dict[str, Any]) -> None:
+            self.observations.append(observation)
+
+        def report_update_plan(
+            self, job_id: str, epoch: int, report: dict[str, Any]
+        ) -> None:
+            assert (job_id, epoch) == (JOB, 1)
+            self.results.append(report)
+            if len(self.results) == 1:
+                raise AgentTransportRefusal("response lost")
+
+    transport = Transport()
+    project = case.project
+    real_open = project.current
+    assert real_open is not None
+    project.current = Timeline(project, "Other", "other-uid", 30)
+    late = update_plan_job.UpdatePlanJob(registry, resolve_factory=lambda: case.resolve)
+    assert (
+        late.plan(request, case.script, tmp_path)["refusal"] == "another_timeline_open"
+    )
+    project.current = real_open
+
+    def agent() -> LocalBuildAgentService:
+        return LocalBuildAgentService(
+            tmp_path / "agent",
+            PROJECT,
+            transport,
+            update_plans=update_plan_job.UpdatePlanJob(
+                update_plan_job.UpdateBaselines(registry.root),
+                resolve_factory=lambda: case.resolve,
+            ),
+        )
+
+    before = pickle.dumps(project)
+    baseline_bytes = (case.baseline / "row-timeline-map.json").read_bytes()
+    with pytest.raises(AgentTransportRefusal, match="response lost"):
+        agent().run_one(JOB)
+    assert (
+        agent().run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "plan_ready"
+    )
+    first, replay = transport.results
+    assert first == replay
+    assert first["timelineDigest"] == transport.observations[-1]["timelineDigest"]
+    assert str(case.baseline) not in json.dumps(first)
+    assert {row["rowId"]: row["disposition"] for row in first["rows"]} == {
+        "row-1": "refused",
+        "row-2": "will_update",
+        "row-3": "also_moves",
+    }
+    assert "reframed by hand in Resolve" in first["rows"][0]["reason"]
+    assert pickle.dumps(project) == before
+    assert (case.baseline / "row-timeline-map.json").read_bytes() == baseline_bytes
+    project.current = Timeline(project, "Other", "other-uid", 30)
+    assert agent().poll() == [JOB]
+    assert transport.observations[-1]["timelineDigest"] is None
+
+
+def _app_plan_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict[str, tuple[str, int]],
+    *,
+    bed: str | None = None,
+) -> tuple[Case, update_plan_job.UpdatePlanJob, dict[str, Any]]:
+    from test_issue382_build_agent import JOB, PROJECT
+
+    monkeypatch.setattr(sys.modules[__name__], "DOCUMENT", JOB)
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ID", PROJECT)
+    monkeypatch.setattr(Item, "GetProperty", Item.GetProperties, raising=False)
+    case = Case(tmp_path, monkeypatch, changes, version=V212, bed=bed)
+    monkeypatch.setattr(cli, "prepare_current", case.prepare)
+    monkeypatch.setattr(
+        update_plan_job,
+        "exclusive_resolve_build",
+        lambda: exclusive_resolve_build(tmp_path / "resolve.lock"),
+    )
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    registry.remember(case.baseline)
+    planner = update_plan_job.UpdatePlanJob(
+        registry, resolve_factory=lambda: case.resolve
+    )
+    request = {
+        "projectId": PROJECT,
+        "documentJson": json.dumps(case.document),
+        "documentRevision": 1,
+    }
+    return case, planner, request
+
+
+def test_app_plan_reports_only_the_settled_updates_and_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both = {"row-1": ("clip-row-1", 14), "row-3": ("clip-row-3", 14)}
+    case, planner, request = _app_plan_case(tmp_path, monkeypatch, both, bed="theme")
+    _bed(case).handle = 6  # Each row needs 4 frames from the same music bed.
+
+    plan = planner.plan(request, case.script, tmp_path)
+    rows = {row["rowId"]: row for row in plan["rows"]}
+    assert {key: row["disposition"] for key, row in rows.items()} == {
+        "row-1": "will_update",
+        "row-2": "also_moves",
+        "row-3": "also_moves",
+    }
+    assert rows["row-1"]["moves"] == ["row-2", "row-3"]
+    assert "source is too short" in rows["row-3"]["reason"]
+    assert case.resolve.saves == 0
+
+
+def test_app_plan_freshness_detects_a_change_in_available_source_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, planner, request = _app_plan_case(tmp_path, monkeypatch, LONGER)
+    project_id, document_id = request["projectId"], case.document["id"]
+
+    before = planner.plan(request, case.script, tmp_path)
+    assert (
+        before["timelineDigest"]
+        == planner.observe(project_id, document_id)["timelineDigest"]
+    )
+    assert (
+        next(row for row in before["rows"] if row["rowId"] == "row-2")["disposition"]
+        == "will_update"
+    )
+
+    case.clip(
+        "row-2"
+    ).handle = 2  # Positions and the visible source range stay the same.
+    observed = planner.observe(project_id, document_id)
+    after = planner.plan(request, case.script, tmp_path)
+    assert (
+        before["timelineDigest"]
+        != observed["timelineDigest"]
+        == after["timelineDigest"]
+    )
+    row = next(row for row in after["rows"] if row["rowId"] == "row-2")
+    assert row["disposition"] == "refused"
+    assert "source is too short" in row["reason"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("projected", [False, True], ids=["script", "webpage-slate"])
+def test_app_plan_uses_qualified_adapters_and_the_frozen_build_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, projected: bool
+) -> None:
+    import pickle
+    from typing import cast
+
+    from test_issue382_build_agent import (
+        JOB,
+        PROJECT,
+        SNAPSHOT,
+        FakeInputAuthority,
+        FakeTransport,
+        digest,
+        manifest,
+        visual_only_submission,
+    )
+    from test_youtube_page_package import _case, _slate
+    from vera_timeline_agent import prep_media_inputs
+    from vera_timeline_agent.build_agent_service import (
+        LocalBuildAgentService,
+        QualifiedStagePipeline,
+    )
+    from vera_timeline_agent.build_media_stage import (
+        MediaStageAuthorization,
+        MediaStagePort,
+    )
+    from vera_timeline_agent.build_narration_stage import NarrationStagePort
+    from vera_timeline_agent.build_package_stage import PackageStagePort
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        PreparationAuthorization,
+    )
+    from vera_timeline_agent.narration.models import identity_hash
+    from vera_timeline_agent.narration.service import NarrationService
+    from vera_timeline_agent.v2_package import _compiler_hash
+
+    if projected:
+        source = None
+        page = _case(tmp_path / "page")
+        fixture = {
+            "document": json.loads(page.document_path.read_bytes()),
+            "dependencies": json.loads(page.dependencies_path.read_bytes()),
+        }
+        (placement,) = fixture["dependencies"].pop("youtubePages")
+        payload_id = placement["payloadId"]
+        handoff = _slate(payload_id)
+        document, dependencies = fixture["document"], fixture["dependencies"]
+        document["projectId"] = PROJECT
+        del document["liveContentHash"]
+        document["liveContentHash"] = _compiler_hash(document)
+        data = manifest("studio")
+        script = json.dumps(document)
+        data.update(documentJson=script, documentDigest=digest(script))
+        dependencies["build"].update(buildId=JOB, buildClass="preview")
+        dependencies["document"].update(
+            projectId=PROJECT,
+            revision=data["documentRevision"],
+            settingsHash=data["settingsDigest"],
+            contentHash=document["liveContentHash"],
+        )
+        dependencies["authoringDefaults"]["settingsHash"] = data["settingsDigest"]
+        dependencies["timeline"]["frameRate"] = {
+            "numerator": 24000,
+            "denominator": 1001,
+        }
+        dependencies["preparedMedia"] = []
+        (occurrence,) = dependencies["occurrenceResolutions"]
+        data["selectedSources"] = [
+            {
+                "sourceId": occurrence["mediaReferenceId"],
+                "revision": "saved",
+                "sha256": occurrence["sourceSnapshot"]["contentHash"],
+            }
+        ]
+    else:
+        payload_id = None
+        handoff = {}
+        data, dependencies, source = visual_only_submission(tmp_path)
+        script = data["documentJson"]
+        document = json.loads(script)
+    data["jobKind"] = "update_plan"
+
+    class Transport(FakeTransport):
+        result: dict[str, Any] | None = None
+
+        def frozen_page_inputs(
+            self, job_id: str, epoch: int, payload: str
+        ) -> dict[str, Any]:
+            assert (job_id, epoch, payload) == (JOB, 1, payload_id)
+            return {
+                "snapshotDigest": SNAPSHOT,
+                "pageInputs": {"projectRoot": str(tmp_path), "handoff": handoff},
+            }
+
+        def observe_update_plan_target(self, observation: dict[str, Any]) -> None:
+            assert observation["documentId"] == document["id"]
+
+        def report_update_plan(
+            self, job_id: str, epoch: int, report: dict[str, Any]
+        ) -> None:
+            assert (job_id, epoch) == (JOB, 1)
+            self.result = report
+
+    transport = Transport(data)
+    authority = FakeInputAuthority(transport, dependencies)
+    if source is not None:
+        authority.accepted[source.source_id] = source
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ID", PROJECT)
+    monkeypatch.setattr(sys.modules[__name__], "DOCUMENT", document["id"])
+    monkeypatch.setattr(cli, "default_cache_root", lambda: tmp_path / "package-cache")
+    case = Case(tmp_path, monkeypatch, {}, version=V212)
+    (case.baseline / "Builds/build-1/compiler-dependencies.json").write_text("{}")
+    monkeypatch.setattr(
+        update_plan_job,
+        "exclusive_resolve_build",
+        lambda: exclusive_resolve_build(tmp_path / "resolve.lock"),
+    )
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baselines")
+    registry.remember(case.baseline)
+    before = pickle.dumps(case.project)
+    root = tmp_path / "agent"
+    tools = MediaTools()
+    preparation = PreparationAuthorization(
+        "synthetic",
+        (root / "inputs",),
+        root / "outputs",
+        identity_hash(tools.fingerprint())
+        if source is not None
+        else "sha256:" + "a" * 64,
+        minimum_free_bytes=0,
+    )
+    narration = NarrationStagePort(
+        cast(
+            NarrationService,
+            SimpleNamespace(provider=SimpleNamespace(adapter_version="synthetic/v1")),
+        )
+    )
+
+    def agent(snapshot_id: str) -> LocalBuildAgentService:
+        return LocalBuildAgentService(
+            root,
+            PROJECT,
+            transport,
+            input_authority=authority,
+            accepted_source_roots=(source.path.parent,) if source is not None else (),
+            pipeline=QualifiedStagePipeline(
+                narration,
+                MediaStagePort(
+                    MediaStageAuthorization(PROJECT, snapshot_id, preparation, {}),
+                    tools=tools,
+                ),
+                PackageStagePort(),
+            ),
+            update_plans=update_plan_job.UpdatePlanJob(
+                registry, resolve_factory=lambda: case.resolve
+            ),
+        )
+
+    assert agent("0" * 64).run_one(JOB) == "needs_action"
+    assert transport.reports == [
+        ("transport", "running", None, "media_authorization_pending"),
+    ]
+    assert transport.result is None
+    assert not (root / "update-plans" / JOB / "plan.json").exists()
+    assert not (root / "outputs" / JOB).exists()
+    (snapshot,) = (root / "snapshots").glob("*.json")
+    resumed = agent(snapshot.stem)
+    status = resumed.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+    assert status == "plan_ready", transport.result
+    assert transport.result and transport.result["rows"]
+    assert (root / "update-plans" / JOB / "document.json").read_text() == script
+    assert pickle.dumps(case.project) == before
+    assert transport.claims == 1

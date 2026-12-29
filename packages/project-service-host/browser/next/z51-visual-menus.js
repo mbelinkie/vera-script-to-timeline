@@ -1,7 +1,7 @@
 import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-camera-data.js";
 import { captureMoveRow } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";
-import { capturePlacement, captureStashCard } from "./z51-card-action-model.js";
+import { capturePlacement, captureStashCard, graphicOverlayFor, captureGraphicOverlay, removeGraphicOverlayFor } from "./z51-card-action-model.js";
 import { canAddWallOfText } from "../visual-only-actions.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
@@ -51,6 +51,14 @@ export function visualOf(savedDocument, rowId, slotId) {
   if (row.type === "narration") {
     const placed = (row.primaryVisualSequence?.slots ?? []).filter(item => item.id === slotId);
     const waiting = (row.unattachedVisuals ?? []).filter(item => item.slotId === slotId);
+    if ((row.overlayEvents ?? []).some(event => event.id === slotId)) {
+      const found = graphicOverlayFor(savedDocument, rowId, slotId);
+      const overlayBasis = found && captureGraphicOverlay(savedDocument, rowId, slotId, found.event.payload.payloadId);
+      if (!found || !Number.isSafeInteger(found.event.version) || found.event.version < 1) return null;
+      return { rowId, slotId, kind: "graphic", words: false, cutaway: false, pinned: false, placement: "overlay",
+        payloadId: found.event.payload.payloadId, overlayBasis,
+        overlayDelete: !!removeGraphicOverlayFor(savedDocument, overlayBasis) };
+    }
     if (placed.length + waiting.length !== 1) return null;
     const slot = placed[0];
     if (slot) {
@@ -93,7 +101,7 @@ export function visualOf(savedDocument, rowId, slotId) {
 // The current host's delete and type-change commands address narration slots,
 // including waiting slots, not visual-only rows. Never manufacture such a command.
 // On Camera in the middle of a visual is a cutaway of it: deleting it gives the words back to that visual.
-const canDelete = visual => !!visual && (visual.kind !== "oc" || !!visual.cutaway) && visual.placement !== "standalone";
+const canDelete = visual => !!visual && (visual.kind !== "oc" || !!visual.cutaway) && !["standalone", "overlay"].includes(visual.placement);
 // On Camera isn't a saved visual: a new type is a new visual on exactly its words, so only types with no source to pick.
 const CAMERA_TO = { capture: "web_capture", placeholder: "onscreen_placeholder", needfind: "need_to_find", undefined: "visual_undefined" };
 const canChange = (visual, type) => visual?.kind === "oc" ? !!visual.camera && Object.hasOwn(CAMERA_TO, type) : canDelete(visual) && !visual.pinned &&
@@ -107,7 +115,11 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera }) {
+export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete }) {
+  if (placement === "overlay") return { label: "Graphic actions", items: [
+    ...(commentAnchor ? [entry("Comment", "comment")] : []),
+    ...(overlayBasis && overlayDelete ? [entry("Delete", "delete")] : []),
+  ] };
   const visual = canDelete({ kind, cutaway, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
@@ -151,6 +163,8 @@ export function selectionMenu(words, shortcut, graphics = false, picker = false)
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
 export function menuAction(action, { visual, rowId, wallAllowed }, newId) {
+  if (visual?.placement === "overlay") return action === "delete" && visual.overlayBasis && visual.overlayDelete
+    ? { command: { kind: "graphic_delete_intent", basis: visual.overlayBasis }, label: "Delete Graphic" } : null;
   if (action === "stash" && visual?.stashBasis) {
     return { command: { kind: "stash_card_intent", basis: visual.stashBasis }, label: "Stash " + SHORT_NAME[visual.kind] };
   }
@@ -195,13 +209,13 @@ export function placeMenu({ trigger, height, scroller, viewport, align }) {
 export function renderMenu(document, viewport, menu) {
   const root = shell.instantiate(document, viewport, { "0:data-menu-pop": "1", "0:aria-label": menu.label });
   root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.label }));
-  for (const choice of menu.items) {
+  // A menu offers what works here, or says why an item cannot. Nothing is drawn dead without a reason.
+  for (const choice of menu.items.filter(item => item.action || item.meta)) {
     const node = choice.meta
       ? itemMeta.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label, "0.0.1.0.0:text": choice.meta })
       : item.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label });
     if (choice.action) node.setAttribute("data-z51-action", choice.action);
-    else if (choice.meta) node.setAttribute("aria-disabled", "true");
-    else node.setAttribute("data-z51-unwired", "");
+    else node.setAttribute("aria-disabled", "true");
     root.append(node);
   }
   return root;
@@ -213,7 +227,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onStashed, onComment, onPicker, onRange, commentable = () => false }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onQuoteBox, onStashed, onComment, onPicker, onRange, commentable = () => false }) {
   let footageIndex;
   edits.resetCardTypeTyping?.();
   const document = root.ownerDocument;
@@ -225,6 +239,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const footage = edits.openFootage && footageCardForNode(savedDocument, button.closest("[data-z31-footage]"), footageIndex ??= footageCardIndex(savedDocument));
     const trim = !!footageTrimSelector(footage);
     let visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    const graphicCard = button.closest("[data-z33-card]");
+    if (visual?.kind === "graphic" && (!graphicCard && visual.placement === "overlay" ||
+        graphicCard && (graphicCard.getAttribute("data-z33-card") !== visual.slotId ||
+          graphicCard.getAttribute("data-z33-payload") !== visual.payloadId))) continue;
     if (visual && onReselect && canReselect(savedDocument, rowId, visual.slotId)) visual = { ...visual, reselect: true };
     if (visual && trim) visual = { ...visual, trim: true };
     if (!visual && trim && footage.kind === "visual_only" && footage.placementId === footage.rowId)
@@ -245,6 +263,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
         button.setAttribute("hidden", "");
       }
+      if (visual?.kind === "graphic") for (const { name } of [...button.attributes])
+        if (unwiredMark.test(name)) button.removeAttribute(name);
       button.setAttribute("aria-disabled", "true");
       button.removeAttribute("aria-haspopup");
       button.removeAttribute("aria-expanded");
@@ -303,15 +323,14 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       node.append(line);
     };
     heading("TRANSPARENT", "over the picture underneath");
-    for (const [name, action, detail] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2"], ["EV24 Quote Box", null, "Pinned revision"],
+    for (const [name, action, detail] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2"], ["EV24 Quote Box", onQuoteBox && "select:quote-box", "Choose a saved Research quote"],
       ["EV24 Table", onTable && "select:table", "Pinned revision 1 · paste from a sheet"]]) {
       if (!action) continue;
       const choice = element("button", "", "");
       choice.type = "button";
       choice.setAttribute("role", "menuitem");
       choice.append(element("span", "", name), element("span", "", detail));
-      if (action) choice.setAttribute("data-z51-action", action);
-      else choice.setAttribute("data-z51-unwired", "");
+      choice.setAttribute("data-z51-action", action);
       node.append(choice);
     }
     node.append(element("div", "z73-menu-rule", ""));
@@ -365,13 +384,17 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!row || row.state === "excluded" || !trigger.visual && basis?.type !== trigger.basis.type) return null;
     let visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
     if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway", "payloadId"].some(key => visual[key] !== trigger.visual[key]))) return null;
+    const graphicCard = trigger.button.closest("[data-z33-card]");
+    if (visual?.kind === "graphic" && (!graphicCard && visual.placement === "overlay" ||
+        graphicCard && (graphicCard.getAttribute("data-z33-card") !== visual.slotId ||
+          graphicCard.getAttribute("data-z33-payload") !== visual.payloadId))) return null;
     for (const key of ["renameBasis", "stashBasis"]) if (visual && !trigger.visual[key]) delete visual[key];
     if (visual && trigger.visual.camera) visual.camera = captureCameraFraming(state.document, trigger.rowId,
       liveCameraCard(savedDocument, state.document, trigger.rowId, trigger.visual.camera));
     if (visual) visual.commentAnchor = commentable() && trigger.visual.commentAnchor ? cardAnchorFor(state.document, trigger.rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
-    return { ...trigger, basis, graphics: !!(onLowerThird || onTable), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false),
+    return { ...trigger, basis, graphics: !!(onLowerThird || onTable || onQuoteBox), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false),
       wallAllowed: canAddWallOfText(row, state.document.rowTransitions) };
   };
   const close = (restore, keepHold = false, leave = true) => {
@@ -501,8 +524,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (trigger.snapshot) {
       const type = action.startsWith("select:") ? action.slice(7) : null;
       if (!edits.writable) return;
-      if (type === "graphic" && (onTable || onLowerThird)) { showGraphicMenu(selected); return; }
-      const openPanel = type === "lower-third" ? onLowerThird : type === "table" ? onTable : null;
+      if (type === "graphic" && (onTable || onLowerThird || onQuoteBox)) { showGraphicMenu(selected); return; }
+      const openPanel = type === "lower-third" ? onLowerThird : type === "table" ? onTable : type === "quote-box" ? onQuoteBox : null;
       if (openPanel) {
         if (openPanel(trigger.snapshot, trigger.prose) && open === selected) close(false, false, false);
         return;
@@ -531,6 +554,11 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       if (edits.state()?.save !== "saved") { if (stillOpen) close(false); return; }
       const live = liveTrigger(trigger);
       if (!live) { if (stillOpen) close(false); return; }
+      if (live.visual?.placement === "overlay" &&
+          JSON.stringify(live.visual.overlayBasis) !== JSON.stringify(selected.overlayBasis)) {
+        if (stillOpen) close(false);
+        return;
+      }
       const choices = action === "type" ? cardMenu(live.visual) : live.visual
         ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
       if (!choices.items.some(item => item.action === action)) { if (stillOpen) close(false); return; }
@@ -600,7 +628,11 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       if (open?.trigger === trigger) close(false);
       else {
         if (open) close(false, true);
-        show(trigger, live.visual ? cardMenu(live.visual) : addMenu(live), keyboard);
+        const menu = live.visual ? cardMenu(live.visual) : addMenu(live);
+        if (menu.items.length) {
+          show(trigger, menu, keyboard);
+          if (live.visual?.placement === "overlay") open.overlayBasis = live.visual.overlayBasis;
+        }
       }
     } else if (trigger) {
       close(false);
@@ -704,7 +736,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const words = resolveSelection(edits.state().document, snapshot);
     if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
-    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird), !!onPicker), keyboard);
+    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird || onQuoteBox), !!onPicker), keyboard);
     const graphic = open?.node.querySelector('[data-z51-action="select:graphic"]');
     graphic?.setAttribute("aria-haspopup", "menu");
     graphic?.setAttribute("aria-expanded", "false");

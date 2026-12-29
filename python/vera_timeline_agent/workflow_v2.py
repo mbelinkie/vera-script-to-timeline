@@ -23,7 +23,7 @@ from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import Any, TypeGuard, cast
+from typing import Any, TypedDict, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
 from .music_input import SOUND_LANES, highest_sound_lane
@@ -139,7 +139,16 @@ _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 _TARGET_SUFFIX = re.compile(r"[0-9a-f]{12}\Z")
 _SUPPORTED_INTEGER_RATES = {(24, 1), (25, 1), (30, 1)}
 _QUALIFIED_FRACTIONAL_RATE = (24000, 1001)
-_SUPPORTED_PACKAGE_RATES = {*_SUPPORTED_INTEGER_RATES, _QUALIFIED_FRACTIONAL_RATE}
+_UNVERIFIED_2997_RATE = (30000, 1001)
+_SUPPORTED_PACKAGE_RATES = {
+    *_SUPPORTED_INTEGER_RATES,
+    _QUALIFIED_FRACTIONAL_RATE,
+    _UNVERIFIED_2997_RATE,
+}
+_UNVERIFIED_2997_REFUSAL = (
+    "Native 29.97 fps builds have not been checked in Resolve. "
+    "Use --allow-unverified-2997 with --existing-project only for the Resolve check."
+)
 # #574/#576 measured 24 fps A5 music (with moving picture). #658 measured A5
 # music beside a matched, prepared still at the other rates on Studio 21.2.0
 # build 6; other music/picture combinations at those rates stay refused.
@@ -158,8 +167,8 @@ _ROW_AUDIO_PROJECT_REFUSAL = (
 _ROW_AUDIO_BUILD_REFUSAL = (
     "sounds that need audio tracks A6 to A8 need Resolve Studio 21.2.0 build 6"
 )
-# Reopened timeline rate is read back for every music-qualified non-24 rate (#658).
-_REOPENED_RATE_CHECKED = frozenset({"23.976", "25", "30", "25.000", "30.000"})
+# Read the reopened timeline's rate for these routes as well as the project's.
+_REOPENED_RATE_CHECKED = frozenset({"23.976", "25", "29.97", "30", "25.000", "30.000"})
 _MARKER_COLORS = {
     "BLUE": "Blue",
     "CYAN": "Cyan",
@@ -2220,20 +2229,6 @@ def _native_rate_supported(
     )
 
 
-def _native_settings(
-    timeline: Mapping[str, Any],
-    *,
-    preflight: bool,
-    allow_fractional_native: bool = False,
-) -> dict[str, str]:
-    settings = _project_settings(timeline)
-    if preflight and not _native_rate_supported(
-        timeline, allow_fractional_native=allow_fractional_native
-    ):
-        settings.pop("timelineFrameRate", None)
-    return settings
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -3171,7 +3166,12 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_properties[event_id] = properties
         self.expected_fades[event_id] = fades
 
-    def place_event(self, event: Mapping[str, Any]) -> None:
+    def place_event(
+        self,
+        event: Mapping[str, Any],
+        *,
+        before_append: Callable[[], None] | None = None,
+    ) -> None:
         self.assert_current_target()
         source_id = cast(str, event["sourceId"])
         media = self.media_by_source.get(source_id)
@@ -3253,6 +3253,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     "recordFrame": record_range["startFrame"],
                 }
             ]
+            if before_append is not None:
+                before_append()
             placed = self.pool.AppendToTimeline(infos)
         finally:
             if marked and not media.ClearMarkInOut("video"):
@@ -4564,6 +4566,8 @@ def _require_native_transition_build(
     messages are fixed text, never SDK data.
     """
     applied = [plan for plan in plans if plan.get("disposition") == "apply"]
+    if applied and _frame_rate(timeline) == _UNVERIFIED_2997_RATE:
+        raise WorkflowV2Error("native Cross Dissolve is unqualified at 29.97 fps")
     if (
         any("outgoingEventId" not in plan for plan in applied)
         and identity not in OPENING_FADE_IDENTITIES
@@ -4642,6 +4646,11 @@ _FIXED_GUARD_REFUSALS = frozenset(
 )
 
 
+class DeliveryTargetKwargs(TypedDict, total=False):
+    assembly_recovery: Mapping[str, Any]
+    expected_project_id: str
+
+
 def run_workflow_delivery_v2(
     resolve: Any,
     attestation_path: Path,
@@ -4652,11 +4661,13 @@ def run_workflow_delivery_v2(
     external_scripting: str | None = None,
     adapter_factory: Callable[[Any], Any] | None = None,
     allow_fractional_native: bool = False,
+    allow_unverified_2997: bool = False,
     stage_observer: Callable[[str, float, bool], None] | None = None,
     existing_project: str | None = None,
     qualified_route: object | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
     assembly_recovery: Mapping[str, Any] | None = None,
+    expected_project_id: str | None = None,
 ) -> dict[str, Any]:
     """Preflight/build one new target, optionally in the named open project."""
     result: dict[str, Any] = {
@@ -4688,6 +4699,8 @@ def run_workflow_delivery_v2(
     try:
         if assembly_recovery is not None and existing_project is None:
             raise WorkflowV2Error("assembly recovery requires an existing project")
+        if expected_project_id is not None and existing_project is None:
+            raise WorkflowV2Error("a pinned project ID requires an existing project")
         if action not in {"preflight", "build"}:
             raise WorkflowV2Error("action must be preflight or build")
         if action == "build" and (
@@ -4701,6 +4714,13 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        timeline = cast(Mapping[str, Any], manifest["timeline"])
+        rate = _frame_rate(timeline)
+        is_2997 = rate == _UNVERIFIED_2997_RATE
+        if allow_unverified_2997 is True and not is_2997:
+            result["nativeRateQualified"] = False
+            result["refusal"] = "--allow-unverified-2997 requires a 30000/1001 package."
+            raise WorkflowV2Error(result["refusal"])
         if action == "build" and any(
             event["kind"] == "wall_of_text" for event in view["events"]
         ):
@@ -4744,7 +4764,6 @@ def run_workflow_delivery_v2(
                 )
             except lower_third_native.StudioGraphicError as error:
                 raise WorkflowV2Error(str(error)) from error
-        timeline = cast(Mapping[str, Any], manifest["timeline"])
         bar_removal_opt_in = any(
             isinstance(event, Mapping) and "encodedBars" in event
             for event in manifest.get("events", [])
@@ -4764,10 +4783,18 @@ def run_workflow_delivery_v2(
                 "packageVerifiedAt": attestation["verifiedAt"],
                 "nativeRateQualified": _native_rate_supported(
                     timeline, allow_fractional_native=allow_fractional_native
+                )
+                or (
+                    is_2997
+                    and existing_project is not None
+                    and allow_unverified_2997 is True
                 ),
             }
         )
         if not result["nativeRateQualified"] and action == "build":
+            if is_2997:
+                result["refusal"] = _UNVERIFIED_2997_REFUSAL
+                raise WorkflowV2Error(_UNVERIFIED_2997_REFUSAL)
             raise WorkflowV2Error(
                 "fractional-rate native creation awaits separate qualification"
             )
@@ -4889,11 +4916,13 @@ def run_workflow_delivery_v2(
             )
         if resolve is None:
             raise WorkflowV2Error("Resolve did not inject an API object")
-        settings = _native_settings(
-            timeline,
-            preflight=(action == "preflight"),
-            allow_fractional_native=allow_fractional_native,
-        )
+        settings = _project_settings(timeline)
+        # The decimal setting is only Resolve's API label. Keep the rational
+        # clock for all timing, and check the open project's label in preflight.
+        if not result["nativeRateQualified"] and not (
+            is_2997 and existing_project is not None
+        ):
+            settings.pop("timelineFrameRate", None)
         factory = adapter_factory or PublicResolveAdapter
         stage = "Resolve connection preflight"
         adapter = factory(resolve)
@@ -5050,15 +5079,16 @@ def run_workflow_delivery_v2(
         if existing_project is None:
             adapter.check_project_name_available(attestation["projectName"])
         else:
+            target_kwargs: DeliveryTargetKwargs = {}
+            if expected_project_id is not None:
+                target_kwargs["expected_project_id"] = expected_project_id
+            if assembly_recovery is not None:
+                target_kwargs["assembly_recovery"] = assembly_recovery
             adapter.preflight_existing_project(
                 existing_project,
                 settings,
                 attestation["timelineName"],
-                **(
-                    {"assembly_recovery": assembly_recovery}
-                    if assembly_recovery is not None
-                    else {}
-                ),
+                **target_kwargs,
             )
             result["projectName"] = existing_project
             if has_bar_removal_candidate and bar_removal_runtime_reason is None:
@@ -5086,7 +5116,11 @@ def run_workflow_delivery_v2(
             if has_bar_removal_candidate and bar_removal_runtime_reason is not None:
                 result["barRemovalSkipReason"] = bar_removal_runtime_reason
             if not result["nativeRateQualified"]:
-                result["nativeRateLimitation"] = "24000/1001 is not natively qualified."
+                result["nativeRateLimitation"] = (
+                    _UNVERIFIED_2997_REFUSAL
+                    if is_2997
+                    else "24000/1001 is not natively qualified."
+                )
             return result
 
         native_bound_path: Path | None = None
@@ -5331,6 +5365,7 @@ def run_workflow_delivery_v2(
                 "existing project has ambiguous timeline identities",
                 "named existing project must be uniquely listed and open",
                 "named existing project has no unique identity",
+                "the open Resolve project differs from the pinned project",
                 "existing project setting is unavailable",
                 "existing project rate or settings differ from script",
                 "new timeline name collides with an existing timeline",

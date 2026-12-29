@@ -458,16 +458,26 @@ def _place_span(
     twin = next(
         (e for e in other.manifest["events"] if e["eventId"] == event["eventId"]), None
     )
-    start = record["startFrame"] + starts[first] - origin[first][0]
+    shift = starts[first] - origin[first][0]
+    start = record["startFrame"] + shift
     to_row_end = music["requestedEndFrame"] == origin[last][1]
     if to_row_end:
         requested = ends[last]
     else:
         inside = music["requestedEndFrame"] - origin[last][0]
         requested = starts[last] + inside
+        # An unselected cue travels whole when its start and end rows slide
+        # together. The other build's cue belongs to a later selection.
+        keeps_old_cue = (
+            event["kind"] == "music"
+            and not build.chosen
+            and shift != 0
+            and starts[last] - origin[last][0] == shift
+        )
         # A row taken from the other build may have its words elsewhere.
         if starts[last] + origin[last][1] - origin[last][0] != ends[last] or (
-            last != first
+            not keeps_old_cue
+            and last != first
             and twin is not None
             and last in other.extents
             and twin["music"]["requestedEndFrame"] - other.extents[last][0] != inside

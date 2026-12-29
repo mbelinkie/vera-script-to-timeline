@@ -53,8 +53,8 @@ const note = locator => locator.evaluate(node => {
   return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
-// Not wired yet (DF-57): r36's look and focus order, no disabled state, nothing
-// happens, and "Not available yet" only on hover or keyboard focus.
+// Unwired controls retain r36's focus order and unavailable indication. #2267
+// connects the add controls without changing their resting shape or saving a draft on cancel.
 async function assertInert(root, page) {
   const before = await root.innerHTML();
   const url = page.url();
@@ -84,7 +84,32 @@ async function assertInert(root, page) {
   await root.locator("[data-addnote]").focus();
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
-  assert.equal(await note(root.locator("[data-addnotemenu]")), '"Not available yet"');
+  for (const control of await root.locator("[data-addnote], [data-addnotemenu], [data-secnote], [data-secclip]").all()) {
+    assert.equal(await control.getAttribute("data-z44-unwired"), null);
+    assert.equal(await control.isEnabled(), true);
+  }
+  const menuTrigger = root.locator("[data-addnotemenu]");
+  assert.equal(await note(menuTrigger), null, "wired add menu has no unavailable note");
+  await page.keyboard.press("Enter");
+  await root.locator('[data-addmenu] [data-addclip]').waitFor();
+  assert.equal(await menuTrigger.getAttribute("aria-expanded"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addclip")), true);
+  await page.keyboard.press("Escape");
+  await root.locator("[data-addmenu]").waitFor({ state: "detached" });
+  assert.equal(await menuTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
+  for (const control of await root.locator("[data-addnote], [data-secnote]").all()) {
+    await control.focus();
+    assert.equal(await note(control), null);
+    await page.keyboard.press("Enter");
+    const draft = root.locator("[data-z44-new-note] [data-noteedit]");
+    await draft.waitFor();
+    assert.equal(await draft.evaluate(node => node === node.ownerDocument.activeElement), true);
+    await draft.fill("Discard this synthetic draft");
+    await page.keyboard.press("Escape");
+    await draft.waitFor({ state: "detached" });
+    assert.equal(await control.evaluate(node => node === node.ownerDocument.activeElement), true);
+  }
   await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.forEach(node => node.click()));
   for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) {
     await control.focus();
@@ -182,6 +207,19 @@ async function assertPopulated(next, saved, viewport) {
     assert.equal(item.label, entry.kind === "clip" ? "Clip: " + title(row) :
       "Note: " + row.text + (footage ? ". With footage " + footage : ""));
     assert.equal(item.checked, entry.kind === "note" && row.stashChecklist?.completed === true);
+    const disclosure = root.locator('button[data-z44-note-fold="' + entry.rowId + '"]');
+    const hasChildren = expected.some(candidate => candidate.parentRowId === entry.rowId);
+    assert.equal(await disclosure.count(), hasChildren ? 1 : 0);
+    if (hasChildren) {
+      assert.equal(await disclosure.getAttribute("data-z44-unwired"), null);
+      assert.equal(await disclosure.getAttribute("data-unavailable-control"), null);
+      assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
+      assert.equal(await disclosure.innerText(), "▾");
+      assert.match(await disclosure.getAttribute("aria-label"), /^Collapse items under /u);
+      await disclosure.focus();
+      assert.equal(await note(disclosure), null, "wired note fold has no unavailable tooltip");
+      await disclosure.evaluate(node => node.blur());
+    }
     if (row.attachedFootage?.clip) assert.ok(item.attachment.includes(footage));
     else assert.equal(item.attachment, null);
   }

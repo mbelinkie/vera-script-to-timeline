@@ -21,6 +21,8 @@ export function placementSummary(saved: YouTubePresentationV2 | null | undefined
   resolution: YouTubePresentationResolutionV2 | null | undefined, durationSeconds: number | null):
   { state: "kept" | "off" | "review"; total: number; duration: string | null } |
   { state: "active" | "empty"; duration: string | null; frames: { active: number; total: number }; groups: { active: number; total: number } };
+/** The cut was made before Research timed this clip's words; tonight's run will. */
+export function timingPending(projection: Pick<YouTubePresentationProjection, "timing"> | null | undefined): boolean;
 export function selectionFromViewport(hit: YouTubeViewportSelection | null, saved: YouTubePresentationV2 | null): EditorSelection | null;
 export function reconcileSelection(selection: (TimelineSelection & { boxId?: string }) | null,
   saved: YouTubePresentationV2 | null): EditorSelection | null;

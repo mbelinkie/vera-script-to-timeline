@@ -23,6 +23,8 @@ import {
   PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_PRESENTER_RECORDINGS_MIGRATION,
   PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST,
+  PROJECT_PROMPTER_EXPORTS_MIGRATION,
+  PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
 } from "../src/migration.js";
@@ -41,7 +43,7 @@ afterEach(async () => {
   for (const db of databases.splice(0)) await db.close();
 });
 
-describe("forward-only presenter recordings schema 007", () => {
+describe("forward-only presenter recordings and prompter exports schemas", () => {
   it("adds only its own tables, is repeatable, pins its receipt and refuses tampering", async () => {
     const db = await database();
     await expect(applyProjectPresenterRecordingsMigration(db)).rejects.toThrow();
@@ -53,15 +55,19 @@ describe("forward-only presenter recordings schema 007", () => {
     await applyProjectPresenterRecordingsMigration(db);
     await applyProjectPresenterRecordingsMigration(db);
     const after = await objects();
-    expect(after.filter((name) => !name.startsWith("stt_presenter_"))).toEqual(before);
+    expect(after.filter((name) => !name.startsWith("stt_presenter_") && !name.startsWith("stt_prompter_exports."))).toEqual(before);
     expect([...new Set(after.filter((name) => !before.includes(name)).map((name) => name.split(".")[0]))]).toEqual([
       "stt_presenter_analyses", "stt_presenter_analysis_recordings", "stt_presenter_readings",
-      "stt_presenter_recordings", "stt_presenter_takes",
+      "stt_presenter_recordings", "stt_presenter_takes", "stt_prompter_exports",
     ]);
     const receipt = await db.query(
       "SELECT schema_version,encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
       [PROJECT_PRESENTER_RECORDINGS_MIGRATION]);
     expect(receipt.rows).toEqual([{ schema_version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST }]);
+    const exports = await db.query(
+      "SELECT schema_version,encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_PROMPTER_EXPORTS_MIGRATION]);
+    expect(exports.rows).toEqual([{ schema_version: 11, checksum: PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST }]);
     await db.query("UPDATE vera_schema_migrations SET checksum=decode($1,'hex') WHERE migration_name=$2",
       ["0".repeat(64), PROJECT_PRESENTER_RECORDINGS_MIGRATION]);
     await expect(applyProjectPresenterRecordingsMigration(db)).rejects.toThrow("checksum mismatch");

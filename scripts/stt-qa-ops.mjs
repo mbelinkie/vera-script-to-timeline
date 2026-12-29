@@ -43,6 +43,8 @@ const migrationFiles = [
   ["stt_subtitle_copies_005", 5, "packages/project-documents/migrations/005_stt_subtitle_copies.sql"],
   ["stt_contribution_review_006", 6, "packages/project-documents/migrations/006_stt_contribution_review.sql"],
   ["stt_presenter_recordings_007", 7, "packages/project-documents/migrations/007_stt_presenter_recordings.sql"],
+  ["stt_prompter_exports_011", 11, "packages/project-documents/migrations/011_stt_prompter_exports.sql"],
+  ["stt_prompter_export_receipts_012", 12, "packages/project-documents/migrations/012_stt_prompter_export_receipts.sql"],
   ["stt_project_dictionary_008", 8, "packages/project-documents/migrations/008_stt_project_dictionary.sql"],
   ["stt_project_builds_001", 1, "packages/project-builds/migrations/001_project_builds.sql"],
   ["stt_project_builds_002_preflight_refusals", 1, "packages/project-builds/migrations/002_preflight_refusals.sql"],
@@ -55,6 +57,8 @@ const migrationFiles = [
   ["stt_project_builds_009_production_notes", 1, "packages/project-builds/migrations/009_production_notes.sql"],
   ["stt_project_builds_010_build_requests", 1, "packages/project-builds/migrations/010_build_requests.sql"],
   ["stt_project_builds_011_build_request_email", 1, "packages/project-builds/migrations/011_build_request_email.sql"],
+  ["stt_project_builds_012_update_plans", 1, "packages/project-builds/migrations/012_update_plans.sql"],
+  ["stt_project_builds_013_update_apply", 1, "packages/project-builds/migrations/013_update_apply.sql"],
   ["stt_project_collaboration_001", 1, "packages/project-collaboration/migrations/001_stt_live_collaboration.sql"],
   ["stt_project_collaboration_002", 1, "packages/project-collaboration/migrations/002_document_basis.sql"],
 ].map(([name, version, file]) => ({ name, version, sql: readFileSync(join(root, file)) }));

@@ -106,3 +106,45 @@ export function stashFor(doc, basis, newId) {
     : { kind: "stash_visual", rowId: basis.rowId, slotId: basis.slotId, bundleId,
       stashRowId: newId(), sectionId: null, parentRowId: null, afterRowId: null };
 }
+
+// An independent title is an overlay event, not a primary coverage slot.
+// Require a unique occurrence even if a return slot or waiting visual has
+// the same ID. A source revision can legitimately occur more than once.
+export function graphicOverlayFor(doc, rowId, occurrenceId, payloadId) {
+  if (!id(rowId) || !id(occurrenceId) || !Array.isArray(doc?.activeDraft?.blocks)) return null;
+  const rows = doc.activeDraft.blocks.filter(row => row.id === rowId);
+  if (rows.length !== 1 || rows[0].type !== "narration") return null;
+  const row = rows[0];
+  const overlays = (row.overlayEvents ?? []).filter(event => event.id === occurrenceId);
+  if (overlays.length !== 1 ||
+      (row.primaryVisualSequence?.slots ?? []).some(slot => slot.id === occurrenceId) ||
+      (row.unattachedVisuals ?? []).some(slot => slot.slotId === occurrenceId)) return null;
+  const event = overlays[0], payload = event.payload;
+  if (payload?.kind !== "visual" || payload.pictureKind !== "graphic" || !id(payload.payloadId) ||
+      (payloadId !== undefined && payload.payloadId !== payloadId)) return null;
+  return { row, event };
+}
+
+export function captureGraphicOverlay(doc, rowId, occurrenceId, payloadId) {
+  const found = graphicOverlayFor(doc, rowId, occurrenceId, payloadId);
+  if (!found || found.row.state !== "active" || found.row.plainDirection ||
+      ![doc.projectId, doc.id].every(id) ||
+      !Number.isSafeInteger(found.event.version) || found.event.version < 1) return null;
+  return Object.freeze({ projectId: doc.projectId, documentId: doc.id, draftId: doc.activeDraft.id ?? null,
+    rowId, occurrenceId, payloadId: found.event.payload.payloadId,
+    eventVersion: found.event.version, eventSnapshot: JSON.stringify(found.event) });
+}
+
+export function removeGraphicOverlayFor(doc, basis) {
+  if (!basis) return null;
+  const current = captureGraphicOverlay(doc, basis.rowId, basis.occurrenceId, basis.payloadId);
+  if (!current || JSON.stringify(current) !== JSON.stringify(basis)) return null;
+  const { row, event } = graphicOverlayFor(doc, basis.rowId, basis.occurrenceId, basis.payloadId);
+  if (row.overlayEvents.some(other => other !== event && [other.timing?.start, other.timing?.end]
+    .some(point => point?.kind === "event_edge" && point.eventId === event.id))) return null;
+  // The canonical row edit validates timing anchors and retires only an
+  // unshared generated quote-only slate; all real pictures stay independent.
+  const edited = structuredClone(row);
+  edited.overlayEvents = edited.overlayEvents.filter(other => other.id !== event.id);
+  return { kind: "edit_row", rowId: row.id, row: edited };
+}

@@ -7,6 +7,7 @@ one has, such as a view's own copy of the music settings.
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,11 @@ import pytest
 import timeline_mixed_compiler as compiler
 from test_timeline_rows import A, B, C, _script
 from test_update_rows_in_place import Finished
-from test_update_timeline_cli import ROWS, V212, Case, Item
-from vera_timeline_agent import timeline_baseline
+from test_update_rows_in_place import (
+    enable_unverified_row_updates as enable_unverified_row_updates,
+)
+from test_update_timeline_cli import ROWS, V212, Case, Item, Media
+from vera_timeline_agent import timeline_baseline, timeline_update_native
 from vera_timeline_agent.build_jobs import NeedsAction
 from vera_timeline_agent.observe_timeline_cli import observe_current
 
@@ -161,17 +165,239 @@ def test_two_length_changes_under_music_are_applied_together(
 
 
 @pytest.mark.parametrize("song", [15, 25])
-def test_a_song_that_runs_out_early_never_leaves_an_unusable_folder(
+def test_a_song_that_runs_out_early_keeps_its_end_and_a_usable_baseline(
     song: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its marker says where it was asked to end, and nothing would rewrite it."""
     after = [(1, 10), (2, 14), (3, 10)]
     case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, song))
     report = case.run("safe")
-    if report["status"] == "updated":
-        _assert_reads_back(case)
-    else:
-        assert len(case.project.timelines) == 1
+    assert report["status"] == "updated", case.said
+    assert report["baselineComplete"]
+    _assert_at_the_script(case)
+    _assert_reads_back(case)
+
+
+@pytest.mark.parametrize("length", [6, 14, 25])
+def test_a_hand_trimmed_music_bed_slides_whole_after_an_earlier_length_change(
+    length: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(
+        tmp_path, monkeypatch, FOUR, [(1, length), *FOUR[1:]], bed=(2, 3, 60)
+    )
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    right_offset = bed.GetRightOffset()
+    report = case.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"], case.said
+    assert (bed.GetStart(), bed.GetEnd()) == (length, length + 15)
+    assert bed.GetRightOffset() == right_offset
+    assert "music may need a look" not in " ".join(report.get("warnings", [])).lower()
+    assert timeline_baseline.load_baseline(case.output).hand_music_ends[bed.uid] == (
+        length + 15
+    )
+
+
+def test_an_unselected_cue_edit_does_not_block_sliding_a_hand_trimmed_music_bed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _compiled(monkeypatch, "build-1", FOUR, bed=(2, 3, 60), cue=19)
+    new = _compiled(
+        monkeypatch, "build-2", [(1, 14), *FOUR[1:]], bed=(2, 3, 60), cue=17
+    )
+    case = Finished(tmp_path, monkeypatch, old, new)
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    report = case.run(["1"])
+    assert report["status"] == "updated" and report["baselineSaved"], case.said
+    assert [row["rowId"] for row in report["rowsUpdated"]] == [compiler.row_id(1)]
+    assert (bed.GetStart(), bed.GetEnd()) == (14, 28)
+
+
+@pytest.mark.parametrize("length", [14, 18, 25])
+def test_resizing_rows_outside_a_hand_trimmed_bed_preserves_its_length(
+    length: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    earlier = [(1, length), *FOUR[1:]]
+    after = [*earlier[:2], (3, 14), (4, 10)]
+    span = (2, 3, 60)
+    together = _finished(tmp_path / "together", monkeypatch, FOUR, after, bed=span)
+    bed = together.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 12)
+    assert (bed.GetStart(), bed.GetEnd()) == (10, 18)
+    report = together.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"], together.said
+    assert not report["rowsRefused"]
+    assert [row["rowId"] for row in report["rowsUpdated"]] == [
+        compiler.row_id(1),
+        compiler.row_id(3),
+    ]
+    assert (bed.GetStart(), bed.GetDuration(), bed.GetEnd()) == (length, 8, length + 8)
+    assert "music may need a look" not in " ".join(report.get("warnings", [])).lower()
+    combined = timeline_baseline.load_baseline(together.output)
+    assert combined.hand_music_ends == {bed.uid: length + 8}
+
+    separate = _finished(tmp_path / "separate", monkeypatch, FOUR, earlier, bed=span)
+    bed = separate.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 12)
+    assert separate.run("safe")["baselineComplete"], separate.said
+    separate.again(tmp_path / "separate" / "next")
+    separate.document, separate.manifest, separate.view = _compiled(
+        monkeypatch, "build-3", after, bed=span
+    )
+    separate.script.write_text(json.dumps(separate.document))
+    assert separate.run("safe")["baselineComplete"], separate.said
+    assert timeline_update_native.snapshot(separate.timeline) == (
+        timeline_update_native.snapshot(together.timeline)
+    )
+    assert timeline_baseline.load_baseline(separate.output).hand_music_ends == (
+        combined.hand_music_ends
+    )
+
+
+def test_a_hand_trimmed_music_bed_keeps_its_end_when_rows_under_it_trade_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(
+        tmp_path,
+        monkeypatch,
+        FOUR,
+        [(1, 14), (2, 14), (3, 6), (4, 10)],
+        bed=(2, 3, 60),
+    )
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    report = case.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"], case.said
+    assert (bed.GetStart(), bed.GetEnd()) == (14, 25)
+    assert "music may need a look" in " ".join(report["warnings"]).lower()
+
+
+@pytest.mark.parametrize(("row", "length"), [(1, 14), (2, 14), (2, 2)])
+def test_a_hand_trimmed_music_bed_keeps_its_end_and_the_report_says_to_check_it(
+    row: int, length: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    after = [(number, length if number == row else 10) for number, _ in FOUR]
+    case = _finished(tmp_path, monkeypatch, FOUR, after, bed=(1, 3, 60))
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    assert bed.GetEnd() == 25
+    report = case.run("safe")
+    assert report["status"] == "updated", case.said
+    assert report["baselineComplete"]
+    assert bed.GetEnd() == 25
+    assert "music may need a look" in " ".join(report["warnings"]).lower()
+    assert "music may need a look" in case.said[-1].lower()
+    saved = timeline_baseline.load_baseline(case.output)
+    changes = [
+        item
+        for row in observe_current(case.resolve, saved.saved, saved.view)["rows"]
+        for item in row["items"]
+        if item["resolveItemId"] == bed.uid
+    ]
+    assert changes[0]["status"] == ["trimmed"]
+
+
+def test_a_hand_set_music_end_survives_a_matching_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(
+        tmp_path,
+        monkeypatch,
+        FOUR,
+        [(1, 10), (2, 5), (3, 10), (4, 10)],
+        bed=(1, 3, 60),
+    )
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    assert case.run("safe")["baselineComplete"]
+    assert bed.GetEnd() == 25
+    case.again(tmp_path / "next")
+    case.document, case.manifest, case.view = _compiled(
+        monkeypatch,
+        "build-3",
+        [(1, 10), (2, 14), (3, 10), (4, 10)],
+        bed=(1, 3, 60),
+    )
+    case.script.write_text(json.dumps(case.document))
+    report = case.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"]
+    assert bed.GetEnd() == 25
+    assert "music may need a look" in " ".join(report["warnings"]).lower()
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "start_row", "trimmed_end", "selected", "expected_start"),
+    [
+        (
+            [(1, 10), (2, 10), (3, 10), (4, 10), (5, 10)],
+            [(1, 14), (2, 10), (3, 14), (4, 10), (5, 10)],
+            2,
+            35,
+            [1, 3],
+            14,
+        ),
+        (FOUR, [(1, 10), (2, 14), (3, 6), (4, 10)], 1, 25, [2, 3], 0),
+        (FOUR, [(1, 14), (2, 10), (3, 6), (4, 10)], 1, 25, [1, 3], 0),
+    ],
+)
+def test_selected_length_changes_keep_and_report_the_hand_set_music_end(
+    before: Any,
+    after: Any,
+    start_row: int,
+    trimmed_end: int,
+    selected: list[int],
+    expected_start: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _finished(
+        tmp_path, monkeypatch, before, after, bed=(start_row, len(before) - 1, 60)
+    )
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + bed.GetEnd() - trimmed_end)
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == [
+        compiler.row_id(row) for row in selected
+    ]
+    assert (bed.GetStart(), bed.GetEnd()) == (expected_start, trimmed_end)
+    assert "music may need a look" in " ".join(report["warnings"]).lower()
+
+
+def test_a_script_edit_to_the_cue_end_conflicts_with_a_hand_trim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _compiled(monkeypatch, "build-1", FOUR, bed=(1, 3, 60), cue=30)
+    new = _compiled(
+        monkeypatch, "build-2", [*FOUR[:3], (4, 14)], bed=(1, 3, 60), cue=22
+    )
+    case = Finished(tmp_path, monkeypatch, old, new)
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    before = timeline_update_native.snapshot(case.timeline)
+    with pytest.raises(NeedsAction, match="script changes where the music ends"):
+        case.run(["1"])
+    assert timeline_update_native.snapshot(case.timeline) == before
+    assert case.resolve.saves == 0
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == [compiler.row_id(4)]
+    assert "script changes where the music ends" in report["rowsRefused"][0]["reason"]
+    assert bed.GetEnd() == 25
+
+
+def test_a_clip_cannot_move_into_a_hand_set_music_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, FOUR, [(1, 6), *FOUR[1:]], bed=(1, 3, 60))
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    added = Item("editor-audio", 25, 2, Media("editor"))
+    added.timeline = case.timeline
+    case.timeline.tracks["audio", 5].append(added)
+    before = timeline_update_native.snapshot(case.timeline)
+    with pytest.raises(NeedsAction, match="two clips would sit on top"):
+        case.run(["1"])
+    assert timeline_update_native.snapshot(case.timeline) == before
+    assert case.resolve.saves == 0
 
 
 @pytest.mark.parametrize("lengths", [(10, 14, 10), (14, 10, 10), (10, 6, 10)])
