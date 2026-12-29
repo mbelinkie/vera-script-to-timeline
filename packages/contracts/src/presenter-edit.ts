@@ -43,6 +43,8 @@ export interface PresenterTakes {
    * analysis; giving every chosen one also shows which of them were read in one go.
    */
   records?: readonly PresenterReadingRecordV1[];
+  /** Stable catalogue details for saved takes outside the latest analysis. */
+  retainedTakes?: readonly { takeId: string; number: number; recordingId: string }[];
 }
 
 export interface PresenterEditOptions {
@@ -358,6 +360,7 @@ interface Catalogue {
   candidates: Take[];
   /** A sound-only take and the clip take that represents it in the row. */
   pairedTakeIds: ReadonlyMap<string, string>;
+  retainedTakes: ReadonlyMap<string, NonNullable<PresenterTakes["retainedTakes"]>[number]>;
   anyTakes: boolean;
   anyUnsettled: boolean;
 }
@@ -403,11 +406,11 @@ function inShootOrder(recordings: readonly CatalogueRecording[]): CatalogueRecor
   return imported.map((item) => item.shotOn === null ? item : dated.shift()!);
 }
 
-function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes, pairedOnly = false): Catalogue {
+function readCatalogue({ recordings, analyses, records = [], retainedTakes = [] }: PresenterTakes, pairedOnly = false): Catalogue {
   const facts = new Map(recordings.map((recording) => [recording.recordingId, recording]));
   const byId = new Map(analyses.map((analysis) => [analysis.analysisId, analysis]));
   const readings = new Map<string, Reading>();
-  const numbers = new Map(analyses.flatMap((analysis) => analysis.takes).map((take) => [take.takeId, take.number]));
+  const numbers = new Map([...retainedTakes, ...analyses.flatMap((analysis) => analysis.takes)].map((take) => [take.takeId, take.number]));
   const add = (analysisId: string, recordingId: string, takeId: string, sentence: ScriptSentence, evidence: PublishedReading): Reading => {
     const recording = facts.get(recordingId);
     if (!recording) throw new RangeError(`Recording ${recordingId} is not in the catalogue that was passed in.`);
@@ -463,8 +466,12 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes, p
     if (clip) pairedTakeIds.set(take.takeId, clip.take.takeId);
   }
   const candidates = takes.filter((take) => !pairedTakeIds.has(take.takeId));
-  return { readings, takes, candidates, pairedTakeIds, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+  return { readings, takes, candidates, pairedTakeIds, anyTakes,
+    retainedTakes: new Map(retainedTakes.map(take => [take.takeId, take])),
+    anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
 }
+
+const listedTakeId = (catalogue: Catalogue, takeId: string) => catalogue.pairedTakeIds.get(takeId) ?? takeId;
 
 /** The displayed take ID for each sound-only take represented by a paired clip. */
 export function presenterPairedTakeIds(takes: PresenterTakes): ReadonlyMap<string, string> {
@@ -1129,16 +1136,22 @@ function stripOf(lines: readonly Line[], gaps: ReadonlyMap<Line, Gap>, cuts: rea
 
 function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Catalogue): PresenterRowResult["takes"] {
   const words = new Set(row.tokens.map((token) => token.id));
-  const listedId = (takeId: string) => catalogue.pairedTakeIds.get(takeId) ?? takeId;
+  const listedId = (takeId: string) => listedTakeId(catalogue, takeId);
   const shortlist = new Set((row.presenterShortlist ?? []).map((take) => listedId(take.id)));
   const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => listedId(piece.reading.takeId) === takeId) ? [line.number] : []);
   const found = catalogue.candidates.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
   const known = new Set(found.map((take) => take.takeId));
-  // A take in use is listed even when it can't be suggested, such as one from an older analysis.
-  const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [reading.takeId, reading]));
+  // Older picks and shortlist ticks stay visible even when the latest analysis omits their take.
+  const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [listedId(reading.takeId), {
+    number: reading.takeNumber, recordingId: reading.recordingId,
+  }]));
+  for (const takeId of shortlist) {
+    const take = catalogue.retainedTakes.get(takeId);
+    if (take) older.set(takeId, take);
+  }
   return [
-    ...[...older].filter(([takeId]) => !known.has(listedId(takeId))).map(([takeId, reading]) => ({
-      takeId, number: reading.takeNumber, recordingId: reading.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
+    ...[...older].filter(([takeId]) => !known.has(takeId)).map(([takeId, take]) => ({
+      takeId, number: take.number, recordingId: take.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
     })),
     ...found.map((take) => ({
       takeId: take.takeId, number: take.number, recordingId: take.recordingId,
@@ -1163,13 +1176,15 @@ export function presenterChoiceOptions(
   const before = readScript(document, catalogue);
   const mine = before.lines.filter(line => line.row.id === rowId);
   const existing = unmeasuredEdges(document, before);
-  const listed = new Set(mine[0]?.row.presenterShortlist?.map(take => take.id));
+  const listedId = (id: string) => listedTakeId(catalogue, id);
+  const listed = new Set(mine[0]?.row.presenterShortlist?.map(take => listedId(take.id)));
   const inUseIds = new Set(mine.flatMap(line => line.pieces?.map(piece => piece.reading.takeId) ?? []));
   const option = (command: PresenterChoicesCommandV2): PresenterChoiceOption | undefined => {
     // Older choices may be in use without an explicit tick. Keep their place in the Shortlist.
-    const includes = new Set(command.changes.flatMap(change => change.kind === "set_shortlist" ? [change.takeId] : []));
-    for (const takeId of inUseIds) if (!listed.has(takeId) && !includes.has(takeId)) {
+    const includes = new Set(command.changes.flatMap(change => change.kind === "set_shortlist" ? [listedId(change.takeId)] : []));
+    for (const takeId of inUseIds) if (!listed.has(listedId(takeId)) && !includes.has(listedId(takeId))) {
       command.changes.push({ kind: "set_shortlist", rowId, takeId, shortlisted: true });
+      includes.add(listedId(takeId));
     }
     const candidate = structuredClone(document);
     if (applyPresenterChoicesV2(candidate, command, new Set())) return undefined;
@@ -1190,7 +1205,8 @@ export function presenterChoiceOptions(
     return reading ? usesOf(line, reading) : [];
   });
   const selected = uses(picked);
-  const inUse = picked.every(line => line.pieces?.some(piece => piece.reading.takeId === takeId));
+  const usesTake = (piece: Piece) => listedId(piece.reading.takeId) === takeId;
+  const inUse = picked.every(line => line.pieces?.some(usesTake));
   const result: PresenterChoiceOptions = {};
   const use = (uses: PresenterSuggestedUse[]) => option(presenterUseCommand(rowId, uses, "editor", newId));
   if (inUse) {
@@ -1198,11 +1214,11 @@ export function presenterChoiceOptions(
       kind: "clear_readings", rowId, words: { startTokenId: firstToken(picked[0]!), endTokenId: lastToken(picked.at(-1)!) },
     }] });
   }
-  const entirelyInUse = inUse && picked.every(line => line.pieces?.every(piece => piece.reading.takeId === takeId));
+  const entirelyInUse = inUse && picked.every(line => line.pieces?.every(usesTake));
   if (!entirelyInUse && picked.every(line => read(line))) result.use = use(selected);
   const whole = uses(mine);
   if (whole.length > selected.length && mine.some(line => read(line) &&
-      !line.pieces?.every(piece => piece.reading.takeId === takeId))) result.whole = use(whole);
+      !line.pieces?.every(usesTake))) result.whole = use(whole);
   return result;
 }
 

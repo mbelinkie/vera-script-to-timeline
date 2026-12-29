@@ -557,11 +557,13 @@ export class PresenterRecordingsService {
       const chosenIds = [...new Set(document.activeDraft.blocks.flatMap((row) =>
         row.type === "narration" ? (row.presenterReadings ?? []).map(({ readingId }) => readingId) : []))];
       const records = chosenIds.length === 0 ? [] : await this.readingRecords(db, projectId, chosenIds);
-      const chosenTakeIds = [...new Set(records.map(({ takeId }) => takeId))];
-      const retainedTakes = chosenTakeIds.length === 0 ? [] : (await db.query<Pick<KnownTake, "take_id" | "recording_id" | "start_frame" | "end_frame">>(
-        "SELECT take_id,recording_id,start_frame::text,end_frame::text FROM stt_presenter_takes WHERE project_id=$1 AND take_id=ANY($2::uuid[])",
-        [projectId, chosenTakeIds],
-      )).rows;
+      const savedTakeIds = [...new Set([...records.map(({ takeId }) => takeId), ...document.activeDraft.blocks.flatMap(row =>
+        row.type === "narration" ? (row.presenterShortlist ?? []).map(take => take.id) : [])])];
+      const retainedTakes = (savedTakeIds.length === 0 ? [] : (await db.query<Omit<KnownTake, "row_id">>(
+        "SELECT take_id,recording_id,take_number::text,start_frame::text,end_frame::text FROM stt_presenter_takes WHERE project_id=$1 AND take_id=ANY($2::uuid[])",
+        [projectId, savedTakeIds],
+      )).rows).map(take => ({ takeId: take.take_id, recordingId: take.recording_id, number: Number(take.take_number),
+        frameCount: Number(take.end_frame) - Number(take.start_frame) }));
       return { document, script: { documentId: head.document_id, revision, digest: head.content_digest }, recordings, analyses, records, retainedTakes };
     });
   }
@@ -583,12 +585,9 @@ export class PresenterRecordingsService {
         [[take.takeId, (take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate)]] : [];
     })));
     const edit = presenterEdit(document, snapshot);
-    const inUse = new Set(edit.rows.flatMap(row => row.takes.filter(take => take.inUse.length).map(take => take.takeId)));
-    for (const take of snapshot.retainedTakes) {
-      const recording = latest.get(take.recording_id);
-      if (recording && inUse.has(take.take_id)) {
-        takeLengthsMs[take.take_id] ??= (Number(take.end_frame) - Number(take.start_frame)) * msPerFrame(recording.frameRate);
-      }
+    for (const { takeId, recordingId, frameCount } of snapshot.retainedTakes) {
+      const recording = latest.get(recordingId);
+      if (recording) takeLengthsMs[takeId] ??= frameCount * msPerFrame(recording.frameRate);
     }
     return {
       projectId, script, edit, takeLengthsMs,

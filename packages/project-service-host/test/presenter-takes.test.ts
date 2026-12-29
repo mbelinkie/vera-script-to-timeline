@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
+import type { PresenterChoiceOptions } from "@vera/contracts/presenter-edit";
 import type { PresenterTakesView } from "@vera/project-documents";
 import { expect, it, vi } from "vitest";
 import { choose, narrationRow, takesFixture, takesPath } from "./presenter-takes-fixture.js";
@@ -70,6 +72,38 @@ it("keeps the full length of a chosen take left out of the latest analysis", asy
     const answer = await response.json() as PresenterTakesView;
     expect(answer.edit.rows[0]?.takes).toContainEqual(expect.objectContaining({ takeId: take.takeId, inUse: [2] }));
     expect(answer.takeLengthsMs[take.takeId]).toBeCloseTo(80 * 1001 / 24);
+  } finally { await h.stop(); }
+});
+
+it("keeps an older take shortlisted after replacing its last chosen sentence", async () => {
+  const h = await takesFixture(false, true);
+  try {
+    const original = await h.publish(0);
+    const { document } = await h.saved();
+    const row = narrationRow(document, 0);
+    const [first, second] = original.takes;
+    const reading = first!.readings[1]!;
+    choose(row, reading.readingId, original.sentences[reading.sentenceIndex]!.words);
+    await h.save(document);
+    await h.publish(0, take => take.order === 2);
+    const current = await h.saved();
+    const path = takesPath(h.projectId);
+    const option = await h.request(path + `?expectedRevision=${current.revision}&rowId=${row.id}&takeId=${second!.takeId}&from=2&to=2`);
+    expect(option.status).toBe(200);
+    const { options } = await option.json() as { options: PresenterChoiceOptions };
+    const next = applyRowEditV2(current.document, current.document.rowEditRevision ?? 0, options.use!.command!);
+    expect(next.ok).toBe(true);
+    expect(narrationRow(next.document, 0).presenterShortlist).toEqual([{ id: second!.takeId }, { id: first!.takeId }]);
+    await h.save(next.document);
+
+    const response = await h.request(path, "viewer");
+    expect(response.status).toBe(200);
+    const answer = await response.json() as PresenterTakesView;
+    expect(answer.edit.rows[0]?.takes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ takeId: first!.takeId, number: 1, inUse: [], shortlisted: true }),
+      expect.objectContaining({ takeId: second!.takeId, number: 2, inUse: [2], shortlisted: true }),
+    ]));
+    expect(answer.takeLengthsMs[first!.takeId]).toBeCloseTo(140 * 1001 / 24);
   } finally { await h.stop(); }
 });
 
