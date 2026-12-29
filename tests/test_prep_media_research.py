@@ -13,6 +13,7 @@ from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.request import build_opener
 
 import pytest
 from vera_timeline_agent import prep_media_research as adapter
@@ -1082,7 +1083,6 @@ def test_slow_catalog_rechecks_count_against_cut_retry_deadline(
     )
     now = 0.0
     cut_times: list[float] = []
-    build_opener = adapter.build_opener
 
     def advance(seconds: float) -> None:
         nonlocal now
