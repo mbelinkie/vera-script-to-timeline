@@ -49,7 +49,7 @@ async function host(withChooser = true, missingEngine = false) {
   }
   let picked: string[] = [];
   const h = await takesFixture(false, { root, cwd: repository, python: missingEngine ? missing : python,
-    worker: [worker], ...(withChooser && { chooseFiles: async () => picked }) });
+    worker: [worker], ...(withChooser && { chooseFiles: () => Promise.resolve(picked) }) });
   const path = "/projects/" + h.projectId + "/presenter-import";
   return {
     ...h, path,
