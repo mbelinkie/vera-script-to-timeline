@@ -1,0 +1,20 @@
+import { expect, it } from "vitest";
+import { planPresenterRow } from "../browser/next/presenter-row-plan.js";
+
+it("keeps the sound in an audio-only cut that extends one frame past the samples", async () => {
+  const recordingId = "recording";
+  const playback = { spans: [{ kind: "take", group: 0, recordingId, sentence: 1,
+    takeId: "take", takeNumber: 1, framing: null, startFrame: 24, endFrame: 48 }] };
+  const asset = { frameCount: 47, frameRate: { numerator: 24, denominator: 1 },
+    atFrameZero: { audio: { numerator: 0, denominator: 1 } }, audioDuration: { numerator: 47, denominator: 24 } };
+  const { plan, files, moments } = await planPresenterRow({
+    playback, recordings: [{ recordingId, name: "Reading", frameRate: "24/1", hasPicture: false }],
+    read: async () => asset, path: "/presenter-recordings", row: { rowId: "row" },
+    timeline: { width: 1920, height: 1080 }, documentId: "script",
+  });
+
+  expect(plan.durationFrames).toBe(48000);
+  expect(plan.sounds).toMatchObject([{ startFrame: 0, endFrame: 46000, pictureId: "presenter-0" }]);
+  expect(files.get("presenter-0").audio).toEqual({ url: "/presenter-recordings/recording/preview/audio", startSeconds: 1 });
+  expect(moments[0].waveform).toMatchObject({ start: 1, length: 1 });
+});

@@ -62,19 +62,24 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     const id = "presenter-" + pictures.length;
     const entry = { id, rowId: row.rowId, startFrame: at, endFrame: at + length, timing: piece.kind === "take" ? "measured" : "estimated" };
     const asset = assets.get(piece.recordingId);
-    const available = asset && piece.endFrame <= asset.frameCount && ratio(asset.frameRate) === piece.rate;
+    const available = asset && ratio(asset.frameRate) === piece.rate &&
+      (recording.hasPicture ? piece.endFrame <= asset.frameCount : piece.startFrame < asset.frameCount);
     const video = available && recording.hasPicture;
     const zoom = framing === "tight" && recording?.pictureSize
       ? Math.max(1, recording.pictureSize.width / width, recording.pictureSize.height / height) : 1;
     const start = recording ? piece.startFrame / piece.rate + trim / RATE : 0;
-    let audio, picture, waveform;
+    let audio, picture, waveform, soundStart = at, soundEnd = at + length;
     const card = recording ? !available ? OFFLINE : video ? null : "Audio only" : piece.message + " · " + piece.text;
     if (available) {
       if (video) picture = { url: asset.url + "/video", startSeconds: start + ratio(asset.atFrameZero.video) };
       const audioStart = start + ratio(asset.atFrameZero.audio);
-      const useCamera = audioStart < -1e-6 || audioStart + length / RATE > ratio(asset.audioDuration) + 1e-6;
-      const audioTime = useCamera && asset.atFrameZero.cameraAudio ? start + ratio(asset.atFrameZero.cameraAudio) : audioStart;
-      if (!useCamera || asset.atFrameZero.cameraAudio) {
+      const audioDuration = ratio(asset.audioDuration);
+      const useCamera = asset.atFrameZero.cameraAudio && (audioStart < -1e-6 || audioStart + length / RATE > audioDuration + 1e-6);
+      const audioTime = useCamera ? start + ratio(asset.atFrameZero.cameraAudio) : audioStart;
+      const duration = useCamera ? ratio(asset.cameraAudioDuration) : audioDuration;
+      soundStart = at + Math.max(0, ticks(-audioTime));
+      soundEnd = at + Math.min(length, ticks(duration - audioTime));
+      if (soundEnd > soundStart) {
         audio = { url: asset.url + (useCamera ? "/camera-audio" : "/audio"), startSeconds: Math.max(0, audioTime) };
       }
       if (!video) waveform = { url: asset.url + "/waveform", start, length: length / RATE };
@@ -91,11 +96,12 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     shots.push({ ...entry, pictureId: id, pictureOffsetFrames: 0, continuesPrevious: Boolean(continuous && video && previous.framing === framing) });
     if (audio) {
       const prior = sounds.at(-1), file = files.get(prior?.pictureId)?.audio;
-      if (continuous && file && file.url === audio.url && prior.endFrame === at &&
-        Math.abs(file.startSeconds + (at - prior.startFrame) / RATE - audio.startSeconds) < 1 / RATE) {
-        prior.endFrame = at + length;
+      if (continuous && file && file.url === audio.url && prior.endFrame === soundStart &&
+        Math.abs(file.startSeconds + (soundStart - prior.startFrame) / RATE - audio.startSeconds) < 1 / RATE) {
+        prior.endFrame = soundEnd;
       } else {
-        sounds.push({ ...entry, kind: "clip", level: "full", pictureId: id, status: "available", name: recording?.name ?? "Temp narration", card: null });
+        sounds.push({ ...entry, startFrame: soundStart, endFrame: soundEnd, kind: "clip", level: "full", pictureId: id, status: "available",
+          name: recording?.name ?? "Temp narration", card: null });
       }
     }
     moments.push({ ...piece, ...entry, available, waveform, zoom });

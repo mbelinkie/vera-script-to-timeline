@@ -401,6 +401,8 @@ button.takes-box {
 }
 .takes-player-strip .proposed { outline: 1px dashed #e7c77e; outline-offset: -2px; }
 .takes-player-strip [data-playing] { background: #f4e1b9; color: #17120a; }
+.takes-player-next { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c3c8d0; }
+.takes-player-next:empty { display: none; }
 .takes-player-warning:empty { display: none; }
 .takes-player-warning { color: #f4d296; }
 .takes-player-status { color: #e6c287; }

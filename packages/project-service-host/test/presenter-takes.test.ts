@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { PresenterChoiceOptions } from "@vera/contracts/presenter-edit";
 import type { PresenterTakesView } from "@vera/project-documents";
 import { expect, it, vi } from "vitest";
@@ -130,7 +130,7 @@ it("checks the proposed cuts on one saved revision before offering a reading com
   } finally { await h.stop(); }
 });
 
-it("projects a proposed sentence from the saved edit without applying its choice", async () => {
+it("projects Wide for an alternate over saved Tight and warns at both joins", async () => {
   const h = await takesFixture(false, { choices: true });
   try {
     const analysis = await h.publish(0);
@@ -138,20 +138,29 @@ it("projects a proposed sentence from the saved edit without applying its choice
     const row = narrationRow(document, 0);
     const [first, second] = analysis.takes;
     for (const reading of first!.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
-    await h.save(document);
+    const words = analysis.sentences[1]!.words;
+    const tight = applyVisualSequenceEditV2(document, row.primaryVisualSequence!.version, {
+      kind: "set_on_camera_framing_range", blockId: row.id, framing: "tight",
+      startTokenId: words[0]!.id, endTokenId: words.at(-1)!.id,
+    });
+    expect(tight.ok).toBe(true);
+    await h.save(tight.document);
     const { revision } = await h.saved();
     const path = takesPath(h.projectId) + `?expectedRevision=${revision}&rowId=${row.id}`;
     const plays = await h.request(path + "&play=current", "viewer");
     expect(plays.status).toBe(200);
     expect(await plays.json()).toMatchObject({ playback: { spans: [1, 2, 3, 4, 5].map(sentence => ({
-      sentence, takeId: first!.takeId,
+      sentence, takeId: first!.takeId, framing: sentence === 2 ? "tight" : "wide",
     })) } });
     const proposal = await h.request(path + `&play=proposed&takeId=${second!.takeId}&from=2&to=3`);
     expect(proposal.status).toBe(200);
     expect(await proposal.json()).toMatchObject({
-      playback: { spans: [first!, second!, second!, first!, first!].map(({ takeId }, index) => ({ takeId, sentence: index + 1 })) },
+      playback: { spans: [first!, second!, second!, first!, first!].map(({ takeId }, index) => ({ takeId, sentence: index + 1, framing: "wide" })),
+        jumpCuts: [{ after: 1, into: 2 }, { after: 3, into: 4 }] },
       options: { use: { command: { kind: "edit_presenter_choices" } } },
     });
-    expect((await h.saved()).revision).toBe(revision);
+    const saved = await h.saved();
+    expect(saved.revision).toBe(revision);
+    expect(serializeAuthoringDocumentV2(saved.document)).toBe(serializeAuthoringDocumentV2(tight.document));
   } finally { await h.stop(); }
 });

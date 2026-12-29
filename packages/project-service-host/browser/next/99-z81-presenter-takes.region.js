@@ -199,7 +199,15 @@ export default {
           if (response.status === 409) { void reload(UPDATED, true); return; }
           if (!response.ok) return;
           const answer = await response.json();
-          if (matches(basis, answer.script) && stillCurrent() && !lifetime.signal.aborted) return answer;
+          if (!matches(basis, answer.script) || !stillCurrent() || signal.aborted || lifetime.signal.aborted) return;
+          if (answer.takes && result && answer.takes.catalogueRevision !== result.catalogueRevision) {
+            const fresh = answer.takes.edit.rows.find(item => item.rowId === row.rowId);
+            if (fresh) {
+              result = answer.takes;
+              renderGrid(fresh);
+            }
+          }
+          return answer;
         } catch { /* The menu explains when the cuts couldn't be checked. */ }
       }
       const save = (command, label, focus) => saveChoice(basis, command, label, focus);
@@ -248,7 +256,9 @@ export default {
               playRow.removeAttribute("data-stopping");
               playRow.textContent = "▶ " + playLabel;
               playRow.setAttribute("aria-label", playLabel);
-              (source?.isConnected ? source : source ? playRow : null)?.focus({ preventScroll: true });
+              const replacement = source?.getAttribute("aria-label") === "Play suggestion" &&
+                content.querySelector('[aria-label="Play suggestion"]');
+              (source?.isConnected ? source : replacement || (source ? playRow : null))?.focus({ preventScroll: true });
             },
           });
         }
@@ -260,13 +270,24 @@ export default {
         void player.start(change);
         player.focus();
       }
-      const grid = renderTakesGrid(content, result, row, number, {
-        signal: lifetime.signal, highlight: range => highlight(node, row, range),
-        options: async (scope, signal) => (await answers(scope, signal))?.options,
-        save: writable() ? save : null, play,
-      });
-      playRow = grid.playRow;
-      endSelection = grid.selection;
+      let gridLifetime;
+      function renderGrid(line) {
+        gridLifetime?.abort();
+        endSelection?.dispose();
+        gridLifetime = new AbortController();
+        const signal = AbortSignal.any([lifetime.signal, gridLifetime.signal]);
+        const previous = content.querySelector(".takes-grid-scroll");
+        const position = previous && [previous.scrollLeft, previous.scrollTop];
+        const grid = renderTakesGrid(content, result, line, number, {
+          signal, highlight: range => highlight(node, line, range),
+          options: async (scope, pending = signal) => (await answers(scope, pending))?.options,
+          save: writable() ? save : null, play,
+        });
+        playRow = grid.playRow;
+        endSelection = grid.selection;
+        if (position) content.querySelector(".takes-grid-scroll").scrollTo(...position);
+      }
+      renderGrid(row);
     }
 
     function showFraming(prose, row) {
@@ -310,7 +331,7 @@ export default {
         if (audio) label.append(add("span", "takes-voice", "Voice-over"));
         node.querySelector("[data-leftcell]").prepend(label);
         controls.set(node, selector);
-        selector.addEventListener("click", () => showRow(node, row, number));
+        selector.addEventListener("click", () => showRow(node, result.edit.rows.find(item => item.rowId === row.rowId) ?? row, number));
         const choice = { node, row, number };
         if (row.rowId === selected) picked = choice;
         if (row.takes.length) {

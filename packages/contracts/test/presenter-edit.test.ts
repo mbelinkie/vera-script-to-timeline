@@ -1032,8 +1032,9 @@ it("clears a saved sound reading from its paired camera box", () => {
   clip.sync = { state: "paired", offsetMs: 0 };
   const [camera] = check(chosen, takes).rows[0]!.takes;
   expect(camera).toMatchObject({ number: 2, inUse: [1] });
-  const { use, clear } = presenterChoiceOptions(chosen, takes, { rowId: rowAt(chosen).id, takeId: camera!.takeId, from: 1, to: 1 }, fresh);
+  const { use, clear, auditionCurrent } = presenterChoiceOptions(chosen, takes, { rowId: rowAt(chosen).id, takeId: camera!.takeId, from: 1, to: 1 }, fresh);
   expect(use).toBeUndefined();
+  expect(auditionCurrent).toBe(true);
   if (!clear || !("command" in clear)) throw new Error("The selected camera box should offer Don't use");
   expect(clear.command.changes[0]).toMatchObject({ kind: "clear_readings" });
   const cleared = edit(chosen, clear.command);

@@ -90,11 +90,18 @@ export async function takesFixture(crowded = false, { choices, imports, audioAlt
       const { revision } = await saved();
       return h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: revision, clientMutationId: randomUUID(), document });
     },
-    async publish(index: number, keepTake: (take: PresenterAnalysisSubmissionV1["takes"][number]) => boolean = () => true) {
+    async publish(index: number, keepTake: (take: PresenterAnalysisSubmissionV1["takes"][number]) => boolean = () => true,
+      newRecording = false) {
       const { digest, revision, document } = await saved();
       const submission = { ...submissions[index]!, projectId: h.projectId,
         takes: submissions[index]!.takes.filter(keepTake),
         script: { documentId: document.id, revision, digest } };
+      if (newRecording) {
+        const sha256 = "sha256:" + "d".repeat(64);
+        const source = submission.recordings[0]!;
+        submission.recordings = [{ ...source, file: { ...source.file, sha256, name: "New camera.mov" } }];
+        submission.takes = submission.takes.map(take => ({ ...take, recordingSha256: sha256 }));
+      }
       const response = await fetch(h.origin + `/v1/projects/${h.projectId}/presenter-recordings/analyses`, {
         method: "POST", headers: { authorization: h.bearers.editor!, "content-type": "application/json" },
         body: JSON.stringify(submission),

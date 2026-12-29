@@ -5,6 +5,7 @@ import { nameOfTake, takesElement } from "./presenter-takes-grid.js";
 const frameName = framing => framing === "tight" ? "Tight" : framing === "wide" ? "Wide" : "";
 const formatTime = seconds => Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
 const scopeName = ({ from, to }) => from === to ? "sentence " + from : "sentences " + from + "–" + to;
+const readingName = moment => moment.kind === "take" ? nameOfTake(moment.takeNumber) : "Temp narration";
 
 export function createPresenterRowPlayer({ host, path, headers, row, number, result, answers, onPosition, onClose, save }) {
   const document = host.ownerDocument, view = document.defaultView;
@@ -52,6 +53,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   const back = button(transport, "⏮", "Previous sentence", () => step(-1));
   const toggle = button(transport, "▶", "Play", () => togglePlay());
   const next = button(transport, "⏭", "Next sentence", () => step(1));
+  const upcoming = add("span", "takes-player-next", "", transport);
   const cancel = button(transport, "Cancel", "Cancel", () => dismiss(), "takes-player-cancel");
   const use = button(transport, "Use", "Use", () => {
     if (!command || !config.range) return;
@@ -135,7 +137,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     label.dataset.edge = field;
     const controls = [["−", "Shrink", -outward], ["+", "Extend", outward]].map(([symbol, action, delta]) => {
       const node = button(group, symbol, action + " " + edge, () => {
-        void start({ ...config, range: { ...config.range, [field]: config.range[field] + delta } });
+        void start({ ...config, range: { ...config.range, [field]: config.range[field] + delta } }, field);
       });
       return [symbol, action, delta, node];
     });
@@ -172,17 +174,21 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     if (moment && active !== moment) {
       active = moment;
       stage.style.setProperty("--takes-zoom", String(moment.zoom));
-      const take = moment.kind === "take" ? nameOfTake(moment.takeNumber) : "Temp narration";
+      const take = readingName(moment);
       const framing = frameName(moment.framing);
       const saved = frameName(committedFraming.get(moment.sentence));
       const proposed = config.range && moment.sentence >= config.range.from && moment.sentence <= config.range.to;
       setText(caption, moment.waveform ? "Audio only" : proposed && framing && saved && framing !== saved
-        ? "Plays " + framing + " · script has " + saved : moment.kind === "take" ? [take, framing].filter(Boolean).join(" · ") : framing);
+        ? "Plays " + framing + " · script has " + saved + " for " + moment.sentence
+        : moment.kind === "take" ? [take, framing].filter(Boolean).join(" · ") : framing);
       caption.hidden = !caption.textContent;
       setText(now, "Sentence " + moment.sentence + " of " + row.sentences.length + " · " +
         (moment.kind === "take" ? "from " + take : moment.message) + (framing ? " · " + framing : ""));
       const cell = stripCells.find(item => item.start <= frame && frame < item.end) ?? stripCells.at(-1);
       if (playing !== cell) { playing?.node.removeAttribute("data-playing"); playing = cell; playing?.node.setAttribute("data-playing", ""); }
+      const following = moments.find(item => item.sentence > moment.sentence);
+      setText(upcoming, following ? "Next: sentence " + following.sentence + " · " + readingName(following) : "");
+      upcoming.title = upcoming.textContent;
       showWave(moment, signal);
     }
     if (moment) onPosition(moment, Math.min(1, (frame - moment.sentenceStart) / moment.sentenceLength), config.range);
@@ -190,22 +196,18 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   }
   function drawStrip(moments, range) {
     strip.replaceChildren();
-    stripCells = [];
-    for (const moment of moments) {
+    stripCells = [...Map.groupBy(moments, moment => moment.sentence)].map(([sentence, parts]) => {
+      const moment = parts[0];
       const proposed = range && moment.sentence >= range.from && moment.sentence <= range.to;
-      const last = stripCells.at(-1);
-      const label = moment.kind === "take" ? String(moment.takeNumber ?? "Earlier") : "–";
-      if (last && last.group === moment.group && last.label === label && last.proposed === proposed && moment.kind === "take") {
-        last.end = moment.endFrame;
-      } else {
-        const node = add("span", proposed ? "proposed" : "", label, strip);
-        node.title = moment.kind === "take" ? nameOfTake(moment.takeNumber) : moment.message;
-        stripCells.push({ node, label, proposed, group: moment.group, start: moment.startFrame, end: moment.endFrame });
-      }
-    }
-    for (const cell of stripCells) cell.node.style.flexGrow = String(cell.end - cell.start);
+      const label = [...new Set(parts.map(part => part.kind === "take" ? String(part.takeNumber ?? "Earlier") : "–"))].join(" / ");
+      const node = add("span", proposed ? "proposed" : "", label, strip);
+      node.title = "Sentence " + sentence + " · " + [...new Set(parts.map(readingName))].join(" / ");
+      const start = moment.startFrame, end = parts.at(-1).endFrame;
+      node.style.flexGrow = String(end - start);
+      return { node, start, end };
+    });
   }
-  async function start(change) {
+  async function start(change, movedEdge) {
     stop();
     config = change;
     command = null;
@@ -223,6 +225,8 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     setText(status, "Getting the row ready…");
     setText(warning, "");
     setText(now, "");
+    setText(upcoming, "");
+    upcoming.title = "";
     setText(time, "");
     caption.hidden = wave.hidden = true;
     strip.replaceChildren();
@@ -247,7 +251,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
         timeline = { width, height };
       }
       const ready = await planPresenterRow({ playback: answer.playback, cached: speech, timeline,
-        documentId: basis.documentId, recordings: result.recordings, read, path, row, range, signal });
+        documentId: basis.documentId, recordings: answer.recordings, read, path, row, range, signal });
       if (signal.aborted) return;
       if (!ready.plan.durationFrames) throw new Error("There is nothing to play in this row.");
       built = ready;
@@ -273,7 +277,9 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
           sound: ({ picture }) => ready.files.get(picture?.id)?.audio,
         }, fetchSound: request, onChange: draw, onFrame: frame => frameChanged(frame, signal) });
       player.load(ready.plan);
-      void player.play({ from: 0 });
+      const join = movedEdge === "from" ? ready.moments.find(moment => moment.sentence >= range.from)?.startFrame
+        : movedEdge === "to" ? ready.moments.findLast(moment => moment.sentence <= range.to)?.endFrame : 0;
+      void player.play({ from: Math.max(0, (join ?? 0) - ready.plan.frameRate.numerator) });
     } catch (error) {
       if (!signal.aborted) { setText(status, error.message); status.hidden = false; }
     }

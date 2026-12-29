@@ -147,7 +147,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     }
     const wholePrevious = replacements(row, take.reads, takeId);
     offer(options.whole, "Use whole take", (wholePrevious ? "Replaces " + wholePrevious : "Uses " + scopeName(take.reads)), false);
-    if (options.use?.command) {
+    if (options.use?.command || options.auditionCurrent) {
       const preview = add("button", "takes-action", "▶ Play in row");
       preview.type = "button";
       preview.setAttribute("aria-label", "Play in row");

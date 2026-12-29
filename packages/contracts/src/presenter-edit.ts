@@ -258,6 +258,8 @@ export type PresenterChoiceOption =
 
 export interface PresenterChoiceOptions {
   use?: PresenterChoiceOption | undefined;
+  /** The selected range already plays this take, so it can be auditioned as saved. */
+  auditionCurrent?: true;
   whole?: PresenterChoiceOption | undefined;
   clear?: PresenterChoiceOption | undefined;
   suggested?: PresenterChoiceOption | undefined;
@@ -1215,6 +1217,7 @@ export function presenterChoiceOptions(
     }] });
   }
   const entirelyInUse = inUse && picked.every(line => line.pieces?.every(usesTake));
+  if (entirelyInUse) result.auditionCurrent = true;
   if (!entirelyInUse && picked.every(line => read(line))) result.use = use(selected);
   const whole = uses(mine);
   if (whole.length > selected.length && mine.some(line => read(line) &&
