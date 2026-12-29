@@ -651,7 +651,7 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       await caret(page, row.id, rewrite, rewrite + "slowly".length);
       await page.keyboard.insertText("quickly");
       await expect.poll(() => savedTexts(fixture)).toContain(row.text.replace("slowly", "quickly"));
-      await clickKey("Presenter takes");
+      await opener(page).click();
       await clickKey("Next pickup");
       expect(await note().inputValue()).toBe(long);
       await clickKey("Done");
