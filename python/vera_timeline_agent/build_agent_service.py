@@ -306,6 +306,13 @@ class LoopbackBuildTransport:
         self._opener = build_opener(ProxyHandler({}), _NoRedirect())
         self.refresh_plan_targets: Callable[[], None] | None = None
 
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self._credentials.token}",
+            "X-Agent-Credential-Version": str(self._credentials.version),
+            "X-Agent-Update-Plan": "v1",
+        }
+
     def _call(
         self,
         method: str,
@@ -320,11 +327,7 @@ class LoopbackBuildTransport:
             if payload is not None
             else None
         )
-        headers = {
-            "Authorization": f"Bearer {self._credentials.token}",
-            "X-Agent-Credential-Version": str(self._credentials.version),
-            "X-Agent-Update-Plan": "v1",
-        }
+        headers = self._headers()
         if data is not None:
             headers["Content-Type"] = "application/json"
         request = Request(self._base + path, data=data, headers=headers, method=method)
@@ -364,13 +367,7 @@ class LoopbackBuildTransport:
         path = (
             self._root() + f"/jobs/{_uuid(job_id)}/leases/{epoch}/countdown/{ordinal}"
         )
-        request = Request(
-            self._base + path,
-            headers={
-                "Authorization": f"Bearer {self._credentials.token}",
-                "X-Agent-Credential-Version": str(self._credentials.version),
-            },
-        )
+        request = Request(self._base + path, headers=self._headers())
         try:
             with self._opener.open(request, timeout=8) as response:
                 expected = "application/json" if ordinal == 0 else "image/png"
@@ -816,6 +813,7 @@ class LocalBuildAgentService:
         self.accepted_source_roots = accepted_source_roots
         self.ordinary_pdf = ordinary_pdf
         self.update_plans = update_plans or UpdatePlanJob()
+        self._plan_documents: dict[Path, str] = {}
         if isinstance(self.transport, LoopbackBuildTransport):
             self.transport.refresh_plan_targets = self._refresh_plan_targets
         if bool(self.ports) != bool(self.adapter_versions):
@@ -830,7 +828,22 @@ class LocalBuildAgentService:
         """Refresh plan targets during the existing queue poll."""
         observe = getattr(self.transport, "observe_update_plan_target", None)
         if callable(observe):
-            for document_id in self.update_plans.baselines.documents(self.project_id):
+            documents = set(self.update_plans.baselines.documents(self.project_id))
+            # Completed plans also exist for scripts with no verified build. The
+            # frozen documents beside the receipts survive a worker restart.
+            for receipt in (self.root / "update-plans").glob("*/plan.json"):
+                if receipt not in self._plan_documents:
+                    with suppress(
+                        OSError, ValueError, KeyError, TypeError, AgentTransportRefusal
+                    ):
+                        document = json.loads(
+                            receipt.with_name("document.json").read_bytes()
+                        )
+                        if document["projectId"] == self.project_id:
+                            self._plan_documents[receipt] = _uuid(document["id"])
+                if receipt in self._plan_documents:
+                    documents.add(self._plan_documents[receipt])
+            for document_id in sorted(documents):
                 with suppress(AgentTransportRefusal):
                     observe(self.update_plans.observe(self.project_id, document_id))
 
