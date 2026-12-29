@@ -42,7 +42,7 @@ const take = (page: Page, number: number, sentence: number) =>
   page.getByRole("button", { name: new RegExp(`^Take ${number}, sentence ${sentence}(?:, chosen)?$`, "u") });
 
 async function open(h: Awaited<ReturnType<typeof takesFixture>>, recordings: Pick<CatalogueRecording, "hasPicture" | "recordingId">[],
-  offline = new Set<string>()) {
+  offline = new Set<string>(), withScriptPreview = false) {
   const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
   await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
   await page.addInitScript(() => {
@@ -97,8 +97,14 @@ async function open(h: Awaited<ReturnType<typeof takesFixture>>, recordings: Pic
       headers: { "accept-ranges": "bytes", ...(range && { "content-range": `bytes ${from}-${to}/${bytes.length}` }) } });
   });
   await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+  if (withScriptPreview) {
+    await page.route(/\/preview-plan(?:\/from\/[^/]+)?$/u, route => route.fulfill({ status: 503 }));
+    await page.locator("[data-preview-toggle]").click();
+    await page.locator("#next-preview").waitFor();
+  }
   await exact(page, "Presenter takes").click();
   await page.getByRole("region", { name: "Takes panel" }).waitFor();
+  if (withScriptPreview) expect(await page.locator("#next-preview").count()).toBe(0);
   return page;
 }
 
@@ -132,7 +138,7 @@ it("plays the saved row and auditions an alternate in step, with steppers, Cance
     for (const reading of first!.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
     await h.save(script);
     const original = await h.saved();
-    page = await open(h, analysis.recordings);
+    page = await open(h, analysis.recordings, new Set(), true);
     const p = page, dialog = player(p);
     await exact(p, "Play row 1").press("Enter");
     await expect.poll(async () => (await probeFrame(p))?.color).toBe("red");
