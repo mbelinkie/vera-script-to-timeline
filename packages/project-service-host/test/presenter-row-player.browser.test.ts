@@ -439,7 +439,7 @@ it("starts in hand, holds the current row on click, and plays cached speech, an 
     expect(await currentRow(p).getAttribute("title")).toBe("Row 2");
     expect(await playhead(p)).toBeGreaterThanOrEqual(beforeEdit);
     await take(p, 1, 1).click();
-    await dialog.getByRole("button", { name: "Resume" }).waitFor();
+    await dialog.getByRole("button", { name: "Resume", exact: true }).waitFor();
     expect(await dialog.locator("header strong").textContent()).toBe("Play all · paused");
     await p.getByText("❚❚ Paused here").waitFor();
     expect(await p.locator("[data-takes-held]").getAttribute("data-rowband")).toBe(rows[1]);
@@ -497,7 +497,7 @@ it("uses the active sentence and supports keyboard retry, pause, resume and stop
     await p.keyboard.press("Space");
     await expect.poll(() => dialog.locator(".takes-player-now").textContent()).toContain("Sentence 3 of 5");
     await p.keyboard.press("Space");
-    await dialog.getByRole("button", { name: "Resume" }).waitFor();
+    await dialog.getByRole("button", { name: "Resume", exact: true }).waitFor();
     const paused = await playhead(p);
     await p.keyboard.press("Space");
     await expect.poll(() => playhead(p)).toBeGreaterThan(paused);
