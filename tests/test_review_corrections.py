@@ -212,7 +212,8 @@ def test_putting_a_row_back_under_a_dissolve_is_blocked(tmp_path: Path) -> None:
     (queued,) = (c for c in after["corrections"] if c["rows"] == gone["rows"])
     assert queued["cannotUpdate"] == NEIGHBOR_UNPROVED
     card = next(c for c in outbound_cards(data, after)[0] if c["rows"] == gone["rows"])
-    assert (card["disposition"], card["blockedReason"]) == ("blocked", NEIGHBOR_UNPROVED)
+    assert card["disposition"] == "blocked"
+    assert card["blockedReason"] == NEIGHBOR_UNPROVED
 
 
 @pytest.mark.parametrize(
