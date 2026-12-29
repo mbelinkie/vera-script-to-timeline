@@ -501,9 +501,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     keepTimer = undefined;
     const update = waiting && binding.unsentUpdate();
     if (!update) return Promise.resolve(!waiting);
-    const own = waiting, refused = neverStored.has(binding.readState().failure);
+    const { failure, changeCount } = binding.readState();
+    const own = waiting, refused = neverStored.has(failure);
     return kept.save({ id: own.ids[0], items: own.items, counted: own.counted, wordlessRows: own.wordlessRows,
       ...update, ...(refused && { copyOnly: true }) }).then(async () => {
+      own.savedChange = changeCount;
       // The copies it was taken from would be sent again.
       if (refused) await kept.remove(own.ids.splice(1));
       return true;
@@ -1395,6 +1397,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     binding?.close();
   }
   const listen = (target, type, listener) => target.addEventListener(type, listener, { signal, capture: true });
+  // Capture before the writer closes. The socket may still look healthy, or the
+  // last keys may be newer than the debounced IndexedDB write.
+  listen(view, "pagehide", event => {
+    if (event.persisted || !binding) return;
+    const { hasUnsyncedChanges, changeCount, failure } = binding.readState();
+    if (!hasUnsyncedChanges || waiting?.savedChange === changeCount) return;
+    const pending = binding.unsentUpdate();
+    if (pending) kept.saveOnExit({ id: waiting?.ids[0] ?? view.crypto.randomUUID(),
+      ...describeUnsent(), ...pending, ...(neverStored.has(failure) && { copyOnly: true }) });
+  });
   listen(document, "pointerdown", () => { pointer = true; });
   for (const type of ["pointerup", "pointercancel", "dragend"]) listen(document, type, () => { pointer = false; });
   listen(view, "blur", () => { pointer = false; });

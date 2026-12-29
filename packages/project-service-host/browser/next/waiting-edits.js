@@ -46,8 +46,18 @@ export function waitingEdits(projectId, actorId, storage = globalThis.localStora
     };
   };
   const left = note("leftEdits"), told = note("othersEdits");
+  const exitKey = `vera.authoring.exit.${projectId}.${actorId}`;
+  const save = record => next(() => inStore("readwrite", store => store.put({ ...record, stamp: crypto.randomUUID(), projectId, actorId })));
   return {
-    save: record => next(() => inStore("readwrite", store => store.put({ ...record, stamp: crypto.randomUUID(), projectId, actorId }))),
+    save,
+    // A reload cannot wait for IndexedDB. This tab carries the same Yjs IDs
+    // across navigation, so a lost acknowledgement cannot duplicate typing.
+    saveOnExit({ update, ...record }) {
+      try {
+        const bytes = btoa(Array.from(update, byte => String.fromCharCode(byte)).join(""));
+        sessionStorage.setItem(exitKey, JSON.stringify({ ...record, bytes }));
+      } catch { /* Browser storage unavailable. The last durable copy still stands. */ }
+    },
     /** Replace the replayable update only if another tab has not written a newer one. */
     markUnapplied(record, outcome) {
       const marker = { projectId, actorId, id: record.id, stamp: crypto.randomUUID(), items: [], counted: false, unapplied: outcome };
@@ -61,6 +71,14 @@ export function waitingEdits(projectId, actorId, storage = globalThis.localStora
     remove,
     /** This account's own, except what it has already chosen to leave behind. */
     async load() {
+      try {
+        const raw = sessionStorage.getItem(exitKey);
+        if (raw) {
+          const { bytes, ...record } = JSON.parse(raw);
+          await save({ ...record, update: Uint8Array.from(atob(bytes), char => char.charCodeAt(0)) });
+          if (sessionStorage.getItem(exitKey) === raw) sessionStorage.removeItem(exitKey);
+        }
+      } catch { /* Keep reading durable edits if tab storage is unavailable. */ }
       const gone = left.read();
       if (gone.length) { await remove(gone); left.write([]); }
       return next(() => inStore("readonly", store => store.getAll(startingWith([projectId, actorId]))));

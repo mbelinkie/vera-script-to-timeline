@@ -191,6 +191,31 @@ it.each(["reconnect", "reload"])("#2501 offers the original offline line after a
   });
 }, 90_000);
 
+it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once after a %s drop", async drop => {
+  await people(["one two"], async ({ h, rows, open }) => {
+    let disconnected = false;
+    const page = await open("editor", "", p => p.routeWebSocket(/collaboration/u, socket => {
+      const server = socket.connectToServer();
+      socket.onMessage(bytes => { if (!disconnected) server.send(bytes); });
+    }));
+    let warned = false;
+    page.on("dialog", dialog => { warned = dialog.type() === "beforeunload"; void dialog.accept(); });
+    await caret(page, rows[0]!, 7);
+    disconnected = true;
+    if (drop === "detected") await cutOff(page);
+    await page.keyboard.type(" three!");
+    await page.reload({ waitUntil: "commit" });
+    expect(warned).toBe(true);
+    disconnected = false;
+    if (drop === "detected") await reconnect(page);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three!"]);
+    await shows(page, ["one two three!"]);
+    await page.reload();
+    await shows(page, ["one two three!"]);
+    await expect.poll(() => held(page)).toEqual([]);
+  });
+}, 60_000);
+
 it("saves waiting words after the page is opened again, and only then says so", async () => {
   await people(["one two", "three four"], async ({ h, rows, open }) => {
     let hold = false;
