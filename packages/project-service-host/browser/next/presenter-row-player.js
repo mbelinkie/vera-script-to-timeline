@@ -247,7 +247,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
         timeline = { width, height };
       }
       const ready = await planPresenterRow({ playback: answer.playback, cached: speech, timeline,
-        recordings: result.recordings, read, path, row, range, signal });
+        documentId: basis.documentId, recordings: result.recordings, read, path, row, range, signal });
       if (signal.aborted) return;
       if (!ready.plan.durationFrames) throw new Error("There is nothing to play in this row.");
       built = ready;

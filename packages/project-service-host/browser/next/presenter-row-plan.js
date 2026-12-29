@@ -8,7 +8,7 @@ const sourceRate = recording => {
 };
 const OFFLINE = "Recording not on this computer";
 
-export async function planPresenterRow({ playback, recordings, read, path, row, range, cached, timeline, signal }) {
+export async function planPresenterRow({ playback, recordings, read, path, row, range, cached, timeline, documentId, signal }) {
   const sources = new Map(recordings.map(recording => [recording.recordingId, recording]));
   const assets = new Map();
   const clock = cached?.plan;
@@ -106,7 +106,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     for (const moment of group) { moment.sentenceStart = first; moment.sentenceLength = length; }
   }
   const narration = sequence.find(piece => piece.voice)?.voice;
-  const plan = { schemaVersion: "preview-plan/v2", documentId: cached?.plan.documentId ?? row.rowId,
+  const plan = { schemaVersion: "preview-plan/v2", documentId,
     frameRate: { numerator: RATE, denominator: 1 }, durationFrames: at, pace,
     rows: [{ rowId: row.rowId, startFrame: 0, endFrame: at, kind: "narration", section: null,
       timing: sequence.some(piece => piece.kind === "slate" && !piece.voice) ? "estimated" : "measured",
