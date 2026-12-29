@@ -221,7 +221,7 @@ export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root
     try {
       await preparePageBuildInputs({ getDocument: () => Promise.resolve({ document, revision, digest }) }, infra, {
         projectId, principal, expectedRevision: revision, expectedDigest: digest, projectRoot, inputDirectory,
-        highlightAppearance: appearance, only: new Set([payloadId]), signal,
+        ...(appearance && { highlightAppearance: appearance }), only: new Set([payloadId]), signal,
       });
       const handoff = JSON.parse(await readFile(join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE), "utf8")) as {
         captures: { status: string }[];

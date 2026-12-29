@@ -129,7 +129,8 @@ describe("compiler Spotlight refusals", () => {
     const result = compileTimelineV2(document, dependencies);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
     expect(result.report.status).toBe("blocked");
-    const event = result.manifest.events.find(event => event.provenance.payloadId === slot.payload.payloadId && event.kind === "primary_visual");
+    const payloadId = slot.payload.payloadId;
+    const event = result.manifest.events.find(event => event.provenance.payloadId === payloadId && event.kind === "primary_visual");
     expect(event?.pictureTreatment).toEqual({ kind: "still_frame", pictureKind: "capture", framingPolicy: "contain", imageMotion: { mode: "none" } });
     expect(event?.pageSpotlight).toBeUndefined();
     expect(JSON.stringify(document)).toBe(before);
