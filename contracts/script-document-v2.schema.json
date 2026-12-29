@@ -4393,6 +4393,40 @@
         }
       }
     },
+    "OriginalVisualCueV2": {
+      "description": "Historical spoken-word coverage of a single stashed visual; references may become stale.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rowId", "sectionId", "startTokenId", "endTokenId", "tokenIds"],
+      "properties": {
+        "rowId": { "$ref": "#/$defs/EntityId" },
+        "sectionId": {
+          "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }]
+        },
+        "startTokenId": { "$ref": "#/$defs/EntityId" },
+        "endTokenId": { "$ref": "#/$defs/EntityId" },
+        "tokenIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/EntityId" }
+        },
+        "cameraCutaways": {
+          "description": "Exact historical On Camera intervals inside this visual; Stash may coalesce those passages into ordinary camera coverage.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["startTokenId", "endTokenId"],
+            "properties": {
+              "startTokenId": { "$ref": "#/$defs/EntityId" },
+              "endTokenId": { "$ref": "#/$defs/EntityId" }
+            }
+          }
+        }
+      }
+    },
     "RowStashBundleV2": {
       "type": "object",
       "additionalProperties": false,
@@ -4420,6 +4454,9 @@
         },
         "originalGap": {
           "$ref": "#/$defs/RowGapV2"
+        },
+        "originalVisualCue": {
+          "$ref": "#/$defs/OriginalVisualCueV2"
         },
         "originalFollowingSection": {
           "description": "Historical next section heading immediately after the original last parked row.",

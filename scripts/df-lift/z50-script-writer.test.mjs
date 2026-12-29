@@ -2006,7 +2006,7 @@ test("edits.action forwards guarded intent and publishes only a saved receipt", 
 const gapClip = (id, version = 1) => ({ id, version, type: "visual_only",
   payload: { kind: "visual", pictureKind: "clip", audioPolicy: "mute" } });
 const gapDestination = { sectionId: null, afterRowId: "a", beforeRowId: "b" };
-function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, saveReceipt } = {}) {
+function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, saveReceipt, projection } = {}) {
   const document = initial ?? { projectId, id: "doc-gap", schemaVersion: "script-document/v2",
     rowEditRevision: 17, activeDraft: { blocks: [gapClip("a", 2), gapClip("b", 3)], supportingItems: [] } };
   let saved = structuredClone(document), revision = 4, count = 0;
@@ -2026,6 +2026,11 @@ function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, s
         const receipt = { revision, digest: placementDigest(revision) };
         return { ok: true, json: async () => saveReceipt?.(receipt) ?? receipt };
       }
+      if (path === "/authoring/projection") {
+        assert.deepEqual(body.document, saved);
+        assert.equal(body.includeTransitionMenu, true);
+        return { ok: true, json: async () => structuredClone(projection) };
+      }
       assert.equal(path, "/authoring/command");
       const { command, document: prior } = body;
       await beforePost?.(command);
@@ -2044,6 +2049,15 @@ function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, s
         }
       } else if (command.kind === "fixture_change") {
         command.change === "version" ? blocks[0].version++ : blocks.splice(1, 0, gapClip("x"));
+      } else if (command.kind === "set_transition_menu") {
+        assert.deepEqual(prior, saved);
+        assert.equal(body.expectedRowEditRevision, prior.rowEditRevision ?? 0);
+        next.scriptSettings = { ...prior.scriptSettings, transitionMenu: command.menu };
+        const cuts = new Set(command.removals.flatMap(removal => removal.actions.map(action => action.transitionId)));
+        if (cuts.size) {
+          next.rowTransitions = next.rowTransitions.filter(intent => !cuts.has(intent.id));
+          if (!next.rowTransitions.length) delete next.rowTransitions;
+        }
       } else {
         assert.deepEqual(prior, saved, "transition must use acknowledged head");
         assert.equal(body.expectedRowEditRevision, prior.rowEditRevision ?? 0);
@@ -2051,8 +2065,10 @@ function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, s
         assert.equal(command.expectedToVersion, blocks.find(row => row.id === command.toRowId).version);
         if (command.kind === "add_row_transition") {
           (next.rowTransitions ??= []).push({ id: command.transitionId, fromRowId: command.fromRowId,
-            toRowId: command.toRowId, state: "active", effect: "Cross Dissolve",
-            settings: { durationFrames: 8, alignment: "center" } });
+            toRowId: command.toRowId, state: "active", effect: command.choice?.menuId === "resolve/native/simple/13" ? "Edge Wipe" : "Cross Dissolve",
+            settings: command.choice?.settings ?? { durationFrames: 8, alignment: "center" } });
+        } else if (command.kind === "edit_row_transition") {
+          next.rowTransitions.find(intent => intent.id === command.transitionId).settings = command.settings;
         } else {
           assert.equal(command.kind, "remove_row_transition");
           next.rowTransitions = next.rowTransitions.filter(intent => intent.id !== command.transitionId);
@@ -2395,6 +2411,75 @@ test("spelling correction uses the normal queued edit and exactly one isolated u
   assert.equal((await w.redo()).ok, true);
   await w.settled();
   assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+});
+
+const s18Cross = "resolve/native/simple/cross-dissolve";
+const s18Wipe = "resolve/native/simple/13";
+const s18Settings = { durationFrames: 24, alignment: "center", angle: 180 };
+const s18Projection = { transitionMenuEditable: false, projectTransitions: { entries: [{ id: s18Wipe, startingDurationFrames: 24 }], defaults: {} }, transitionMenu: {
+  inMenu: [{ id: s18Wipe, descriptor: { effect: "Edge Wipe" }, choices: [
+    { placement: "adjacent", availability: { available: true }, settings: s18Settings },
+  ] }], outsideMenu: [{ id: s18Cross, descriptor: { effect: "Cross Dissolve" } }],
+} };
+
+test("S18 explicit chooser uses the projected ID, exact qualified Edge Wipe values, and one Undo", async () => {
+  const { w, calls, target, document } = gapWriter({ projection: s18Projection });
+  const capture = target(), review = await w.transitionContext(capture);
+  assert.ok(review);
+  assert.equal(calls.length, 1);
+  const id = calls[0].body.transitionDivider.transitionId;
+  const result = await w.gapAction(capture, "add_row_transition", { review, menuId: s18Wipe });
+  assert.equal(result.ok, true);
+  assert.equal(calls[1].body.command.transitionId, id);
+  assert.deepEqual(calls[1].body.command.choice, { menuId: s18Wipe, settings: s18Settings });
+  assert.deepEqual(w.read().document.rowTransitions[0].settings, s18Settings);
+  assert.equal(w.read().undo.length, 1);
+  await w.undoAction(result.undoToken); await w.settled();
+  assert.deepEqual(w.read().document, document);
+});
+
+test("S18 stale or unoffered choice never sends a command", async () => {
+  const { w, calls, target } = gapWriter({ projection: s18Projection });
+  const capture = target(), review = await w.transitionContext(capture);
+  assert.equal((await w.gapAction(capture, "add_row_transition", { review, menuId: s18Cross })).ok, false);
+  assert.equal(calls.length, 1);
+  await w.action({ kind: "fixture_change", change: "version" }, "Fixture edit");
+  await w.settled();
+  assert.equal((await w.gapAction(capture, "add_row_transition", { review, menuId: s18Wipe })).ok, false);
+  assert.equal(calls.length, 3);
+});
+
+test("S18 modern occurrence writer cannot initiate legacy project menu mutations", async () => {
+  const { w, calls } = gapWriter({ projection: s18Projection });
+  assert.equal(w.transitionMenuAction, undefined);
+  assert.equal(calls.length, 0);
+});
+
+test("S18 occurrence edit rejects an unrelated receipt mutation, then saves exact reviewed values", async () => {
+  const initial = { projectId, id: "doc-gap", schemaVersion: "script-document/v2", rowEditRevision: 17,
+    activeDraft: { blocks: [gapClip("a", 2), gapClip("b", 3)], supportingItems: [] },
+    rowTransitions: [{ id: "one", fromRowId: "a", toRowId: "b", effect: "Cross Dissolve", state: "active",
+      settings: { durationFrames: 12, alignment: "center" } }] };
+  const settings = { durationFrames: 10, alignment: "center" };
+  const projection = { transitionMenuEditable: false, transitionEditSettings: initial.rowTransitions[0].settings,
+    transitionMenu: { inMenu: [{ id: s18Cross, recoveries: [settings] }], outsideMenu: [] } };
+  for (const corrupt of [true, false]) {
+    const { w, calls, target } = gapWriter({ initial, projection, mutate: next => {
+      if (corrupt) next.activeDraft.blocks[0].version++;
+    } });
+    const capture = target(), review = await w.transitionContext(capture);
+    const result = await w.gapAction(capture, "edit_row_transition", { review, settings });
+    assert.equal(result.ok, !corrupt);
+    if (corrupt) {
+      assert.equal(calls.length, 2);
+      assert.deepEqual(w.read().document, initial);
+      assert.equal(w.read().undo.length, 0);
+    } else {
+      assert.deepEqual(w.read().document.rowTransitions[0].settings, settings);
+      await w.undoAction(result.undoToken); await w.settled();
+      assert.deepEqual(w.read().document, initial);
+    }
+  }
 });
 
 test("#2251 selected row transform uses the queued canonical command, one saved Undo/Redo, and refuses stale or read-only work", async () => {

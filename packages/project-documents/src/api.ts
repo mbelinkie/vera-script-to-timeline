@@ -371,7 +371,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
           return response(404, { error: "not_found" });
         }
-        const query = queryFields(url, resource === "takes" ? ["expectedRevision"] : []);
+        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to"] : []);
         if (!deps.presenterRecordings) throw new ProjectDocumentError("service_unavailable", 503);
         if (publishes) {
           const lease = request.headers.get("x-vera-write-session");
@@ -380,8 +380,20 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           return response(published.duplicateDelivery ? 200 : 201, published);
         }
         if (resource === "status") return response(200, await deps.presenterRecordings.status(projectId, principal));
-        if (resource === "takes") return response(200, await deps.presenterRecordings.takes(projectId, principal,
-          query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision)));
+        if (resource === "takes") {
+          const expected = query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision);
+          const range = [query.takeId, query.from, query.to];
+          if (range.some(Boolean) && (!query.rowId || !range.every(Boolean)) || query.rowId && expected === undefined) {
+            throw new ProjectDocumentInputError("Choose a row and name its saved revision. A take needs both sentence numbers.");
+          }
+          if (!query.rowId || expected === undefined) {
+            return response(200, await deps.presenterRecordings.takes(projectId, principal, expected));
+          }
+          const rowId = requireUuid(query.rowId);
+          const scope = query.takeId ? { rowId, takeId: requireUuid(query.takeId),
+            from: numericParam(query.from!), to: numericParam(query.to!) } : { rowId };
+          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope));
+        }
         if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "export-sequence") {
           return response(200, { sequence: await deps.presenterRecordings.prompterExportSequence(projectId, principal) });

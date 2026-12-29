@@ -587,6 +587,7 @@
     "scripts/df-lift/history-visual-compare.test.mjs",
     "scripts/df-lift/z64-overlay-lifecycle.test.mjs",
     "scripts/df-lift/z64-overlay-model.test.mjs",
+    "scripts/df-lift/z68-cue-restore.test.mjs",
     "scripts/df-lift/z68-extras.test.mjs",
     "scripts/df-lift/z70-dark-panel.test.mjs",
     "scripts/df-lift/z71-music-body.test.mjs",

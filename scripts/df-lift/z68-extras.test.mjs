@@ -778,3 +778,41 @@ test("mounted Extras shares the relative size and updates without rebuilding the
     assert.equal(slider.value, "85");
   }
 });
+
+
+test("From the script pending rows are separate from saved counts and have only Put back", async () => {
+  const { extraMenuItems } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const saved = blank("editor");
+  const state = { writable: true, busy: false, held: [], placed: [], pendingOut: [{ bundleId: "out", rowIds: ["p"] }],
+    document: { stash: [{ id: "out", rows: [row("p", "Pending text")] }] } };
+  saved.sortTrial = { read: () => state };
+  const calls = [];
+  for (const viewport of sizes) {
+    const root = renderZ68(dom, viewport, saved, { writable: true, trial: state, putBack: id => calls.push(id) });
+    assert.equal(root.querySelectorAll("[data-z56-pending-out]").length, 1);
+    assert.match(root.textContent, /Leaves the script when you accept/u);
+    const more = root.one("[data-z56-pending-more]");
+    more.fire("click");
+    assert.deepEqual(root.querySelectorAll("[data-sact]").map(node => node.textContent), ["Put back in the list"]);
+    // Chromium fires focusout synchronously when the focused menu is removed.
+    // Re-entering remove() on the same node would abort the Put back callback.
+    const card = root.one("[data-z56-pending-out]");
+    card.contains = target => target === card || card.querySelectorAll("button").includes(target);
+    const menu = root.one("[data-z56-pending-menu]");
+    const remove = menu.remove.bind(menu);
+    let removing = false;
+    menu.remove = () => {
+      assert.equal(removing, false, "must not remove the focused menu recursively");
+      removing = true;
+      card.fire("focusout", { relatedTarget: null });
+      remove();
+    };
+    root.one("[data-sact]").fire("click");
+    assert.equal(more.getAttribute("aria-expanded"), "false");
+    assert.equal(root.querySelectorAll("[data-z56-pending-menu]").length, 0);
+  }
+  assert.deepEqual(calls, ["p", "p"]);
+  assert.equal(projectZ68(saved.head.document).counts.script, 0);
+  assert.deepEqual(extraMenuItems(saved.head.document, "p", state, true), [{ key: "put-back", label: "Put back in the list", wired: true }]);
+  assert.deepEqual(extraMenuItems(saved.head.document, "p", state, false), []);
+});
