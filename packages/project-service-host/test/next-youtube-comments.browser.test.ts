@@ -1,0 +1,208 @@
+import { randomUUID } from "node:crypto";
+import { chromium, type Page, type Route } from "playwright";
+import { expect, it } from "vitest";
+import { accountFixture } from "./account-fixture.js";
+
+const endpoint = "/api/session/youtube-comments";
+type PersonState = { enabled: boolean; reserved: boolean; presented: boolean };
+type Call = { actor: string; method: string; path: string; body: unknown };
+function syntheticBackend() {
+  const states = new Map<string, PersonState>();
+  let deliverable = false;
+  const calls: Call[] = [];
+  const state = (actor: string) => {
+    let result = states.get(actor);
+    if (!result) states.set(actor, result = { enabled: true, reserved: false, presented: false });
+    return result;
+  };
+  const card = {
+    reservationId: randomUUID(), videoId: "abcdefghijk", title: "Synthetic released video",
+    comment: { id: "new-comment", author: "A viewer", text: "<b>Plain text</b>", publishedAt: new Date().toISOString() },
+    more: 8, faces: [{ author: "Second viewer" }], showGuidance: false,
+  };
+  async function handle(route: Route, actor: string) {
+    const request = route.request(), method = request.method(), path = new URL(request.url()).pathname;
+    const body: unknown = request.postData() === null ? null : request.postDataJSON();
+    calls.push({ actor, method, path, body });
+    expect(request.headers()["x-vera-csrf"]).toBe("research-" + actor);
+    expect(request.headers()["x-vera-session"]).toBeUndefined();
+    const person = state(actor);
+    if (path === endpoint && method === "GET") return route.fulfill({ json: { enabled: person.enabled } });
+    if (path === endpoint && method === "PATCH") {
+      expect(body).toEqual({ enabled: expect.any(Boolean) });
+      person.enabled = (body as { enabled: boolean }).enabled;
+      return route.fulfill({ json: { enabled: person.enabled } });
+    }
+    if (path === endpoint + "/claim" && method === "POST") {
+      expect(body).toEqual({});
+      if (!deliverable || !person.enabled || person.reserved || person.presented) return route.fulfill({ json: { card: null } });
+      person.reserved = true;
+      return route.fulfill({ json: { card } });
+    }
+    if (path === endpoint + "/present" && method === "POST") {
+      expect(body).toEqual({ reservationId: card.reservationId });
+      if (!person.enabled || !person.reserved || person.presented) return route.fulfill({ json: { card: null } });
+      person.presented = true;
+      return route.fulfill({ json: { card } });
+    }
+    throw new Error("Unexpected account request: " + method + " " + path);
+  }
+  return { card, calls, state, handle, enableDelivery() { deliverable = true; } };
+}
+
+it("shares account preference and admission across modes, preserves focus and refuses stale or unsupported identities without document writes", async () => {
+  const h = await accountFixture();
+  const fake = syntheticBackend();
+  const actor = h.actors.viewer!.principalId, other = h.actors.editor!.principalId;
+  const browser = await chromium.launch();
+  try {
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const evidence = async () => Promise.all([
+      h.db.query("SELECT * FROM stt_document_revisions WHERE project_id=$1 ORDER BY revision", [h.projectId]),
+      h.db.query("SELECT * FROM stt_document_checkpoints WHERE project_id=$1", [h.projectId]),
+      h.db.query("SELECT * FROM stt_build_submissions WHERE project_id=$1", [h.projectId]),
+      h.db.query("SELECT * FROM vera_project_write_sessions WHERE project_id=$1", [h.projectId]),
+    ]).then(results => results.map(result => result.rows));
+    const beforeEvidence = await evidence();
+    const writes: string[] = [];
+    const errors: string[] = [];
+    const path = "/authoring/projects/" + h.projectId;
+    async function open(who: "viewer" | "editor", supported: boolean) {
+      const expected = h.actors[who]!.principalId;
+      let sessionActor = expected;
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+      await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
+        url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+      // Keep the real Authoring host, saved project and authorization. The
+      // disposable fixture lacks a Research front door; attach only a synthetic
+      // catalog capability/admission projection and matching Research routes.
+      await context.route(h.origin + "/authoring/account", async route => {
+        const response = await route.fetch();
+        const data = await response.json() as object;
+        await route.fulfill({ response, json: { ...data, membershipManagedByCatalog: true, scriptPresence: false } });
+      });
+      await context.route(h.origin + path + "/access", async route => {
+        const response = await route.fetch();
+        const data = await response.json() as object;
+        await route.fulfill({ response, json: { ...data, admissionGeneration: "1" } });
+      });
+      await context.route(h.origin + "/api/session", route => route.fulfill({ json: {
+        authenticated: true, registered: true, youtubeComments: supported,
+        user: { id: sessionActor, displayName: "Synthetic account" }, csrfToken: "research-" + sessionActor,
+      } }));
+      await context.route(url => url.origin === h.origin && (url.pathname === endpoint || url.pathname.startsWith(endpoint + "/")),
+        route => fake.handle(route, sessionActor));
+      await context.route(h.origin + "/synthetic-research", route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Synthetic Research</title>" }));
+      const page = await context.newPage();
+      page.on("request", request => {
+        if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/authoring/")) writes.push(request.method() + " " + request.url());
+      });
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(h.origin + "/next/?project=" + h.projectId);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      return { page, context, changeSession: (next: string) => { sessionActor = next; } };
+    }
+    async function openSettings(page: Page) {
+      const trigger = page.locator("[data-acct-btn]");
+      await trigger.focus();
+      await trigger.press("Enter");
+      const item = page.getByRole("menuitem", { name: "Your settings" });
+      expect(await item.evaluate(element => element === document.activeElement)).toBe(true);
+      await item.press("End");
+      expect(await page.getByRole("menuitem", { name: /Sign out/ }).evaluate(element => element === document.activeElement)).toBe(true);
+      await page.keyboard.press("Home");
+      expect(await item.evaluate(element => element === document.activeElement)).toBe(true);
+      await item.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Your settings" });
+      await dialog.waitFor();
+      return { trigger, dialog, toggle: dialog.getByRole("switch", { name: "YouTube comments" }) };
+    }
+
+    const authoring = await open("viewer", true);
+    const page = authoring.page;
+    expect(fake.calls.filter(call => call.path === endpoint)).toEqual([]); // No eager preference read.
+    const settings = await openSettings(page);
+    await expect.poll(() => settings.toggle.isEnabled()).toBe(true);
+    expect(await settings.toggle.isChecked()).toBe(true);
+    await settings.toggle.focus();
+    await page.keyboard.press("Space");
+    await expect.poll(() => fake.state(actor).enabled).toBe(false);
+    await expect.poll(() => settings.toggle.isEnabled()).toBe(true);
+    expect(await settings.toggle.isChecked()).toBe(false);
+    expect(fake.state(other).enabled).toBe(true);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    expect(await settings.dialog.isVisible()).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => settings.dialog.count()).toBe(0);
+    expect(await settings.trigger.evaluate(element => element === document.activeElement)).toBe(true);
+
+    // A separate mode uses the same backend state and exact account routes.
+    const research = await authoring.context.newPage();
+    await research.goto(h.origin + "/synthetic-research");
+    const researchRequest = (suffix: string, method: string, body?: object) =>
+      research.evaluate(async ({ url, method, body, actor }) => {
+        const response = await fetch(url, { method, headers: { "X-VERA-CSRF": "research-" + actor, "Content-Type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        return response.json() as Promise<unknown>;
+      }, { url: endpoint + suffix, method, body, actor });
+    expect(await researchRequest("", "GET")).toEqual({ enabled: false });
+    expect(await researchRequest("/claim", "POST", {})).toEqual({ card: null });
+    expect(await researchRequest("", "PATCH", { enabled: true })).toEqual({ enabled: true });
+    fake.enableDelivery();
+    expect(await researchRequest("/claim", "POST", {})).toEqual({ card: fake.card });
+    expect(await researchRequest("/present", "POST", { reservationId: fake.card.reservationId })).toEqual({ card: fake.card });
+    await research.close();
+    await page.bringToFront();
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    const claimCount = () => fake.calls.filter(call => call.actor === actor && call.path.endsWith("/claim")).length;
+    const prior = claimCount();
+    await expect.poll(claimCount, { timeout: 30_000 }).toBe(prior + 1);
+    expect(await page.locator(".yt-comment-card").count()).toBe(0);
+    const reopened = await openSettings(page);
+    await expect.poll(() => reopened.toggle.isEnabled()).toBe(true);
+    expect(await reopened.toggle.isChecked()).toBe(true);
+    authoring.changeSession(other);
+    const count = fake.calls.length;
+    await reopened.toggle.focus();
+    await page.keyboard.press("Space");
+    await expect.poll(() => reopened.dialog.getByRole("status").textContent()).toContain("Couldn’t confirm");
+    expect(fake.calls.length).toBe(count); // Refused before any preference call.
+    expect(await reopened.toggle.isDisabled()).toBe(true);
+    expect(fake.state(other).enabled).toBe(true);
+    await authoring.context.close();
+
+    const unsupported = await open("viewer", false);
+    await unsupported.page.locator("[data-acct-btn]").click();
+    expect(await unsupported.page.getByRole("menuitem", { name: "Your settings" }).count()).toBe(0);
+    expect(await unsupported.page.locator('link[href="/next/youtube-comments.css"]').count()).toBe(0);
+    expect(fake.calls.length).toBe(count);
+    await unsupported.context.close();
+
+    // The other person has their own hourly admission. The actual Authoring
+    // overlay opens without stealing focus or interpreting comment HTML.
+    const eligible = await open("editor", true);
+    const eligibleTrigger = eligible.page.locator("[data-acct-btn]");
+    await eligibleTrigger.focus();
+    const card = eligible.page.locator(".yt-comment-card");
+    await card.waitFor({ timeout: 30_000 });
+    expect(await eligibleTrigger.evaluate(element => element === document.activeElement)).toBe(true);
+    expect(await card.locator(".yt-comment-title").textContent()).toBe(fake.card.title);
+    expect(await card.locator(".yt-comment-text").textContent()).toBe(fake.card.comment.text);
+    expect(await card.locator(".yt-comment-text b").count()).toBe(0);
+    expect(await card.getByRole("link").getAttribute("href")).toBe("https://www.youtube.com/watch?v=abcdefghijk");
+    expect(await card.getByRole("link").getAttribute("target")).toBe("_blank");
+    expect(await card.locator(".yt-comment-more").textContent()).toContain("+8 more");
+    expect(await card.evaluate(element => element.getBoundingClientRect().bottom <= document.getElementById("next-footer")!.getBoundingClientRect().top)).toBe(true);
+    await card.getByRole("link").focus();
+    await eligible.page.keyboard.press("Escape");
+    await expect.poll(() => card.count()).toBe(0);
+    expect(await eligibleTrigger.evaluate(element => element === document.activeElement)).toBe(true);
+    expect(fake.state(other).presented).toBe(true);
+    await eligible.context.close();
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+    expect(await evidence()).toEqual(beforeEvidence);
+    expect(writes).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally { await browser.close(); await h.stop(); }
+}, 120_000);
