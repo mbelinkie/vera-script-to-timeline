@@ -50,6 +50,7 @@ from .three_way_compare import _document_rows, compare_three_way_rows
 from .timeline_baseline import (
     Baseline,
     _with_note_markers,
+    baseline_evidence,
     compose,
     finished_row_audio_treatment,
     load_baseline,
@@ -82,6 +83,7 @@ from .timeline_update_baseline import (
     read_started,
     rehearse_baseline,
     unfinished_update,
+    write_backup,
     write_baseline,
 )
 from .transition_delivery_v2 import is_edge_wipe
@@ -245,6 +247,18 @@ class UpdatePreview:
     selected: Sequence[str]
     moved: Sequence[Mapping[str, str]]
     timeline_digest: str
+    package_digest: str
+    baseline_files: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class ReviewedUpdate:
+    """App approval checks, executed under the same lock as the native write."""
+
+    choose: Callable[[UpdatePreview], Choice]
+    before_write: Callable[[str, Sequence[str], Sequence[Mapping[str, str]]], None]
+    backup: Path
+    archive_tag: str
 
 
 def plan_update(
@@ -277,6 +291,7 @@ def update_once(
         [UpdateOptions, StageTimings], VerifiedPackageV2
     ] = prepare_current,
     now: Callable[[], datetime] = datetime.now,
+    review: ReviewedUpdate | None = None,
 ) -> dict[str, Any]:
     """Plan, ask, then update the agreed rows. Returns the report."""
     result = _run_update(
@@ -286,6 +301,7 @@ def update_once(
         resolve_factory=resolve_factory,
         prepare=prepare,
         now=now,
+        review=review,
     )
     assert isinstance(result, dict)
     return result
@@ -299,6 +315,7 @@ def _run_update(
     resolve_factory: Callable[[], Any] | None,
     prepare: Callable[[UpdateOptions, StageTimings], VerifiedPackageV2],
     now: Callable[[], datetime] = datetime.now,
+    review: ReviewedUpdate | None = None,
 ) -> dict[str, Any] | UpdatePreview:
     try:
         baseline = load_baseline(options.baseline_output)
@@ -307,6 +324,7 @@ def _run_update(
             f"the earlier build cannot be used as a baseline: {error}"
         ) from error
     saved, baseline_document = baseline.saved, baseline.document
+    baseline_files = baseline_evidence(baseline) if choose is None or review else {}
     current_document = _read_json(options.script)
     current = prepare(options, StageTimings(emit=lambda _: None))
     if any(
@@ -361,7 +379,7 @@ def _run_update(
             seen = native.snapshot(timeline)
             digest = (
                 native.plan_fingerprint(resolve, timeline, seen)
-                if choose is None
+                if choose is None or review is not None
                 else None
             )
             if first:
@@ -398,6 +416,12 @@ def _run_update(
             note = read_started(baseline)
             if note is not None and note.get("timelineId") == saved["timelineId"]:
                 setup = note.get("setup")
+                if review is not None or (
+                    isinstance(setup, dict) and setup.get("reviewedUpdate")
+                ):
+                    raise NeedsAction(
+                        "an earlier app update may have written to this timeline"
+                    )
                 # A durable pre-save intent cannot have created any setup objects.
                 # After save, exact inventories are needed to prove rollback:
                 # even a failed native import may have created an unrecorded item.
@@ -889,12 +913,27 @@ def _run_update(
                 emit(f"Production note. {line}")
             for title in preview_notes.reworded:
                 emit(f"Your wording in {title} is replaced. The archive keeps it.")
-        if choose is None:
+        if choose is None or review is not None:
             moved = evaluate(frozenset(safe)).moved_along if safe else ()
             assert plan_digest is not None
             if plan_digest != read()[4]:
                 raise NeedsAction("the open timeline changed while making the plan")
-            return UpdatePreview(plans, safe, moved, plan_digest)
+            preview = UpdatePreview(
+                plans,
+                safe,
+                moved,
+                plan_digest,
+                native.fingerprint(
+                    {
+                        "manifest": current.manifest,
+                        "view": current.view,
+                        "files": current.attestation.get("packageFiles"),
+                    }
+                ),
+                baseline_files,
+            )
+            if choose is None:
+                return preview
         emit(planning.render_plan(plans, gaps))
         # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
@@ -919,8 +958,11 @@ def _run_update(
         baseline_saved = True
         applied_notes: NoteChanges | None = None
         update_warnings: list[str] = []
+        archived_from = baseline
+        while archived_from.backup_of is not None:
+            archived_from = archived_from.backup_of
         retained_media_paths = set(
-            (read_record(baseline.root) or {}).get("retainedMediaPaths", [])
+            (read_record(archived_from.root) or {}).get("retainedMediaPaths", [])
         )
 
         def finish(
@@ -958,9 +1000,13 @@ def _run_update(
             emit(planning.render_report(report))
             return report
 
-        choice = choose(plans)
+        choice = review.choose(preview) if review is not None else choose(plans)
         try:
-            selected = safe if choice == "safe" else planning.choose_rows(plans, choice)
+            selected = (
+                safe
+                if choice == "safe"
+                else planning.choose_rows(plans, choice, exact_ids=review is not None)
+            )
         except planning.UpdatePlanError as error:
             raise NeedsAction(str(error)) from error
         if choice != "safe":
@@ -1029,8 +1075,12 @@ def _run_update(
             gaps.append(f"Production-note markers stay as they are: {note_gap}.")
 
         # He may have kept working while the plan was on screen.
-        manager, timeline, observation_now, now_snapshot, _ = read()
-        if observation_now != observation or now_snapshot != before:
+        manager, timeline, observation_now, now_snapshot, now_digest = read()
+        if (
+            observation_now != observation
+            or now_snapshot != before
+            or (review is not None and now_digest != plan_digest)
+        ):
             raise NeedsAction(
                 "the timeline changed while the plan was shown; run the update again"
             )
@@ -1067,7 +1117,12 @@ def _run_update(
             or edit["route"] == ROUTE_PLACE
         }
         stamps = {event["id"]: _stamp(event) for event in shape["view"]["events"]}
-        archive_name = f"{saved['timelineName']} archive {now():%Y-%m-%d %H%M%S}"
+        timeline_name = (
+            saved["timelineName"] if review is None else saved["timelineName"][:400]
+        )
+        archive_name = f"{timeline_name} archive {now():%Y-%m-%d %H%M%S}"
+        if review is not None:
+            archive_name += f" {review.archive_tag}"
         retiming = structural
         batch: Batch = shape["batch"]
         ops = batch.ops
@@ -1111,6 +1166,9 @@ def _run_update(
                 "saved": False,
                 "editsStarted": False,
                 "media": {},
+                **(
+                    {"reviewedUpdate": review.archive_tag} if review is not None else {}
+                ),
             }
         else:
             setup = note["setup"]
@@ -1134,6 +1192,11 @@ def _run_update(
 
         def checkpoint() -> None:
             mark_started(baseline, journal_output, native.fingerprint(before), setup)
+
+        if review is not None:
+            if baseline_evidence(baseline) != baseline_files:
+                raise NeedsAction("the baseline changed while applying the plan")
+            review.before_write(archive_name, selected, moved_rows)
 
         try:
             # SaveProject is also a Resolve write. Persist the intended names
@@ -1172,6 +1235,8 @@ def _run_update(
                 raise native.NativeUpdateError(
                     "making the archive changed the timeline"
                 )
+            if review is not None:
+                write_backup(review.backup, baseline, before, archive)
             media = native.import_sources(project, bin_name, paths, setup, checkpoint)
             # Handles do not survive closing the project; keep the IDs.
             media_ids = {key: item.GetMediaId() for key, item in media.items()}

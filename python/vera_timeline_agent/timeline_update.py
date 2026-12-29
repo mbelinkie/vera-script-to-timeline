@@ -1555,7 +1555,10 @@ def settle_safe(
 
 
 def choose_rows(
-    plans: Sequence[Mapping[str, Any]], choice: Sequence[str] | str | None
+    plans: Sequence[Mapping[str, Any]],
+    choice: Sequence[str] | str | None,
+    *,
+    exact_ids: bool = False,
 ) -> list[str]:
     """Turn "all safe rows" or named rows into row IDs. Empty means do nothing.
 
@@ -1589,12 +1592,15 @@ def choose_rows(
     by_name: dict[str, Mapping[str, Any]] = {}
     for plan in plans:
         by_name[plan["rowId"]] = plan
-        by_name[_name(plan)] = plan
-        if plan["rowId"] == NOTES_ROW:
-            by_name[plan["label"]] = plan
+        if not exact_ids:
+            by_name[_name(plan)] = plan
+            if plan["rowId"] == NOTES_ROW:
+                by_name[plan["label"]] = plan
     chosen: list[str] = []
     for name in choice:
-        found = by_name.get(name.strip().removeprefix("Row ").strip())
+        found = by_name.get(
+            name if exact_ids else name.strip().removeprefix("Row ").strip()
+        )
         if found is None:
             raise UpdatePlanError(f"row {name!r} is not in the update plan")
         # Rows whose lengths cancel out can work together when neither works

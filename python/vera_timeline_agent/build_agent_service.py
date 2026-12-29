@@ -53,6 +53,7 @@ from .build_studio_stage import (
     BuildStudioStagePort,
     NativeAuthorization,
     VerifyStudioStagePort,
+    check_native_authority_freshness,
 )
 from .build_submission_inputs import (
     FrozenInputRefusal,
@@ -60,6 +61,7 @@ from .build_submission_inputs import (
     checked_compiler_dependencies,
     frozen_source_file,
 )
+from .build_timeline_once import exclusive_resolve_build
 from .media_preparation import MediaTools
 from .narration.models import canonical_json_bytes
 from .ordinary_pdf_build import (
@@ -68,6 +70,13 @@ from .ordinary_pdf_build import (
     freeze_ordinary_pdf,
 )
 from .prep_media_pages import bind_page_captures, cued_page_occurrences
+from .timeline_update_baseline import publish
+from .update_apply_job import (
+    UpdateRefusal,
+    apply_reviewed_update,
+    recover_update,
+    report,
+)
 from .update_plan_job import UpdatePlanJob
 from .v2_package import _compiler_hash
 from .wall_countdown import (
@@ -94,6 +103,14 @@ _MAX_MEDIA_DEPENDENCIES = 32 * 1024 * 1024
 
 class AgentTransportRefusal(RuntimeError):
     """No remote error message, secret, local path, or SQL detail is exposed."""
+
+
+class _AgentStaleSnapshot(AgentTransportRefusal):
+    """The host refused a new write because its frozen inputs changed."""
+
+
+class _UpdateApprovalPending(Exception):
+    """The agent still needs exact, current authority from the local person."""
 
 
 class _AgentTransportUnavailable(AgentTransportRefusal):
@@ -233,6 +250,7 @@ def _same_frozen_authority(
             "snapshotDigest",
             "buildClass",
             "jobKind",
+            "update",
             "mode",
             "documentRevision",
             "documentDigest",
@@ -311,6 +329,7 @@ class LoopbackBuildTransport:
             "Authorization": f"Bearer {self._credentials.token}",
             "X-Agent-Credential-Version": str(self._credentials.version),
             "X-Agent-Update-Plan": "v1",
+            "X-Agent-Update-Apply": "v1",
         }
 
     def _call(
@@ -346,6 +365,15 @@ class LoopbackBuildTransport:
                 raise AgentTransportRefusal("invalid agent response")
             return result
         except HTTPError as error:
+            if error.code == 409:
+                with suppress(ValueError, OSError):
+                    refusal = json.loads(error.read(1024))
+                    if (
+                        isinstance(refusal, dict)
+                        and refusal.get("error") == "stale_snapshot"
+                    ):
+                        error.close()
+                        raise _AgentStaleSnapshot("frozen inputs changed") from None
             error.close()
             if error.code in (502, 503, 504):
                 raise _AgentTransportUnavailable(
@@ -423,6 +451,19 @@ class LoopbackBuildTransport:
         )
         if reply.get("recorded") is not True:
             raise AgentTransportRefusal("update plan not recorded")
+
+    def report_update_apply(
+        self, job_id: str, epoch: int, report: dict[str, Any]
+    ) -> None:
+        if type(epoch) is not int or epoch < 1:
+            raise AgentTransportRefusal("invalid lease epoch")
+        reply = self._call(
+            "POST",
+            self._root() + f"/jobs/{_uuid(job_id)}/leases/{epoch}/update-report",
+            report,
+        )
+        if reply.get("recorded") is not True:
+            raise AgentTransportRefusal("update report not recorded")
 
     def claim(self, job_id: str) -> tuple[int, str]:
         value = self._call("POST", self._root() + f"/jobs/{_uuid(job_id)}/claim")
@@ -560,9 +601,9 @@ def _checked_frozen(
         or value.get("jobId") != job_id
         or value.get("mode") not in ("free", "studio")
         or value.get("buildClass") not in ("preview", "release")
-        or value.get("jobKind", "build") not in ("build", "update_plan")
+        or value.get("jobKind", "build") not in ("build", "update_plan", "update_apply")
         or (
-            value.get("jobKind") == "update_plan"
+            value.get("jobKind") in ("update_plan", "update_apply")
             and (value["buildClass"], value["mode"]) != ("preview", "studio")
         )
         or not isinstance(value.get("documentJson"), str)
@@ -573,6 +614,29 @@ def _checked_frozen(
         or value["settingsRevision"] < 1
     ):
         raise AgentTransportRefusal("untrusted or unsupported frozen manifest")
+    if value.get("jobKind") == "update_apply":
+        update = value.get("update")
+        if not isinstance(update, dict) or set(update) != {
+            "agentId",
+            "planJobId",
+            "planDigest",
+            "rows",
+        }:
+            raise AgentTransportRefusal("invalid frozen update selection")
+        for key in ("agentId", "planJobId"):
+            _uuid(update[key] if isinstance(update[key], str) else "")
+        plan = update["planDigest"]
+        rows = update["rows"]
+        if (not isinstance(plan, str) or not _SHA.fullmatch(plan)) or (
+            rows != "all_safe"
+            and (
+                not isinstance(rows, list)
+                or not 0 < len(rows) <= 2048
+                or not all(isinstance(row, str) and 0 < len(row) <= 256 for row in rows)
+                or len(set(rows)) != len(rows)
+            )
+        ):
+            raise AgentTransportRefusal("invalid frozen update selection")
     _validated_selected_pins(value.get("selectedSources"))
     for name, key in (
         ("documentJson", "documentDigest"),
@@ -868,8 +932,9 @@ class LocalBuildAgentService:
         _immutable(root / "settings.json", manifest["settingsJson"].encode())
         receipt = root / "plan.json"
         if not receipt.exists():
+            evidence: dict[str, Any] = {}
             result = self.update_plans.plan(
-                manifest, script, root, prepare_inputs=prepare_inputs
+                manifest, script, root, prepare_inputs=prepare_inputs, evidence=evidence
             )
             publish_immutable_output(
                 receipt,
@@ -877,6 +942,7 @@ class LocalBuildAgentService:
                     {
                         "snapshotDigest": manifest["snapshotDigest"],
                         "result": result,
+                        "evidence": evidence,
                     }
                 ),
             )
@@ -960,6 +1026,93 @@ class LocalBuildAgentService:
         report(job_id, epoch, result)
         return "refused" if result["refusal"] else "plan_ready"
 
+    def _publish_apply(
+        self, job_id: str, epoch: int, expected: str, receipt: Path
+    ) -> str:
+        saved = json.loads(receipt.read_bytes())
+        if saved["snapshotDigest"] != expected:
+            raise AgentTransportRefusal(
+                "update report belongs to another frozen snapshot"
+            )
+        send = getattr(self.transport, "report_update_apply", None)
+        if not callable(send):
+            raise AgentTransportRefusal("transport cannot send the update report")
+        result = saved["result"]
+        send(job_id, epoch, result)
+        return str(result["status"])
+
+    def _run_apply(self, manifest: dict[str, Any], epoch: int, root: Path) -> str:
+        job_id, expected = manifest["jobId"], manifest["snapshotDigest"]
+        if not callable(getattr(self.transport, "report_update_apply", None)):
+            raise AgentTransportRefusal("transport cannot send the update report")
+        receipt = root / "report.json"
+
+        def local_authority() -> None:
+            native = self.native_authorization
+            if (
+                native is None
+                or not native.approved_nonproduction
+                or native.route not in ("None", "Local")
+                or native.project_id != self.project_id
+                or native.job_id != job_id
+                or native.target_id != manifest["targetId"]
+                or native.snapshot_id != expected
+                or native.attestation_sha256 != manifest["update"]["planDigest"][7:]
+                or not native.request_id
+                or (
+                    native.route == "Local"
+                    and (native.expires_at is None or native.current_authority is None)
+                )
+                or self.update_plans.apply_resolve_factory is None
+            ):
+                raise _UpdateApprovalPending()
+            try:
+                check_native_authority_freshness(native)
+            except NeedsAction as error:
+                raise _UpdateApprovalPending() from error
+
+        def authorize_write() -> None:
+            local_authority()
+            try:
+                self.transport.progress(
+                    job_id, epoch, "update_apply", "running", None, None
+                )
+            except _AgentStaleSnapshot as error:
+                raise UpdateRefusal("script_changed") from error
+            local_authority()
+
+        # Serialize this job through intent and report publication. The updater
+        # separately holds the host-wide Resolve lock for every native effect.
+        with exclusive_resolve_build(root / "worker.lock"):
+            if receipt.is_file():
+                return self._publish_apply(job_id, epoch, expected, receipt)
+            if (root / "started.json").exists():
+                result = recover_update(self.update_plans, manifest, root)
+            else:
+                try:
+                    authorize_write()
+                    result = apply_reviewed_update(
+                        self.update_plans,
+                        manifest,
+                        self.root / "update-plans" / manifest["update"]["planJobId"],
+                        root,
+                        authorize_write,
+                    )
+                except _UpdateApprovalPending:
+                    self.transport.progress(
+                        job_id,
+                        epoch,
+                        "transport",
+                        "running",
+                        None,
+                        "native_authorization_pending",
+                    )
+                    return "needs_action"
+                except UpdateRefusal as error:
+                    result = report("refused", error.reason)
+            publish(receipt, {"snapshotDigest": expected, "result": result})
+            return self._publish_apply(job_id, epoch, expected, receipt)
+
     def _remember_verified_timeline(self, folder: Path) -> None:
         result = folder / "building_resolve_timeline" / "native-result.json"
         row_map = json.loads(result.read_bytes()).get("rowTimelineMap")
@@ -984,6 +1137,7 @@ class LocalBuildAgentService:
         """Never retries an ambiguous external effect or upgrades native status."""
         _uuid(job_id)
         plan_root = self.root / "update-plans" / job_id
+        apply_root = self.root / "update-applies" / job_id
         if resumed_epoch is None:
             epoch, expected = self.transport.claim(job_id)
         else:
@@ -994,9 +1148,14 @@ class LocalBuildAgentService:
             epoch, expected = resumed_epoch, resumed_digest
         if (plan_root / "plan.json").is_file():
             return self._publish_plan(job_id, epoch, expected, plan_root)
+        apply_receipt = apply_root / "report.json"
+        if apply_receipt.is_file():
+            return self._publish_apply(job_id, epoch, expected, apply_receipt)
         manifest = _checked_frozen(
             self.transport.frozen(job_id, epoch), self.project_id, job_id, expected
         )
+        if manifest.get("jobKind") == "update_apply":
+            return self._run_apply(manifest, epoch, _private_root(apply_root))
         plan = manifest.get("jobKind") == "update_plan"
         narration_port = self.ports.get("generating_speech")
         media_port = self.ports.get("resolving_media")
