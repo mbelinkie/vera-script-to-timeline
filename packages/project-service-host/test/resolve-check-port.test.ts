@@ -12,21 +12,21 @@ const options = { computer: "test-mac", now: () => stamp };
 
 describe("trusted local Resolve checker", () => {
   it("uses only fixed arguments and validates the fresh native answer", async () => {
-    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: async command => {
+    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: command => {
       expect(command).toMatchObject({ python: "/trusted/.venv/bin/python", cwd: "/trusted",
         args: ["-I", "-m", "vera_timeline_agent.resolve_inventory_cli", "status"], timeout: 10000, maxBuffer: 4096 });
       expect(Object.keys(command.env).every(key => ["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL"].includes(key))).toBe(true);
-      return JSON.stringify(receipt);
+      return Promise.resolve(JSON.stringify(receipt));
     } });
     expect(await port.check(projectId, principal)).toEqual({ ...receipt, projectId, computer: "test-mac" });
   });
   it.each(["not_running", "not_found", "busy", "no_connection"])("preserves %s without inventing a version", async outcome => {
-    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: async () => JSON.stringify({ outcome, checkedAt }) });
+    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: () => Promise.resolve(JSON.stringify({ outcome, checkedAt })) });
     expect(await port.check(projectId, principal)).toEqual({ outcome, checkedAt, projectId, computer: "test-mac" });
   });
   it("refuses wrong project, wrong principal and service before starting", async () => {
     let calls = 0;
-    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: async () => { calls++; return JSON.stringify(receipt); } });
+    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: () => { calls++; return Promise.resolve(JSON.stringify(receipt)); } });
     await expect(port.check(principalId, principal)).rejects.toThrow("unavailable");
     await expect(port.check(projectId, { ...principal, principalId: projectId })).rejects.toThrow("unavailable");
     await expect(port.check(projectId, { ...principal, principalKind: "service" })).rejects.toThrow("unavailable");
@@ -57,14 +57,14 @@ describe("trusted local Resolve checker", () => {
     await expect(runNative({ ...command, args: ["-e", "process.stdout.write('ok')"] })).resolves.toBe("ok");
   });
   it("does not expose process errors or pretend timeout means closed", async () => {
-    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: async () => { throw new Error("private timeout detail"); } });
+    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: () => Promise.reject(new Error("private timeout detail")) });
     await expect(port.check(projectId, principal)).rejects.toThrow(/^Resolve checker unavailable$/u);
   });
   it.each(["bad JSON", "x".repeat(4097), JSON.stringify({ ...receipt, version: "bad" }),
     JSON.stringify({ ...receipt, checkedAt: "2026-12-27T10:00:00.000Z" }),
     JSON.stringify({ ...receipt, computer: "forged" }), JSON.stringify({ ...receipt, outcome: "not_running" }),
     JSON.stringify({ checkedAt, outcome: "unknown" })])("rejects malformed or stale receipt", async stdout => {
-    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: async () => stdout });
+    const port = createLocalResolveCheck(binding, "/trusted", { ...options, runner: () => Promise.resolve(stdout) });
     await expect(port.check(projectId, principal)).rejects.toThrow("unavailable");
   });
   it("does not enable an unconfigured or non-Mac host", async () => {

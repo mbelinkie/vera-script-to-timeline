@@ -204,8 +204,8 @@ test("lift is classified from the pull request diff and always runs on a push", 
 const NOT_DRAWN = [
   "python/vera_timeline_agent/inbound_write.py", "python/vera_timeline_agent/presenter_conform.py",
   "python/vera_timeline_agent/timeline_mixed.py", "python/vera_timeline_agent/changed_rows_cli.py",
-  "python/vera_timeline_agent/review_target_rules.py", "python/vera_timeline_agent/build_composition.py",
-  "python/vera_timeline_agent/prep_media.py", "python/vera_timeline_agent/narration/fish.py",
+  "python/vera_timeline_agent/review_target_rules.py", "python/vera_timeline_agent/build_studio_readback.py",
+  "python/vera_timeline_agent/prep_media.py", "python/vera_timeline_agent/narration/measure.py",
   "packages/contracts/src/outbound-review-cards.ts", "packages/contracts/src/shoot-registration.ts",
   "packages/project-service-host/src/serve-shared.ts",
   "packages/contracts/test/compiler-v2.test.ts", "packages/project-builds/test/migration.test.ts",
@@ -222,6 +222,8 @@ const DRAWN = [
   "packages/project-documents/migrations/001_stt_projects_documents.sql", "contracts/script-document-v2.schema.json",
   "python/vera_timeline_agent/research_authoring_media.py", "python/vera_timeline_agent/prep_media_research.py",
   "python/vera_timeline_agent/presenter_pairing.py", "python/vera_timeline_agent/review_proxy.py",
+  // Reached since the app host can check Resolve (#2431).
+  "python/vera_timeline_agent/resolve_inventory_cli.py", "python/vera_timeline_agent/build_composition.py", "python/vera_timeline_agent/narration/fish.py",
   "tests/data/authoring_v2/x.json", "packages/contracts/package.json", "package-lock.json",
   ".github/workflows/validate.yml", "scripts/ci-areas.mjs", "something-new.txt", "python/vera_timeline_agent/something_new.py",
 ];

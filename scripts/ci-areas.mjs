@@ -134,10 +134,10 @@ const FIDELITY_UNAFFECTED = Object.freeze([
   /^packages\/contracts\/src\/(graphic-provenance|prompter-export-cli|research-clip-cli|review-word-cuts-cli|shoot-registration|subtitle-captions)\.ts$/,
   /^packages\/project-service-host\/src\/(export-authoring|local-relink-verifier|migrate-shared|qa-smoke|qa-smoke-checks|relocate-archive|serve-shared)\.ts$/,
   // Python: narration, building, Resolve read-back, review and presenter work.
-  // The app host's Research media worker and presenter import (#1966) use many others, so not python/ as a whole.
-  /^python\/vera_timeline_agent\/narration\/(?!(__init__|cache|models|normalize)\.py$)[^/]+\.py$/,
-  /^python\/vera_timeline_agent\/(after_effects_inspection|companion_readiness|inbound_|issue\d+_|prep_media(_inputs|_narration)?\.|recorded_(?!word_evidence\.py$)|resolve_inventory|review_(?!(ingest|proxy)\.py$)|roundtrip_|three_way_compare|timeline_)[^/]*py$/,
-  /^python\/vera_timeline_agent\/build_(agent_service|compile_stage|composition|composition_cli|jobs_cli|media_stage|music_warnings|narration_stage|package_stage|studio_[^/]+|submission_inputs|timeline_cli)\.py$/,
+  // The app host's Research media worker, presenter import (#1966) and Resolve check (#2431) use many others, so not python/ as a whole.
+  /^python\/vera_timeline_agent\/narration\/(__main__|campaign|cli|measure|omission_envelope|recovery|recovery_cli|timing_review)\.py$/,
+  /^python\/vera_timeline_agent\/(after_effects_inspection|companion_readiness|inbound_|issue\d+_|prep_media(_narration)?\.|recorded_(?!word_evidence\.py$)|review_(?!(ingest|proxy)\.py$)|roundtrip_|three_way_compare|timeline_)[^/]*py$/,
+  /^python\/vera_timeline_agent\/build_(composition_cli|jobs_cli|music_warnings|studio_readback|timeline_cli)\.py$/,
   /^python\/vera_timeline_agent\/presenter_(approvals|approvals_cli|audio|conform|framing|framing_mapping|master|source)\.py$/,
   /^python\/vera_timeline_agent\/(changed_rows|observe_timeline|readback_timeline|update_timeline|studio_assembly|studio_assembly_acceptance|studio_graphics|studio_graphics_workflow|studio_spike)_cli\.py$/,
 ]);
