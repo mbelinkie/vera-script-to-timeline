@@ -9,7 +9,7 @@
 import { rowSections } from "../row-model.js";
 import { rootStashGap, stashRowsCommand, stashRunOrigin } from "./z56-sort-actions.js";
 import { sortingConflict } from "../sorting-rebase.js";
-import { sameExtraSource, extraTransferOperations } from "./z68-extras-model.js";
+import { sameExtraSource, extraTransferOperations, matchesQuoteRestore } from "./z68-extras-model.js";
 
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 const projectPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
@@ -89,8 +89,15 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     const draft = new Map(blockTypes), saved = savedIdentities(basis.document);
     if (!saved || draft.size !== basis.document.activeDraft.blocks.length ||
         [...saved.rows.keys()].some(id => draft.has(id))) return null;
+    const research = copy(basis.document.stashResearchItems ?? []);
     const outgoingBundles = new Map();
     for (const item of flatten(history)) {
+      if (item.kind === "restore_quote") {
+        const index = research.findIndex(saved => saved.id === item.itemId && saved.kind === "quote" && saved.originalQuoteCue);
+        if (index < 0 || !draft.has(item.placement?.rowId)) return null;
+        research.splice(index, 1);
+        continue;
+      }
       const command = item.command;
       if (command?.kind === "stash_rows") {
         if (saved.bundles.has(command.bundleId) || !Array.isArray(command.rowIds) || !command.rowIds.length) return null;
@@ -123,7 +130,7 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
         }
       }
     }
-    return { draft, saved, outgoingBundles };
+    return { draft, saved, outgoingBundles, research };
   };
   const validDocument = (next, history = operations) => {
     if (next?.id !== basis.document.id || next.projectId !== projectId ||
@@ -131,7 +138,9 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
         !Array.isArray(next.activeDraft?.supportingItems)) return false;
     const expected = expectedIdentities(history), actualSaved = savedIdentities(next);
     if (!expected || !actualSaved) return false;
-    const { draft, saved, outgoingBundles } = expected;
+    const { draft, saved, outgoingBundles, research } = expected;
+    if (flatten(history).some(item => item.kind === "restore_quote") &&
+        !same(next.stashResearchItems ?? [], research)) return false;
     if (next.activeDraft.blocks.length !== draft.size ||
         new Set(next.activeDraft.blocks.map(block => block?.id)).size !== draft.size ||
         !next.activeDraft.blocks.every(block => block && draft.has(block.id) && draft.get(block.id) === block.type) ||
@@ -551,7 +560,8 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       if (!op || operationCount([...operations, op]) > 1000) return Promise.resolve(refusal("Choose a valid destination for this saved item."));
       return preview([...operations, op], () => {
         transfers.set(id, { source, op }); held.delete(id);
-      }, () => sameExtraSource(document, source) && JSON.stringify(document.activeDraft) === draft);
+      }, () => sameExtraSource(document, source) && JSON.stringify(document.activeDraft) === draft,
+        op.kind === "restore_quote" ? next => matchesQuoteRestore(document, next, source, op.placement) : undefined);
     },
     /** The ranges the writer now wants for a placed item, reviewed again just before Accept. */
     useRanges(id, updates) {
@@ -601,6 +611,8 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     },
     accept() {
       const views = [...transfers.values()].flatMap(({ source }) => source.updates ?? []);
+      if (views.length && flatten(operations).some(item => item.kind === "restore_quote"))
+        return Promise.resolve(refusal("Accept the reviewed quote and changed clip ranges in separate Sorting trials. Cancel one placement first."));
       if (views.length) return acceptRanges(views);
       if (live) return acceptShared();
       return run(async () => {

@@ -24,12 +24,13 @@ export function playedClip(clip, row) {
 // Direct Restore is a captured choice just like a placement dialog. Never
 // derive its destination again on a later head or dispatch in read-only mode.
 // `updates` are the changed Research ranges the writer chose; they are saved with the placement.
-export async function restoreExtra(edits, intent, item, updates = []) {
+export async function restoreExtra(edits, intent, item, updates = [], source) {
   if (!edits?.writable || !intent || !item || intent.rowIds[0] !== item.id) return { ok: false };
   const label = "Restore " + item.sum, focus = {
     undoFocus: { selector: '[data-xrestore=' + JSON.stringify(item.id) + ']' },
-    after: { selector: '[data-rowmenu=' + JSON.stringify(intent.kind === "restore_visual_cue" ? intent.cue.rowId : item.id) + ']' },
+    after: { selector: '[data-rowmenu=' + JSON.stringify(["restore_visual_cue", "restore_quote_cue"].includes(intent.kind) ? intent.cue.rowId : item.id) + ']' },
   };
+  if (intent.kind === "restore_quote_cue") return edits.restoreQuoteCue(intent, source, label, focus);
   if (intent.kind === "restore_visual_cue") return edits.restoreCue(intent, updates, label, focus);
   return updates.length ? edits.rangePlacement(updates, intent, label, focus) : edits.placement(intent, label, focus);
 }
