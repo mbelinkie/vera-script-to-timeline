@@ -100,7 +100,7 @@ async function open(h: Awaited<ReturnType<typeof takesFixture>>, recordings: Pic
   if (withScriptPreview) {
     await page.route(/\/preview-plan(?:\/from\/[^/]+)?$/u, route => route.fulfill({ status: 503 }));
     await page.locator("[data-preview-toggle]").click();
-    await page.locator("#next-preview").waitFor();
+    await page.locator("#next-preview .preview-box").waitFor();
   }
   await exact(page, "Presenter takes").click();
   await page.getByRole("region", { name: "Takes panel" }).waitFor();
