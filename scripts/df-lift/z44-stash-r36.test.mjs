@@ -645,6 +645,8 @@ test("#2269 live checkbox intent uses exact saved identity and does not pretend 
     for (const [id, next] of [["top-a", true], ["child", false], ["root-clip", true]]) {
       const input = box(id);
       assert.equal(input.hasAttribute("data-z44-unwired"), false);
+      assert.equal(input.hasAttribute("disabled"), false);
+      assert.equal(input.getAttribute("type"), "checkbox");
       input.checked = next;
       input.fire("change");
       assert.deepEqual(calls.pop(), [id, next]);
@@ -652,6 +654,8 @@ test("#2269 live checkbox intent uses exact saved identity and does not pretend 
     }
     const hide = root.one("[data-hidedone]");
     assert.equal(hide.hasAttribute("data-z44-unwired"), false);
+    assert.equal(hide.hasAttribute("disabled"), false);
+    assert.equal(hide.getAttribute("type"), "checkbox");
     hide.checked = true;
     hide.fire("change");
     assert.deepEqual(calls.pop(), ["filter", true]);

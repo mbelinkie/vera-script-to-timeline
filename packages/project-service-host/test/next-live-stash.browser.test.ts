@@ -1505,6 +1505,8 @@ it("#2269 completes and reopens saved notes, filters without deleting, reloads, 
     };
     expect(await box(parent.id).getAttribute("data-z44-unwired")).toBeNull();
     expect(await hide.getAttribute("data-z44-unwired")).toBeNull();
+    expect(await box(parent.id).isEnabled()).toBe(true);
+    expect(await hide.isEnabled()).toBe(true);
     expect(await hide.isChecked()).toBe(false);
     const initialIds = await ids(), breakdown = await page.locator("[data-breakdown]").innerText();
     await complete(parent.id, true, 1);

@@ -102,8 +102,11 @@ export function z44Inert(root, writable = false, checklist = null) {
   root.setAttribute("data-audit-stash-writable", String(!!writable));
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
     if (control.hasAttribute("data-strel")) continue;
-    if (canComplete && control.hasAttribute("data-done") ||
-        canFilter && control.hasAttribute("data-hidedone")) continue;
+    if ((canComplete && control.hasAttribute("data-done")) ||
+        (canFilter && control.hasAttribute("data-hidedone"))) {
+      control.removeAttribute("disabled");
+      continue;
+    }
     if (control.hasAttribute("data-z44-readonly-content")) continue;
     control.removeAttribute("disabled");
     if (control.hasAttribute("data-z44-group-fold") || control.hasAttribute("data-z44-section-fold") ||
