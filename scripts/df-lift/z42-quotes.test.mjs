@@ -573,7 +573,14 @@ function fixture(document = dom) {
   list.append(sibling);
   const disposals = [], resizes = [];
   let viewport = "1280x800";
-  const ctx = { document, slots: new Map([["libraryQuotes", list], ["libraryFootage", footage]]),
+  const mountedDocument = { ...document,
+    querySelectorAll(selector) {
+      assert.equal(selector, '#next-side-panel [data-fplace], #next-side-panel [data-q30place]:not([aria-disabled="true"])');
+      return [...footage.querySelectorAll("[data-fplace]"), ...list.querySelectorAll("[data-q30place]")]
+        .filter(button => button.getAttribute("aria-disabled") !== "true");
+    },
+    defaultView: { ...document.defaultView, CustomEvent: class {} }, dispatchEvent() {} };
+  const ctx = { document: mountedDocument, slots: new Map([["libraryQuotes", list], ["libraryFootage", footage]]),
     savedProject: saved, params: new URLSearchParams({ project: timeline }), viewport: () => viewport,
     defer(fn) { disposals.push(fn); }, onResize(fn) { resizes.push(fn); } };
   return { ctx, list, sibling, footage, resize() { viewport = "1024x768"; resizes.forEach(fn => fn()); },
