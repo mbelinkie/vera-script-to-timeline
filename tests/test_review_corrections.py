@@ -7,10 +7,6 @@ from typing import Any
 import pytest
 from test_review_transitions import case as with_transitions
 from test_review_transitions import native, plan
-from vera_timeline_agent.review_corrections import (
-    MOVED_AROUND_UNPROVED,
-    _transition_refusal,
-)
 from vera_timeline_agent.review_memory import last_review, remember_review
 from vera_timeline_agent.review_target_cli import DEFAULT_ROOT, scenario_history
 from vera_timeline_agent.review_target_rules import (
@@ -215,33 +211,22 @@ def test_putting_a_row_back_under_a_dissolve_is_blocked(tmp_path: Path) -> None:
     after = kept(data, {}, tmp_path)
     (queued,) = (c for c in after["corrections"] if c["rows"] == gone["rows"])
     assert queued["cannotUpdate"] == NEIGHBOR_UNPROVED
+    card = next(c for c in outbound_cards(data, after)[0] if c["rows"] == gone["rows"])
+    assert (card["disposition"], card["blockedReason"]) == ("blocked", NEIGHBOR_UNPROVED)
 
 
-def test_a_row_moved_away_from_under_a_dissolve_is_refused_with_its_own_reason(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("slides", "boundary"),
+    [
+        ({"r16": -600, "r14": 300, "r15": 300}, "r13|r16"),
+        ({"r16": -900, "r13": 300, "r14": 300, "r15": 300}, "r16|r13"),
+    ],
+)
+def test_correcting_a_trim_away_from_a_dissolve_starts_selected(
+    tmp_path: Path, slides: dict[str, int], boundary: str
 ) -> None:
-    """Cut to #2105: a dissolve joins r13 and r16, and r15 is elsewhere."""
-    data = with_transitions("C03b")
-    resolve = {
-        "order": ["r12", "r13", "r14", "r15", "r16", "r17"],
-        "nowOrder": ["r12", "r13", "r16", "r14", "r15", "r17"],
-        "transitions": {"changes": {"r13|r16": {"after": {"kind": "dissolve"}}}},
-    }
-    refusals = {
-        row: _transition_refusal({row}, data, resolve) for row in resolve["order"]
-    }
-    assert refusals == {
-        "r12": None,
-        "r13": NEIGHBOR_UNPROVED,
-        "r14": MOVED_AROUND_UNPROVED,
-        "r15": MOVED_AROUND_UNPROVED,
-        "r16": NEIGHBOR_UNPROVED,
-        "r17": None,
-    }
-
-    # The other way round: r16 moves in front of r13, and r15 is also trimmed.
+    """r16 moves beside r13 and gets a dissolve, while r15 is trimmed elsewhere."""
     data = with_transitions("C17a", seen=[native()])
-    slides = {"r16": -900, "r13": 300, "r14": 300, "r15": 300}
     built = {r["rowId"]: r["items"] for r in data["baselineMap"]["rows"]}
     for row in data["observation"]["rows"]:
         for item, saved in zip(row["items"], built[row["rowId"]], strict=True):
@@ -255,11 +240,13 @@ def test_a_row_moved_away_from_under_a_dissolve_is_refused_with_its_own_reason(
                 item["status"].append("moved")
     cards = inbound_review(data, {})["cards"]
     answers = {c["rows"][0]: "Defer" for c in cards if not c["blocked"]}
-    assert {"r15", "r16|r13"} <= set(answers)
+    assert {"r15", "r16", boundary} <= set(answers)
     path = tmp_path / "review.json"
     review = inbound_review(data, {}, {**answers, "r15": KEEP})
     remember_review(path, review, data, {})
-    shown = outbound_cards(data, dict(last_review(path)))[0]
+    after = dict(last_review(path))
+    shown = outbound_cards(data, after)[0]
     card = next(c for c in shown if c["rows"] == ["r15"])
-    assert card["disposition"] == "blocked"
-    assert card["blockedReason"] == MOVED_AROUND_UNPROVED
+    assert (card["disposition"], card["blockedReason"]) == ("selected", None)
+    (queued,) = outbound_review_input(data, (), after)["resolveCorrections"]
+    assert queued["rows"] == ["r15"] and queued["cannotUpdate"] is None

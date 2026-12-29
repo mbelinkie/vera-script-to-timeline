@@ -23,11 +23,6 @@ from .review_transitions import (
 
 Json = dict[str, Any]
 
-MOVED_AROUND_UNPROVED = (
-    "Rows were moved around a transition in Resolve. Correcting this row there is "
-    "not supported yet."
-)
-
 
 def _covered(card: Mapping[str, Any]) -> list[str]:
     return list(card.get("coveredRows", card["rows"]))
@@ -99,26 +94,25 @@ def _transition_refusal(
 ) -> str | None:
     """Why rows can't be corrected next to a transition VERA built or Resolve has now.
 
-    A row between the two it joins in the build is refused as well: putting a
-    deleted one back would split them, and rows moved around it are not worked out.
+    Observed boundaries already use the current Resolve order. Use build order
+    only to check whether restoring a missing row would split a boundary.
     """
     built = planned(case["baselineManifest"]).items()
     changes = resolve["transitions"]["changes"].items()
     keys = {key for key, plan in built if plan["fits"]}
     keys |= {key for key, change in changes if change["after"]}
-    order, beside, between = resolve["order"], set(), set()
+    order = resolve["order"]
+    restoring = touched - set(resolve["nowOrder"])
     for key in keys:
         ends = boundary_rows(key)
-        first = order.index(ends[0]) if len(ends) > 1 else 0
-        last = order.index(ends[-1])
-        beside |= set(ends)
-        # Rows moved in Resolve can meet in the opposite order from the build.
-        between |= set(order[min(first, last) : max(first, last)])
-    if touched & beside:
-        return NEIGHBOR_UNPROVED
-    if touched & between:
-        still_there = touched & between & set(resolve["nowOrder"])
-        return MOVED_AROUND_UNPROVED if still_there else NEIGHBOR_UNPROVED
+        if touched.intersection(ends):
+            return NEIGHBOR_UNPROVED
+        if restoring:
+            first = order.index(ends[0]) if len(ends) > 1 else 0
+            last = order.index(ends[-1])
+            # Resolve can join the two ends in reverse build order.
+            if restoring.intersection(order[min(first, last) : max(first, last)]):
+                return NEIGHBOR_UNPROVED
     return None
 
 
