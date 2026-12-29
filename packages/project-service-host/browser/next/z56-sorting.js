@@ -305,9 +305,10 @@ function tileAria(tile) {
 
 function tileElement(document, viewport, tile) {
   const plain = tile.beat?.plain;
-  const label = plain ? tile.beat.name + " · " + plain.range :
+  const label = plain ? [tile.beat.name, plain.range, plain.words].filter(Boolean).join(" · ") :
     tile.beat?.undefinedVisual ? "No visual yet" : "No thumbnail";
-  const template = tile.more ? tileMore : tile.beat.kind === "on-camera" ? tileCamera : tile.picture ? tileImage : tileNone;
+  const template = tile.more ? tileMore : tile.beat.kind === "on-camera" ? tileCamera :
+    tile.picture && !plain ? tileImage : tileNone;
   const values = (marker, key) => {
     if (key === "aria-label") return tileAria(tile);
     if (marker === "data-omit") return { "data-omit": "visual", title: tileAria(tile), text: "+" + tile.more }[key];
@@ -315,7 +316,8 @@ function tileElement(document, viewport, tile) {
       template === tileNone ? "none" : "picture", title: label, text: template === tileCamera ? "On camera" : label }[key];
   };
   const element = part(document, template, viewport, root, values);
-  if (tile.picture) element.style.backgroundImage = `url("${tile.picture}")`;
+  if (plain) element.dataset.z56ClipDetails = "";
+  else if (tile.picture) element.style.backgroundImage = `url("${tile.picture}")`;
   return element;
 }
 

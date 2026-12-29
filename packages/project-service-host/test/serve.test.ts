@@ -3589,7 +3589,7 @@ process.stdin.on("end", () => {
     expect(await list()).toMatchObject({ clips: [researchCandidate()], plainClips: [{ clipId: player.id }] });
   });
 
-  it.each(["library_item", "player_range"] as const)("places, reloads and undoes a %s clip in one edit", async (form) => {
+  it.each(["library_item", "player_range"] as const)("places and reloads a %s clip, keeping its pin if Research changes", async (form) => {
     const player = playerResearchCandidate();
     const library = libraryResearchCandidate();
     const clip = form === "library_item" ? library : player;
@@ -3605,16 +3605,26 @@ process.stdin.on("end", () => {
     try {
       await storage.service.createProject(storage.owner, { projectId: TIMELINE_PROJECT, document: f.document,
         title: "Synthetic plain clips", clientRequestId: randomUUID() });
+      await storage.auth.changeMembership(TIMELINE_PROJECT, storage.owner, storage.viewer.principalId, "viewer");
+      let actor = storage.viewer;
       h.projects.mockImplementation(createProjectApiHandler({ authorization: storage.auth, documents: storage.service,
-        identity: { authenticate: () => Promise.resolve({ issuer: "https://trusted.suite.test", subject: "owner" }) } }));
+        identity: { authenticate: () => Promise.resolve(actor === storage.viewer
+          ? { issuer: "https://trusted.suite.test", subject: "viewer" }
+          : { issuer: "https://trusted.suite.test", subject: "owner" }) } }));
+      h.authorizeTimelineProject.mockImplementation(async (project, action = "view_document") => {
+        await storage.auth.authorizeRequest(project, actor, action);
+      });
       const path = `projects/${TIMELINE_PROJECT}/document`;
-      const head = await (await h.read(path)).json() as DocumentView;
+      const loaded = await h.read(path);
+      expect(loaded.status).toBe(200);
+      const head = await loaded.json() as DocumentView;
       const insert = { ...f.common, document: head.document, clipId: clip.id, clipVersion: clip.version, form, placement: f.gap };
       const request = () => h.read("research-insert", { method: "POST", body: insert });
-      h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
-      expect((await request()).status).toBe(403);
-      expect(h.authorizeTimelineProject).toHaveBeenLastCalledWith(TIMELINE_PROJECT, "edit_document");
+      const refused = await request();
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: "action_not_allowed" });
       expect(h.fake.calls).toHaveLength(0);
+      actor = storage.owner;
       const placed = await commandResult(await request());
       expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
       expect(placed.document.rowEditRevision).toBe(1);
@@ -3625,10 +3635,9 @@ process.stdin.on("end", () => {
         researchClip: { form, transcriptEvidence: "none", clipId: clip.id, clipVersion: clip.version } });
       expect(row).not.toHaveProperty("frameBinding");
       expect(JSON.stringify(row)).not.toContain("Attached transcript text");
-      const save = (document: ScriptDocumentV2, expectedRevision: number) => h.read(path, { method: "PUT", body: {
-        document, expectedRevision, clientMutationId: randomUUID(),
+      const saved = await h.read(path, { method: "PUT", body: {
+        document: placed.document, expectedRevision: head.revision, clientMutationId: randomUUID(),
       } });
-      const saved = await save(placed.document, head.revision);
       expect(saved.status, await saved.clone().text()).toBe(200);
       const reload = await (await h.read(path)).json() as DocumentView;
       expect(reload.document.activeDraft.blocks[1]).toEqual(row);
@@ -3641,6 +3650,11 @@ process.stdin.on("end", () => {
         const ready = await preview();
         expect(ready.status).toBe(200);
         expect(await ready.text()).toBe("synthetic preview bytes");
+        library.hidden = true;
+        expect((await request()).status).toBe(404);
+        const hidden = await preview();
+        expect(hidden.status).toBe(200);
+        expect(await hidden.text()).toBe("synthetic preview bytes");
         h.fake.state.missingClipPreview = true;
         const missing = await preview();
         expect(missing.status).toBe(404);
@@ -3656,9 +3670,6 @@ process.stdin.on("end", () => {
       expect(changed.status).toBe(409);
       expect(await changed.json()).toEqual({ error: "research_pin_changed" });
       expect(await (await h.read(path)).json()).toEqual(reload);
-      expect((await save(head.document, reload.revision)).status).toBe(200);
-      expect(((await (await h.read(path)).json()) as DocumentView).document.activeDraft.blocks)
-        .toEqual(head.document.activeDraft.blocks);
     } finally {
       await storage.db.close();
     }

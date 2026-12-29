@@ -5,7 +5,14 @@ import { build } from "esbuild";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 
-import { plainOccurrence, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
+import { insertResearchClipBrowserV2 } from "@vera/contracts/authoring-v2";
+import { ResearchReadError } from "@vera/contracts/research-clip-client";
+import type { VisualOnlyBlockV2 } from "@vera/contracts/v2";
+
+import { plainLibraryClip, plainOccurrence, plainPlayerClip, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
+
+import { accountFixture } from "./account-fixture.js";
+import { narration } from "./next-live-studio.js";
 
 const browserFile = (name: string) => JSON.stringify(fileURLToPath(new URL(`../browser/${name}`, import.meta.url)));
 
@@ -19,7 +26,7 @@ it("shows plain Research metadata and reports missing or changed local previews 
       export { clipPresentation } from ${browserFile("next/z44-stash-model.js")};
       export { sortingView, rowName } from ${browserFile("next/z56-sort-model.js")};
       export { projectZ68 } from ${browserFile("next/z68-extras-model.js")};
-      export { mountStashPanel } from ${browserFile("stash-panel.js")};`,
+      export { mountSorting } from ${browserFile("next/z56-sorting.js")};`,
   } });
   const browser = await chromium.launch();
   try {
@@ -97,24 +104,147 @@ it("shows plain Research metadata and reports missing or changed local previews 
     await play.click();
     await expect.poll(() => playerStatus.textContent()).toBe("This Research clip changed. Your placed version is still saved.");
 
-    const status = await page.evaluate(async ({ html, row }) => {
-      const { mountStashPanel } = (window as unknown as { fixture: {
-        mountStashPanel: (ports: object) => { open: () => void } } }).fixture;
-      const markup = new DOMParser().parseFromString(html, "text/html");
-      const root = markup.querySelector<HTMLElement>("#stash-panel")!;
-      document.body.append(markup.querySelector("#open-stash")!, root);
-      const loaded: unknown[] = [];
-      mountStashPanel({ root, onOpen: () => undefined, script: document.body, readOnly: () => true, getDocument: () => ({ projectId: "p", id: "d" }),
-        loadClip: (clip: unknown) => { loaded.push(clip); return Promise.resolve(null); },
-        actions: { view: () => [{ id: null, title: "Stash", entries: [{ kind: "clip", rowId: row.id, row, parentRowId: null, originalDraft: { label: "Intro", available: true } }] }] },
-      }).open();
-      [...root.querySelectorAll("button")].find((button) => button.textContent === "Preview clip")!.click();
-      await Promise.resolve();
-      return { text: root.querySelector("[data-stash-status]")!.textContent, loaded };
-    }, { html, row: plain });
-    expect(status).toEqual({ text: "Boats leave · Logged range 1.000–2.500 s · Playback unavailable here.", loaded: [] });
+    const { doc } = researchStashFixture(false);
+    const narrated = narration("Some spoken words");
+    doc.activeDraft.blocks = [narrated];
+    const pin = plainLibraryClip();
+    const sorted = insertResearchClipBrowserV2(doc, pin, {
+      researchProjectId: pin.researchProjectId, clipId: pin.clipId, clipVersion: pin.clipVersion, form: pin.form,
+      expectedDocumentRevision: 0,
+      placement: { kind: "selected_words", rowId: narrated.id, expectedRowVersion: narrated.version,
+        expectedSequenceVersion: narrated.primaryVisualSequence!.version,
+        startTokenId: narrated.tokens[0]!.id, endTokenId: narrated.tokens[0]!.id },
+    });
+    expect(sorted.ok, JSON.stringify(sorted.diagnostics)).toBe(true);
+    for (const css of ["z56-sort-row-base.generated.css", "z56-sort-tile-base.generated.css", "z56-sorting.css"]) {
+      await page.addStyleTag({ content: await readFile(new URL("../browser/next/" + css, import.meta.url), "utf8") });
+    }
+    await page.evaluate((documentModel) => {
+      const { mountSorting } = (window as unknown as { fixture: {
+        mountSorting: (root: Element, project: object, viewport: string, pictures: () => null) => void;
+      } }).fixture;
+      mountSorting(document.body, { head: { document: documentModel } }, "1280x800", () => null);
+    }, sorted.document);
+    const tile = page.locator("#next-sort-body [data-othumb]").filter({ hasText: range });
+    expect(await tile.innerText()).toBe("Boats leave · " + range + " · " + words);
+    expect(await tile.evaluate(element => element.scrollHeight <= element.clientHeight)).toBe(true);
     expect(errors).toEqual([]);
   } finally {
     await browser.close();
   }
 });
+
+it("places each plain clip through the host, reloads it in a fresh tab, and undoes it once", async () => {
+  const { doc } = researchStashFixture(false);
+  const anchor = narration("Start the script here");
+  doc.activeDraft.blocks = [anchor];
+  const library = plainLibraryClip();
+  const player = plainPlayerClip();
+  const pins = [library, player];
+  const catalog = {
+    projects: () => Promise.resolve([{ id: library.researchProjectId, name: "Fixture Research" }]),
+    clips: () => Promise.resolve([]),
+    clip: () => Promise.reject(new Error("Expected the plain clip read")),
+    plainClip: (_projectId: string, clipId: string) => {
+      const clip = pins.find(pin => pin.clipId === clipId);
+      if (!clip) throw new Error("Unexpected fixture clip");
+      return Promise.resolve(clip);
+    },
+  };
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    false, undefined, undefined, { accountResearchCatalog: () => catalog }, doc);
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
+      url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    const page = await context.newPage();
+    const fresh = await context.newPage();
+    const url = h.origin + "/classic?project=" + h.projectId;
+    await page.goto(url);
+    const undo = page.locator("#undo");
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+
+    for (const pin of pins) {
+      const insertion = { researchProjectId: pin.researchProjectId, clipId: pin.clipId,
+        clipVersion: pin.clipVersion, form: pin.form, placement: { kind: "gap",
+          destination: { sectionId: null, afterRowId: anchor.id, beforeRowId: null } } };
+      const head = await saved();
+      await page.locator("[data-narration-editor][contenteditable=true]").first().waitFor();
+      const placed = await page.evaluate(async input => {
+        const entry = "/app.js";
+        const { queueResearchClipInsert } = await import(/* @vite-ignore */ entry) as {
+          queueResearchClipInsert: (request: typeof input) => Promise<boolean>;
+        };
+        return queueResearchClipInsert(input);
+      }, insertion);
+      expect(placed).toBe(true);
+      await expect.poll(async () => (await saved()).document.activeDraft.blocks[1])
+        .toMatchObject({ type: "visual_only", researchClip: pin });
+      const added = await saved();
+      const row = added.document.activeDraft.blocks[1] as VisualOnlyBlockV2;
+      expect(added.revision).toBe(head.revision + 1);
+      await fresh.goto(url);
+      await fresh.locator(`[data-footage-placement="${row.id}"]`).waitFor();
+      await undo.click();
+      await expect.poll(async () => (await saved()).document.activeDraft.blocks).toEqual(head.document.activeDraft.blocks);
+      expect((await saved()).revision).toBe(added.revision + 1);
+      expect(await undo.isDisabled()).toBe(true);
+    }
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 60_000);
+
+it("plays a stored local preview from classic Stash and shows relink when it is absent", async () => {
+  const { doc } = researchStashFixture(false);
+  const stashed = plainOccurrence(800300);
+  const pin = plainLibraryClip();
+  doc.activeDraft.blocks = [narration("Start the script here")];
+  doc.stash!.push({ id: researchId(800302), rows: [stashed], supportingItems: [] });
+  doc.stashOutline!.push({ rowId: stashed.id, kind: "clip", parentRowId: null, sectionId: null });
+  const bytes = await readFile(new URL("../../../fixtures/media/clip-detail-green.mp4", import.meta.url));
+  let previewReads = 0;
+  const catalog = {
+    projects: () => Promise.resolve([{ id: pin.researchProjectId, name: "Fixture Research" }]),
+    clips: () => Promise.resolve([]),
+    clip: () => Promise.reject(new Error("Expected the plain clip read")),
+    plainClip: () => Promise.resolve(pin),
+    localClipPreview: (projectId: string, sourceId: string) => {
+      expect([projectId, sourceId]).toEqual([pin.researchProjectId, pin.sourceId]);
+      if (previewReads++) return Promise.reject(new ResearchReadError(404, "Missing copy"));
+      return Promise.resolve(bytes);
+    },
+  };
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    false, undefined, undefined, { accountResearchCatalog: () => catalog }, doc);
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11),
+      url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    const page = await context.newPage();
+    await page.goto(h.origin + "/classic?project=" + h.projectId);
+    await page.locator("#open-stash").click();
+    const preview = page.locator(`[data-stash-row-id="${stashed.id}"]`).getByRole("button", { name: "Preview clip" });
+    await preview.click();
+    const panel = page.locator("#occurrence-footage");
+    const play = panel.getByRole("button", { name: "Play source preview" });
+    const playback = page.waitForResponse(response => response.url().endsWith("/authoring/research-media"));
+    await play.click();
+    expect((await playback).status()).toBe(200);
+    await expect.poll(() => panel.locator("video").evaluate(video => (video as HTMLVideoElement).currentTime))
+      .toBeGreaterThan(0);
+    await panel.getByRole("button", { name: "Close occurrence footage" }).click();
+    expect(await preview.evaluate(button => button === document.activeElement)).toBe(true);
+    await preview.click();
+    await play.click();
+    await expect.poll(() => panel.locator("[data-occurrence-player-status]").textContent())
+      .toBe("Relink the original in Research before use.");
+    expect(previewReads).toBe(2);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 45_000);

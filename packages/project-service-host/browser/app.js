@@ -2094,7 +2094,8 @@ async function researchMediaRequest(basis, owner, action, { signal, frame } = {}
   if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Reopen this footage.");
   const response = await fetch("/authoring/research-media", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...researchStillRequestHeaders() },
+    headers: { "Content-Type": "application/json", ...researchStillRequestHeaders(),
+      ...accountPanel.headers(), "X-VERA-Write-Session": accountWriteSession },
     body: JSON.stringify({ ...trimEnvelope(basis), ...owner, action,
       ...(frame === undefined ? {} : { frame }) }),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(125_000)]) : AbortSignal.timeout(125_000),
@@ -2173,10 +2174,10 @@ export async function researchPlacedQuotePictureGet(payloadId) {
 }
 
 /** Resolves placement only after earlier typing has produced actual current token IDs. */
-export function queueResearchClipInsert({ researchProjectId, clipId, clipVersion, placement }) {
+export function queueResearchClipInsert({ researchProjectId, clipId, clipVersion, form, placement }) {
   const projectId = activeProjectId;
   const toStash = placement?.kind === "stash";
-  return queueCommand((latest) => ({ researchProjectId, clipId, clipVersion,
+  return queueCommand((latest) => ({ researchProjectId, clipId, clipVersion, form,
     placement: typeof placement === "function" ? placement(latest) : placement,
   }), toStash ? "Add footage to Stash" : "Add footage", {
     structural: true, research: true, stashFootage: toStash, expectedProjectId: projectId,
@@ -5044,6 +5045,8 @@ stashPanel = mountStashPanel({
   getDocument: editorDocument, sorting: () => Boolean(sortingTrial), readOnly: () => Boolean(sortingTrial?.preview || sortingTrial?.acceptance || pendingExtras || editRefused || !canEditAccount()),
   applyCommand: applyBrowserCommand, fetchProjection, pickClip: openStashClipPicker,
   getProjectVisualHoldMs: () => projectVisualHoldMs,
+  previewLocalClip: (rowId, opener) => occurrenceFootage.showStashed(rowId, opener),
+  closeLocalPreview: () => occurrenceFootage?.closeStashed(),
   loadClip: async ({ researchProjectId, clipId, clipVersion }) => {
     const { clip } = await researchCatalogGet(researchProjectId, clipId);
     return clip?.version === clipVersion ? clip : null;

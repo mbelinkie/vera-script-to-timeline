@@ -1450,7 +1450,15 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
 
 // Resolve the rendered card against the current document, never against a
 // catalog candidate. Resolve an attached mirror to its one authoritative owner.
-function occurrenceFor(model, rowId, placementId) {
+function occurrenceFor(model, rowId, placementId, stashed = false) {
+  if (stashed) {
+    const rows = (model?.stash ?? []).flatMap(bundle => bundle.rows);
+    const clip = rows.find(row => row.id === rowId) ??
+      rows.find(row => row.attachedFootage?.clip.id === rowId)?.attachedFootage.clip;
+    const snapshot = clip?.researchClip;
+    return plainResearchCard(snapshot)?.hasLocalPreview
+      ? { snapshot, selector: { stashClipRowId: rowId }, playbackOnly: true } : null;
+  }
   const row = model?.activeDraft?.blocks.find(item => item.id === rowId);
   if (row?.type === "visual_only") {
     if (row.id === placementId) return { snapshot: row.researchClip, owner: row };
@@ -1647,7 +1655,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   function position() {
     if (!selected || gesture || scrubbing) return;
-    const card = cardFor(selected)?.getBoundingClientRect();
+    const card = (selected.opener ?? cardFor(selected))?.getBoundingClientRect();
     if (!card) return;
     const edge = 12;
     const width = root.offsetWidth;
@@ -1702,7 +1710,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     root.style.removeProperty("max-width");
     root.hidden = true;
     if (!restoreFocus || !prior) return;
-    if (onClose) onClose(prior);
+    if (prior.opener) prior.opener.focus();
+    else if (onClose) onClose(prior);
     else cardFor(prior)?.querySelector("[data-inspect-footage], [data-preview-research-source]")?.focus();
   }
 
@@ -1918,7 +1927,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     if (current?.projectId !== model?.projectId) { close(false); return; }
     const nextBasis = getBasis();
     if (current !== model || basis?.revision !== nextBasis?.revision || basis?.digest !== nextBasis?.digest) {
-      const nextOccurrence = occurrenceFor(current, selected.rowId, selected.placementId);
+      const nextOccurrence = occurrenceFor(current, selected.rowId, selected.placementId, Boolean(selected.opener));
       if (!nextOccurrence?.snapshot) { close(false); return; }
       model = current;
       occurrence = nextOccurrence;
@@ -1937,13 +1946,13 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     render();
   }
 
-  function show(rowId, placementId, trim = false) {
+  function show(rowId, placementId, trim = false, opener = null) {
     close(false);
     const current = getDocument();
-    occurrence = occurrenceFor(current, rowId, placementId);
+    occurrence = occurrenceFor(current, rowId, placementId, Boolean(opener));
     if (!occurrence?.snapshot) return;
     openTrim = trim && !occurrence.playbackOnly && !plainResearchCard(occurrence.snapshot);
-    selected = { rowId, placementId };
+    selected = { rowId, placementId, opener };
     root.hidden = false;
     toggle.setAttribute("aria-expanded", String(openTrim));
     feedback.textContent = "";
@@ -2266,7 +2275,10 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       setAtPlayhead(event.key.toLowerCase() === "i" ? "in" : "out");
     }
   });
-  return { show, close, update, observeCards(editor) { observeCards(editor, true); }, dispose() {
+  return { show, close, update,
+    showStashed(rowId, opener) { show(rowId, rowId, false, opener); },
+    closeStashed() { if (selected?.opener) close(false); },
+    observeCards(editor) { observeCards(editor, true); }, dispose() {
     close(false); cardScope?.controller.abort(); cardObserver.disconnect();
     win.removeEventListener("resize", position);
   } };

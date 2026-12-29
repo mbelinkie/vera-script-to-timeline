@@ -373,7 +373,7 @@ export async function handleResearchLibraryMedia(
   }
 }
 
-function target(document: ScriptDocumentV2, selector: string, id: string) {
+function target(document: ScriptDocumentV2, selector: string, id: string, stashPreview: boolean) {
   const grouped = (rowId: string) => document.stashGroups?.some(group => group.rowIds.includes(rowId)) ?? false;
   if (selector === "additionalPayloadId") {
     // A dedicated read selector cannot accidentally address the row's first
@@ -423,14 +423,15 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
   const stashed = selector === "stashClipRowId";
   const rows = stashed ? (document.stash ?? []).flatMap(bundle => bundle.rows) : document.activeDraft.blocks;
   const direct = rows.find(block => block.id === id);
-  const note = stashed ? undefined : rows.find(block =>
+  const note = stashed && !stashPreview ? undefined : rows.find(block =>
     block.type === "narration" && block.attachedFootage?.clip.id === id);
   if (direct && note) return undefined;
   const attachment = note?.type === "narration" ? note : undefined;
   const row = direct ?? attachment?.attachedFootage?.clip;
   const pin = row?.type === "visual_only" ? row.researchClip : undefined;
   if (row?.type !== "visual_only" || !pin) return undefined;
-  if (stashed && (isPlainResearchClipV2(pin) || grouped(row.id) || row.frameBinding || row.visualOnlyTiming.selectedSourceRange ||
+  if (stashPreview && (!isPlainResearchClipV2(pin) || !pin.source.localFile)) return undefined;
+  if (stashed && !stashPreview && (isPlainResearchClipV2(pin) || grouped(row.id) || row.frameBinding || row.visualOnlyTiming.selectedSourceRange ||
       row.payload.pictureKind !== "unresolved_visual" || row.payload.source.kind !== "unresolved_visual" ||
       row.payload.youtubePresentation || !/^[A-Za-z0-9_-]{11}$/u.test(pin.video.youtubeVideoId) ||
       pin.loggedSelection.exportEndMs > 86_400_000)) return undefined;
@@ -649,7 +650,7 @@ async function previewPlainClip(
   const read = catalog.plainClip;
   const changed = () => response(409, { error: "research_pin_changed" });
   const check = async () => {
-    const current = await read(pin.researchProjectId, pin.clipId, pin.clipVersion, pin.form, signal);
+    const current = await read(pin.researchProjectId, pin.clipId, pin.clipVersion, pin.form, signal, { allowHidden: true });
     return current.researchProjectId.toLowerCase() === pin.researchProjectId.toLowerCase() &&
       current.clipId.toLowerCase() === pin.clipId.toLowerCase() && current.clipVersion === pin.clipVersion &&
       current.form === pin.form && current.sourceId.toLowerCase() === pin.sourceId.toLowerCase() &&
@@ -692,7 +693,9 @@ export async function handleResearchMedia(
     Object.hasOwn(value, "payloadId") ? "payloadId" : "clipRowId";
   const id = value[selector];
   const action = value.action;
-  const stashTrim = selector === "stashClipRowId";
+  const stashed = selector === "stashClipRowId";
+  const stashPreview = stashed && action === "saved";
+  const stashTrim = stashed && action === "describe";
   const preview = action === "saved" || action === "logged" || action === "frame";
   const keys = ["timelineProjectId", selector, "expectedRevision", "expectedDigest", "expectedRowEditRevision", "action",
     ...(action === "frame" ? ["frame"] : [])];
@@ -703,7 +706,7 @@ export async function handleResearchMedia(
       !Number.isSafeInteger(value.expectedRowEditRevision) || Number(value.expectedRowEditRevision) < 0 ||
       typeof value.expectedDigest !== "string" || !digest.test(value.expectedDigest) ||
       (action !== "bind" && action !== "describe" && !preview) ||
-      (stashTrim && action !== "describe") ||
+      (stashed && !stashTrim && !stashPreview) ||
       (action === "frame" && !Number.isSafeInteger(value.frame))) {
     return response(400, { error: "invalid_request" });
   }
@@ -719,7 +722,7 @@ export async function handleResearchMedia(
   if (!saved.ok) return saved;
   const head = await saved.json() as SavedHead;
   if (head.document.projectId !== value.timelineProjectId || !matches(head)) return stale();
-  const owner = target(head.document, selector, id);
+  const owner = target(head.document, selector, id, stashPreview);
   if (!owner) return response(404, { error: "research_occurrence_unavailable" });
   const pin = owner.pin;
   if (isPlainResearchClipV2(pin)) {

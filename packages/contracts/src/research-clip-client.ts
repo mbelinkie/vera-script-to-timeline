@@ -633,7 +633,7 @@ export function createResearchClient(options: {
   }
 
   async function readPlainClip(projectId: string, clipId: string, version: number,
-    form: ResearchPlainClipSnapshotV2["form"], signal?: AbortSignal) {
+    form: ResearchPlainClipSnapshotV2["form"], signal?: AbortSignal, options?: { allowHidden?: boolean }) {
     if (!validId(projectId) || !validId(clipId) || !positiveInt(version)) {
       throw new Error("Invalid Research clip identity.");
     }
@@ -645,7 +645,7 @@ export function createResearchClient(options: {
         entry.clip.clipId.toLowerCase() !== clipId.toLowerCase() || entry.clip.clipVersion !== version) {
       throw new ResearchReadError(409, "Research clip changed.");
     }
-    if (entry.hidden) throw new ResearchReadError(404, "Research clip is hidden.");
+    if (entry.hidden && !options?.allowHidden) throw new ResearchReadError(404, "Research clip is hidden.");
     return entry.clip;
   }
 
