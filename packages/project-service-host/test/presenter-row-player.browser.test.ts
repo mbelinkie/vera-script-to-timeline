@@ -206,7 +206,7 @@ it("plays the saved row and auditions an alternate in step, with steppers, Cance
     const words = analysis.sentences[1]!.words;
     const tight = applyVisualSequenceEditV2(script, row.primaryVisualSequence!.version, {
       kind: "set_on_camera_framing_range", blockId: row.id, framing: "tight",
-      startTokenId: words[0]!.id, endTokenId: words.at(-1)!.id,
+      startTokenId: words[0].id, endTokenId: words.at(-1)!.id,
     });
     await h.save(tight.document);
     const original = await h.saved();

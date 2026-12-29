@@ -98,7 +98,7 @@ export async function takesFixture(crowded = false, { choices, imports, audioAlt
         script: { documentId: document.id, revision, digest } };
       if (newRecording) {
         const sha256 = "sha256:" + "d".repeat(64);
-        const source = submission.recordings[0]!;
+        const source = submission.recordings[0];
         submission.recordings = [{ ...source, file: { ...source.file, sha256, name: "New camera.mov" } }];
         submission.takes = submission.takes.map(take => ({ ...take, recordingSha256: sha256 }));
       }

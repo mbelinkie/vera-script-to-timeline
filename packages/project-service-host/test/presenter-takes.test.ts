@@ -141,7 +141,7 @@ it("projects Wide for an alternate over saved Tight and warns at both joins", as
     const words = analysis.sentences[1]!.words;
     const tight = applyVisualSequenceEditV2(document, row.primaryVisualSequence!.version, {
       kind: "set_on_camera_framing_range", blockId: row.id, framing: "tight",
-      startTokenId: words[0]!.id, endTokenId: words.at(-1)!.id,
+      startTokenId: words[0].id, endTokenId: words.at(-1)!.id,
     });
     expect(tight.ok).toBe(true);
     await h.save(tight.document);
