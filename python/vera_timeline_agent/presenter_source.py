@@ -568,23 +568,28 @@ def capture_setup(
     profile["framings"] = captured
     if grade is not None:
         profile["grade"] = grade
-    status = grade_status(profile)
+    grade_status(profile)
     day_grade_still = day_grade_still.strip() if day_grade_still else None
-    if day_grade_still and (not set_day_default or status != "confirmed"):
+    if day_grade_still and (not set_day_default or grade != "confirmed"):
         raise SetupError(
             "A day grade still requires a confirmed grade and --set-day-default."
         )
     if set_day_default:
-        if status == "confirmed" and not day_grade_still:
+        if grade == "confirmed" and not day_grade_still:
             raise SetupError(
                 "Name the saved Resolve Gallery still with --day-grade-still."
             )
-        data["days"][profile["day"]] = {
+        previous = data["days"].get(profile["day"])
+        default = {
+            "grade": "pending",
+            "grade_still": None,
+            **(previous if isinstance(previous, dict) else {}),
             "context": profile["context"],
             "framings": captured,
-            "grade_still": day_grade_still,
-            "grade": status,
         }
+        if grade == "confirmed":
+            default.update(grade=grade, grade_still=day_grade_still)
+        data["days"][profile["day"]] = default
     save_setup(setup_file, data)
     return profile
 

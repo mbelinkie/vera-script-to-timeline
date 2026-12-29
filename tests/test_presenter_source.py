@@ -677,6 +677,58 @@ def test_cli_ingests_and_captures_from_the_fake_without_a_native_save(
     assert (resolve.saved, resolve.closed) == (1, 1)
 
 
+def test_promoting_pending_framing_keeps_the_confirmed_day_grade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from contextlib import nullcontext
+
+    from vera_timeline_agent import build_timeline_once as normal_build
+
+    resolve = Resolve()
+    setup = tmp_path / "setup.json"
+    recordings = {stem: _local_recording(tmp_path, stem) for stem in ("a", "b", "c")}
+    monkeypatch.setattr(ps, "probe", lambda video, _: recordings[video.stem])
+    monkeypatch.setattr(normal_build, "_external_resolve", lambda _: resolve)
+    monkeypatch.setattr(normal_build, "exclusive_resolve_build", nullcontext)
+
+    def run(stem: str, *options: str) -> str:
+        recording = recordings[stem]
+        args = [
+            str(recording.video),
+            "--audio",
+            str(recording.audio),
+            "--setup",
+            str(setup),
+        ]
+        assert ps.main([*args, *options]) == 0
+        return capsys.readouterr().out
+
+    run("a", "--project", "P", "--shoot-day", DAY, "--new-shoot-day")
+    capture = ("--existing-project", "P", "--capture", "--set-day-default")
+    run("a", *capture, "--grade-status", "confirmed", "--day-grade-still", "A base")
+    ingest = ("--existing-project", "P", "--shoot-day", DAY)
+    assert "A base" in run("b", *ingest)
+    project = resolve.projects["P"]
+    tight, wide = project.timelines[-1].tracks["video"]
+    tight.props.update(TIGHT.properties())
+    wide.props.update(WIDE.properties())
+    run("b", *capture)
+
+    assert "A base" in run("c", *ingest)
+    data = load_setup(setup, project.GetUniqueId())
+    assert data["recordings"]["b"]["grade"] == "pending"
+    assert data["days"][DAY]["grade"] == "confirmed"
+    assert data["days"][DAY]["grade_still"] == "A base"
+    assert data["recordings"]["c"]["framings"] == {
+        "wide": WIDE.properties(),
+        "tight": TIGHT.properties(),
+    }
+    tight_c, wide_c = project.timelines[-1].tracks["video"]
+    assert (tight_c.props, wide_c.props) == (tight.props, wide.props)
+
+
 def test_failed_setup_publication_preserves_the_previous_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
