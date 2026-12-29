@@ -1034,17 +1034,18 @@ def _validate_manifest_semantics(
     for event in manifest["events"]:
         payload_id = event["provenance"].get("payloadId")
         article = authored_visuals.get(payload_id, {}).get("articlePresentation")
-        expected = bool(
+        expects_article = bool(
             article and event["kind"] in ("primary_visual", "overlay_visual")
         )
-        if is_article_event(event) != expected:
+        if is_article_event(event) != expects_article:
             raise _error("article presentation needs its exact frame sequence")
-        if not expected:
+        if not expects_article:
             continue
         composite = event["articleFrameComposite"]
         shot = composite["shot"]
         if (
-            delivery is None
+            article is None
+            or delivery is None
             or composite["inventoryHash"] != delivery["inventoryHash"]
             or shot not in shots
             or shot["payloadId"] != payload_id
@@ -4629,11 +4630,11 @@ def _validate_delivery_view(
     article_artifacts: dict[str, _InputArtifact] = {}
     for event in filter(is_article_event, manifest["events"]):
         event_id = event["eventId"]
-        key, relative = sequence_frame_location(event_id, 0)
+        key, frame_relative = sequence_frame_location(event_id, 0)
         artifact = artifacts.get(key)
         if (
             artifact is None
-            or artifact.relative_path != relative
+            or artifact.relative_path != frame_relative
             or artifact.kind != "article"
         ):
             raise _error("article sequence has no independently verified first frame")

@@ -2,6 +2,7 @@
 
 import hashlib
 from io import BytesIO
+from typing import Any
 
 import pytest
 from PIL import Image
@@ -9,7 +10,7 @@ from vera_timeline_agent.article_frame_render import ArticleFrameRenderer
 from vera_timeline_agent.build_jobs import BuildJobError
 
 
-def _fixture():
+def _fixture() -> tuple[bytes, dict[str, Any]]:
     page = Image.new("RGB", (128, 192), (200, 200, 200))
     page.paste((100, 100, 100), (0, 72, 128, 192))
     buffer = BytesIO()
@@ -22,7 +23,7 @@ def _fixture():
     return raw, plan
 
 
-def _sample(**changes):
+def _sample(**changes: Any) -> dict[str, Any]:
     return {
         "recordFrame": 10,
         "crop": {"x": 0, "y": 0, "width": 1280},
@@ -33,7 +34,7 @@ def _sample(**changes):
     }
 
 
-def test_exact_capture_crop_white_margin_and_camera_motion():
+def test_exact_capture_crop_white_margin_and_camera_motion() -> None:
     raw, plan = _fixture()
     renderer = ArticleFrameRenderer(raw, plan, (128, 72))
     wide = Image.open(
@@ -49,7 +50,7 @@ def test_exact_capture_crop_white_margin_and_camera_motion():
     assert lower.getpixel((64, 30)) == (100, 100, 100)
 
 
-def test_highlight_strength_overlap_fade_and_feather():
+def test_highlight_strength_overlap_fade_and_feather() -> None:
     raw, plan = _fixture()
     renderer = ArticleFrameRenderer(raw, plan, (128, 72))
     boxes = [
@@ -67,10 +68,12 @@ def test_highlight_strength_overlap_fade_and_feather():
             renderer.render(_sample(dimOpacity=0.5, featherPageUnits=40, boxes=boxes))
         )
     )
-    assert 100 < soft.getpixel((19, 30))[0] < 150
+    pixel = soft.getpixel((19, 30))
+    assert isinstance(pixel, tuple)
+    assert 100 < pixel[0] < 150
 
 
-def test_stale_bytes_dimensions_or_unbounded_output_refused():
+def test_stale_bytes_dimensions_or_unbounded_output_refused() -> None:
     raw, plan = _fixture()
     with pytest.raises(BuildJobError, match="frozen capture"):
         ArticleFrameRenderer(raw + b"changed", plan, (128, 72))

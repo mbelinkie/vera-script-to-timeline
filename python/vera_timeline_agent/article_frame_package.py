@@ -133,7 +133,7 @@ def _layout(
         "duplicate article occurrence",
     )
     prefix = f"Builds/{build}/Article"
-    files = {
+    files: dict[str, tuple[str, str, str, int | None]] = {
         INVENTORY_KEY: (
             "inventory.json",
             f"{prefix}/inventory.json",

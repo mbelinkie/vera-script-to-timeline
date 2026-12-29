@@ -2,6 +2,8 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
@@ -12,9 +14,11 @@ from vera_timeline_agent.build_composition import FrozenBuildSnapshot
 from vera_timeline_agent.build_jobs import BuildJobError, NeedsAction, StageContext
 from vera_timeline_agent.build_stage_receipt import canonical_json, hash_file
 
+Staging = tuple[FrozenBuildSnapshot, Path, Path, list[tuple[int, int]]]
+
 
 @pytest.fixture
-def staging(tmp_path, monkeypatch):
+def staging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Staging:
     source = tmp_path / "capture.png"
     Image.new("RGB", (128, 192), (200, 200, 200)).save(source)
     source_digest = hash_file(source)
@@ -51,7 +55,7 @@ def staging(tmp_path, monkeypatch):
         {},
         root,
     )
-    entry = {
+    entry: dict[str, Any] = {
         "payloadId": "payload",
         "eventId": "event",
         "mediaReferenceId": "asset",
@@ -67,9 +71,15 @@ def staging(tmp_path, monkeypatch):
             "input": {"groups": []},
         },
     }
-    batches = []
+    batches: list[tuple[int, int]] = []
 
-    def bridge(kind, doc, deps, *, article_sample=None):
+    def bridge(
+        kind: str,
+        doc: Path,
+        deps: Path,
+        *,
+        article_sample: tuple[str, int, int] | None = None,
+    ) -> BridgeOutput:
         assert kind == "article-plan" and doc == document and deps == dependencies
         if article_sample:
             payload, first, last = article_sample
@@ -97,7 +107,9 @@ def staging(tmp_path, monkeypatch):
     return snapshot, dependencies, base_dir / "article-frames", batches
 
 
-def test_retained_article_on_accepted_cut_does_not_require_render(staging):
+def test_retained_article_on_accepted_cut_does_not_require_render(
+    staging: Staging,
+) -> None:
     snapshot, _, _, _ = staging
     document = json.loads(snapshot.build_document.read_bytes())
     block = document["activeDraft"]["blocks"][0]
@@ -109,7 +121,7 @@ def test_retained_article_on_accepted_cut_does_not_require_render(staging):
     assert stage.has_article_intent(snapshot.build_document)
 
 
-def test_stage_and_inspect_contiguous_frames(staging):
+def test_stage_and_inspect_contiguous_frames(staging: Staging) -> None:
     snapshot, dependencies, directory, batches = staging
     assert stage.has_article_intent(snapshot.build_document)
     index = stage.stage_article_frames(
@@ -176,7 +188,9 @@ def test_stage_and_inspect_contiguous_frames(staging):
         )
 
 
-def test_stage_refuses_stale_original_and_shared_budget(staging, monkeypatch):
+def test_stage_refuses_stale_original_and_shared_budget(
+    staging: Staging, monkeypatch: pytest.MonkeyPatch
+) -> None:
     snapshot, dependencies, directory, batches = staging
     wrong = replace(
         snapshot, input_hashes={**snapshot.input_hashes, "source:asset": "0" * 64}
@@ -201,7 +215,9 @@ def test_stage_refuses_stale_original_and_shared_budget(staging, monkeypatch):
     assert not directory.exists()
 
 
-def test_compile_port_rechecks_frames_before_binding(staging, monkeypatch):
+def test_compile_port_rechecks_frames_before_binding(
+    staging: Staging, monkeypatch: pytest.MonkeyPatch
+) -> None:
     snapshot, dependencies, directory, _ = staging
     context = StageContext(
         "project",
@@ -215,9 +231,11 @@ def test_compile_port_rechecks_frames_before_binding(staging, monkeypatch):
         lambda _: None,
         lambda: None,
     )
-    calls = []
+    calls: list[Path] = []
 
-    def compiler(kind, document, derived, *, article_base_dependencies):
+    def compiler(
+        kind: str, document: Path, derived: Path, *, article_base_dependencies: Path
+    ) -> BridgeOutput:
         assert kind == "compile"
         assert document == snapshot.build_document
         assert article_base_dependencies == dependencies
@@ -244,6 +262,7 @@ def test_compile_port_rechecks_frames_before_binding(staging, monkeypatch):
         port.execute(context, snapshot)
     assert len(calls) == 1
     assert not any(path.exists() for path in port.paths(context, snapshot).values())
+    assert index is not None
     shot = json.loads(index.read_bytes())["shots"][0]
     frame = directory / shot["directory"] / "frame-000000.png"
     frame.write_bytes(frame.read_bytes() + b"tampered")
@@ -252,7 +271,7 @@ def test_compile_port_rechecks_frames_before_binding(staging, monkeypatch):
     assert len(calls) == 1
 
 
-def test_package_rejects_malformed_article_binding():
+def test_package_rejects_malformed_article_binding() -> None:
     from vera_timeline_agent.v2_package import V2PackageError, _validate_inputs
 
     with pytest.raises(V2PackageError):
@@ -261,7 +280,7 @@ def test_package_rejects_malformed_article_binding():
         _validate_inputs({}, {}, {"events": [{"articleFrameComposite": {}}]}, {})
 
 
-def test_article_base_preparation_preserves_legacy_intent(tmp_path):
+def test_article_base_preparation_preserves_legacy_intent(tmp_path: Path) -> None:
     from vera_timeline_agent.media_preparation import MediaTools
     from vera_timeline_agent.prep_media_pages import bind_page_captures
 
@@ -309,8 +328,8 @@ def test_article_base_preparation_preserves_legacy_intent(tmp_path):
 
 
 def test_article_still_key_equivalence_requires_exact_verified_source(
-    staging, monkeypatch
-):
+    staging: Staging, monkeypatch: pytest.MonkeyPatch
+) -> None:
     snapshot, dependencies, directory, _ = staging
     original = dependencies.with_name("original.json")
     descriptor = {
@@ -327,7 +346,7 @@ def test_article_still_key_equivalence_requires_exact_verified_source(
         {**descriptor, "preparedMediaRequirementKey": "new-key"}
     ]
     dependencies.write_bytes(canonical_json(prepared))
-    needs = {
+    needs: dict[str, Any] = {
         "ok": True,
         "requirements": [
             {
@@ -354,7 +373,9 @@ def test_article_still_key_equivalence_requires_exact_verified_source(
         lambda: None,
     )
 
-    def compiler(kind, document, derived, *, article_base_dependencies):
+    def compiler(
+        kind: str, document: Path, derived: Path, *, article_base_dependencies: Path
+    ) -> BridgeOutput:
         return BridgeOutput(
             kind,
             hash_file(document),
@@ -389,7 +410,9 @@ def test_article_still_key_equivalence_requires_exact_verified_source(
         port._checked_compile(context, snapshot)
 
 
-def test_package_uses_exact_derived_article_inputs_and_rechecks_inventory(staging):
+def test_package_uses_exact_derived_article_inputs_and_rechecks_inventory(
+    staging: Staging,
+) -> None:
     from vera_timeline_agent.build_package_stage import PackageStagePort, package_inputs
 
     snapshot, base, directory, _ = staging
@@ -420,6 +443,7 @@ def test_package_uses_exact_derived_article_inputs_and_rechecks_inventory(stagin
     _, delivery, paths = port.verified_inputs(context, snapshot, verify_only=False)
     assert paths["articleDependencies"] == inputs["dependencies"]
     assert paths["articleFrameInventory"] == inputs["articleFrameInventory"]
+    assert delivery is not None and index is not None
     assert delivery["inventoryHash"] == "sha256:" + hash_file(index)
     PackageStagePort._verify_article_inputs(context, snapshot)
     derived = inputs["dependencies"]
@@ -428,6 +452,7 @@ def test_package_uses_exact_derived_article_inputs_and_rechecks_inventory(stagin
     with pytest.raises(BuildJobError, match="compiler dependency binding changed"):
         PackageStagePort._verify_article_inputs(context, snapshot)
     derived.write_bytes(original)
+    assert index is not None
     shot = json.loads(index.read_bytes())["shots"][0]
     frame = directory / shot["directory"] / "frame-000000.png"
     frame.write_bytes(frame.read_bytes() + b"changed")
@@ -435,7 +460,9 @@ def test_package_uses_exact_derived_article_inputs_and_rechecks_inventory(stagin
         PackageStagePort._verify_article_inputs(context, snapshot)
 
 
-def test_package_rejects_orphan_article_delivery_on_legacy_document(staging):
+def test_package_rejects_orphan_article_delivery_on_legacy_document(
+    staging: Staging,
+) -> None:
     from vera_timeline_agent.build_package_stage import package_inputs
 
     snapshot, base, directory, _ = staging
@@ -460,7 +487,9 @@ def test_package_rejects_orphan_article_delivery_on_legacy_document(staging):
         package_inputs(context, snapshot)
 
 
-def test_verified_article_inputs_reject_base_change_during_replan(staging, monkeypatch):
+def test_verified_article_inputs_reject_base_change_during_replan(
+    staging: Staging, monkeypatch: pytest.MonkeyPatch
+) -> None:
     snapshot, base, directory, _ = staging
     context = StageContext(
         "project",
@@ -477,9 +506,9 @@ def test_verified_article_inputs_reject_base_change_during_replan(staging, monke
     stage.stage_article_frames(
         snapshot, base, directory, renew=lambda: None, verify_only=False
     )
-    original = build_compile_stage.verify_article_delivery
+    original = stage.verify_article_delivery
 
-    def changed(*args, **kwargs):
+    def changed(*args: Any, **kwargs: Any) -> dict[str, Any] | None:
         verified = original(*args, **kwargs)
         base.write_bytes(base.read_bytes() + b" ")
         return verified
@@ -494,7 +523,9 @@ def test_verified_article_inputs_reject_base_change_during_replan(staging, monke
     )["articleDependencies"].exists()
 
 
-def test_article_package_copies_and_rechecks_exact_frame_inventory(staging, tmp_path):
+def test_article_package_copies_and_rechecks_exact_frame_inventory(
+    staging: Staging, tmp_path: Path
+) -> None:
     from vera_timeline_agent.article_frame_package import article_package_files
     from vera_timeline_agent.v2_package import _copy_artifact, _InputArtifact
 
@@ -505,6 +536,7 @@ def test_article_package_copies_and_rechecks_exact_frame_inventory(staging, tmp_
     delivery = stage.verify_article_delivery(
         snapshot, base, directory, renew=lambda: None
     )
+    assert delivery is not None and index is not None
     shot = delivery["shots"][0]
     deps = {**json.loads(base.read_bytes()), "articleFrameDelivery": delivery}
     event = {
@@ -517,7 +549,7 @@ def test_article_package_copies_and_rechecks_exact_frame_inventory(staging, tmp_
             "shot": shot,
         },
     }
-    manifest = {
+    manifest: dict[str, Any] = {
         "buildId": "build",
         "timeline": {"width": 32, "height": 18, "frameRate": shot["frameRate"]},
         "sources": [{"id": "source", "mediaReferenceId": "asset"}],
@@ -559,11 +591,11 @@ def test_article_package_copies_and_rechecks_exact_frame_inventory(staging, tmp_
 
 
 def test_article_view_and_otio_use_the_complete_sequence_not_the_original(
-    staging, tmp_path
-):
+    staging: Staging, tmp_path: Path
+) -> None:
     import copy
 
-    import opentimelineio as otio
+    import opentimelineio as otio  # type: ignore[import-untyped]
     from vera_timeline_agent import v2_package as package
     from vera_timeline_agent.article_frame_package import article_package_files
     from vera_timeline_agent.ordinary_pdf_package import replaced_source_ids
@@ -576,6 +608,7 @@ def test_article_view_and_otio_use_the_complete_sequence_not_the_original(
     delivery = stage.verify_article_delivery(
         snapshot, base, directory, renew=lambda: None
     )
+    assert delivery is not None and index is not None
     shot = delivery["shots"][0]
     deps = {**json.loads(base.read_bytes()), "articleFrameDelivery": delivery}
     event = {
@@ -591,7 +624,7 @@ def test_article_view_and_otio_use_the_complete_sequence_not_the_original(
             "shot": shot,
         },
     }
-    manifest = {
+    manifest: dict[str, Any] = {
         "id": "manifest",
         "buildId": "build",
         "timeline": {
