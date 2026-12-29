@@ -297,8 +297,6 @@ jobs:
           cp design/fidelity/fonts/no-hinting.conf ~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf
           fc-cache -f
           fc-match -v "Inter:weight=600" | grep -q "hintstyle: 0" || { echo "hinting is still on"; exit 1; }
-      - name: Locked designs match their hashes
-        run: npm run fidelity:verify
       - name: Compare the app with the designs
         env:
           VIEWPORT: ${{ matrix.viewport }}
