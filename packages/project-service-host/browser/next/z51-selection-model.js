@@ -2,6 +2,7 @@
 // strict committed identity guard. The toolbar/menu owns no model mutations.
 import { captureMoveRow, resolveMoveRow } from "./z53-card-drag-model.js";
 import { captureSelectedDrop, selectedDropPlacement } from "../visual-selection.js";
+import { captureStashWords, stashWordsCommand, captureWholeRowStash, wholeRowStashCommand } from "../stash-actions.js";
 
 const types = Object.freeze({
   placeholder: ["onscreen_placeholder", "Placeholder"],
@@ -141,4 +142,31 @@ export function resolveRowTransform(model, intent, newId) {
   return { command: { kind: "join_rows", rowId, direction: previous ? "previous" : "next",
     destinationRowId: target.id, words }, label: previous ? "Join to previous row" : "Join to next row",
     undoFocus, focus: { rowId: target.id, offset: previous ? target.text.length : 0 } };
+}
+
+// #2252: partial selections use the canonical word cut (including its anchor
+// and direction refusals). All tokens selected uses the existing whole-row
+// Stash rule, preserving row identity and the original return location.
+export function captureStashSelection(model, snapshot) {
+  const words = resolveSelection(model, snapshot);
+  if (!words) return null;
+  const row = model.activeDraft.blocks.find(block => block.id === snapshot.rowId);
+  const source = captureStashWords(model, row.id, snapshot.selection);
+  if (!source) return null;
+  const whole = row.tokens[0]?.id === words.startTokenId && row.tokens.at(-1)?.id === words.endTokenId;
+  const wholeRow = whole ? captureWholeRowStash(model, [row.id]) : null;
+  if (whole && !wholeRow) return null;
+  return Object.freeze({ kind: "stash", draftId: model.activeDraft.id ?? null, selection: snapshot,
+    source, wholeRow, relations: whole ? JSON.stringify([model.rowTransitions, model.rowAudioSpans, model.rowReferences]) : null });
+}
+
+export function resolveStashSelection(model, intent, newId) {
+  if (intent?.kind !== "stash") return null;
+  const fresh = captureStashSelection(model, intent.selection);
+  if (!fresh || JSON.stringify(fresh) !== JSON.stringify(intent)) return null;
+  const command = fresh.wholeRow ? wholeRowStashCommand(model, fresh.wholeRow, newId)
+    : stashWordsCommand(model, fresh.source, newId);
+  return { command, label: "Stash words",
+    undoFocus: { rowId: fresh.source.rowId, offset: fresh.selection.startOffset },
+    focus: { selector: "#next-z11-row2 [data-undo]" } };
 }

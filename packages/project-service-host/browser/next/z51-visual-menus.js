@@ -1,7 +1,7 @@
 import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-camera-data.js";
 import { captureMoveRow } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";
-import { capturePlacement, captureStashCard } from "./z51-card-action-model.js";
+import { capturePlacement, captureStashCard, graphicOverlayFor, captureGraphicOverlay, removeGraphicOverlayFor } from "./z51-card-action-model.js";
 import { canAddWallOfText } from "../visual-only-actions.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
@@ -51,6 +51,14 @@ export function visualOf(savedDocument, rowId, slotId) {
   if (row.type === "narration") {
     const placed = (row.primaryVisualSequence?.slots ?? []).filter(item => item.id === slotId);
     const waiting = (row.unattachedVisuals ?? []).filter(item => item.slotId === slotId);
+    if ((row.overlayEvents ?? []).some(event => event.id === slotId)) {
+      const found = graphicOverlayFor(savedDocument, rowId, slotId);
+      const overlayBasis = found && captureGraphicOverlay(savedDocument, rowId, slotId, found.event.payload.payloadId);
+      if (!found || !Number.isSafeInteger(found.event.version) || found.event.version < 1) return null;
+      return { rowId, slotId, kind: "graphic", words: false, cutaway: false, pinned: false, placement: "overlay",
+        payloadId: found.event.payload.payloadId, overlayBasis,
+        overlayDelete: !!removeGraphicOverlayFor(savedDocument, overlayBasis) };
+    }
     if (placed.length + waiting.length !== 1) return null;
     const slot = placed[0];
     if (slot) {
@@ -84,14 +92,16 @@ export function visualOf(savedDocument, rowId, slotId) {
   const payloadId = payload?.payloadId;
   const renameBasis = (kind === "clip" || kind === "still") && capturePlacement(savedDocument, rowId, slotId, payloadId);
   const stashBasis = STASHABLE.includes(kind) && captureStashCard(savedDocument, rowId, slotId, payloadId);
+  const stashRefused = placement !== "standalone" && kind === "capture" && payload.pageCues?.length;
   return { rowId, slotId, kind, words, cutaway, pinned: !!(pin || payload?.researchStill), placement,
-    ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}), ...(stashBasis ? { stashBasis } : {}) };
+    ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}),
+    ...(stashBasis ? { stashBasis } : {}), ...(stashRefused ? { stashRefused: true } : {}) };
 }
 
 // The current host's delete and type-change commands address narration slots,
 // including waiting slots, not visual-only rows. Never manufacture such a command.
 // On Camera in the middle of a visual is a cutaway of it: deleting it gives the words back to that visual.
-const canDelete = visual => !!visual && (visual.kind !== "oc" || !!visual.cutaway) && visual.placement !== "standalone";
+const canDelete = visual => !!visual && (visual.kind !== "oc" || !!visual.cutaway) && !["standalone", "overlay"].includes(visual.placement);
 // On Camera isn't a saved visual: a new type is a new visual on exactly its words, so only types with no source to pick.
 const CAMERA_TO = { capture: "web_capture", placeholder: "onscreen_placeholder", needfind: "need_to_find", undefined: "visual_undefined" };
 const canChange = (visual, type) => visual?.kind === "oc" ? !!visual.camera && Object.hasOwn(CAMERA_TO, type) : canDelete(visual) && !visual.pinned &&
@@ -105,7 +115,11 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, commentAnchor, camera }) {
+export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete }) {
+  if (placement === "overlay") return { label: "Graphic actions", items: [
+    ...(commentAnchor ? [entry("Comment", "comment")] : []),
+    ...(overlayBasis && overlayDelete ? [entry("Delete", "delete")] : []),
+  ] };
   const visual = canDelete({ kind, cutaway, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
@@ -114,10 +128,11 @@ export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = f
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", (kind === "oc" ? camera : visual && !pinned) ? "type" : null));
   if (stashBasis) items.push(entry("Stash", "stash"));
+  else if (stashRefused) items.push(entry("Stash", null, "Stash the whole row to keep this page picture’s saved pin, cues and framing."));
   if (commentAnchor !== null) items.push(entry("Comment", commentAnchor ? "comment" : null));
   items.push(entry("Delete", visual && !standalone ? "delete" : null));
   return { label: (KIND_NAME[kind] || "Visual") + " actions",
-    items: items.filter(item => item.action) };
+    items: items.filter(item => item.action || item.label === "Stash") };
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
@@ -148,6 +163,8 @@ export function selectionMenu(words, shortcut, graphics = false, picker = false)
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
 export function menuAction(action, { visual, rowId, wallAllowed }, newId) {
+  if (visual?.placement === "overlay") return action === "delete" && visual.overlayBasis && visual.overlayDelete
+    ? { command: { kind: "graphic_delete_intent", basis: visual.overlayBasis }, label: "Delete Graphic" } : null;
   if (action === "stash" && visual?.stashBasis) {
     return { command: { kind: "stash_card_intent", basis: visual.stashBasis }, label: "Stash " + SHORT_NAME[visual.kind] };
   }
@@ -197,6 +214,7 @@ export function renderMenu(document, viewport, menu) {
       ? itemMeta.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label, "0.0.1.0.0:text": choice.meta })
       : item.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label });
     if (choice.action) node.setAttribute("data-z51-action", choice.action);
+    else if (choice.meta) node.setAttribute("aria-disabled", "true");
     else node.setAttribute("data-z51-unwired", "");
     root.append(node);
   }
@@ -221,6 +239,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const footage = edits.openFootage && footageCardForNode(savedDocument, button.closest("[data-z31-footage]"), footageIndex ??= footageCardIndex(savedDocument));
     const trim = !!footageTrimSelector(footage);
     let visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    const graphicCard = button.closest("[data-z33-card]");
+    if (visual?.kind === "graphic" && (!graphicCard && visual.placement === "overlay" ||
+        graphicCard && (graphicCard.getAttribute("data-z33-card") !== visual.slotId ||
+          graphicCard.getAttribute("data-z33-payload") !== visual.payloadId))) continue;
     if (visual && onReselect && canReselect(savedDocument, rowId, visual.slotId)) visual = { ...visual, reselect: true };
     if (visual && trim) visual = { ...visual, trim: true };
     if (!visual && trim && footage.kind === "visual_only" && footage.placementId === footage.rowId)
@@ -241,6 +263,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
         button.setAttribute("hidden", "");
       }
+      if (visual?.kind === "graphic") for (const { name } of [...button.attributes])
+        if (unwiredMark.test(name)) button.removeAttribute(name);
       button.setAttribute("aria-disabled", "true");
       button.removeAttribute("aria-haspopup");
       button.removeAttribute("aria-expanded");
@@ -361,6 +385,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!row || row.state === "excluded" || !trigger.visual && basis?.type !== trigger.basis.type) return null;
     let visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
     if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway", "payloadId"].some(key => visual[key] !== trigger.visual[key]))) return null;
+    const graphicCard = trigger.button.closest("[data-z33-card]");
+    if (visual?.kind === "graphic" && (!graphicCard && visual.placement === "overlay" ||
+        graphicCard && (graphicCard.getAttribute("data-z33-card") !== visual.slotId ||
+          graphicCard.getAttribute("data-z33-payload") !== visual.payloadId))) return null;
     for (const key of ["renameBasis", "stashBasis"]) if (visual && !trigger.visual[key]) delete visual[key];
     if (visual && trigger.visual.camera) visual.camera = captureCameraFraming(state.document, trigger.rowId,
       liveCameraCard(savedDocument, state.document, trigger.rowId, trigger.visual.camera));
@@ -527,6 +555,11 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       if (edits.state()?.save !== "saved") { if (stillOpen) close(false); return; }
       const live = liveTrigger(trigger);
       if (!live) { if (stillOpen) close(false); return; }
+      if (live.visual?.placement === "overlay" &&
+          JSON.stringify(live.visual.overlayBasis) !== JSON.stringify(selected.overlayBasis)) {
+        if (stillOpen) close(false);
+        return;
+      }
       const choices = action === "type" ? cardMenu(live.visual) : live.visual
         ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
       if (!choices.items.some(item => item.action === action)) { if (stillOpen) close(false); return; }
@@ -596,7 +629,11 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       if (open?.trigger === trigger) close(false);
       else {
         if (open) close(false, true);
-        show(trigger, live.visual ? cardMenu(live.visual) : addMenu(live), keyboard);
+        const menu = live.visual ? cardMenu(live.visual) : addMenu(live);
+        if (menu.items.length) {
+          show(trigger, menu, keyboard);
+          if (live.visual?.placement === "overlay") open.overlayBasis = live.visual.overlayBasis;
+        }
       }
     } else if (trigger) {
       close(false);

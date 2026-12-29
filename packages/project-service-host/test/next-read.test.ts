@@ -143,6 +143,31 @@ it("uses the real account gateway with CSRF and read-only memberships, not a loc
   } finally { await h.stop(); }
 }, 90_000);
 
+it("retries once and withholds the code when either project read still refuses the account token", async () => {
+  const projectId = randomUUID();
+  const path = "/authoring/projects/" + projectId;
+  const actorIds = [randomUUID(), randomUUID()];
+  let accountReads = 0;
+  const request = vi.fn<typeof fetch>((url, options) => {
+    const csrf = new Headers(options?.headers).get("X-VERA-CSRF");
+    if (url === "/authoring/account") {
+      expect(csrf).toBeNull();
+      return Promise.resolve(Response.json({
+        mode: "account", actorId: actorIds[accountReads], csrfToken: `token-${++accountReads}`,
+      }));
+    }
+    expect(csrf).toBe(`token-${accountReads}`);
+    return Promise.resolve(Response.json({
+      error: url === path ? "action_not_allowed" : "csrf_required",
+    }, { status: 403 }));
+  });
+  await expect(readProjectSession(projectId, "", request)).rejects.not.toHaveProperty("memberCode");
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    "/authoring/account", path, path + "/document",
+    "/authoring/account", path, path + "/document",
+  ]);
+});
+
 it("rejects invalid links without requests, malformed receipts and account errors without local fallback", async () => {
   const projectId = randomUUID();
   const request = vi.fn<typeof fetch>(() => Promise.resolve(Response.json({ error: "denied" }, { status: 401 })));

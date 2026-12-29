@@ -509,6 +509,7 @@ def test_table_append_configures_one_exact_v4_carrier(
     }
     item: Any = _TitleItem()
     properties: dict[str, Any] = {}
+
     def set_properties(values: dict[str, Any]) -> bool:
         properties.update(values)
         return True

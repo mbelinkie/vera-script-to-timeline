@@ -63,7 +63,7 @@ import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { isPlainResearchClipV2, plainResearchClipBuildRefusalV2 } from "./research-plain-clip.js";
 import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
-import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, assignSoundLanes, spareSoundTrack, ROW_AUDIO_LANES } from "./row-audio-music.js";
+import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, fitRowAudioFadeOutFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, assignSoundLanes, spareSoundTrack, ROW_AUDIO_LANES } from "./row-audio-music.js";
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2 } from "./row-audio-cue.js";
 import { applyRowAudioDucking } from "./row-audio-ducking.js";
 import { EV24_SETTING_HASH, EV24_MINIMUM_FRAMES } from "./ev24-identity.ts";
@@ -513,6 +513,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
         if (!savedIn) fadeInFrames = byDefault(savedOut ? fadeOutFrames : 0);
         if (!savedOut) fadeOutFrames = byDefault(savedIn ? fadeInFrames : 0);
       }
+      fadeOutFrames = fitRowAudioFadeOutFrames(fadeInFrames, fadeOutFrames, cueFrames);
     } catch (error) {
       blockPlacement(error instanceof Error ? error.message : String(error));
       continue;
@@ -2875,8 +2876,13 @@ function productionNoteFrame(
     return blocks[index]?.type === "section" ? nextStart(index) : rowStart(anchor.blockId);
   }
   if (anchor.kind === "card") {
+    const block = blocks.find(candidate => candidate.id === anchor.blockId);
+    const overlay = block?.type === "narration" && block.overlayEvents.some(event =>
+      event.id === anchor.cardId && event.payload.kind === "visual" && event.payload.pictureKind === "graphic");
     const starts = events.filter(({ provenance }) => provenance.blockId === anchor.blockId &&
-      (provenance.slotId === anchor.cardId || provenance.payloadId === anchor.cardId)).map((event) => event.recordRange.startFrame);
+      (overlay ? provenance.overlayEventId === anchor.cardId :
+        provenance.slotId === anchor.cardId || provenance.overlayEventId === null && provenance.payloadId === anchor.cardId))
+      .map((event) => event.recordRange.startFrame);
     return starts.length ? Math.min(...starts) : null;
   }
   const row = rows.find((candidate): candidate is TimedRow => candidate.kind === "narration" && candidate.block.id === anchor.blockId);

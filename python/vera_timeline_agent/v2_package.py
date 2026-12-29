@@ -2503,11 +2503,17 @@ def _validate_music_event(
         or type(music["gainDb"]) not in {int, float}
         or music["gainDb"] != gain
         or _safe_frame(music["fadeInFrames"], "music fade-in") != fade_frames("In")
-        or _safe_frame(music["fadeOutFrames"], "music fade-out") != fade_frames("Out")
+        or _safe_frame(music["fadeOutFrames"], "music fade-out")
+        != fit_fade_out_frames(fade_frames("In"), fade_frames("Out"), cue_frames)
     ):
         raise _error(
             f"music event {event_id} duration, gain or fades differ from signed span"
         )
+
+
+def fit_fade_out_frames(fade_in: int, fade_out: int, cue_frames: int) -> int:
+    """The fade-out Resolve will hold (see `fitRowAudioFadeOutFrames`, #1194)."""
+    return max(0, min(fade_out, cue_frames - 1 - fade_in))
 
 
 def _validate_row_audio_ducking(

@@ -1349,7 +1349,13 @@ def _still_source_frame_duration(
     ):
         raise StudioSpikeError("timeline frame rate is invalid")
     target_rate = Fraction(numerator, denominator)
-    return math.ceil(Fraction(duration_frames) * Fraction(source_rate) / target_rate)
+    # Resolve's 29.97 display label represents the exact NTSC source clock.
+    source_clock = (
+        Fraction(30000, 1001)
+        if source_rate == Decimal("29.97")
+        else Fraction(source_rate)
+    )
+    return math.ceil(duration_frames * source_clock / target_rate)
 
 
 def _frame_timecode(frame: int) -> str:

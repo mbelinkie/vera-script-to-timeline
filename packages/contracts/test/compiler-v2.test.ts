@@ -1566,7 +1566,7 @@ describe("#100 verified A5 music compilation", () => {
       expectedRevision: 0, sourceInFrame: 24 }, deps);
     expect(trim).toMatchObject({ ok: true, undoLabel: "Change source trim" });
     expect(trim.document).toEqual({ ...doc, rowEditRevision: 1, rowAudioSpans: [{ ...span, timing: { ...timing, sourceInFrame: 24 } }] });
-    for (const [fadeOutMs, fadeOutFrames] of [[500, 12], [3000, 72]] as const) {
+    for (const [fadeOutMs, fadeOutFrames] of [[500, 12], [3000, 71]] as const) {
       const fade = editMusicCueSettingsV2(trim.document, 1, { kind: "set_music_cue_fade_out", cueId: span.id,
         expectedRevision: 1, fadeOutMs }, deps);
       expect(fade).toMatchObject({ ok: true, undoLabel: "Change fade" });
@@ -1628,7 +1628,7 @@ describe("#100 verified A5 music compilation", () => {
     expect(valid.document.rowAudioSpans![0]!.timing).toEqual({ ...span.timing, sourceInFrame: 18 });
     expect(compile(valid.document, deps).manifest.events.find((event) => event.music?.spanId === span.id)).toMatchObject({
       sourceRange: { startFrame: 18, endFrame: 90 }, recordRange: { startFrame: 54, endFrame: 126 },
-      music: { fadeOutFrames: 72 },
+      music: { fadeOutFrames: 65 },
     });
     const invalid = editMusicCueSettingsV2(doc, 0, { ...command, sourceInFrame: 24 }, deps);
     expect(invalid.ok).toBe(false);
@@ -5946,8 +5946,8 @@ describe("#1035 saved audio compatibility", () => {
     expect(build({ fadeInMs: 0 })).toEqual([0, 24]);
     expect(build({ fadeOutMs: 500 })).toEqual([24, 12]);
     expect(build({ fadeInFrames: 6 })).toEqual([6, 24]);
-    // An earlier Music record may save a fade-out as long as the whole cue.
-    expect(build({ fadeOutMs: 2000 })).toEqual([0, 48]);
+    // An earlier Music record may save a fade-out as long as the whole cue; Resolve holds one frame less.
+    expect(build({ fadeOutMs: 2000 })).toEqual([0, 47]);
     expect(build({}, 15)).toEqual([7, 7]);
     expect(build({}, 1)).toEqual([0, 0]);
   });
@@ -6279,4 +6279,26 @@ describe("#943 compiler encodedBars intent", () => {
       { kind: "primary_visual", payloadId: payload.payloadId, bars: explicit },
     ]);
   });
+});
+
+it("places a production note at the exact graphic overlay, not the picture underneath or payload alias", () => {
+  const { doc, deps, overlay } = lowerThirdFixture({
+    country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+  });
+  const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+  deps.narrationTimingMaps[0]!.tokens[0].startTime = { numerator: 1, denominator: 4 };
+  if (overlay.payload.kind !== "visual") throw new Error("Expected graphic");
+  const result = compileTimelineV2(doc, { ...deps, productionNotes: [
+    { threadId: id(900), note: "Review lower third", status: "attached",
+      anchor: { kind: "card", blockId: row.id, cardId: overlay.id } },
+    { threadId: id(901), note: "Wrong alias", status: "attached",
+      anchor: { kind: "card", blockId: row.id, cardId: overlay.payload.payloadId } },
+  ] });
+  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+  const graphic = result.manifest.events.find(event => event.provenance.overlayEventId === overlay.id)!;
+  const marker = result.manifest.events.find(event => event.marker?.supportingItemId === id(900));
+  expect(graphic.recordRange.startFrame).toBe(6);
+  expect(marker?.recordRange.startFrame).toBe(graphic.recordRange.startFrame);
+  expect(result.manifest.events.some(event => event.marker?.supportingItemId === id(901))).toBe(false);
+  expect(result.report.diagnostics.some(item => item.code === "PRODUCTION_NOTE_OMITTED" && item.entity.id === id(901))).toBe(true);
 });
