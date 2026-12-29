@@ -208,6 +208,12 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
       controlsChanged();
     }
   }
+  // Loading the embed temporarily disables Play. Keep keyboard focus inside
+  // the Stash player instead of letting the browser drop it onto <body>, where
+  // Escape would no longer reach the panel. Do not steal focus on replay.
+  play.addEventListener("click", () => {
+    if (doc.activeElement === play && !media.querySelector("iframe")) panel.focus({ preventScroll: true });
+  }, true);
   const player = mountFootagePlayer(panel, { onClose: close, onTime: showTime });
   panel.addEventListener("keydown", event => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
