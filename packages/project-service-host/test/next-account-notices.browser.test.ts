@@ -185,7 +185,10 @@ it.each(["reconnect", "reload"])("#2501 offers the original offline line after a
     } else await reconnect(b);
     await expect.poll(() => texts(b), { timeout: 45_000 }).toHaveLength(3);
     await shows(b, split);
-    await expect.poll(() => status(b)).toBe("Input not applied; copy your pending text here: one two three four");
+    // A live refusal and an earlier visit's held edit use different copy prompts.
+    await expect.poll(() => status(b)).toBe(how === "reload"
+      ? "Input not applied; copy your pending text here: one two three four"
+      : "This change wasn’t saved. Copy it here: one two three four");
     await shows(a, split);
     expect(await savedTexts(h)).toEqual(split);
   });
