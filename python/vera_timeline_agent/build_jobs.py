@@ -591,7 +591,7 @@ class BuildJobStore:
                                 (job_id, active_stage),
                             )
                         connection.execute(
-                            "UPDATE jobs SET status='failed',last_error=?,updated_at=?,"
+                            "UPDATE jobs SET status='failed',last_error=?,problem_json=NULL,updated_at=?,"
                             "active_stage=NULL,lease_worker=NULL,lease_until=NULL "
                             "WHERE id=?",
                             (str(error), now, job_id),

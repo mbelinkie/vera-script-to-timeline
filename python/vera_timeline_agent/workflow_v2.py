@@ -64,7 +64,7 @@ from .resolve_studio_versions import (
 )
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_graphics_runtime import BadgeBuildCopy
-from .studio_spike import _project_settings, _still_source_frame_duration
+from .studio_spike import StudioSpikeError, _project_settings, _still_source_frame_duration
 from .transition_delivery_v2 import (
     TransitionRefusal,
     add_edge_wipes_to_otio,
@@ -482,7 +482,12 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     root_value = value["packageDir"]
     if not isinstance(root_value, str) or not os.path.isabs(root_value):
         raise WorkflowV2Error("attestation packageDir must be absolute")
-    root = _regular_absolute(Path(root_value), "package", directory=True)
+    try:
+        root = _regular_absolute(Path(root_value), "package", directory=True)
+    except WorkflowV2Error as error:
+        if isinstance(error.__cause__, FileNotFoundError):
+            raise PackageChangedError("attested package is missing") from error
+        raise
     if str(root) != root_value or root == Path(root.anchor):
         raise WorkflowV2Error("attestation packageDir must be canonical and non-root")
     if absolute.is_relative_to(root):
@@ -4940,7 +4945,8 @@ def run_workflow_delivery_v2(
                 getattr(connected, "suffix", "") or connected_identity not in BUILD_IDENTITIES
             )):
                 result["reasonCode"] = BuildProblemCode.UNSUPPORTED_RESOLVE
-            raise WorkflowV2Error(result["refusal"])
+            # An unavailable connection does not establish the edition or build.
+            raise RuntimeError(result["refusal"])
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
@@ -5389,7 +5395,7 @@ def run_workflow_delivery_v2(
                 pass
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
-        if isinstance(error, WorkflowV2Error):
+        if isinstance(error, (WorkflowV2Error, StudioSpikeError)):
             if project_created:
                 result["reasonCode"] = BuildProblemCode.STOPPED_PARTWAY
             elif not mutation_started:

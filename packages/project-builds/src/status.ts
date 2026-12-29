@@ -377,25 +377,16 @@ export class ProjectBuildStatusService {
       if ((dispatch.status === "leased" || dispatch.status === "running") &&
           dispatch.lease_expires_at !== null &&
           new Date(dispatch.lease_expires_at).getTime() <= new Date(now).getTime()) {
-        const last = (await db.query<{ stage_key: string | null; receipt_digest: string | null }>(
-          "SELECT stage_key,receipt_digest FROM stt_build_events WHERE project_id=$1 AND job_id=$2 " +
-          "AND lease_epoch=$3 ORDER BY id DESC LIMIT 1",
-          [projectId, jobId, dispatch.lease_epoch],
-        )).rows[0];
-        // This stage was dispatched and no result arrived under the lease.
-        const expiredReason = dispatch.status === "running" &&
-          last?.stage_key === "building_resolve_timeline" && last.receipt_digest === null
-          ? "build_interrupted" : "lease_expired";
         await db.query(
           "UPDATE stt_build_dispatches SET status='waiting_reconcile'," +
-            "reason_code=$4,lease_expires_at=NULL,updated_at=$3 " +
+            "reason_code='lease_expired',lease_expires_at=NULL,updated_at=$3 " +
             "WHERE project_id=$1 AND job_id=$2",
-          [projectId, jobId, now, expiredReason],
+          [projectId, jobId, now],
         );
         await appendEvent(db, projectId, jobId, "waiting_reconcile",
-          safeNumber(dispatch.lease_epoch), now, expiredReason, dispatch.assigned_agent_id);
+          safeNumber(dispatch.lease_epoch), now, "lease_expired", dispatch.assigned_agent_id);
         dispatch.status = "waiting_reconcile";
-        dispatch.reason_code = expiredReason;
+        dispatch.reason_code = "lease_expired";
       }
       const events = (await db.query<{
         id: string; lease_epoch: string | number; status: BuildStatus;
@@ -454,7 +445,7 @@ export class ProjectBuildStatusService {
         status: dispatch.status, reasonCode: disclosedBuildReason(dispatch.reason_code, role),
         ...(role === "producer" && isBuildProblemCode(dispatch.reason_code) && {
           recovery: buildRecovery(dispatch.reason_code),
-          partialProjectName: dispatch.partial_project_name,
+          ...(dispatch.partial_project_name !== null && { partialProjectName: dispatch.partial_project_name }),
         }),
         leaseEpoch: safeNumber(dispatch.lease_epoch), events, evidence,
         // Never return raw stored authoring JSON, local paths, credentials or agent tokens.

@@ -30,10 +30,12 @@ from vera_timeline_agent.build_composition import (
     StageEvidence,
 )
 from vera_timeline_agent.build_jobs import (
+    BuildStageProblem,
     CORE_STAGES,
     StageContext,
     publish_immutable_output,
 )
+from vera_timeline_agent.build_problems import BuildProblemCode
 from vera_timeline_agent.build_submission_inputs import (
     DEFAULT_IMAGE_BACKGROUND,
     DEFAULT_PRESENTER_FRAMING,
@@ -140,6 +142,7 @@ class FakeInputAuthority:
 class FakeTransport:
     data: dict[str, Any] = field(default_factory=manifest)
     reports: list[tuple[str, str, str | None, str | None]] = field(default_factory=list)
+    partial_names: list[str] = field(default_factory=list)
     inspections: list[tuple[str, str]] = field(default_factory=list)
     bar_reports: list[dict[str, Any]] = field(default_factory=list)
     transport_order: list[str] = field(default_factory=list)
@@ -171,9 +174,13 @@ class FakeTransport:
         status: str,
         receipt_digest: str | None,
         reason: str | None,
+        *,
+        partial_project_name: str | None = None,
     ) -> None:
         assert (job_id, epoch) == (JOB, 1)
         self.reports.append((stage, status, receipt_digest, reason))
+        if partial_project_name is not None:
+            self.partial_names.append(partial_project_name)
 
     def bar_results(self, job_id: str, epoch: int, report: dict[str, Any]) -> None:
         assert (job_id, epoch) == (JOB, 1)
@@ -318,6 +325,40 @@ def test_uncertain_port_retains_waiting_with_no_effect_or_native_success(
     )
     assert agent.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "waiting"
     assert port.calls == 0
+
+
+@pytest.mark.parametrize("code", list(BuildProblemCode))
+def test_build_problem_survives_restart_and_only_reports_public_fields(
+    tmp_path: Path, code: BuildProblemCode
+) -> None:
+    name = f"VERA Delivery {JOB} abcde1234567" if code == BuildProblemCode.STOPPED_PARTWAY else None
+
+    class InterruptedReport(FakeTransport):
+        def progress(
+            self, job_id: str, epoch: int, stage: str, status: str,
+            receipt_digest: str | None, reason: str | None,
+            *, partial_project_name: str | None = None,
+        ) -> None:
+            if reason is not None:
+                raise AgentTransportRefusal("lost report before delivery")
+            super().progress(job_id, epoch, stage, status, receipt_digest, reason,
+                             partial_project_name=partial_project_name)
+
+    class RefusingPort(FakePort):
+        def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
+            self.calls += 1
+            raise BuildStageProblem(code, "/private/path and raw error", partial_project_name=name)
+
+    port = RefusingPort()
+    with pytest.raises(AgentTransportRefusal, match="lost report"):
+        service(tmp_path, InterruptedReport(), port).run_one(JOB)
+    transport = FakeTransport()
+    restarted = service(tmp_path, transport, port)
+    assert restarted.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "waiting"
+    assert transport.reports == [(CORE_STAGES[0], "waiting_reconcile", None, code)]
+    assert transport.partial_names == ([] if name is None else [name])
+    assert transport.inspections == []
+    assert port.calls == 1
 
 
 def test_no_adapter_or_studio_never_run_native_or_provider(tmp_path: Path) -> None:

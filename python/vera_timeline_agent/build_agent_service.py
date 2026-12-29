@@ -1155,25 +1155,26 @@ class LocalBuildAgentService:
             )
             if prior is not None and not report_package(prior):
                 return "needs_action"
+
         def report_problem(state: Mapping[str, Any]) -> None:
             problem = state["problem"]
             stage = next(
                 (s["name"] for s in state["stages"] if s["status"] == state["status"]),
-                None,
+                "transport",
             )
-            if stage is not None:
-                label = "waiting_reconcile" if state["status"] == "waiting" else "failed"
-                self.transport.progress(
-                    job_id, epoch, stage, label, None,
-                    problem["reasonCode"] if problem else "local_stage_unverified",
-                    **({"partial_project_name": problem["partialProjectName"]}
-                       if problem and problem["partialProjectName"] is not None else {}),
-                )
+            label = "waiting_reconcile" if state["status"] == "waiting" else "failed"
+            self.transport.progress(
+                job_id, epoch, stage, label, None,
+                problem["reasonCode"] if problem else "local_stage_unverified",
+                partial_project_name=problem["partialProjectName"] if problem else None,
+            )
 
         if before["status"] in ("waiting", "failed"):
             report_problem(before)
             return str(before["status"])
-        requested = [s["name"] for s in before["stages"] if s["status"] == "requested"]
+        requested = [
+            s["name"] for s in before["stages"] if s["status"] in ("requested", "running")
+        ]
         if not requested:
             return str(before["status"])
         stage = str(requested[0])

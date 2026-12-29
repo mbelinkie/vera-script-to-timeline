@@ -237,7 +237,9 @@ class PackageStagePort:
                 checked_package(context, snapshot, attestation, hash_file(attestation))
             raise
         if result.build_id != snapshot.build_id:
-            raise BuildJobError("package build identity differs from frozen snapshot")
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_MISMATCH, "package build identity differs from frozen snapshot"
+            )
         inputs = package_inputs(context, snapshot)
         build = root / "Builds" / result.build_id
         for input_name, package_name in (
@@ -247,7 +249,8 @@ class PackageStagePort:
             ("report", "build-report.json"),
         ):
             if hash_file(inputs[input_name]) != hash_file(build / package_name):
-                raise BuildJobError(
+                raise BuildStageProblem(
+                    BuildProblemCode.PACKAGE_MISMATCH,
                     "package contains different compiler/frozen input bytes"
                 )
         return build / "package-verification.json"
@@ -259,6 +262,9 @@ class PackageStagePort:
             raise BuildJobError("wrong package publication stage")
         root = package_root(context, snapshot)
         if not root.exists():
+            attestation = VerifyPackageStagePort.attestation(context, snapshot)
+            if attestation.is_file():
+                checked_package(context, snapshot, attestation, hash_file(attestation))
             return Inspection(EffectState.ABSENT)
         if not root.is_dir() or not any(root.iterdir()):
             return Inspection(
@@ -290,7 +296,9 @@ class PackageStagePort:
             preparation_paths=prep,
         )
         if built.build_id != snapshot.build_id:
-            raise BuildJobError("published package uses a different build ID")
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_MISMATCH, "published package uses a different build ID"
+            )
         self._verify(context, snapshot)
 
 

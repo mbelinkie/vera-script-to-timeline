@@ -485,6 +485,8 @@ class BuildStudioStagePort:
             attestation, digest, self.authorization.request_id
         )
         if not _verified_result(live, target, digest):
+            if problem := _native_problem(live, target, digest):
+                raise problem
             return Inspection(
                 EffectState.UNCERTAIN, reason="native target no longer verified on host"
             )
