@@ -601,10 +601,10 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     const evidence = await readYouTubePresentationEvidence(research, config, head.document,
       value.rowId, value.payloadId, request.signal);
     const pins = owner.payload.youtubePresentation ??
-      (evidence.timing.status === "word" ? await port.selectedPins?.(head.document, value.rowId, value.payloadId) : undefined);
+      await port.selectedPins?.(head.document, value.rowId, value.payloadId);
     const raster = pins && owner.payload.youtubePresentation?.enabled ?
       await port.readCapture?.(head.document, value.rowId, value.payloadId, pins.capture, request.signal) : undefined;
-    const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster);
+    const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster, port.watchCaptureEnabled === true);
     if (projection?.capture) {
       // This advisory read uses the same project and authorization as the
       // saved document. A missing format must not block the editor.

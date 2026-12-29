@@ -2586,7 +2586,11 @@ export function applyRowEditV2(
     const candidateValidation = validateScriptDocumentV2(working);
     const invalid = candidateValidation.diagnostics.filter(d => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "YOUTUBE_PRESENTATION_INVALID"].includes(d.code));
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
-    if (!disabling && resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
+    // A page with no authored word cues needs only the verified source range
+    // for its default camera. Never fabricate word timing for cue edits.
+    const defaultCameraEnable = edit.kind === "set_enabled" && edit.enabled &&
+      candidate.frames.length === 0 && candidate.groups.length === 0 && proof!.timing.status !== "word";
+    if (!disabling && !defaultCameraEnable && resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
       return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
     }
     // Word identity did not change: fence narrated edits with slot/sequence

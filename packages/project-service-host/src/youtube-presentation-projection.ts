@@ -20,6 +20,7 @@ export type CaptureRaster = { pin: YouTubePresentationV2["capture"]; png: Uint8A
 /** Host-owned only. Must authorize the immutable raster for this exact placement;
  * a pin alone proves neither availability nor access to the bytes. */
 export type PresentationReadPort = {
+  watchCaptureEnabled?: boolean;
   selectedPins?: (document: ScriptDocumentV2, rowId: string, payloadId: string) => Promise<PresentationPins | undefined>;
   readCapture?: (document: ScriptDocumentV2, rowId: string, payloadId: string,
     pin: YouTubePresentationV2["capture"], signal: AbortSignal) => Promise<CaptureRaster | undefined>;
@@ -72,6 +73,7 @@ export type YouTubePresentationProjection = {
   capture: ReturnType<typeof verifiedCapture>;
   captureStatus: "ready" | "unavailable" | "selection_unavailable";
   canEnable: boolean;
+  canAcquireCapture: boolean;
   canDisable: boolean;
   durationSeconds: number | null;
   /** Exact saved occurrence range on the verified decoded frame clock. */
@@ -79,7 +81,7 @@ export type YouTubePresentationProjection = {
 };
 
 export function projectYouTubePresentation(head: PresentationHead, rowId: string, payloadId: string,
-  evidence: PresentationEvidence, selectedPins?: PresentationPins, raster?: CaptureRaster): YouTubePresentationProjection | null {
+  evidence: PresentationEvidence, selectedPins?: PresentationPins, raster?: CaptureRaster, watchCaptureEnabled = false): YouTubePresentationProjection | null {
   const owner = presentationOwner(head.document, rowId, payloadId);
   if (!owner) return null;
   const saved = owner.payload.youtubePresentation ?? null;
@@ -128,6 +130,13 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
       }
     }
   }
+  // No word timing is invented for an un-authored default camera.
+  const defaultCamera = !!candidate && validCandidate && candidate.frames.length === 0 && candidate.groups.length === 0 &&
+    typeof evidence.durationSeconds === "number" && Number.isFinite(evidence.durationSeconds) && evidence.durationSeconds > 0;
+  if (!staticPreview && defaultCamera) {
+    staticPreview = evaluateYouTubePresentation({ use: { startSeconds: 0, endSeconds: evidence.durationSeconds! },
+      frames: [], groups: [] }, 0);
+  }
   const binding = owner.frameBinding;
   const range = owner.selectedSourceRange;
   const trimRange = binding && range && timing.status === "word" && timeline ? {
@@ -150,7 +159,10 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     videoCenterY: player ? player.y + player.height / 2 : null,
     captureStatus: capture ? "ready" as const : pins ? "unavailable" as const : "selection_unavailable" as const,
     canEnable: !saved?.enabled && owner.payload.pictureKind === "clip" && !!owner.frameBinding &&
-      !!owner.selectedSourceRange && resolution?.status === "ready" && !!timeline,
+      !!owner.selectedSourceRange && (resolution?.status === "ready" && !!timeline || defaultCamera),
+    canAcquireCapture: !saved && !pins && watchCaptureEnabled && owner.payload.pictureKind === "clip" &&
+      !!binding && !!range && (timing.status === "word" ||
+        typeof evidence.durationSeconds === "number" && Number.isFinite(evidence.durationSeconds) && evidence.durationSeconds > 0),
     canDisable: saved?.enabled === true,
     durationSeconds: timing.status === "word" || timing.status === "needs_choice"
       ? seconds(timing.sourceBasis.duration) : evidence.durationSeconds ?? null,

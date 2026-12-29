@@ -74,6 +74,16 @@ function fixture(selectedRange = { startFrame: 24, endFrame: 60 }) {
 }
 
 describe("YouTube presentation editor placement projection", () => {
+  it("advertises only explicit acquisition and enables the untimed default camera without word cues", () => {
+    const { head, card } = fixture();
+    const untimed: PresentationEvidence = { timing: { status: "cue_only" }, footage: null, durationSeconds: 1.5 };
+    const project = (selected?: ReturnType<typeof pins>, enabled = false) =>
+      projectYouTubePresentation(head, card.rowId, card.payloadId, untimed, selected, undefined, enabled)!;
+    expect(project()).toMatchObject({ canEnable: false, canAcquireCapture: false, timeline: null });
+    expect(project(undefined, true)).toMatchObject({ canEnable: false, canAcquireCapture: true, timeline: null });
+    expect(project(pins())).toMatchObject({ canEnable: true, canAcquireCapture: false, timeline: null,
+      staticPreview: { crop: { x: 0, y: 0, width: 1280 } } });
+  });
   it("distinguishes legacy, selected pins without bytes, empty, kept and review", () => {
     const { head, row, card } = fixture();
     expect(validateScriptDocumentV2(head.document).valid).toBe(true);

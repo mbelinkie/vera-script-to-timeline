@@ -57,6 +57,7 @@ import {
   canonicalJson,
   keyedFingerprint,
   sha256,
+  stableUuid,
   type CapabilityClaims,
   type JsonValue,
 } from "./crypto.js";
@@ -1869,6 +1870,67 @@ export class CaptureService {
         recordedAt: now.toISOString(),
       };
     });
+  }
+
+  /** Server-only keyed identity. Generic capture API callers cannot mint a
+   * job that masquerades as an explicit occurrence gesture, even if they know
+   * the saved document identifiers and the original browser mutation ID. */
+  watchAuthoringKey(parts: readonly string[]): string {
+    return stableUuid([keyedFingerprint(this.dependencies.denialFingerprintKey,
+      JSON.stringify(["watch-authoring-v1", ...parts]))]);
+  }
+
+  /** A watch gesture is tied to its exact saved occurrence before enqueue
+   * and on every subsequent read. No browser-supplied job ID is authority. */
+  async authorizeWatchAuthoring(reference: DraftOccurrenceReference, principal: PrincipalRef) {
+    await this.dependencies.authorization.authorize(reference.projectId, principal, "capture_request_now");
+    await this.dependencies.references.validate(reference.projectId, reference, "select");
+    if (!this.youtubeWatchCaptureEnabled) {
+      throw new CaptureServiceError("capture_request_denied", "YouTube watch capture is disabled.");
+    }
+  }
+
+  async getWatchAuthoringJob(reference: DraftOccurrenceReference, principal: PrincipalRef,
+    jobId: string, commandId: string, idempotencyKey: string) {
+    await this.authorizeWatchAuthoring(reference, principal);
+    const { job } = await this.getJob(reference.projectId, jobId, principal);
+    if (job.initiatingAuthorization.principal.principalId !== principal.principalId ||
+        job.initiatingAuthorization.principal.principalKind !== principal.principalKind ||
+        job.profileDigest !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest ||
+        job.trigger.kind !== "now" || job.trigger.commandId !== commandId ||
+        job.trigger.selectionIntent.kind !== "none") this.notFound();
+    const { rows: [bound] } = await this.dependencies.database.transaction(client => client.query<{
+      terminal_code: string | null;
+    }>(
+      `SELECT (SELECT terminal_code FROM capture_attempts a
+          WHERE a.project_id=j.project_id AND a.job_id=j.job_id
+          ORDER BY a.attempt_number DESC LIMIT 1) AS terminal_code
+        FROM capture_jobs j WHERE j.project_id=$1 AND j.job_id=$2 AND j.idempotency_key_digest=$3`,
+      [reference.projectId, jobId, digestBytes(sha256(idempotencyKey))],
+    ));
+    if (!bound) this.notFound();
+    return { job, terminalCode: ["failed", "rejected", "cancelled"].includes(job.state) ? bound.terminal_code : null };
+  }
+
+  async readWatchAuthoringCandidate(reference: DraftOccurrenceReference, principal: PrincipalRef,
+    jobId: string, videoId: string) {
+    const { revision, raster, provenance } = await this.readAuthoringCandidate(reference.projectId, jobId, reference, principal);
+    const record = this.parseProvenance(provenance.bytes);
+    const output = record.output;
+    if (revision.profileDigest !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest ||
+        record.recordType !== "revision_observation" ||
+        record.identity.jobId !== jobId || record.identity.revisionId !== revision.revisionId ||
+        qualifiedWatchVideoId(record.request.requestedUrl) !== videoId ||
+        !output?.watchMeasurements || output.raster.digest !== revision.artifact.digest ||
+        sha256(raster.bytes) !== revision.artifact.digest) this.notFound();
+    const bounds = output.watchMeasurements;
+    const player = youTubePlayerFromLogical(bounds.playerRect, record.runtime.viewport);
+    const comment = youTubeCommentFromRaster(bounds.topComment, bounds.topCommentTextRight, output);
+    if (!comment) this.notFound();
+    return { revision, raster, measurements: {
+      ...(player && { measuredPlayer: { ...player, revisionId: revision.revisionId } }),
+      measuredComment: { ...comment, revisionId: revision.revisionId },
+    } };
   }
 
   /** Preview a completed acquisition without selecting it or acknowledging warnings.

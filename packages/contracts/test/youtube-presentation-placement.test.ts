@@ -395,6 +395,20 @@ describe("atomic presentation gestures", () => {
       ...findYouTubePresentationOwnerV2(before, second.id, second.payload.payloadId)!.payload.youtubePresentation, enabled: false });
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document))).toEqual({ ok: true, document: session.document });
   });
+  it("enables an untimed default camera but rejects authored word cues without timing", () => {
+    const { doc } = researchStashFixture();
+    const row = researchOccurrence(950100);
+    doc.activeDraft.blocks = [row];
+    const session = createRowEditSessionV2(doc);
+    const enable = gesture(session.document, row.id, row.payload.payloadId, { kind: "set_enabled", enabled: true });
+    const timing = { status: "cue_only" } as const;
+    expect(session.apply(enable, session.revision, undefined, { ...proof(session.document, enable), timing }).ok).toBe(true);
+    const saved = findYouTubePresentationOwnerV2(session.document, row.id, row.payload.payloadId)!;
+    expect(saved.payload.youtubePresentation).toMatchObject({ enabled: true, frames: [], groups: [] });
+    const { frames, groups } = authored();
+    const edit = gesture(session.document, row.id, row.payload.payloadId, { kind: "set_authored", frames, groups });
+    expect(session.apply(edit, session.revision, undefined, { ...proof(session.document, edit), timing }).ok).toBe(false);
+  });
   it("records the measured player on enable, and corrects or resets it as one Undo entry each", () => {
     const { doc } = researchStashFixture();
     const row = researchOccurrence(950100);
