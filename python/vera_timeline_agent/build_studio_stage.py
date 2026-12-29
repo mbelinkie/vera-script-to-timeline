@@ -232,6 +232,10 @@ def _check_authority(
         raise NeedsAction(
             "Local native authority requires current job/target and expiry"
         )
+    check_native_authority_freshness(auth)
+
+
+def check_native_authority_freshness(auth: NativeAuthorization) -> None:
     if auth.expires_at is not None and (
         type(auth.expires_at) not in (int, float)
         or not math.isfinite(auth.expires_at)
