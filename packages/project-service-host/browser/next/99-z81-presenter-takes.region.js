@@ -674,7 +674,9 @@ export default {
       const prose = event.target.closest?.("[data-prose]");
       if (!result || !prose || !event.detail) return;
       const target = sentenceAtPoint(prose, event);
-      if (target) goToSentence(target);
+      if (!target) return;
+      goToSentence(target);
+      content.querySelector(`.takes-num[data-takes-sentence="${target.sentence}"] button`)?.focus({ preventScroll: true });
     }, { signal: listeners.signal });
     function sentenceAtPoint(prose, event) {
       const rowId = prose.getAttribute("data-prose");

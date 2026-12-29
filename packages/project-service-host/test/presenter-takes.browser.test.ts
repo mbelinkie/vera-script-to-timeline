@@ -623,6 +623,8 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       const beforePickup = await fixCount().getAttribute("aria-label");
       await clickKey("Take 2, sentence 2, chosen");
       await panel(page).getByRole("button", { name: "Mark for pickup", exact: true }).waitFor();
+      await prose(page, row.id).locator(`[data-w="${analysis.sentences[1]!.words[0].id}"]`).click();
+      expect(await selectionText()).toBe("We crossed slowly.");
       await page.keyboard.press("p");
       await expect.poll(async () => (await savedPickups()).length).toBe(2);
       await note().waitFor();
