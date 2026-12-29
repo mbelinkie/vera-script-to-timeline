@@ -65,7 +65,7 @@ async function assertInert(root, page) {
   assert.ok(triggers.every(([unwired, expanded]) => !unwired && expanded === "false"));
   assert.ok(inputs.length >= 2);
   assert.ok(inputs.every(input => !input.disabled));
-  const controls = await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.map(node => ({
+  const controls = await root.locator("button[data-z44-unwired], input[data-z44-unwired]").evaluateAll(nodes => nodes.map(node => ({
     unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
     tabIndex: node.tabIndex, type: node.getAttribute("type") })));
   assert.ok(controls.length);
@@ -75,11 +75,11 @@ async function assertInert(root, page) {
     assert.equal(control.tabIndex, 0);
   }
   await page.mouse.move(0, 0);
-  for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) assert.equal(await note(control), null, "note hidden at rest");
+  for (const control of await root.locator("button[data-z44-unwired], input[data-z44-unwired]").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
   assert.equal(await note(root.locator("[data-addsec]")), null);
   await root.locator("[data-hidedone]").hover();
-  assert.equal(await note(root.locator("[data-hidedone]")), '"Not available yet"');
+  assert.equal(await note(root.locator("[data-hidedone]")), null);
   await page.mouse.move(0, 0);
   await root.locator("[data-addnote]").focus();
   await page.keyboard.press("Tab");
@@ -124,14 +124,14 @@ async function assertInert(root, page) {
     await draft.waitFor({ state: "detached" });
     assert.equal(await control.evaluate(node => node === node.ownerDocument.activeElement), true);
   }
-  await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.forEach(node => node.click()));
-  for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) {
+  await root.locator("button[data-z44-unwired], input[data-z44-unwired]").evaluateAll(nodes => nodes.forEach(node => node.click()));
+  for (const control of await root.locator("button[data-z44-unwired], input[data-z44-unwired]").all()) {
     await control.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     await page.keyboard.press("ArrowRight");
   }
-  for (const box of await root.locator("input[type=checkbox]").all()) await box.click({ force: true });
+  for (const box of await root.locator("input[type=checkbox][data-z44-unwired]").all()) await box.click({ force: true });
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.activeElement?.blur());
   assert.equal(await root.innerHTML(), before);
@@ -220,7 +220,7 @@ async function assertPopulated(next, saved, viewport) {
     const footage = row.attachedFootage?.clip ? title(row.attachedFootage.clip) : null;
     assert.equal(item.label, entry.kind === "clip" ? "Clip: " + title(row) :
       "Note: " + row.text + (footage ? ". With footage " + footage : ""));
-    assert.equal(item.checked, entry.kind === "note" && row.stashChecklist?.completed === true);
+    assert.equal(item.checked, ["note", "clip"].includes(entry.kind) && row.stashChecklist?.completed === true);
     const disclosure = root.locator('button[data-z44-note-fold="' + entry.rowId + '"]');
     const hasChildren = expected.some(candidate => candidate.parentRowId === entry.rowId);
     assert.equal(await disclosure.count(), hasChildren ? 1 : 0);

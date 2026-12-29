@@ -604,15 +604,6 @@
       ]
     },
     {
-      "id": "stash.complete-item",
-      "area": "library",
-      "control": "Complete item",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2269",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
       "id": "stash.edit-item",
       "area": "library",
       "control": "Edit note or saved row",
@@ -626,15 +617,6 @@
       "area": "library",
       "control": "Find missing source",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2271",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.hide-completed",
-      "area": "library",
-      "control": "Hide completed",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2269",
       "sites": [
         "z44-stash.js#z44Inert"
       ]
@@ -873,6 +855,12 @@
     ],
     "script.selection.stash.no-controller": [
       "z51-selection-toolbar.js#renderSelectionToolbar"
+    ],
+    "stash.complete-item.no-controller": [
+      "z44-stash.js#z44Inert"
+    ],
+    "stash.hide-completed.no-controller": [
+      "z44-stash.js#z44Inert"
     ],
     "stash.note-fold.no-controller": [
       "z44-stash.js#z44Inert"

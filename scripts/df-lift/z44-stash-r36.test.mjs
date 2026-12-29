@@ -246,7 +246,7 @@ test("saved row names cap long tokens and cue-only titles without changing saved
       const item = root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === entry.rowId);
       assert.equal(item.getAttribute("aria-label"), "Saved row: " + char.repeat(79) + "…");
       assert.equal(item.one("[data-open]").textContent, "Saved group row · " + char.repeat(79) + "…");
-      assert.equal(item.one("[data-done]").getAttribute("aria-label"), "Not completed: " + char.repeat(49) + "…");
+      assert.equal(item.querySelectorAll("[data-done]").length, 0);
       assert.equal(item.one("[data-more]").getAttribute("aria-label"), "Actions for saved row “" + char.repeat(39) + "…”");
       assert.equal(item.getAttribute("data-z44-group-id"), "g");
     }
@@ -610,4 +610,55 @@ test("#2429 folding during a pending picture read keeps the note picture and cac
   assert.equal(rowThumb(root(), "nested-clip").style.backgroundImage, 'url("' + picture + '")');
   assert.deepEqual(calls, [path + "2", path + "3"]);
   h.dispose();
+});
+
+test("#2269 completion projection retains unfinished descendants and groups without changing saved data", () => {
+  const saved = sample(), document = saved.head.document;
+  for (const id of ["top-a", "parent", "root-clip", "nested-clip"]) {
+    document.stash[0].rows.find(row => row.id === id).stashChecklist = { completed: true };
+  }
+  for (const id of ["r1", "r2"]) {
+    document.stash[0].rows.push(note(id, id));
+    document.stashOutline.push({ rowId: id, kind: "row", sectionId: "s1", parentRowId: null });
+  }
+  document.stashGroups = [{ id: "g", rowIds: ["r1", "r2"] }];
+  const original = structuredClone(document);
+  const projection = projectZ44(document);
+  const ids = entries => entries.map(entry => entry.rowId);
+  assert.deepEqual(ids(visibleZ44Entries(projection.sections[0].entries, null, true)), ["top-b"]);
+  const section = projection.sections[1];
+  assert.deepEqual(ids(visibleZ44Entries(section.entries, null, true)), ["parent", "child", "grandchild", "r1", "r2"]);
+  assert.deepEqual(ids(visibleZ44Entries(section.entries, new Set(["parent"]), true)), ["parent", "r1", "r2"]);
+  assert.equal(section.entries.find(entry => entry.rowId === "root-clip").completed, true);
+  assert.equal(section.entries.find(entry => entry.rowId === "parent").attachment.row.id, "attached");
+  assert.equal(stashBreakdown(projection), "5 notes · 3 clips · 2 rows (2 in 1 group)");
+  assert.deepEqual(document, original);
+});
+
+test("#2269 live checkbox intent uses exact saved identity and does not pretend to save", () => {
+  const saved = sample(), calls = [];
+  const checklist = { hideCompleted: false, setHideCompleted: value => calls.push(["filter", value]),
+    complete: (entry, value) => calls.push([entry.rowId, value]) };
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, true, undefined, undefined, null, undefined, undefined, checklist);
+    const box = id => root.querySelectorAll("[data-done]").find(node => node.getAttribute("data-done") === id);
+    for (const [id, next] of [["top-a", true], ["child", false], ["root-clip", true]]) {
+      const input = box(id);
+      assert.equal(input.hasAttribute("data-z44-unwired"), false);
+      input.checked = next;
+      input.fire("change");
+      assert.deepEqual(calls.pop(), [id, next]);
+      assert.equal(input.checked, !next, "until acknowledged");
+    }
+    const hide = root.one("[data-hidedone]");
+    assert.equal(hide.hasAttribute("data-z44-unwired"), false);
+    hide.checked = true;
+    hide.fire("change");
+    assert.deepEqual(calls.pop(), ["filter", true]);
+    const restricted = renderZ44Shell(dom, viewport, { ...saved, headerContext: { role: "viewer" } }, populated,
+      true, undefined, undefined, null, undefined, undefined, checklist);
+    assert.equal(restricted.querySelectorAll("[data-done]").length, 0);
+    assert.equal(restricted.one("[data-hidedone]").hasAttribute("data-z44-unwired"), false);
+  }
+  assert.deepEqual(calls, []);
 });

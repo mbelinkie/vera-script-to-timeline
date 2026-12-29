@@ -113,6 +113,8 @@ export function collectUnavailable(root = document) {
       case "sorting.section.move.no-trial": return sortRow("data-osechandle");
       case "stash.menu.no-operation": return proof(button && has("data-sact") && parent("[data-smenu]"), fact("operation") === "false");
       case "stash.section-fold.no-controller": return proof(button && has("data-sechead") && stash, fact("stash-folding", stash) === "false");
+      case "stash.complete-item.no-controller": return proof(el.tagName.toLowerCase() === "input" && has("data-done") && stash, fact("stash-completion", stash) === "false");
+      case "stash.hide-completed.no-controller": return proof(el.tagName.toLowerCase() === "input" && has("data-hidedone") && stash, fact("stash-filter", stash) === "false");
       case "stash.note-fold.no-controller": return proof(button && has("data-chev") && stash, fact("stash-folding", stash) === "false");
       case "script.card.menu.not-editing": return notEditing(button && has("data-vmore"));
       case "script.card.camera.not-editing": return notEditing(button && has("data-frame"));
