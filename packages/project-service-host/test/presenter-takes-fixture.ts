@@ -27,18 +27,19 @@ function wordsOf<T>([first, ...rest]: T[]): [T, ...T[]] {
   return [first, ...rest];
 }
 
-export async function takesFixture(crowded = false, choices = false) {
+export async function takesFixture(crowded = false, choices = false, audioAlternate = false) {
   const { script: seed, submissions } = structuredClone(sample);
   if (choices) {
     const row = narration("The gate opened. We crossed slowly. The bell rang. The ferry waited. Its lamps glowed.");
     seed.activeDraft.blocks = [row];
     const { recordings } = submissions[0]!;
     const source = { ...recordings[0], separateSound: null, sync: { state: "not_needed" as const, offsetMs: null } };
+    const audio = { ...recordings[1]!, durationMs: source.durationMs };
     const sentences = presenterScript([row]).sentences.map(sentence => ({
       rowId: row.id, words: wordsOf(sentence.words.map(word => ({ id: word.wordId, text: word.text }))),
     }));
     const coverage = [[0, 1, 2, 3, 4], [1, 2, 4], [1, 2]];
-    submissions[0] = { ...submissions[0]!, sentences, recordings: [source], takes: coverage.map((indices, take) => {
+    submissions[0] = { ...submissions[0]!, sentences, recordings: audioAlternate ? [source, audio] : [source], takes: coverage.map((indices, take) => {
       const start = 24 + 180 * take;
       const readings = indices.map((sentenceIndex, position): ReadingEvidence => {
         const frame = start + position * 28;
@@ -59,7 +60,7 @@ export async function takesFixture(crowded = false, choices = false) {
           })),
         };
       });
-      return { rowId: row.id, recordingSha256: source.file.sha256, order: take + 1, readings,
+      return { rowId: row.id, recordingSha256: (audioAlternate && take === 1 ? audio : source).file.sha256, order: take + 1, readings,
         span: { startFrame: start, endFrame: start + 28 * indices.length },
         said: { firstHeard: take * 30, words: wordsOf(readings.flatMap(reading => reading.said.words)) } };
     }) };

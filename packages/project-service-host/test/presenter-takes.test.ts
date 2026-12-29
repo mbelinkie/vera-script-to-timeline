@@ -129,3 +129,29 @@ it("checks the proposed cuts on one saved revision before offering a reading com
     expect((await h.saved()).revision).toBe(revision);
   } finally { await h.stop(); }
 });
+
+it("projects a proposed sentence from the saved edit without applying its choice", async () => {
+  const h = await takesFixture(false, true);
+  try {
+    const analysis = await h.publish(0);
+    const { document } = await h.saved();
+    const row = narrationRow(document, 0);
+    const [first, second] = analysis.takes;
+    for (const reading of first!.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
+    await h.save(document);
+    const { revision } = await h.saved();
+    const path = takesPath(h.projectId) + `?expectedRevision=${revision}&rowId=${row.id}`;
+    const plays = await h.request(path + "&play=current", "viewer");
+    expect(plays.status).toBe(200);
+    expect(await plays.json()).toMatchObject({ playback: { spans: [1, 2, 3, 4, 5].map(sentence => ({
+      sentence, takeId: first!.takeId,
+    })) } });
+    const proposal = await h.request(path + `&play=proposed&takeId=${second!.takeId}&from=2&to=3`);
+    expect(proposal.status).toBe(200);
+    expect(await proposal.json()).toMatchObject({
+      playback: { spans: [first!, second!, second!, first!, first!].map(({ takeId }, index) => ({ takeId, sentence: index + 1 })) },
+      options: { use: { command: { kind: "edit_presenter_choices" } } },
+    });
+    expect((await h.saved()).revision).toBe(revision);
+  } finally { await h.stop(); }
+});
