@@ -116,7 +116,7 @@ async function probeFrame(page: Page) {
     let frame = 0;
     for (let bit = 0; bit < 9; bit++) if (context.getImageData(bit * 16 + 8, 8, 1, 1).data[0]! > 128) frame += 2 ** bit;
     return { color: red! > blue! ? "red" : "blue", frame, video: visible.currentTime,
-      audio: probe.sample(probe.contexts.at(-1)!), zoom: visible.style.transform };
+      audio: probe.sample(probe.contexts.at(-1)!), zoom: getComputedStyle(visible).transform };
   });
 }
 
@@ -136,7 +136,7 @@ it("plays the saved row and auditions an alternate in step, with steppers, Cance
     const p = page, dialog = player(p);
     await exact(p, "Play row 1").press("Enter");
     await expect.poll(async () => (await probeFrame(p))?.color).toBe("red");
-    expect((await probeFrame(p))?.zoom).toBe("scale(2)");
+    expect((await probeFrame(p))?.zoom).toBe("matrix(2, 0, 0, 2, 0, 0)");
     const bounds = (await dialog.boundingBox())!, panel = (await p.getByRole("region", { name: "Takes panel" }).boundingBox())!;
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(panel.x);
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(768);

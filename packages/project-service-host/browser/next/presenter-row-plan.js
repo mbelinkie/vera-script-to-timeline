@@ -69,7 +69,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     let audio, picture, waveform;
     const card = recording ? !available ? OFFLINE : video ? OFFLINE : "Audio only" : piece.message + " · " + piece.text;
     if (available) {
-      if (video) picture = { url: asset.url + "/video", startSeconds: start + ratio(asset.atFrameZero.video), zoom };
+      if (video) picture = { url: asset.url + "/video", startSeconds: start + ratio(asset.atFrameZero.video) };
       const audioStart = start + ratio(asset.atFrameZero.audio);
       const useCamera = audioStart < -1e-6 || audioStart + length / RATE > ratio(asset.audioDuration) + 1e-6;
       const audioTime = useCamera && asset.atFrameZero.cameraAudio ? start + ratio(asset.atFrameZero.cameraAudio) : audioStart;
@@ -97,7 +97,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
         sounds.push({ ...entry, kind: "clip", level: "full", pictureId: id, status: "available", name: recording?.name ?? "Temp narration", card: null });
       }
     }
-    moments.push({ ...piece, ...entry, available, waveform });
+    moments.push({ ...piece, ...entry, available, waveform, zoom });
     at += length;
   }
   for (const group of Map.groupBy(moments, moment => moment.sentence).values()) {

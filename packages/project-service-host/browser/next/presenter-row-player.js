@@ -171,6 +171,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     const moment = moments.find(item => frame < item.endFrame) ?? moments.at(-1);
     if (moment && active !== moment) {
       active = moment;
+      stage.style.setProperty("--takes-zoom", String(moment.zoom));
       const take = moment.kind === "take" ? nameOfTake(moment.takeNumber) : "Temp narration";
       const framing = frameName(moment.framing);
       const saved = frameName(committedFraming.get(moment.sentence));

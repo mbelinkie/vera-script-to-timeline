@@ -376,6 +376,7 @@ button.takes-box {
   background: #0e1013;
 }
 .takes-player-stage { position: absolute; inset: 0; }
+.takes-player-stage video { transform: scale(var(--takes-zoom, 1)); }
 .takes-player-caption {
   position: absolute;
   z-index: 2;
