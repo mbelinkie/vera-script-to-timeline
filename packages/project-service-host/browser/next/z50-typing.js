@@ -588,6 +588,17 @@ export function createEdits({ document, status, remount }) {
       if (result.ok && choice === "update" && owner === writer) await redraw();
       return result;
     },
+    /** #2465: a version that only timed the words. Nobody asked for this now,
+     * so an open footage panel keeps its clip, and a local script being typed in is not redrawn. */
+    get canTakeUpTimed() { return !footage && (!!writer?.live || !editableProse(document.activeElement)); },
+    async takeUpTimed(use) {
+      const owner = writer;
+      if (!owner?.read().writable || !edits.canTakeUpTimed) return { ok: false };
+      const result = await owner.takeUpTimed(use);
+      // A shared script draws the save when it arrives, around whatever is being typed.
+      if (result.ok && owner === writer && !owner.live) await redraw();
+      return result;
+    },
     async bindFootage(basis, owner, focus) {
       const result = await writer.bindFootage(basis, owner, focus);
       if (result.ok) await redraw();

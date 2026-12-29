@@ -7,6 +7,7 @@ import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
 } from "@vera/contracts/authoring-v2-local-relink";
 import { replaceResearchClipV2, type FootageReplacementTargetV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { takeUpTimedVersionV2, type TimedCutV2 } from "@vera/contracts/research-timed-version";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
@@ -366,7 +367,9 @@ export interface FootageReplacementSave {
   edit: { kind: "replace"; request: FootageReplacementRequest; verified: VerifiedFootageReplacementV2 } |
     /** `savedDigest`: the revision after the original, when it was saved with a `followUp` (#2229).
      * Its Undo keeps what other people have saved since; without it, nothing else may have been. */
-    { kind: "undo"; originalRevision: number; savedDigest?: string };
+    { kind: "undo"; originalRevision: number; savedDigest?: string } |
+    /** #2465: the host verified both cuts and that Research only timed this clip's words. */
+    { kind: "timed"; occurrenceId: string; latest: ResearchClipSnapshotV2; cut: TimedCutV2 };
 }
 /** Host port (#945): what the trusted import worker's private records prove about one pick. */
 export interface LocalFileRelinkVerifier {
@@ -2583,6 +2586,11 @@ export class ProjectDocumentService {
         const result = replaceResearchClipV2(priorHead.document, target, candidate, binding, sourceRate, duration);
         if (!result?.ok) throw conflict();
         nextDocument = result.document;
+      } else if (input.edit.kind === "timed") {
+        const { occurrenceId, latest, cut } = input.edit;
+        const updated = takeUpTimedVersionV2(priorHead.document, occurrenceId, latest, cut);
+        if (!updated) throw conflict();
+        nextDocument = updated;
       } else {
         // The host's Undo proof binds this saved original to the exact replacement digest.
         const originalRevision = requireRevision(input.edit.originalRevision);

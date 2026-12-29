@@ -11,7 +11,7 @@ import { researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import { handleResearchRange, isResearchRangeRoute, savedResearchUse, soundStartsTooEarlyForBuild } from "../src/research-range-authoring.js";
 import { accountFixture } from "./account-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
-import { changedRange, loggedRange, researchRangeFixture } from "./research-range-fixture.js";
+import { changedRange, loggedRange, researchRangeFixture, timedRange } from "./research-range-fixture.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 type Fixture = Awaited<ReturnType<typeof researchRangeFixture>>;
@@ -96,6 +96,45 @@ describe("changed Research range routes", () => {
     expect(await json(await f.browser(`${f.path}/undo`, undo))).toMatchObject({ revision: 3, digest: before.digest });
     expect((await f.head()).document).toEqual(before.document);
     await json(await f.browser(`${f.path}/undo`, { ...undo, expectedRevision: 3, clientMutationId: randomUUID() }), 409);
+  });
+
+  it("moves a trimmed use to a version that only timed its words, with its new footage, in one save", async () => {
+    const own = await researchRangeFixture();
+    try {
+      const before = await own.head(), path = `${own.path}/${own.occurrenceId}`;
+      const listed = async () => (await json<{ occurrences: object[] }>(await own.browser(own.path))).occurrences[0];
+      const save = (head: typeof before) => ({ savedVersion: 3, latestVersion: 4, expectedRevision: head.revision,
+        expectedDigest: head.digest, clientMutationId: randomUUID() });
+      // Another range, or moved edges under a trim, stays the person's choice.
+      for (const other of [changedRange, timedRange(24_100, 31_900)]) {
+        own.change(other);
+        expect(await listed()).not.toHaveProperty("timed");
+      }
+      await json(await own.browser(`${path}/timed`, save(before)), 422);
+      own.change(changedRange);
+      await json(await own.browser(`${path}/timed`, save(before)), 409);
+
+      own.change(timedRange());
+      expect(await listed()).toMatchObject({ state: "update_available", timed: true, latestVersion: 4 });
+      await own.media("missing");
+      await json(await own.browser(`${path}/prepare`, { clipVersion: 4 }), 404);
+      await json(await own.browser(`${path}/timed`, save(before)), 404);
+      expect(await own.head()).toEqual(before);
+      await own.media("ok");
+      await json(await own.browser(`${path}/prepare`, { clipVersion: 4 }));
+      expect(await own.head()).toEqual(before);
+      const saved = await json(await own.browser(`${path}/timed`, save(before)));
+      const after = await own.head();
+      expect(saved).toMatchObject({ revision: before.revision + 1, digest: after.digest });
+      const old = savedResearchUse(before.document, own.occurrenceId)!, now = savedResearchUse(after.document, own.occurrenceId)!;
+      expect(now.range).toEqual(old.range);
+      expect(now.binding).toMatchObject({ clipVersion: 4, loggedStartFrame: 0, loggedEndFrame: 192 });
+      expect(now.binding!.mediaReferenceId).not.toBe(old.binding!.mediaReferenceId);
+      expect(savedResearchUse(after.document, own.otherId)).toEqual(savedResearchUse(before.document, own.otherId));
+      // A repeated delivery answers with the same save.
+      expect(await json(await own.browser(`${path}/timed`, save(before)))).toEqual(saved);
+      expect((await own.head()).revision).toBe(after.revision);
+    } finally { await own.stop(); }
   });
 
   it("signs a choice saved with its next move separately, and undoes it around a later save", async () => {

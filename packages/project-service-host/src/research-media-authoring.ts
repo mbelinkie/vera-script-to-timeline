@@ -10,6 +10,7 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
+import { isSavedOrTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { presentationTimeBase, type PresentationTime, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type {
   OccurrenceMediaResolutionV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, RowAudioSourceV2, ScriptDocumentV2, SourceFrameMapV1,
@@ -496,7 +497,7 @@ async function authorizePresentationPin(research: AuthoringResearchAccess,
   if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
     throw new ResearchReadError(403, "Research project access was refused.");
   }
-  if (!isDeepStrictEqual(snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)), pin)) {
+  if (!isSavedOrTimedVersionV2(pin, snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)))) {
     throw new ResearchReadError(409, "The logged clip changed.");
   }
 }
@@ -672,7 +673,9 @@ export async function handleResearchMedia(
     const current = await research.catalog.clip(owner.pin.researchProjectId, owner.pin.clipId);
     // The cut package verifies the logged artifact identity. The catalog independently
     // authorizes the source and establishes an exact match for the current revision.
-    return isDeepStrictEqual(snapshotResearchCandidateV2(current), owner.pin);
+    // A saved cut stays usable while the clip's timed version is prepared; a new one is only made for the current clip.
+    const latest = snapshotResearchCandidateV2(current);
+    return owner.binding ? isSavedOrTimedVersionV2(owner.pin, latest) : isDeepStrictEqual(latest, owner.pin);
   };
   await research.authorizeTimelineProject(config.projectId, action === "bind" || stashTrim ? "edit_document" : "view_document");
   const saved = await read();

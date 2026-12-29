@@ -26,6 +26,12 @@ const range = (version: number, startMs: number, endMs: number): ResearchLoggedC
 /** The F19 r3 design's own ranges: logged 00:24–00:32, then 02:14–02:22, which do not overlap. */
 export const loggedRange = range(3, 24_000, 32_000);
 export const changedRange = range(4, 134_000, 142_000);
+/** The same words, now timed: a newer transcript, and edges that stay or move as given. */
+export const timedRange = (startMs = 24_000, endMs = 32_000): ResearchLoggedCandidateInputV2 => {
+  const { selection } = range(4, startMs, endMs);
+  return { ...loggedRange, version: 4, updatedAt: "2026-12-30T09:00:00.000Z", selection: { ...selection, trackId: researchId(710205),
+    transcriptVersion: selection.transcriptVersion + 1, firstTokenId: researchId(710206), lastTokenId: researchId(710207), timingPrecision: "word" } };
+};
 const mediaId = (version: number) => researchId(710100 + version);
 const binding = (version: number) => ({ clipId: old.id, clipVersion: version, mediaReferenceId: mediaId(version),
   loggedStartFrame: 0, loggedEndFrame: frames });
