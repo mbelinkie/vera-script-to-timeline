@@ -315,7 +315,7 @@ it("#2267 leaving a blank note leaves the caret where the writer clicked", async
     await prose(page, rows[0]!).click();
     await noteBox(page).waitFor({ state: "detached" });
     // The click's own caret, not one the test puts back.
-    expect((await place(page))?.[0]).toBe(rows[0]);
+    await expect.poll(async () => (await place(page))?.[0]).toBe(rows[0]);
     await page.keyboard.press("End");
     await page.keyboard.type(" gamma");
     await expect.poll(() => savedTexts(h)).toEqual(["alpha beta gamma"]);
@@ -338,7 +338,8 @@ it("#2267 a note saved by clicking away leaves the caret in the script", async (
     await save.continue();
     await expect.poll(() => savedNotes(h)).toEqual(["Clicked away"]);
     await page.keyboard.type("mma");
-    expect(await place(page)).toEqual([rows[0], 16, 16]);
+    // A redraw after the pause above holds typing in a hidden box for a moment, then puts the caret back.
+    await expect.poll(() => place(page), { timeout: 10_000 }).toEqual([rows[0], 16, 16]);
     await expect.poll(() => savedTexts(h)).toEqual(["alpha beta gamma"]);
     await page.keyboard.press("Escape");
     await expect.poll(() => shownNotes(page)).toBe(1);
@@ -401,6 +402,49 @@ it("#2267 switching windows keeps a half-written note open and unsaved", async (
     expect(await noteBox(page).inputValue()).toBe("Half written");
     await page.keyboard.press("Enter");
     await expect.poll(() => savedNotes(h)).toEqual(["Half written"]);
+  });
+}, 60_000);
+
+const withSection = async (h: Fixture) => {
+  const { document, revision } = await h.documents.getDocument(h.projectId, h.actors.owner!), id = randomUUID();
+  await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: revision, clientMutationId: randomUUID(),
+    document: { ...document, stashSections: [{ id, title: "Later", rowIds: [] }] } });
+  return id;
+};
+const longNote = "A longer thought that runs on for several lines in the narrow Stash panel, ".repeat(3).trim();
+
+it.each(["+ Note", "+ Clip"])("#2267 one click on %s below a long unsaved note saves it and opens", async label => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const id = await withSection(h), page = await open("owner", "&panel=stash");
+    await page.locator(`[data-secnote="${id}"]`).click();
+    await page.keyboard.type(longNote);
+    const next = page.locator(label === "+ Note" ? `[data-secnote="${id}"]` : `[data-secclip="${id}"]`);
+    const box = (await next.boundingBox())!;
+    // A person holds the button for a moment: nothing may move before they let go.
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => new Promise(done => { setTimeout(done, 150); }));
+    expect(await next.boundingBox()).toEqual(box);
+    await page.mouse.up();
+    if (label === "+ Note") await expect.poll(() => noteBox(page).inputValue()).toBe("");
+    else await page.locator("[data-picker]").waitFor();
+    await expect.poll(() => savedNotes(h)).toEqual([longNote]);
+    if (label === "+ Note") {
+      await page.keyboard.type("Next");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => savedNotes(h)).toEqual([longNote, "Next"]);
+    }
+  });
+}, 60_000);
+
+it("#2267 clicking another panel's tab saves the note being written", async () => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const page = await open("owner", "&panel=stash");
+    await page.locator("[data-addnote]").click();
+    await page.keyboard.type("Before I go");
+    await page.locator('[data-z11-tab="comments"]').click();
+    await page.locator("[data-cmt-stash]").waitFor({ state: "hidden" });
+    await expect.poll(() => savedNotes(h)).toEqual(["Before I go"]);
   });
 }, 60_000);
 

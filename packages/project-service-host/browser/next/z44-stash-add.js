@@ -179,10 +179,14 @@ export function mountStashAdd({ host, edits, onResize }) {
     if (active !== state || state.leaving) return;
     state.leaving = true;
     state.press = pressed && new Promise(done => { pressed.done.push(done); });
+    // Saving swaps the box for the whole note, which moves the controls below it. The click lands first.
+    if (state.press) {
+      await state.press;
+      if (active !== state || !state.leaving) return;
+    }
     submit(state);
-    if (state.saving) { state.input.hidden = true; return; }
-    await state.press;
-    if (state.leaving && !state.saving) finish(state);
+    if (state.saving) state.input.hidden = true;
+    else finish(state);
   }
   /** Another add control was chosen; this box's words still save. */
   function supersede(state) {
