@@ -10,13 +10,15 @@ import type { PresenterImport } from "./presenter-import.js";
 import { streamPreviewArtifact, type PreviewArtifact } from "./script-preview-media.js";
 
 const ID = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
-const ROUTE = new RegExp(`^/projects/(${ID})/presenter-recordings/(${ID})/preview(?:/(video|audio|waveform))?$`, "u");
-type Asset = "video" | "audio" | "waveform";
+const ROUTE = new RegExp(`^/projects/(${ID})/presenter-recordings/(${ID})/preview(?:/(?:(video|audio|waveform)|camera-(audio|waveform)))?$`, "u");
+type SoundAsset = "audio" | "waveform";
+type Asset = "video" | SoundAsset;
 
 function route(path: string, method: string) {
   const match = ROUTE.exec(path);
   if (!match || method !== "GET") return null;
-  return { projectId: match[1]!, recordingId: match[2]!, asset: match[3] as Asset | undefined };
+  return { projectId: match[1]!, recordingId: match[2]!, asset: match[3] as Asset | undefined,
+    cameraAsset: match[4] as SoundAsset | undefined };
 }
 
 export const isPresenterMediaRoute = (path: string, method: string): boolean => route(path, method) !== null;
@@ -116,7 +118,7 @@ function sameRate(one: RationalRate, other: RationalRate) {
   return BigInt(one.numerator) * BigInt(other.denominator) === BigInt(other.numerator) * BigInt(one.denominator);
 }
 
-async function previews(source: Source, recording: CatalogueRecording) {
+async function previews(source: Source, recording: CatalogueRecording, cameraOnly: boolean) {
   const { cache, file, sound, sync } = source;
   const [numerator, denominator] = recording.frameRate.split("/").map(Number);
   const frameRate = fraction({ numerator, denominator }, 1);
@@ -125,7 +127,7 @@ async function previews(source: Source, recording: CatalogueRecording) {
     // The last frame cell can cover a partial audio frame interval.
     const perFrame = BigInt(samples.rate) * BigInt(frameRate.denominator);
     const frameCount = integer(Number((BigInt(samples.count) * BigInt(frameRate.numerator) + perFrame - 1n) / perFrame), 1);
-    return { frameRate, frameCount, video: null, videoOrigin: ZERO, audio, waveform, samples };
+    return { frameRate, frameCount, video: null, videoOrigin: ZERO, camera: null, audio, waveform, samples };
   }
   const proxy = await clipPreview(cache, file, "proxy", "proxy.mp4");
   const mapping = record(proxy.evidence.frameMap);
@@ -135,15 +137,19 @@ async function previews(source: Source, recording: CatalogueRecording) {
       !sameRate(frameRate, fraction(mapping.sourceRate, 1)) || !sameRate(frameRate, fraction(mapping.proxyRate, 1))) {
     throw new Error("Invalid proxy frame map");
   }
-  const picture = { frameRate, frameCount, video: proxy.artifact, videoOrigin };
-  if (sync) return { ...picture, ...await soundPreview(cache, sound) };
   const audio = await clipPreview(cache, file, "audio", "audio.wav");
   const waveform = await clipPreview(cache, file, "waveform", "waveform.json");
   if (audio.generation !== proxy.generation || waveform.generation !== proxy.generation ||
       waveform.evidence.audioHash !== audio.artifact.contentHash || audio.evidence.status !== "aligned" ||
       audio.evidence.sourceVideoFrameCount !== frameCount) throw new Error("Mismatched preview sound");
   const samples: Samples = { count: integer(audio.evidence.outputAudioFrames, 1), rate: integer(audio.evidence.sampleRate, 1) };
-  return { ...picture, audio: audio.artifact, waveform: waveform.artifact, samples };
+  // The WAV starts on picture frame zero. For pairing, the camera clock also
+  // includes any camera samples that preceded that frame.
+  const camera = { audio: audio.artifact, waveform: waveform.artifact, samples,
+    samplesBeforePicture: integer(audio.evidence.sourceSamplesSkipped, 0) };
+  const selected = sync && !cameraOnly ? await soundPreview(cache, sound) : camera;
+  return { frameRate, frameCount, video: proxy.artifact, videoOrigin, camera,
+    audio: selected.audio, waveform: selected.waveform, samples: selected.samples };
 }
 
 // Keep the receipt's cadence and the saved decimal measurement exact until
@@ -164,19 +170,26 @@ function time(n: bigint, d: bigint) {
 }
 
 function clock(info: Awaited<ReturnType<typeof previews>>, sync: Source["sync"]) {
-  const { frameRate, videoOrigin, video, samples } = info;
+  const { frameRate, videoOrigin, video, camera, samples } = info;
   const n = BigInt(frameRate.numerator), d = BigInt(frameRate.denominator);
+  const originN = BigInt(videoOrigin.numerator), originD = BigInt(videoOrigin.denominator);
+  const pairingRate = BigInt(camera?.samples.rate ?? 1);
+  const pictureStart = BigInt(camera?.samplesBeforePicture ?? 0);
   const measured = decimalMilliseconds(sync?.offsetMs ?? 0);
+  const soundOriginN = pictureStart * measured.d + measured.n * pairingRate;
+  const soundOriginD = pairingRate * measured.d;
   const nudge = BigInt(sync?.nudgeFrames ?? 0);
   const at = (frame: number) => {
     const f = BigInt(frame);
-    const originN = BigInt(videoOrigin.numerator), originD = BigInt(videoOrigin.denominator);
+    const frameTime = time(f * d, n);
     return {
       video: video ? time(originN * n + f * d * originD, originD * n) : null,
-      audio: time(measured.n * n + (f - nudge) * d * measured.d, measured.d * n),
+      audio: sync ? time(soundOriginN * n + (f - nudge) * d * soundOriginD, soundOriginD * n) : frameTime,
+      ...(camera && { cameraAudio: frameTime }),
     };
   };
-  return { at, audioDuration: time(BigInt(samples.count), BigInt(samples.rate)) };
+  const duration = ({ count, rate }: Samples) => time(BigInt(count), BigInt(rate));
+  return { at, audioDuration: duration(samples), ...(camera && { cameraAudioDuration: duration(camera.samples) }) };
 }
 
 function frameRange(query: URLSearchParams, count: number) {
@@ -201,37 +214,38 @@ export function createPresenterMediaHandler(auth: ProjectAuthorizationService, i
     const url = new URL(request.url);
     const match = url.pathname.startsWith("/v1/") ? route(url.pathname.slice(3), request.method) : null;
     if (!match) return undefined;
-    const { projectId, recordingId, asset } = match;
+    const { projectId, recordingId, asset, cameraAsset } = match;
     try {
       const principal = await auth.authenticateRequest(request, identity);
       const authorize = () => auth.authorizeRequest(projectId, principal, "view_document");
       await authorize();
       if (!imports?.previewFolderAvailable()) return reply(503, { error: "presenter_media_unavailable" });
-      if (asset && url.search) return reply(400, { error: "invalid_request" });
+      if ((asset || cameraAsset) && url.search) return reply(400, { error: "invalid_request" });
       const catalogue = await recordings.list(projectId, principal);
       const recording = catalogue.recordings.find((item) => item.recordingId === recordingId);
       if (!recording) return reply(404, { error: "not_found" });
       try {
         const source = imports.previewSource(projectId, recording);
         if (!source || !await source.current()) return offline();
-        if (source.file.problem || source.sound.problem) return offline(source.file.problem ?? source.sound.problem);
-        if (asset === "video" && !recording.hasPicture) return reply(404, { error: "not_found" });
-        const info = await previews(source, recording);
+        const problem = source.file.problem ?? (cameraAsset ? null : source.sound.problem);
+        if (problem) return offline(problem);
+        if ((asset === "video" || cameraAsset) && !recording.hasPicture) return reply(404, { error: "not_found" });
+        const info = await previews(source, recording, cameraAsset !== undefined);
         const stillAllowed = async () => {
           if (!await source.current()) throw new Error("Recording changed");
           await authorize();
         };
-        if (asset) {
-          const artifact = info[asset]!;
+        if (asset || cameraAsset) {
+          const artifact = cameraAsset ? info.camera![cameraAsset] : info[asset!]!;
           return await streamPreviewArtifact(request, { artifact, release: async () => {} }, artifact.mime, stillAllowed);
         }
         const range = frameRange(url.searchParams, info.frameCount);
         if (range === false) return reply(400, { error: "invalid_frame_range" });
-        const { at, audioDuration } = clock(info, source.sync);
+        const { at, ...durations } = clock(info, source.sync);
         await stillAllowed();
         return reply(200, {
           recordingId, analysisId: recording.latestAnalysisId, frameRate: info.frameRate, frameCount: info.frameCount,
-          atFrameZero: at(0), audioDuration, audioKind: source.sync ? "separate" : recording.hasPicture ? "camera" : "audio_only",
+          atFrameZero: at(0), ...durations, audioKind: source.sync ? "separate" : recording.hasPicture ? "camera" : "audio_only",
           ...(range && { range: { ...range, start: at(range.startFrame), end: at(range.endFrame) } }),
         });
       } catch (error) {

@@ -525,15 +525,15 @@ export class PresenterImport {
   /** Project-scoped local proof used only by the private delivery routes. */
   previewSource(projectId: string, recording: CatalogueRecording) {
     const files = this.list(projectId).files;
-    const file = files.find(({ published }) => published?.recordingId === recording.recordingId &&
-      published.analysisId === recording.latestAnalysisId);
+    const file = files.find(({ published, facts }) => published?.recordingId === recording.recordingId &&
+      facts?.sha256 === recording.file.sha256);
     if (!file?.facts || file.stage !== "done" || file.hold || !UUID.test(file.fileId) ||
-        file.facts.sha256 !== recording.file.sha256 || (file.facts.kind === "clip") !== recording.hasPicture) return null;
+        (file.facts.kind === "clip") !== recording.hasPicture) return null;
     const fileSync = file.sync;
     const sync = recording.sync.state === "paired" ? fileSync : null;
     const sound = sync ? files.find(({ fileId }) => fileId === soundInUse(sync)) : file;
     if ((recording.sync.state === "paired" && (!sync || sync.offsetMs === null ||
-          offsetInUse(sync) !== recording.sync.offsetMs || sync.frameRate !== recording.frameRate ||
+          offsetInUse(sync) !== recording.sync.offsetMs || frameMs(sync.frameRate) !== frameMs(recording.frameRate) ||
           sound?.facts?.kind !== "sound" || sound.facts.sha256 !== recording.separateSound?.sha256)) ||
         !sound?.facts || !UUID.test(sound.fileId)) return null;
     const preview = ({ facts, previews, previewProblem }: ImportFile) => ({
@@ -549,7 +549,7 @@ export class PresenterImport {
         await this.originalAvailable(file, true) && (sound === file || await this.originalAvailable(sound, true)) &&
         file.stage === "done" && !file.hold && file.sync === fileSync &&
         file.previews === videoPreviews && sound.previews === audioPreviews &&
-        file.published?.analysisId === recording.latestAnalysisId && file.facts?.sha256 === recording.file.sha256 &&
+        file.published?.recordingId === recording.recordingId && file.facts?.sha256 === recording.file.sha256 &&
         sound.facts?.sha256 === (sync ? recording.separateSound?.sha256 : recording.file.sha256),
     };
   }

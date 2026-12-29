@@ -591,9 +591,15 @@ The metadata gives the recording's exact `frameRate`, `frameCount`,
 `?startFrame=N&endFrame=M` for the exact endpoints of a zero-based, half-open
 reading range. Times are seconds as fractions with decimal-string numerator
 and denominator. Each frame adds the inverse frame rate to the time at frame
-zero. The sound clock already includes the pairing offset and the whole-frame
-nudge. A negative sound time or time beyond `audioDuration` is outside the
-selected sound's coverage.
+zero. The separate sound clock includes the picture's start on the pairing
+clock, the measured offset, and the whole-frame nudge.
+
+Recordings with picture also serve `/camera-audio` and `/camera-waveform`.
+Read `cameraAudio` at frame zero and at the range endpoints for the camera
+track's times, and `cameraAudioDuration` for its length. Use these when a
+reading extends before zero or past `audioDuration` on the separate track.
+Publishing a newer analysis keeps the local preview available when the source
+and selected sound timing still match.
 
 A known recording with unavailable local media returns `409 offline` or the
 import's preview problem. A host without imports returns
