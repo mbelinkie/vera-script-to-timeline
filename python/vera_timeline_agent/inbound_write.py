@@ -841,6 +841,54 @@ def _as_held(
     }
 
 
+def _merged_bed_ownership(
+    document: Json,
+    case: Json,
+    covered: list[str],
+    held: Mapping[str, Json],
+    resolve_beds: Mapping[str, str],
+    script_beds: set[str],
+    edits: Json,
+) -> Json:
+    """Keep one representation of each authored bed in the joined cut."""
+    spans = {span["id"] for span in document.get("rowAudioSpans", [])}
+    if not spans:
+        return edits
+    # Accept takes Resolve's version of a script-changed bed; Combine
+    # preserves the script's bed when Resolve has not also changed it.
+    script_changed = _script_beds(case, {})
+    owners = set(covered)
+    authored: dict[str, str] = {}
+    replaced: set[str] = set()
+    for event in case["baselineManifest"]["events"]:
+        if (
+            event["kind"] not in {"music", "row_audio"}
+            or "music" not in event
+            or event["provenance"]["blockId"] not in owners
+        ):
+            continue
+        event_id = event["eventId"]
+        span_id = event["music"]["spanId"]
+        if span_id not in spans:
+            continue  # No authored occurrence: the native cut is its only copy.
+        authored[event_id] = span_id
+        if event_id not in script_beds and (
+            event_id in resolve_beds or event_id in script_changed
+        ):
+            replaced.add(span_id)
+    if replaced:
+        document["rowAudioSpans"] = [
+            span for span in document["rowAudioSpans"] if span["id"] not in replaced
+        ]
+    # Ownership-only omissions must not trigger the Combine overlap guard.
+    merged_edits = dict(edits)
+    for row in covered:
+        for item in held[row]["items"]:
+            if (span_id := authored.get(item["eventId"])) and span_id not in replaced:
+                merged_edits[item["resolveItemId"]] = None
+    return merged_edits
+
+
 def _merged_cut(
     rows: list[str],
     owner: str,
@@ -1060,8 +1108,11 @@ def reconcile_script(
             owner = source_blocks[0]
             for source in source_blocks[1:]:
                 _append_merged_row(owner, source, replacements)
+            merged_edits = _merged_bed_ownership(
+                document, case, covered, held, changes["music"], script_beds, edits
+            )
             owner["resolveCut"], source_clips = _merged_cut(
-                covered, owner_key, held, changes, seen, history, kinds, edits
+                covered, owner_key, held, changes, seen, history, kinds, merged_edits
             )
             start = starts[owner_key]
             for entry in changes["added"]:

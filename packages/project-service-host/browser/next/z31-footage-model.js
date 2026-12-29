@@ -7,8 +7,20 @@ import { hasApproximateTimes } from "./approximate-times.js";
 const identity = value => typeof value === "string" && value.length > 0;
 const text = value => typeof value === "string" ? value.trim() : "";
 const frame = value => Number.isSafeInteger(value) && value >= 0;
+const positive = value => Number.isSafeInteger(value) && value > 0;
 const clipKey = pin => identity(pin?.researchProjectId) && identity(pin?.clipId)
   ? JSON.stringify([pin.researchProjectId, pin.clipId]) : null;
+
+export function localVideoId({ payload, researchClip, frameBinding }) {
+  return !researchClip && !frameBinding && payload?.pictureKind === "clip" &&
+    payload.source?.kind === "media_reference" ? payload.source.mediaReferenceId : null;
+}
+
+/** Add file places a whole video. A file's duration cannot time an arbitrary subrange. */
+export function localVideoSeconds(file, range) {
+  return file?.kind === "video" && positive(file.durationMs) && positive(file.frameCount) &&
+    range?.startFrame === 0 && range.durationFrames === file.frameCount ? file.durationMs / 1000 : null;
+}
 
 // Source frame rate and media descriptors are not in the authorized saved
 // receipt. Never translate frames into seconds using a project/default fps.
@@ -84,7 +96,7 @@ export function footageCommentAnchorId({ kind, placementId, payloadId }) {
 
 // The saved script surface only. Attached hidden owners, Stash and audio are
 // never card sources. Each placement owns its own range, even for one pin.
-export function footageOccurrences(document, commentCounts = new Map()) {
+export function footageOccurrences(document, commentCounts = new Map(), localFiles) {
   // Validates duplicate active row identity before any mount; r36 names rows by their words.
   const names = new Map(z20Blocks(document).map(block => [block.id, block.name]));
   const blocks = document.activeDraft.blocks;
@@ -98,17 +110,24 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     if (seen.has(key)) throw new Error("Duplicate footage placement identity");
     seen.add(key);
     const selected = selectedRange(payload, pin, binding, range);
+    const fileId = kind === "visual_only" && localVideoId({ payload, researchClip: pin, frameBinding: binding });
+    const localVideo = fileId && localFiles?.file(fileId);
     const sourceTitle = text(pin?.video?.title) || text(payload.source?.description) || "Footage";
-    const title = text(payload.displayName) || sourceTitle;
-    const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || sourceTitle;
+    const displayName = text(payload.displayName);
+    const title = displayName || sourceTitle;
+    const isLocalVideo = localVideo?.kind === "video";
+    const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || (isLocalVideo ? title : sourceTitle);
     const comments = footageCommentAnchorId({ kind, placementId: id, payloadId: payload.payloadId })
       ? commentCounts.get(key) : 0;
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
-      kind, cue, ordinal, cutaway, title, ...(text(payload.displayName) ? {sourceTitle} : {}), displayName: text(payload.displayName), transcript, selected, clipKey: clipKey(pin),
-      selectedSeconds: selectedSeconds(selected, pin, binding),
+      kind, cue, ordinal, cutaway, title, ...(displayName && !isLocalVideo ? { sourceTitle } : {}),
+      displayName, transcript, selected, clipKey: clipKey(pin),
+      selectedSeconds: isLocalVideo ? localVideoSeconds(localVideo, selected) : selectedSeconds(selected, pin, binding),
+      ...(isLocalVideo ? { localVideoId: fileId, hasLocalPicture: localVideo.hasPicture } : {}),
       needSeconds: kind === "primary" ? needSeconds(row, id, blocks) : null,
       clipId: clipKey(pin) ? pin.clipId : null, clipVersion: clipKey(pin) ? pin.clipVersion : null,
+      transcriptEvidence: pin?.transcriptEvidence ?? null,
       audioPolicy: ["mute", "quiet", "full"].includes(payload.audioPolicy) ? payload.audioPolicy : null,
       waiting: kind === "unattached", mediaUnavailable: true,
       approximateTimes: hasApproximateTimes(pin?.loggedSelection),

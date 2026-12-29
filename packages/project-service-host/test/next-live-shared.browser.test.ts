@@ -113,6 +113,8 @@ describe.skipIf(!hasPostgres)("live edits for people from the VERA catalog", () 
     await page.waitForTimeout(1_000);
     // Everyone only reads an archived project. Nobody changed this person's role.
     expect(await page.locator('[data-pop="notice"]').count()).toBe(0);
+    expect(await page.locator("[data-rowmenu]:not([data-z20-unwired]), .row-music-picker").count()).toBe(0);
+    expect((await h.documents.getDocument(h.projectId, h.as("owner"))).document.rowAudioSpans).toEqual(document.rowAudioSpans);
     await archive("active");
     await load();
     await page.locator('[data-notice="saved"]').waitFor();

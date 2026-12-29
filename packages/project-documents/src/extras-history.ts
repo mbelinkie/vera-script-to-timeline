@@ -146,6 +146,26 @@ function errors(document: ScriptDocumentV2): Map<string, number> {
   return existing;
 }
 
+function savedRows(document: ScriptDocumentV2): Map<string, Block> {
+  return new Map([...document.activeDraft.blocks, ...(document.stash ?? []).flatMap((bundle) => bundle.rows)]
+    .map((row) => [row.id, row]));
+}
+
+/**
+ * Undo a "Use current" saved with its Restore (#2229), around other people's later edits.
+ * A clip's range is several fields, so merging a later edit to the same row could mix two
+ * versions of it: every row the revision wrote must still be exactly as it left it.
+ */
+export function undoResearchFollowUp(
+  after: ScriptDocumentV2, before: ScriptDocumentV2, current: ScriptDocumentV2,
+): ScriptDocumentV2 | null {
+  const old = savedRows(before), now = savedRows(current);
+  for (const [id, row] of savedRows(after)) {
+    if (!isDeepStrictEqual(row, old.get(id)) && !isDeepStrictEqual(row, now.get(id))) return null;
+  }
+  return applyExtrasHistory(after, before, current);
+}
+
 /** Reverse only the write-set of an actual, validated Extras revision. */
 export function applyExtrasHistory(
   from: ScriptDocumentV2, to: ScriptDocumentV2, current: ScriptDocumentV2,

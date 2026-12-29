@@ -383,6 +383,13 @@ export class ResearchChoiceReadService {
     return { projectId, revision: document.revision, digest: document.digest, occurrences: result };
   }
 
+  /** Only current, independently authorized Research evidence can start a Stash trim. */
+  async verifyCurrentTrimPin(principal: PrincipalRef, pin: ResearchClipSnapshotV2): Promise<void> {
+    if (this.assess(pin, await this.readCandidate(principal, pin)).kind !== "current") {
+      throw new ProjectDocumentError("version_conflict", 409, { operationCode: "STASH_CLIP_VERSION_STALE" });
+    }
+  }
+
   async compare(projectIdInput: string, principal: PrincipalRef, occurrenceIdInput: string): Promise<ResearchCompareView> {
     const projectId = requireUuid(projectIdInput);
     const occurrenceId = requireUuid(occurrenceIdInput);
@@ -415,18 +422,32 @@ export class ResearchChoiceReadService {
     // Check Timeline *edit* rights before even probing the independent Research service.
     const document = await this.documents.getEditableResearchChoiceDocument(projectId, principal,
       input.writeSessionId);
-    const occurrence = enumerateResearchOccurrences(document.document)
-      .find((item) => item.occurrenceId === occurrenceId);
+    const occurrences = enumerateResearchOccurrences(document.document);
+    const occurrence = occurrences.find((item) => item.occurrenceId === occurrenceId);
     if (!occurrence && input.choice === "keep") throw new ProjectDocumentError("not_found", 404);
     const sameSource = !!occurrence &&
       occurrence.pinned.researchProjectId.toLowerCase() === researchProjectId &&
       occurrence.pinned.clipId.toLowerCase() === clipId;
     if (!sameSource && input.choice === "keep") throw new ProjectDocumentError("version_conflict", 409);
+    const latest = await this.reviewedLatest(principal, sameSource ? occurrence : undefined,
+      { researchProjectId, clipId, expectedLatestVersion: input.expectedLatestVersion });
+    // The item's other changed clips are read and checked for this person in the same way.
+    const followUpLatest: ResearchClipSnapshotV2[] = [];
+    for (const choice of input.followUp?.choices ?? []) {
+      const other = occurrences.find((item) => item.occurrenceId === choice.occurrenceId &&
+        item.pinned.researchProjectId.toLowerCase() === choice.researchProjectId && item.pinned.clipId.toLowerCase() === choice.clipId);
+      followUpLatest.push(await this.reviewedLatest(principal, other, choice));
+    }
+    return await this.documents.applyResearchChoice(projectId, principal, input, latest, followUpLatest);
+  }
+
+  private async reviewedLatest(principal: PrincipalRef, occurrence: ResearchOccurrence | undefined,
+    source: { researchProjectId: string; clipId: string; expectedLatestVersion: number }): Promise<ResearchClipSnapshotV2> {
     // Read the *original* Research identity on a retry even if the occurrence was
     // subsequently removed or retargeted: a valid receipt must remain replayable.
-    const candidate = await this.readCandidate(principal, { researchProjectId, clipId });
+    const candidate = await this.readCandidate(principal, source);
     let latest: ResearchClipSnapshotV2;
-    if (sameSource) {
+    if (occurrence) {
       const assessment = this.assess(occurrence.pinned, candidate);
       if (assessment.kind === "inconsistent") throw new ProjectDocumentError("version_conflict", 409);
       latest = assessment.kind === "update_available" ? assessment.latest : assessment.pinned;
@@ -436,13 +457,13 @@ export class ResearchChoiceReadService {
       try {
         latest = snapshotResearchCandidateV2(candidate as Parameters<typeof snapshotResearchCandidateV2>[0]);
       } catch { throw unavailable(); }
-      if (latest.researchProjectId.toLowerCase() !== researchProjectId ||
-          latest.clipId.toLowerCase() !== clipId) throw unavailable();
+      if (latest.researchProjectId.toLowerCase() !== source.researchProjectId ||
+          latest.clipId.toLowerCase() !== source.clipId) throw unavailable();
     }
     // Explicitly reviewed version is essential even for stateless keep and replay.
-    if (latest.clipVersion !== input.expectedLatestVersion) {
+    if (latest.clipVersion !== source.expectedLatestVersion) {
       throw new ProjectDocumentError("version_conflict", 409);
     }
-    return await this.documents.applyResearchChoice(projectId, principal, input, latest);
+    return latest;
   }
 }

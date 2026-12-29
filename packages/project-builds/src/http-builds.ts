@@ -7,7 +7,7 @@ import { checkedStoredSettings } from "@vera/project-documents";
 import type { AuthoringProjectSettingsV2 } from "@vera/contracts/v2";
 
 import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
-import { guardedAgentResponse } from "./agent-delivery.js";
+import { guardedAgentResponse, guardResponseDelivery } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
 import type { ProjectBuildRequestService } from "./requests.js";
 import { MAX_RESOLVE_INVENTORY_BYTES, ResolveInventoryError, type ProjectResolveInventoryService } from "./resolve-inventory.js";
@@ -112,8 +112,10 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
             const input = object(raw, ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest",
               ...(raw && typeof raw === "object" && Object.hasOwn(raw, "lockScript") ? ["lockScript"] : [])]);
             const send = () => deps.requests!.send(projectId!, principal, input);
-            return reply(201, input.lockScript === true && deps.withEditorsSettled ?
-              await deps.withEditorsSettled(projectId!, principal, send) : await send());
+            const saved = input.lockScript === true && deps.withEditorsSettled ?
+              await deps.withEditorsSettled(projectId!, principal, send) : await send();
+            deps.requests.notify(projectId!, saved, "request_sent");
+            return reply(201, saved);
           }
           if (command === "start" || command === "start-new") {
             return reply(202, await deps.submissions.submit(projectId!, principal, await body(request),
@@ -121,8 +123,10 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
           }
           if (command === "deliver" || command === "review" || command === "edit") {
             const field = command === "deliver" ? "videoUrl" : command === "review" ? "outcome" : "stage";
-            return reply(200, await deps.requests.change(projectId!, principal, id, command,
-              object(await body(request), [field])[field]));
+            const saved = await deps.requests.change(projectId!, principal, id, command,
+              object(await body(request), [field])[field]);
+            if (command === "deliver") deps.requests.notify(projectId!, saved, "video_ready");
+            return reply(200, saved);
           }
           if ((command === "take-back" || command === "seen" || command === "reuse") && request.body === null) {
             return reply(200, await deps.requests.change(projectId!, principal, id, command));
@@ -179,32 +183,33 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         const epoch = Number(agentLease[3]);
         if (!Number.isSafeInteger(epoch)) return invalid();
         const credential = machine(request, agentLease[1]!);
+        const jobId = agentLease[2]!;
+        const frozenReply = (response: Response) =>
+          guardResponseDelivery(response, enqueue => deps.status.deliverFrozenToAgent(credential, jobId, epoch, enqueue));
         if (agentLease[5] !== undefined && request.method === "GET" && request.body === null) {
           const ordinal = Number(agentLease[5]);
           if (!Number.isSafeInteger(ordinal)) return invalid();
-          const frozen = await deps.status.frozenForAgent(credential, agentLease[2]!, epoch);
+          const frozen = await deps.status.frozenForAgent(credential, jobId, epoch);
           const settings = checkedStoredSettings(JSON.parse(frozen.settingsJson), frozen.projectId).settings;
           const descriptor = settings.schemaVersion === "authoring-project-settings/v2" ? settings.wallOfTextCountdown : undefined;
           const document = JSON.parse(frozen.documentJson) as { activeDraft: { blocks: { type: string; payload?: { pictureKind: string } }[] } };
           const activeWall = document.activeDraft.blocks.some(row => row.type === "visual_only" && row.payload?.pictureKind === "wall_of_text");
           const bytes = activeWall && descriptor && ordinal <= descriptor.frameCount
             ? deps.countdownBytes?.(frozen.projectId, descriptor, ordinal) : null;
-          if (!bytes) return machineReply(credential, 404, { error: "countdown_unavailable" });
-          const response = new Response(new Uint8Array(bytes), { headers: {
+          if (!bytes) return frozenReply(reply(404, { error: "countdown_unavailable" }));
+          return frozenReply(new Response(new Uint8Array(bytes), { headers: {
             ...HEADERS, "Content-Type": ordinal === 0 ? "application/json" : "image/png",
-          } });
-          return deps.authorization.sharedCatalog ? guardedAgentResponse(response, deps.agents!, credential) : response;
+          } }));
         }
         if (agentLease[4] === "frozen" && request.method === "GET" && request.body === null) {
-          return machineReply(credential, 200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
+          return frozenReply(reply(200, await deps.status.frozenForAgent(credential, jobId, epoch)));
         }
         if (agentLease[6] !== undefined && request.method === "GET" && request.body === null) {
-          const result = await deps.status.frozenPageForAgent(credential, agentLease[2]!, epoch, agentLease[6], request.signal);
+          const result = await deps.status.frozenPageForAgent(credential, jobId, epoch, agentLease[6], request.signal);
           const json = JSON.stringify(result);
           if (Buffer.byteLength(json) > MAX_FROZEN_PAGE_RESPONSE)
             return machineReply(credential, 413, { error: "page_inputs_too_large" });
-          const response = new Response(json, { headers: HEADERS });
-          return deps.authorization.sharedCatalog ? guardedAgentResponse(response, deps.agents!, credential) : response;
+          return frozenReply(new Response(json, { headers: HEADERS }));
         }
         if (agentLease[4] === "progress" && request.method === "POST") {
           const fields = object(await body(request), ["status", "stageKey", "receiptDigest", "reasonCode"]);

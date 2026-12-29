@@ -1,3 +1,5 @@
+import { presentHistoryAuthors } from "./history-author-labels.js";
+import { createPresenterImageHandler } from "./presenter-image-authoring.js";
 import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, frozenPageInputPreparer, type PageAuthoringInfrastructure } from "./page-authoring.js";
@@ -16,9 +18,9 @@ import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort }
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
-  type AcceptedSourceAuthority, type IndependentEvidenceInspector,
+  BuildRequestEmailDelivery, type AcceptedSourceAuthority, type BuildRequestEmailOptions, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
-  ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService,
+  ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService, readRenderPresetInventory,
   ProjectBuildRequestService, takeBackForProducerEdit } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
@@ -27,7 +29,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_P
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
-import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { resolveResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
 import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
@@ -52,6 +54,7 @@ import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
 import { frozenWatchPagePreparer } from "./youtube-page-build.js";
+import { createYouTubePresentationCapturePorts } from "./youtube-presentation-capture.js";
 
 export class QaStartupRefusal extends Error {
   override readonly name = "QaStartupRefusal";
@@ -84,6 +87,8 @@ export interface QaHostInfrastructure {
   /** Explicit opt-in by the trusted host. Without a key no contribution API is mounted. */
   contributionSigningKey?: Uint8Array;
   accountMode?: AccountMode;
+  /** Optional trusted transport. The host has no default email sender. */
+  buildRequestEmail?: BuildRequestEmailOptions;
   createPool?: (config: QaConfig, onError: () => void) => QaPgPool;
   migrate?: typeof applyQaMigrations;
   collaborationMaterializeDelayMs?: number;
@@ -141,7 +146,7 @@ export interface QaHostInfrastructure {
  * source and save for themselves, and numbered revisions and checkpoints never change. What is
  * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
 const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|build-requests|agent-pairing-offers|agent-readiness|agents|members|" +
-  "write-session|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
+  "write-session|quote-template-options|countdown|presenter-image|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
 const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|resolve-inventory|settings)$/u;
 
 /**
@@ -278,6 +283,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
   let imports: PresenterImport | undefined;
+  let buildRequests: ProjectBuildRequestService | undefined;
   let previewNarration: PreviewNarration | undefined;
   let pageCapture: PageCaptureHost | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
@@ -302,6 +308,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       // The current step runs again on the next start.
       const importsClosed = imports?.close().catch(() => undefined);
       const capturesClosed = pageCapture?.close().catch(() => undefined);
+      const buildEmailsClosed = buildRequests?.close();
       drain?.stopAccepting();
       closePreview?.();
       // The listener closes only once every open page's live connection has ended, so they end first.
@@ -324,6 +331,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       await importsClosed;
       await capturesClosed;
+      await buildEmailsClosed;
       // Disconnect live editors and write any pending merged text before the pool closes.
       try {
         try { await drain?.settled(); }
@@ -382,7 +390,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     }
     if (idleFailed) throw new QaStartupRefusal();
-    const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode);
+    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
+    const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode, accountResearch?.readRoleChangedBy);
     const { researchMedia } = infrastructure;
     // Beside the private identity too, and away from every folder a build uses. A shared host has no
     // private identity file and is not the writer's own computer, so it never speaks.
@@ -409,8 +418,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         const { role } = await auth.authorizeInTransaction(db, projectId,
           { principalKind: "user", principalId: actor }, "view_document");
         if (role === "producer") await takeBackForProducerEdit(db, projectId, actor);
-      });
+      }, (db, projectId) => readRenderPresetInventory(db, projectId, auth), liveCommentAnchorResolver);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
+    const presenterImage = createPresenterImageHandler(auth, identity, documents, countdownStore.projectMediaRoot);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
@@ -426,9 +436,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }),
     });
     const live = hub = new CollaborationHub(collaboration);
+    const emailOptions = infrastructure.accountMode?.sessions && infrastructure.buildRequestEmail;
+    const requestService = buildRequests = new ProjectBuildRequestService(pool, auth, documents,
+      (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId),
+      emailOptions ? new BuildRequestEmailDelivery(pool, auth, emailOptions) : undefined);
     if (shared) await collaboration.resumePending();
     else await collaboration.recover();
-    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
     const accountResearchCatalog = accountResearch?.accountResearchCatalog ?? infrastructure.accountResearchCatalog;
     const researchChoicePort = accountResearch?.researchChoiceReadPort ?? infrastructure.researchChoiceReadPort ??
       (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
@@ -468,8 +481,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
-      requests: new ProjectBuildRequestService(auth, documents,
-        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
+      requests: buildRequests,
       withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
@@ -511,6 +523,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
+      resolveStashTrimBinding: async (projectId, pin, rowId, payloadId, signal) => {
+        const media = researchMedia?.projectId === projectId ? researchMedia : infrastructure.accountResearchMedia?.(projectId);
+        if (!media || media.projectId !== projectId) return undefined;
+        const verified = await resolveResearchMedia(media, pin, rowId, payloadId, true, false, signal).catch(() => undefined);
+        return verified?.binding;
+      },
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
@@ -523,6 +541,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const path = new URL(request.url).pathname;
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
+      const imageResponse = await presenterImage(request);
+      if (imageResponse) return imageResponse;
       const presenterImportResponse = await presenterImport(request);
       if (presenterImportResponse) return presenterImportResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
@@ -540,7 +560,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         }
         return response;
       }
-      return projects(request);
+      return await presentHistoryAuthors(request, await projects(request), auth, identity, infrastructure.historyAuthorNames);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
       try {
@@ -590,38 +610,47 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     };
     const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) =>
       savePresentationAs(await enrolledPrincipal(), projectId, input);
-    const presentationPorts = {
+    const captureService = pageInfrastructure?.capture;
+    const presentationPortsFor = (principal: () => Promise<PrincipalRef>) => ({
+      ...(captureService && createYouTubePresentationCapturePorts(captureService, principal)),
       ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
-    };
+    });
     const accountAuthoringFor = async (principal: PrincipalRef): Promise<AccountAuthoring> => {
       const authorizeTimelineProject = async (projectId: string, action = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
       };
       const catalog = await accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        prepareStashWordPlacements: (projectId, writeSessionId, placements) =>
+          documents.prepareStashWordPlacements(projectId, principal, writeSessionId, placements),
         readReplacementReceipt: request => documents.readFootageReplacementReceipt(principal, request),
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
-        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
+        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input),
+          ...presentationPortsFor(() => Promise.resolve(principal)) } };
     };
     const speech = previewNarration && { narration: previewNarration, readSaved: readSavedHead };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead,
+        { save: saveYouTubePresentation, ...presentationPortsFor(enrolledPrincipal) },
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
           researchProjects: () => research.catalog.projects() }), speech, undefined,
         async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request),
-        async () => (await enrolledPrincipal()).principalId);
+        async () => (await enrolledPrincipal()).principalId,
+        async (projectId, writeSessionId, placements) =>
+          documents.prepareStashWordPlacements(projectId, await enrolledPrincipal(), writeSessionId, placements));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
+      principal => requestService.listUnread(principal),
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
@@ -676,6 +705,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }));
     if (idleFailed) throw new QaStartupRefusal();
     imports?.resume();
+    buildRequests.resumeEmails();
     historyWatch?.check();
     started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };

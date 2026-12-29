@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { parsePageCompare, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { PrincipalRef } from "@vera/contracts";
 import {
   ProjectAuthError,
@@ -21,6 +23,7 @@ import {
 import type { ProjectCommentService } from "./comments.js";
 import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
+import { parseResearchFollowUp } from "./research-follow-up.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
@@ -139,6 +142,8 @@ export interface ProjectApiDependencies {
   };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  resolveStashTrimBinding?: (projectId: string, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
+    signal: AbortSignal) => Promise<ResearchFrameBindingV2 | undefined>;
   pageAuthoring?: PageAuthoringService;
   /** Unmounted unless host injects a verified artifact/time-evidence reader. */
   secondaryTiming?: SecondaryTimingReadService;
@@ -357,7 +362,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|pace-samples|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
       if (presenter) {
         const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
         const publishes = request.method === "POST" && resource === "analyses" && !id;
@@ -374,6 +379,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           return response(published.duplicateDelivery ? 200 : 201, published);
         }
         if (resource === "status") return response(200, await deps.presenterRecordings.status(projectId, principal));
+        if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "analyses") {
           return response(200, await deps.presenterRecordings.getAnalysis(projectId, principal, id!));
         }
@@ -396,7 +402,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           queryFields(url, []);
           const data = fields(await jsonBody(request),
             ["choice", "occurrenceId", "researchProjectId", "clipId", "expectedRevision",
-              "expectedClipVersion", "expectedLatestVersion", "clientMutationId", "writeSessionId"],
+              "expectedClipVersion", "expectedLatestVersion", "clientMutationId", "writeSessionId", "followUp"],
             ["choice", "occurrenceId", "researchProjectId", "clipId", "expectedRevision",
               "expectedClipVersion", "expectedLatestVersion"]);
           return response(200, await deps.researchChoices.choose(projectId, principal, {
@@ -411,6 +417,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
               { clientMutationId: data.clientMutationId as string } : {}),
             ...(Object.hasOwn(data, "writeSessionId") ?
               { writeSessionId: data.writeSessionId as string } : {}),
+            ...(Object.hasOwn(data, "followUp") ? { followUp: parseResearchFollowUp(data.followUp) } : {}),
           }));
         }
         if (researchChoices[2] === "compare") {
@@ -526,7 +533,10 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      if (url.search) throw new ProjectDocumentInputError("Query parameters are not supported.");
+      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
+      if (url.search && (request.method !== "GET" || project?.[2] !== "settings")) {
+        throw new ProjectDocumentInputError("Query parameters are not supported.");
+      }
       if (path === "/v1/projects" && request.method === "POST") {
         const body = fields(await jsonBody(request),
           ["clientRequestId", "projectId", "title", "document", "settings"],
@@ -589,7 +599,16 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           operation: data.operation,
           recordHistory: data.recordHistory,
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
+        }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead),
+        deps.researchChoices && (async (pin, row, binding) => {
+          await deps.researchChoices!.verifyCurrentTrimPin(principal, pin);
+          if (!binding) return;
+          const verified = await deps.resolveStashTrimBinding?.(extras[1]!, pin, row.id, row.payload.payloadId, request.signal);
+          if (!verified || !isDeepStrictEqual(verified, binding)) {
+            throw new ProjectDocumentError("invalid_request", 400, { operationCode: "STASH_CLIP_BINDING_UNVERIFIED" });
+          }
+          await deps.researchChoices!.verifyCurrentTrimPin(principal, pin);
+        })));
       }
       const dictionary = PROJECT_DICTIONARY_PATH.exec(path);
       if (dictionary) {
@@ -611,14 +630,20 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
       const id = project[1]!;
       const resource = project[2];
       if (request.method === "GET") {
         if (resource === "document") return response(200, await deps.documents.getDocument(id, principal));
         if (resource === "settings") {
-          queryFields(url, []);
+          if (url.search) {
+            const keys = ["setting", "baseSettingsRevision"];
+            const params = queryFields(url, keys, keys);
+            return response(200, await deps.documents.getSettings(id, principal, {
+              setting: requireSettingKey(params.setting),
+              baseSettingsRevision: numericParam(params.baseSettingsRevision!),
+            }));
+          }
           return response(200, await deps.documents.getSettings(id, principal));
         }
         if (resource === "quote-template-options") {

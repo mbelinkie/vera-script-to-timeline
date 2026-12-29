@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as populated from "../../packages/project-service-host/browser/next/z44-stash-populated.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
-import { projectZ44, stashBreakdown, stashName, clipPresentation } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
+import { projectZ44, stashBreakdown, stashName, clipPresentation, visibleZ44Entries } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
 import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { renderZ44Shell, z44Elements } from "../../packages/project-service-host/browser/next/z44-stash.js";
@@ -12,7 +12,9 @@ import { renderZ44Shell, z44Elements } from "../../packages/project-service-host
 class Element {
   constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; this.style = {}; }
   get localName() { return this.tag; }
+  focus() { dom.activeElement = this; }
   get textContent() { return this.text + this.nodes.map(child => child.textContent).join(""); }
+  set textContent(value) { this.text = value; this.nodes = []; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
@@ -465,7 +467,7 @@ test("region makes no picture reads for denied/non-Stash/empty/invalid receipts 
     [pictureSample(), "panel=stash"], [sample(), "panel=stash"], [invalid, "panel=stash"],
     [{ headerContext: { role: "editor" }, head: { document: { schemaVersion: "script-document/v2" } } }, "panel=stash"],
   ];
-  cases[2][0].headerContext.role = "viewer";
+  cases[2][0].headerContext.role = "unknown";
   for (const [saved, query] of cases) {
     const calls = [];
     saved.pictures = { loadClipPicture: async url => { calls.push(url); return picture; } };
@@ -492,6 +494,24 @@ test("a rejected picture read does not suppress another authorized picture", asy
   assert.equal(root.querySelectorAll("[data-clipopen]")[1].textContent, "night.mov0:08 · logged 0:12–0:20");
 });
 
+
+test("read-only Stash uses only authorized pinned picture capability, never an editing action", async () => {
+  for (const role of ["viewer", "researcher"]) {
+    const saved = pictureSample(), calls = [];
+    saved.headerContext.role = role;
+    saved.pictures = { loadClipPicture: async url => { calls.push(url); return picture; } };
+    const h = mountContext(saved);
+    await region.mount(h.ctx);
+    const root = mountedBody(h.slot);
+    assert.deepEqual(calls, [path + "2", path + "3"]);
+    assert.equal(root.querySelectorAll("[data-more]").length, 0);
+    assert.equal(root.querySelectorAll("[data-done]").length, 0);
+    assert.equal(root.querySelectorAll("[data-addsec]").length, 0);
+    assert.ok(root.one("[data-footthumb]").style.backgroundImage.includes(picture));
+    h.dispose();
+  }
+});
+
 test("mounted Stash reflects actor preferences without replacing its slider or tree, and unsubscribes on disposal", async () => {
   const h = mountContext(sample());
   const prefs = createViewPreferences();
@@ -512,4 +532,82 @@ test("mounted Stash reflects actor preferences without replacing its slider or t
   h.dispose();
   prefs.set("stash", 150);
   assert.equal(current.one("[data-strel]").value, "90", "disposed owner unsubscribed");
+});
+
+test("#2429 validated preorder folds strict descendants at real depth, retaining sibling groups and saved counts", () => {
+  const saved = sample(), doc = saved.head.document;
+  const additions = [
+    ["deep", "note", "grandchild"], ["deeper", "note", "deep"],
+    ["deep-row-1", "row", "deep"], ["deep-row-2", "row", "deep"],
+    ["deep-sibling", "note", "grandchild"],
+    ["branch-row-1", "row", "parent"], ["branch-row-2", "row", "parent"],
+  ];
+  doc.stash[0].rows.push(...additions.map(([id]) => note(id, "Duplicate words")));
+  const outline = additions.map(([rowId, kind, parentRowId]) => ({ rowId, kind, sectionId: "s1", parentRowId }));
+  doc.stashOutline.splice(5, 0, ...outline.slice(0, 5));
+  doc.stashOutline.splice(11, 0, ...outline.slice(5));
+  doc.stashGroups = [{ id: "deep-group", rowIds: ["deep-row-1", "deep-row-2"] },
+    { id: "branch-group", rowIds: ["branch-row-1", "branch-row-2"] }];
+  const original = structuredClone(saved);
+  const projection = projectZ44(doc);
+  assert.ok(projection);
+  const entries = projection.sections[1].entries;
+  const ids = entries => entries.map(entry => entry.rowId);
+  assert.deepEqual(ids(visibleZ44Entries(entries, new Set(["deep", "root-clip", "missing"]))),
+    ["parent", "child", "grandchild", "deep", "deep-sibling", "nested-clip", "branch-row-1", "branch-row-2", "root-clip"]);
+  assert.deepEqual(ids(visibleZ44Entries(entries, new Set(["child", "deep"]))),
+    ["parent", "child", "nested-clip", "branch-row-1", "branch-row-2", "root-clip"]);
+  assert.deepEqual(ids(visibleZ44Entries(entries, new Set(["parent", "deep"]))), ["parent", "root-clip"]);
+  const foldedNotes = new Set(["parent", "deep"]), folded = new Set(["branch-group"]);
+  const toggled = [];
+  const folding = { foldedNotes, folded, toggleNote: id => toggled.push(id), toggle: () => {} };
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, false, new Map(), undefined, folding);
+    const items = root.querySelectorAll("[data-sitem]");
+    assert.deepEqual(items.map(item => item.getAttribute("data-sitem")), ["top-a", "top-b", "parent", "root-clip"]);
+    const parent = items[2], button = parent.one("[data-z44-note-fold]");
+    assert.equal(parent.getAttribute("aria-expanded"), "false");
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    assert.equal(button.getAttribute("aria-label"), "Expand items under “Open on the long harbor wall at first light before the bell.”");
+    assert.equal(button.textContent, "▸");
+    assert.equal(button.getAttribute("type"), "button");
+    assert.equal(button.hasAttribute("data-z44-unwired"), false);
+    assert.equal(button.fire("click").defaultPrevented, false);
+    assert.equal(parent.one("[data-foot]").one("[data-foottitle]").textContent, "harbor-wall.mov0:08 · logged 0:06–0:14");
+    assert.equal(root.one("[data-breakdown]").textContent, stashBreakdown(projection));
+    assert.equal(root.querySelectorAll("[data-z44-group]").length, 0);
+    assert.equal(items[3].getAttribute("aria-expanded"), null);
+    assert.equal(items[3].querySelectorAll("[data-z44-note-fold]").length, 0);
+  }
+  assert.deepEqual(toggled, ["parent", "parent"]);
+  foldedNotes.delete("parent");
+  const reopened = renderZ44Shell(dom, sizes[0], saved, populated, false, new Map(), undefined, folding);
+  assert.deepEqual(reopened.querySelectorAll("[data-sitem]").map(item => item.getAttribute("data-sitem")),
+    ["top-a", "top-b", "parent", "child", "grandchild", "deep", "deep-sibling", "nested-clip", "branch-row-1", "root-clip"]);
+  assert.equal(reopened.querySelectorAll("[data-z44-group]").length, 1);
+  assert.deepEqual(saved, original);
+});
+
+test("#2429 folding during a pending picture read keeps the note picture and caches hidden descendant pictures", async () => {
+  const saved = pictureSample(), calls = [], pending = new Map();
+  saved.pictures = { loadClipPicture: url => {
+    calls.push(url);
+    return new Promise(resolve => pending.set(url, resolve));
+  } };
+  const h = mountContext(saved), settled = region.mount(h.ctx);
+  const root = () => mountedBody(h.slot);
+  const parent = () => root().querySelectorAll("[data-z44-note-fold]")
+    .find(node => node.getAttribute("data-z44-note-fold") === "parent");
+  parent().fire("click");
+  assert.equal(rowThumb(root(), "nested-clip"), undefined);
+  pending.get(path + "2")(picture);
+  pending.get(path + "3")(picture);
+  await settled;
+  assert.equal(rowThumb(root(), "attached").style.backgroundImage, 'url("' + picture + '")');
+  assert.equal(rowThumb(root(), "nested-clip"), undefined);
+  h.resize(sizes[1]);
+  parent().fire("click");
+  assert.equal(rowThumb(root(), "nested-clip").style.backgroundImage, 'url("' + picture + '")');
+  assert.deepEqual(calls, [path + "2", path + "3"]);
+  h.dispose();
 });

@@ -273,14 +273,14 @@ test("Z41 catalog uses existing authorized GET closure only after valid saved re
 });
 
 test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer keeps the Library read", async () => {
-  for (const state of ["stash", "comments"]) {
-    const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role: "producer" } };
+  for (const role of ["producer", "viewer"]) for (const state of ["stash", "comments"]) {
+    const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role } };
     const paths = [];
     await descriptor.read({ savedProject, params: new URLSearchParams(`panel=${state}`) }, async path => {
       paths.push(path);
       throw new Error("hidden Library must not request the clip catalog");
     });
-    assert.deepEqual(paths, [], `${state} does not fetch the full clip catalog`);
+    assert.deepEqual(paths, [], `${role} on ${state} does not fetch the full clip catalog`);
     assert.equal(savedProject.libraryFootage, undefined);
   }
 
@@ -288,7 +288,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   const paths = [];
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const reading = descriptor.read({ savedProject, params: new URLSearchParams("panel=stash") }, async path => {
+  const reading = descriptor.read({ savedProject, params: new URLSearchParams() }, async path => {
     paths.push(path);
     if (path.endsWith("/projects")) return response({ projects: [{ id: a }] });
     return await held;
@@ -297,7 +297,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   assert.deepEqual(paths, [
     "/authoring/research/" + t + "/projects",
     "/authoring/research/" + t + "/projects/" + a + "/clips",
-  ], "Viewer role overrides the requested Stash preview and preserves the visible catalog read");
+  ], "Viewer on the visible Library reads the full authorized catalog");
   let settled = false;
   reading.then(() => { settled = true; });
   await new Promise(resolve => setImmediate(resolve));

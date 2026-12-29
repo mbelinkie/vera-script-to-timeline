@@ -258,6 +258,26 @@ test("viewer variant omits menu and follows only the real role", () => {
   assert.deepEqual(f.second.right.children, [f.second.strip, f.second.sibling]);
 });
 
+test("generic and Quote Box graphics keep their unavailable root in both role templates (#2247)", () => {
+  for (const role of ["editor", "viewer"]) {
+    const f = fixture(), row = f.saved.activeDraft.blocks[0];
+    const generic = event("generic", graphic("generic-payload"), anchor(row.id, "first"));
+    const quote = { ...event("quote", graphic("quote-payload"), anchor(row.id, "second")),
+      quoteBox: { displayText: "Actual saved quote", templateRevision: "quote-pin" } };
+    row.overlayEvents = [generic, quote];
+    const mounted = mount(f, graphicTemplate({ headerContext: { role } }));
+    const cards = f.first.right.children.slice(2);
+    assert.deepEqual(cards.map(card => card.getAttribute("data-z33-card")), ["generic", "quote"]);
+    for (const card of cards) {
+      assert.ok(card.hasAttribute("data-z33-unwired"));
+      assert.equal(card.hasAttribute("data-z33-template-revision"), false, "not a lower-third editor target");
+      assert.equal(card.hasAttribute("data-z73-open"), false, "not a Table editor target");
+    }
+    assert.ok(cards[1].textContent.includes("Actual saved quote"));
+    mounted.dispose();
+  }
+});
+
 test("wrong or missing block, cell and strip identities fail before any publication", () => {
   for (const corrupt of [
     f => f.second.node.remove(),

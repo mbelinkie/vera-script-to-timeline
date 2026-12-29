@@ -1,3 +1,5 @@
+@import url("./next/row-audio-picker.css");
+
 /* Row authoring controls for the two-column script paper. */
 
 /* The top-bar undo control is part of the same authoring slice. */
@@ -585,19 +587,6 @@
   border-top: 1px solid #d5d9dd;
   color: #505862;
   font-size: 0.85rem;
-}
-
-.row-music-picker {
-  max-width: min(28rem, calc(100vw - 2rem));
-  padding: 1.25rem;
-  border: 1px solid #d5d9dd;
-  border-radius: 0.5rem;
-  background: white;
-  color: #252a30;
-}
-
-.row-music-picker::backdrop {
-  background: rgb(28 33 39 / 40%);
 }
 
 .row-music-settings {

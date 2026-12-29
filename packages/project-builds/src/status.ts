@@ -134,6 +134,7 @@ export interface LatestBuildDisplay {
   readonly stageKey: string | null;
   readonly leaseEpoch: number;
   readonly buildElapsedMs: number | null;
+  readonly superseded?: true;
 }
 
 function verifiedElapsedMs(submitted: Date | string | null, verified: Date | string | null): number | null {
@@ -195,12 +196,16 @@ async function dispatchForUpdate(db: SqlClient, projectId: string, jobId: string
 async function checkLease(db: SqlClient, projectId: string, jobId: string,
   agentId: string, epoch: number, now: string): Promise<DispatchRow> {
   const row = await dispatchForUpdate(db, projectId, jobId);
+  assertLease(row, agentId, epoch, now);
+  return row;
+}
+
+function assertLease(row: DispatchRow, agentId: string, epoch: number, now: string): void {
   if (row.assigned_agent_id !== agentId || safeNumber(row.lease_epoch) !== epoch ||
       !["leased", "running"].includes(row.status) || row.lease_expires_at === null ||
       new Date(row.lease_expires_at).getTime() <= new Date(now).getTime()) {
     throw new BuildServiceError("lease_conflict", 409);
   }
-  return row;
 }
 
 export type PrepareFrozenPageInputs = (input: {
@@ -273,7 +278,8 @@ export class ProjectBuildStatusService {
 
   /** Observe the newest submission, including terminal ones, without reconciling
    * leases or reading frozen script/settings content. A single statement binds
-   * dispatch and stage to the same project, job and lease epoch. */
+   * dispatch and stage to the same project, job and lease epoch, and checks
+   * whether the script has since been saved at another revision. */
   async latestDisplay(projectId: string, viewer: UserPrincipal): Promise<LatestBuildDisplay | null> {
     if (!validId(projectId)) return invalid();
     return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
@@ -283,9 +289,12 @@ export class ProjectBuildStatusService {
         mode: LatestBuildDisplay["mode"]; status: BuildStatus;
         lease_epoch: number | string; lease_expires_at: Date | string | null;
         stage_key: string | null; submitted_at: Date | string | null; verified_at: Date | string | null;
+        superseded: boolean;
       }>(
         "SELECT s.project_id,s.id AS job_id,s.target_id,s.expected_revision,s.document_digest,s.mode," +
-          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key,s.submitted_at,v.verified_at " +
+          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key,s.submitted_at,v.verified_at," +
+          "NOT EXISTS (SELECT 1 FROM stt_document_heads h WHERE h.project_id=s.project_id " +
+          "AND h.revision=s.expected_revision AND h.content_digest=s.document_digest) AS superseded " +
           "FROM (SELECT project_id,id,target_id,expected_revision,document_digest,mode,submitted_at " +
           "FROM stt_build_submissions WHERE project_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1) s " +
           "JOIN stt_build_dispatches d ON d.project_id=s.project_id AND d.job_id=s.id " +
@@ -312,6 +321,7 @@ export class ProjectBuildStatusService {
         mode: row.mode, status, leaseEpoch: safeNumber(row.lease_epoch),
         stageKey: status === "running" && validStage(row.stage_key) ? row.stage_key : null,
         buildElapsedMs: ready ? verifiedElapsedMs(row.submitted_at, row.verified_at) : null,
+        ...(row.superseded && { superseded: true }),
       };
     });
   }
@@ -498,8 +508,7 @@ export class ProjectBuildStatusService {
       const frozen = await loadFrozen(db, projectId, jobId);
       await assertSubmitter(db, this.auth, frozen.row);
       // Recheck mutable head + selected accepted pins immediately before worker materialization.
-      if (!await stillCurrent(db, frozen.row) ||
-          !await verifiedPins(db, projectId, frozen.pins, this.sources)) {
+      if (!await this.frozenInputIsCurrent(db, frozen)) {
         await db.query(
           "UPDATE stt_build_dispatches SET status='stale_snapshot',reason_code='stale_snapshot'," +
             "lease_expires_at=NULL,updated_at=$3 WHERE project_id=$1 AND job_id=$2",
@@ -537,6 +546,24 @@ export class ProjectBuildStatusService {
     }, { jobId });
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
     return outcome;
+  }
+
+  private async frozenInputIsCurrent(db: SqlClient, frozen: Awaited<ReturnType<typeof loadFrozen>>, lock = false) {
+    return await stillCurrent(db, frozen.row, lock) &&
+      await verifiedPins(db, frozen.row.project_id, frozen.pins, this.sources);
+  }
+
+  /** Keep the submitter's membership, frozen-input authority and lease locked through HTTP enqueue. */
+  async deliverFrozenToAgent(input: AgentCredentialInput, jobId: string, epoch: number, enqueue: () => void): Promise<void> {
+    await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
+      const projectId = input.projectId as string;
+      const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
+      const frozen = await loadFrozen(db, projectId, jobId);
+      await assertSubmitter(db, this.auth, frozen.row);
+      if (!await this.frozenInputIsCurrent(db, frozen, true)) throw new BuildServiceError("stale_snapshot", 409);
+      assertLease(dispatch, agentId, epoch, checkedNow(this.clock));
+      enqueue();
+    }, { jobId, delivery: true });
   }
 
   /** Private manifest read for the active transport lease. */
@@ -584,14 +611,24 @@ export class ProjectBuildStatusService {
         await assertSubmitter(db, this.auth, frozen.row);
         await assertReleaseSource(db, frozen.row);
       } else await authorizeSubmitter(db, this.auth, frozen.row);
+      let status: BuildStatus = report.status;
+      if (status === "needs_action" && report.stageKey === "transport" &&
+          report.receiptDigest === null && report.reasonCode === "countdown_unavailable") {
+        // Retry a missing input through a fresh lease only before any build stage began.
+        const started = await db.query(
+          "SELECT 1 FROM stt_build_events WHERE project_id=$1 AND job_id=$2 AND stage_key<>'transport' LIMIT 1",
+          [projectId, jobId],
+        );
+        if (!started.rows.length) status = "blocked";
+      }
       const expires = report.status === "running"
         ? new Date(new Date(now).getTime() + LEASE_MS).toISOString() : null;
       await db.query(
         "UPDATE stt_build_dispatches SET status=$3,reason_code=$4," +
           "lease_expires_at=$5,updated_at=$6 WHERE project_id=$1 AND job_id=$2 AND lease_epoch=$7",
-        [projectId, jobId, report.status, report.reasonCode, expires, now, dispatch.lease_epoch],
+        [projectId, jobId, status, report.reasonCode, expires, now, dispatch.lease_epoch],
       );
-      return await appendEvent(db, projectId, jobId, report.status, report.leaseEpoch,
+      return await appendEvent(db, projectId, jobId, status, report.leaseEpoch,
         now, report.reasonCode, agentId, report.stageKey, report.receiptDigest);
     }, { jobId });
   }

@@ -1454,7 +1454,8 @@ function occurrenceFor(model, rowId, placementId) {
   if (row?.type === "visual_only") {
     if (row.id === placementId) return { snapshot: row.researchClip, owner: row };
     const visual = row.additionalVisuals?.find(item => item.payload.payloadId === placementId);
-    return visual && { snapshot: visual.researchClip };
+    return visual && { snapshot: visual.researchClip, owner: visual,
+      selector: { additionalPayloadId: visual.payload.payloadId }, playbackOnly: true };
   }
   if (row?.type !== "narration") return null;
   const slots = row.primaryVisualSequence?.slots ?? [];
@@ -1705,7 +1706,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   const whole = () => interval?.start === interval?.min && interval?.end === interval?.max;
   const ready = () => Boolean(descriptor?.bound && interval && basis && !pending);
-  const trimReady = () => ready() && (!canTrim || canTrim(basis));
+  const trimReady = () => ready() && !occurrence?.playbackOnly && (!canTrim || canTrim(basis));
   const overlapsRange = (entry, start, end) => entry.startFrame < end && entry.endFrame > start;
   const overlapsSaved = entry => overlapsRange(entry, interval.start, interval.end);
   function writeCardTiming(card, timing, bounds) {
@@ -1851,8 +1852,9 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       `Frames ${interval.start}–${interval.end} (end exclusive) · Logged ${interval.min}–${interval.max}` :
       "This occurrence has no saved frame range.";
     controls.hidden = !openTrim || !interval;
-    toggle.disabled = !interval;
-    bindButton.hidden = !currentOwner || Boolean(interval) ||
+    toggle.hidden = !!occurrence.playbackOnly;
+    toggle.disabled = !interval || !!occurrence.playbackOnly;
+    bindButton.hidden = !!occurrence.playbackOnly || !currentOwner || Boolean(interval) ||
       !(descriptor?.bindable || lookupError?.body?.bindable);
     bindButton.disabled = pending || !basis;
     inputIn.disabled = inputOut.disabled = !editable;
@@ -1919,7 +1921,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     const current = getDocument();
     occurrence = occurrenceFor(current, rowId, placementId);
     if (!occurrence?.snapshot || occurrence.snapshot.transcriptEvidence === "none") return;
-    openTrim = trim;
+    openTrim = trim && !occurrence.playbackOnly;
     selected = { rowId, placementId };
     root.hidden = false;
     toggle.setAttribute("aria-expanded", String(openTrim));
@@ -1982,6 +1984,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     }
   });
   toggle.addEventListener("click", () => {
+    if (occurrence?.playbackOnly) return;
     openTrim = !openTrim;
     gesture = null;
     wordDrag = wordKeyProposal = null;
@@ -1999,7 +2002,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   });
 
   bindButton.addEventListener("click", async () => {
-    if (!basis || pending || !owner()) return;
+    if (!basis || pending || !owner() || occurrence?.playbackOnly) return;
     const target = selected;
     pending = true;
     feedback.textContent = "Binding verified footage…";

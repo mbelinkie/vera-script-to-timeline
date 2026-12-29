@@ -1,3 +1,5 @@
+import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
+import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
@@ -17,12 +19,14 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
+import { isPrompterExportSettings } from "@vera/contracts/prompter-export";
 import { pickupSettings, prepareSavedPickups } from "./pickup-authoring.js";
 import {
   boundedResearchMemberName, publicResearchQuote, ResearchReadError, validResearchLabel, type createResearchClient, type ResearchQuoteRecord,
@@ -65,6 +69,12 @@ let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 // Do not retire these with the classic view. Generated schema/collaboration
 // modules are handled by their existing dedicated routes.
 const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+  ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
+  ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-model.js", ["clip-breaker-model.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-segments.js", ["clip-breaker-segments.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/member-controls.js", ["member-controls.js", "text/javascript; charset=utf-8"]],
   ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
@@ -93,6 +103,13 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/spellcheck-worker.js", ["spellcheck-worker.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-vendor.js", ["spellcheck-vendor.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-dictionary-key.js", ["spellcheck-dictionary-key.js", "text/javascript; charset=utf-8"]],
+  // Edit row on a Stash item (#2229) opens this editor in both shells.
+  ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
+  ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
+  ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
+  ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
+  ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
+  ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
   // The browser tab icon. Behind the shared front door, Research serves the same address.
   ["/vera-icon.svg", ["vera-icon.svg", "image/svg+xml"]],
   ["/vera-icon-32.png", ["vera-icon-32.png", "image/png"]],
@@ -104,12 +121,6 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/classic", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
-  ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
-  ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-model.js", ["clip-breaker-model.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-segments.js", ["clip-breaker-segments.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
   ["/typed-drafts.js", ["typed-drafts.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
@@ -126,13 +137,7 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/account-panel.css", ["account-panel.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/stash-panel.js", ["stash-panel.js", "text/javascript; charset=utf-8"]],
-  ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
-  ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
-  ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
-  ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
-  ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
-  ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
 ]);
 /** Page files read from the checkout. They use no account, API or database, so
  * shared mode serves them without a maintenance lease. Anything not listed
@@ -161,9 +166,11 @@ export function isDictionaryBrowserRoute(path: string, method: string): boolean 
 }
 
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
+export const isSettingsBrowserRead = (path: string, method: string): boolean =>
+  method === "GET" && PROJECT.exec(path)?.[1] === "/settings";
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
-const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/status|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:status|pace-samples)|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -908,9 +915,13 @@ export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "
   resolveTarget?: (document: ScriptDocumentV2) => TransitionBuildTargetV2 | undefined;
 };
 
+type PresentationPins = import("./youtube-presentation-projection.js").PresentationPins;
+type PresentationMeasurements = Pick<PresentationPins, "measuredPlayer" | "measuredComment">;
 /** A server-owned selection from the existing capture/template system.
  * No implementation may take these pins from the gesture request. */
 export type YouTubePresentationHostPort = import("./youtube-presentation-projection.js").PresentationReadPort & {
+  readMeasurements?: (document: ScriptDocumentV2, payloadId: string, capture: YouTubePresentationV2["capture"]) =>
+    Promise<PresentationMeasurements | undefined>;
   save: (projectId: string, input: YouTubePresentationSave) =>
     ReturnType<ProjectDocumentService["saveYouTubePresentation"]>;
 };
@@ -939,6 +950,7 @@ export function createAuthoringHandler(
   readReplacementReceipt?: (request: FootageReplacementRequest) =>
     ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
   localActorId?: () => Promise<string>,
+  prepareStashWordPlacements?: import("./account-session.js").AccountAuthoring["prepareStashWordPlacements"],
 ) {
   const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
@@ -992,9 +1004,9 @@ export function createAuthoringHandler(
   // still enforces the same proof and all command/document authorization.
   const canReadLargeBody = (request: Request) => !trustedAccountBrowser &&
     sameOriginBrowser(request) && matchesProof(request.headers.get("x-vera-session"), browserProof);
-  const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string) =>
+  const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string, followUp = false) =>
     createHmac("sha256", authorization).update(JSON.stringify([
-      "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
+      followUp ? "vera-research-follow-up-undo" : "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
     ])).digest();
   // D124 is session history, not a property of the submitted document. Keep
   // exactly one server-owned split and require its opaque proof and *whole*
@@ -1193,6 +1205,7 @@ export function createAuthoringHandler(
     const restoreRoute = request.method === "POST" &&
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
+    const imageRoute = presenterImageRoute(path, request.method);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1244,7 +1257,7 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1255,7 +1268,8 @@ export function createAuthoringHandler(
         !isScriptPreview && !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
-        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
+        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null :
+          url.search && !historyRoute && !isSettingsBrowserRead(path, request.method))) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -1454,13 +1468,18 @@ export function createAuthoringHandler(
             return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
           }
           const existing = owner.payload.youtubePresentation;
-          const pins: import("./youtube-presentation-projection.js").PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          const pins: PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
-          // Turning a page back on measures it again, for one saved before VERA measured its player or comment.
-          const measured = existing && command.edit.kind === "set_enabled"
-            ? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId) : pins;
-          const measurements = measured?.capture.revisionId === pins.capture.revisionId &&
-            measured.capture.rasterDigest === pins.capture.rasterDigest ? measured : undefined;
+          let measurements: PresentationMeasurements | undefined;
+          if (command.edit.kind === "set_enabled") {
+            // Re-enabling reads the pinned revision, including pages saved before measurements were copied into the script.
+            measurements = await youtubePresentation.readMeasurements?.(head.document, command.payloadId, pins.capture);
+            if (!measurements) {
+              const selected = existing ? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId) : pins;
+              if (selected?.capture.captureId === pins.capture.captureId && selected.capture.revisionId === pins.capture.revisionId &&
+                  selected.capture.rasterDigest === pins.capture.rasterDigest) measurements = selected;
+            }
+          }
           const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
             command.rowId, command.payloadId, request.signal);
           evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,
@@ -1656,7 +1675,11 @@ export function createAuthoringHandler(
         }
         // The normal authorized document PUT still uses the original revision.
         const outcome = body.outcome as "all" | "edits_only" | "sorting_only" | undefined;
-        return researchResponse(200, trial.accept(baseline, outcome ?? (legacy ? "sorting_only" : "all")));
+        const { stashWordPlacements, ...accepted } = trial.accept(baseline, outcome ?? (legacy ? "sorting_only" : "all"));
+        if (accepted.ok && accepted.changed && stashWordPlacements?.length) {
+          await prepareStashWordPlacements?.(projectId, request.headers.get("x-vera-write-session") || undefined, stashWordPlacements);
+        }
+        return researchResponse(200, accepted);
       } catch {
         return researchResponse(503, { error: "sorting_trial_unavailable" });
       }
@@ -1684,20 +1707,10 @@ export function createAuthoringHandler(
       const requestedSettings = body.settings;
       const pickups = pickupsOnly ? pickupSettings(requestedSettings, body.pickups) : undefined;
       if (pickups === null) return prompterReply({ error: "invalid_prompter_export" }, 400);
-      if (requestedSettings !== undefined &&
-          (!record(requestedSettings) ||
-            !exact(requestedSettings, Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") ?
-              ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations"] :
-              ["includeSectionNavigation", "includeBeatNumbers"]) ||
-            typeof requestedSettings.includeSectionNavigation !== "boolean" ||
-            typeof requestedSettings.includeBeatNumbers !== "boolean" ||
-            (Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") &&
-              typeof requestedSettings.includeNonSpokenAnnotations !== "boolean"))) {
+      if (requestedSettings !== undefined && !isPrompterExportSettings(requestedSettings)) {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
       }
-      const settings = requestedSettings === undefined ?
-        { includeSectionNavigation: false, includeBeatNumbers: false } :
-        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean; includeNonSpokenAnnotations?: boolean };
+      const settings = requestedSettings ?? { includeSectionNavigation: false, includeBeatNumbers: false };
       try {
         const read = (part: string) => projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/${part}`, {
           method: "GET", headers: { authorization },
@@ -2780,6 +2793,30 @@ export function createAuthoringHandler(
               throw error;
             }
           }
+          if (rowCommand.kind === "edit_presenter_choices" &&
+              body.expectedRowEditRevision === (document.rowEditRevision ?? 0) &&
+              rowCommand.changes.some((change) => change.kind === "set_shortlist" && !change.shortlisted)) {
+            const read = (part: string) => projects(new Request(
+              `${origin}/v1/projects/${document.projectId}/presenter-recordings${part}`, { headers: { authorization } }));
+            const response = await read("");
+            if (!response.ok) return response;
+            const { recordings } = await response.json() as PresenterRecordingsV1;
+            const soundHashes = new Set(recordings.filter((recording) => !recording.hasPicture).map(({ file }) => file.sha256));
+            const paired = recordings.filter((recording) => recording.hasPicture && recording.sync.state === "paired" &&
+              recording.separateSound && soundHashes.has(recording.separateSound.sha256));
+            const usedHashes = new Set(paired.map((recording) => recording.separateSound!.sha256));
+            const relevant = [...paired, ...recordings.filter((recording) => !recording.hasPicture && usedHashes.has(recording.file.sha256))];
+            const fetched = await Promise.all([...new Set(relevant.map(({ latestAnalysisId }) => latestAnalysisId))]
+              .map((id) => read(`/analyses/${id}`)));
+            const failure = fetched.find((analysis) => !analysis.ok);
+            if (failure) return failure;
+            const analyses = await Promise.all(fetched.map((analysis) => analysis.json() as Promise<PresenterAnalysisV1>));
+            const result = applyRowEditV2(document, body.expectedRowEditRevision, rowCommand,
+              undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+              presenterPairedTakeIds({ recordings, analyses }));
+            if (result.ok) lastSplit = null;
+            return Response.json(result);
+          }
           let needsProjectHold = false;
           const blocks = document.activeDraft.blocks;
           if (rowCommand.kind === "add_visual_to_wordless_row") {
@@ -2993,7 +3030,7 @@ export function createAuthoringHandler(
           };
           return Response.json({ ...result, splitProof: proof });
         }
-        if (CARD_STASH_KINDS.has(command.kind)) {
+        if (CARD_STASH_KINDS.has(command.kind) || command.kind === "stash_selected_words") {
           try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
           catch (error) {
             if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
@@ -3001,7 +3038,13 @@ export function createAuthoringHandler(
           }
         }
         const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
-        if (result.ok) lastSplit = null;
+        if (result.ok) {
+          lastSplit = null;
+          if (result.stashWordPlacements?.length) await prepareStashWordPlacements?.(document.projectId,
+            request.headers.get("x-vera-write-session") || undefined, result.stashWordPlacements);
+        }
+        delete result.stashWordPlacements;
+        delete result.reversibleStashCopyId;
         return Response.json(result);
       } catch {
         return Response.json({ error: "invalid_command" }, { status: 400 });
@@ -3041,7 +3084,9 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
-    if (countdownRoute) for (const key of COUNTDOWN_FRAME_HEADERS) {
+    if (historyRoute && request.headers.get(HISTORY_FIRST_NAMES) === "1") headers.set(HISTORY_FIRST_NAMES, "1");
+    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : [];
+    for (const key of assetHeaders) {
       const value = request.headers.get(key);
       if (value !== null) headers.set(key, value);
     }
@@ -3049,7 +3094,8 @@ export function createAuthoringHandler(
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);
     }
-    return await projects(new Request(`${origin}/v1${path}${historyRoute || isPageAuthoring ? url.search : ""}`, {
+    const query = historyRoute || isPageAuthoring || isSettingsBrowserRead(path, request.method) ? url.search : "";
+    return await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,

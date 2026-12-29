@@ -46,6 +46,7 @@ import { CaptureService } from "../src/service.js";
 import { previewAuthoringCapture, readPinnedLocalCapture, readPinnedLocalPdfCapture, stageAuthoringCapture } from "../src/authoring-capture.js";
 import type { PdfObservation, PdfObservationQualification } from "../src/pdf-observation.js";
 import type { CaptureObservationProvenance } from "../src/observation-provenance.js";
+import type { YouTubeWatchMeasurements } from "../src/youtube-watch.js";
 import { retryPublicPagePicture } from "../src/page-pictures.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -203,6 +204,7 @@ function provenanceBytes(
   revisionId: string,
   rasterBytes: Buffer,
   warningCodes: readonly string[] = [],
+  watchMeasurements?: YouTubeWatchMeasurements,
 ): Buffer {
   const value: CaptureObservationProvenance = structuredClone(FIXTURE);
   value.identity = {
@@ -231,6 +233,7 @@ function provenanceBytes(
   const height = assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor;
   value.output!.width = width;
   value.output!.height = height;
+  if (watchMeasurements) Object.assign(value.output!, { watchMeasurements });
   if (assignment.profile.profileVersion === 4) {
     value.schemaVersion = "public-page-capture-provenance/v2";
     value.request.captureProfileId = "vera-public-page-capture-v4";
@@ -303,6 +306,7 @@ async function stageForCommit(
   rasterBytes: Buffer,
   warningCodes: readonly string[] = [],
   qualified = false,
+  watchMeasurements?: YouTubeWatchMeasurements,
 ): Promise<{
   readonly assignment: LeaseAssignment;
   readonly proof: LeaseProof;
@@ -348,6 +352,7 @@ async function stageForCommit(
       revisionId,
       rasterBytes,
       warningCodes,
+      watchMeasurements,
     ),
   );
   const rasterDescriptor: StagedObjectDescriptor = {
@@ -464,6 +469,36 @@ afterEach(async () => {
 });
 
 describe("atomic capture commit", () => {
+  it("keeps watch framing measurements on the saved revision even when the PNG is reused", async () => {
+    const { service } = await harness(undefined, authorization, async () => { throw new Error("PNG only"); });
+    const captureId = await createCapture(service, true);
+    const png = raster(255, 1920, 4320);
+    const target: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
+      resourceId: randomUUID(), resourceVersionDigest: sha256("saved"), occurrenceId: randomUUID() };
+    const commit = async (sequence: number, bounds?: YouTubeWatchMeasurements) => {
+      await queue(service, captureId, sequence);
+      const { request } = await stageForCommit(service, png, [], true, bounds);
+      const { revision } = await service.commitAttempt(request);
+      const pin = { captureId, revisionId: revision.revisionId, rasterDigest: revision.artifact.digest };
+      await service.addExplicitPin({ schemaVersion: "public-page-capture-api/v1", messageType: "add_explicit_pin",
+        projectId: PROJECT_ID, revisionId: pin.revisionId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(), source: target }, PRINCIPAL);
+      return pin;
+    };
+    const legacy = await commit(1);
+    const measured = await commit(2, { playerRect: { x: 72, y: 100, width: 480, height: 360 },
+      topComment: { x: 48, y: 3600, width: 1800, height: 144 }, topCommentTextRight: 690 });
+    expect(measured.rasterDigest).toBe(legacy.rasterDigest);
+    await expect(service.readYouTubeWatchMeasurements(legacy, target, PRINCIPAL)).resolves.toBeUndefined();
+    await expect(service.readYouTubeWatchMeasurements(measured, target, PRINCIPAL)).resolves.toEqual({
+      measuredPlayer: { revisionId: measured.revisionId, x: 144, y: 200, width: 960, height: 720 },
+      measuredComment: { revisionId: measured.revisionId, x: 32, y: 2400, width: 1200, height: 96, textRight: 460 },
+    });
+    await expect(service.readYouTubeWatchMeasurements({ ...measured, captureId: randomUUID() }, target, PRINCIPAL)).resolves.toBeUndefined();
+    await expect(service.readYouTubeWatchMeasurements({ ...measured, rasterDigest: sha256("different PNG") }, target, PRINCIPAL)).resolves.toBeUndefined();
+    await expect(service.readYouTubeWatchMeasurements(measured, { ...target, occurrenceId: randomUUID() }, PRINCIPAL))
+      .rejects.toMatchObject({ code: "resource_not_found" });
+  }, 60_000);
+
   it("qualifies a watch PDF atomically, reads only its exact protected pin, and retains PNG fallback", async () => {
     const box = { x: 0, y: 0, width: 480, height: 1080 };
     const inspect: PdfObservationQualification["inspect"] = async () => ({

@@ -623,6 +623,23 @@ describe("authenticated and bounded project-document API", () => {
     expect(unavailable.settings).toMatchObject({ settingsRevision: 1, settings });
     const fallback = { ...settingsFor(projectId, settings.id), schemaVersion: settings.schemaVersion };
     expect((await put("owner", 1, { ...fallback, version: 2 })).status).toBe(200);
+    const patch = (subject: string, baseSettingsRevision: number, value: string | null) =>
+      api(request(route, "PATCH", subject, { clientMutationId: randomUUID(), baseSettingsRevision,
+        setting: "quoteTemplateProjectRevisionId", value }));
+    expect((await patch("viewer", 2, choice.projectRevisionId)).status).toBe(403);
+    expect((await patch("owner", 2, choice.projectRevisionId)).status).toBe(400);
+    choices = [choice];
+    expect(await body(await patch("owner", 2, choice.projectRevisionId))).toMatchObject({
+      settingsRevision: 3, value: choice.projectRevisionId,
+    });
+    const legacy = { ...settingsFor(projectId, settings.id), version: 4, hideEncodedBars: true,
+      quoteTemplateProjectRevisionId: choice.projectRevisionId };
+    expect((await put("owner", 3, legacy)).status).toBe(200);
+    expect(await body(await patch("owner", 3, null))).toMatchObject({ settingsRevision: 5, value: null });
+    expect(await body(await patch("owner", 3, choice.projectRevisionId))).toMatchObject({
+      error: "setting_conflict", currentSettingsRevision: 5, currentValue: null,
+    });
+    expect((await service.getSettings(projectId, owner)).settings?.hideEncodedBars).toBe(true);
     expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
   });
 
@@ -699,7 +716,15 @@ describe("authenticated and bounded project-document API", () => {
     const conflict = await api(request(path, "PATCH", "owner", { ...voice, clientMutationId: randomUUID(), value: null }));
     expect(conflict.status).toBe(409);
     expect(await body(conflict)).toEqual({ error: "setting_conflict", setting: voice.setting,
-      currentValue: voice.value, currentSettingsRevision: 2 });
+      currentValue: voice.value, currentSettingsRevision: 2, currentChangedBy: null,
+      currentChangedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u) as unknown });
+    const readback = (base: number) => path + `?setting=${voice.setting}&baseSettingsRevision=${base}`;
+    expect(await body(await api(request(readback(0), "GET", "viewer")))).toEqual({
+      ...read, settingChange: { setting: voice.setting, currentValue: voice.value, currentSettingsRevision: 2,
+        currentChangedBy: null, currentChangedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u) as unknown },
+    });
+    expect(await body(await api(request(readback(1), "GET", "viewer")))).toEqual(read);
+    expect((await api(request(path + "?setting=narratorVoice", "GET", "viewer"))).status).toBe(400);
     const replay = await api(request(path, "PATCH", "editor", voice));
     expect(replay.status).toBe(200);
     expect(await body(replay)).toEqual({ ...receipt, duplicateDelivery: true });

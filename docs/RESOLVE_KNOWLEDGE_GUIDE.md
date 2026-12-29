@@ -1741,6 +1741,19 @@ Looking up such a timeline by ID failed, though its name worked. Uncut audio
 ended one frame short. All three were right with **21.2.1 build 7**. Calling
 it from `run_script` with `mcp_tool()` failed on both versions.
 
+### RK-54 — Only saved render presets export, and the export path is a folder
+
+Measured 2026-12-27 on Studio 21.2.1 build 7 through external scripting (#1317;
+[verification note](verification/issue-1317.md)).
+
+- `ExportRenderPreset` returned `False` for all 37 of Resolve's own presets.
+- For a saved preset it returns `True`, treats the path as a folder and writes
+  `<preset name>.xml` inside, even when the path ends in `.xml`. Two exports of
+  an unchanged preset in one session were byte-identical.
+- A render test (`LoadRenderPreset`, render job, render) left Resolve on the
+  Deliver page. Restore the page before a step that needs Edit, Cut or Fusion.
+- After `CloseProject`, Resolve showed an empty, unsaved "Untitled Project".
+
 ## #318 action crosswalk
 
 The [original S03/S05 matrix](investigations/issue-318-capability-audit.md)

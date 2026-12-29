@@ -11,6 +11,9 @@ class HighlightAppearance(TypedDict):
     featherPageUnits: int
 
 
+type ProjectRenderPresetId = str
+
+
 type ProjectTransitionId = str
 
 
@@ -127,6 +130,12 @@ class WallOfTextCountdownV2(TypedDict):
     thumbnailFrame: NotRequired[PositiveSafeInteger]
 
 
+class ProjectRenderPresetV2(TypedDict):
+    id: ProjectRenderPresetId
+    name: str
+    fingerprint: ContentHash
+
+
 class Entry(TypedDict):
     id: ProjectTransitionId
     startingDurationFrames: int
@@ -154,6 +163,11 @@ class PresenterStillReference(TypedDict):
     provenance: LocalImportProvenance | CapturedFrameProvenance
 
 
+class ProjectRenderPresetsV2(TypedDict):
+    entries: list[ProjectRenderPresetV2]
+    defaultId: ProjectRenderPresetId | None
+
+
 class AuthoringProjectSettingsV2(TypedDict):
     schemaVersion: Literal["authoring-project-settings/v2"]
     id: EntityId
@@ -174,4 +188,5 @@ class AuthoringProjectSettingsV2(TypedDict):
     framingProfile: NotRequired[SettingsStillFramingProfileV2]
     highlightAppearance: NotRequired[HighlightAppearance]
     transitions: NotRequired[ProjectTransitionsV2]
+    renderPresets: NotRequired[ProjectRenderPresetsV2]
     wallOfTextCountdown: NotRequired[WallOfTextCountdownV2]

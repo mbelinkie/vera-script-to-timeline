@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
-import { createRowEditSessionV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import {
+  compactCommentStateV2, createRowEditSessionV2, deserializeCommentStateV2, serializeCommentStateV2, validateScriptDocumentV2,
+} from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -338,7 +340,9 @@ describe("durable anchored comments", () => {
     expect(stale.threads[0]?.attachment).toMatchObject({ status: "stale", quotedText: "blue world" });
     await expect(operation(h, h.editor, 2, { kind: "reattach", threadId: first.threadId,
       anchor: { kind: "block", blockId: id() } })).rejects.toMatchObject({ status: 400 });
-    await operation(h, h.editor, 2, { kind: "reattach", threadId: first.threadId, anchor: h.anchors[0] });
+    const reattach = { kind: "reattach", threadId: first.threadId, anchor: h.anchors[0] };
+    const repaired = await operation(h, h.editor, 2, { ...reattach, targetLabel: "Forged target" });
+    expect(await operation(h, h.editor, 2, reattach, repaired.clientMutationId)).toEqual({ ...repaired, duplicateDelivery: true });
     expect((await h.comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment.status).toBe("attached");
     expect(await operation(h, h.editor, 0, first, initial.clientMutationId))
       .toEqual({ ...initial, duplicateDelivery: true });
@@ -346,13 +350,124 @@ describe("durable anchored comments", () => {
     expect((await reopened.getComments(h.projectId, h.viewer)).threads[0]).toMatchObject({
       history: [
         { kind: "create", actorId: h.editor.principalId },
-        { kind: "reattach", actorId: h.editor.principalId },
+        { kind: "reattach", actorId: h.editor.principalId, targetLabel: "“green world” in “hello green world”",
+          actedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/u) as unknown },
       ],
     });
     const events = await h.db.query<{ revision: string }>(
       "SELECT comment_revision::text AS revision FROM stt_comment_events ORDER BY comment_revision",
     );
     expect(events.rows.map(({ revision }) => revision)).toEqual(["1", "3"]);
+    const attached = await h.comments.getComments(h.projectId, h.viewer);
+    const undo = { kind: "reattach_history", threadId: first.threadId, originalOperationId: repaired.clientMutationId, direction: "undo" };
+    await expect(operation(h, h.owner, 3, undo)).rejects.toMatchObject({ status: 409 });
+    await expect(operation(h, h.viewer, 3, undo)).rejects.toMatchObject({ status: 403 });
+    await expect(operation(h, h.editor, 2, undo)).rejects.toMatchObject({ status: 409 });
+    await expect(operation(h, h.editor, 3, { ...undo, reattachHistory: {} })).rejects.toMatchObject({ status: 400 });
+    expect(await h.comments.getComments(h.projectId, h.viewer)).toEqual(attached);
+    const undone = await operation(h, h.editor, 3, undo);
+    expect(await operation(h, h.editor, 3, undo, undone.clientMutationId)).toEqual({ ...undone, duplicateDelivery: true });
+    const restored = await h.comments.getComments(h.projectId, h.viewer);
+    expect(restored.threads[0]?.attachment).toEqual(stale.threads[0]?.attachment);
+    expect(restored.threads[0]?.messages).toEqual(attached.threads[0]?.messages);
+    expect(restored.threads[0]?.history.slice(0, 2)).toEqual(attached.threads[0]?.history);
+    expect(restored.documentRevision).toBe(attached.documentRevision);
+    await expect(operation(h, h.editor, 4, undo)).rejects.toMatchObject({ status: 409 });
+    const redo = { ...undo, direction: "redo" };
+    const redone = await operation(h, h.editor, 4, redo);
+    expect(await operation(h, h.editor, 4, redo, redone.clientMutationId)).toEqual({ ...redone, duplicateDelivery: true });
+    const final = await reopened.getComments(h.projectId, h.viewer);
+    expect(final.threads[0]?.attachment).toEqual(attached.threads[0]?.attachment);
+    expect(final.threads[0]?.messages).toEqual(attached.threads[0]?.messages);
+    expect(final.threads[0]?.history.filter(step => step.kind === "reattach")).toEqual(attached.threads[0]?.history.slice(1));
+    expect(final.documentRevision).toBe(attached.documentRevision);
+    expect(final.commentRevision).toBe(5);
+    await h.auth.changeMembership(h.projectId, h.owner, h.editor.principalId, null);
+    await expect(operation(h, h.editor, 4, redo, redone.clientMutationId)).rejects.toMatchObject({ status: 403 });
+    expect(await h.comments.getComments(h.projectId, h.viewer)).toEqual(final);
+
+  });
+
+  it("distinguishes saved rows that share the same opening when reattaching to words", async () => {
+    const h = await setup();
+    const orphan = create(h.anchors[0]!);
+    await operation(h, h.editor, 0, orphan);
+    const document = structuredClone(h.document);
+    const second = document.activeDraft.blocks[1] as NarrationBlockV2;
+    const targets = ["When the harbor bell sounded at dawn.", "When the harbor bell sounded after dark."]
+      .map((line, index) => {
+        const row = structuredClone(second);
+        row.primaryVisualSequence!.id = id();
+        row.primaryVisualSequence!.slots[0]!.id = id();
+        let offset = 0;
+        return { ...row, id: id(), orderKey: "c" + index, text: line, tokens: line.split(" ").map(value => {
+          const token = { id: id(), value, startOffset: offset, endOffset: offset + value.length };
+          offset = token.endOffset + 1;
+          return token;
+        }) };
+      });
+    document.activeDraft.blocks = targets;
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: id(), document });
+    const target = targets[0]!;
+    const tokenId = target.tokens[0]!.id;
+    await operation(h, h.editor, 2, { kind: "reattach", threadId: orphan.threadId,
+      anchor: { kind: "text", blockId: target.id, startTokenId: tokenId, endTokenId: tokenId } });
+    const saved = await h.comments.getComments(h.projectId, h.viewer);
+    expect(saved.threads[0]?.history[1]?.targetLabel).toBe("“When” in “When the harbor… at dawn”");
+  });
+
+  it.each(["Harbor repair footage", "On Camera · Tight"])("retains %s through edits, deletion, reattachment and a folded reload", async cardTitle => {
+    const h = await setup();
+    const [first, second] = h.document.activeDraft.blocks as NarrationBlockV2[];
+    const orphan = create(h.anchors[0]!);
+    const created = await operation(h, h.editor, 0, orphan);
+    const save = (expectedRevision: number, blocks: NarrationBlockV2[]) => h.service.putDocument(h.projectId, h.owner, {
+      expectedRevision, clientMutationId: id(), document: { ...h.document, activeDraft: { ...h.document.activeDraft, blocks } },
+    });
+    const row = structuredClone(second!);
+    row.text = "x".repeat(92) + "😀" + "x".repeat(24);
+    row.tokens = [{ ...row.tokens[0]!, value: row.text, startOffset: 0, endOffset: row.text.length }];
+    await save(0, [row]);
+    const wholeRow = { kind: "reattach", threadId: orphan.threadId, anchor: h.anchors[2] };
+    const attachedRow = await operation(h, h.editor, 2, wholeRow);
+    const reopened = new ProjectCommentService(h.pool, h.auth);
+    const history = async () => (await reopened.getComments(h.projectId, h.viewer)).threads[0]!.history;
+    const savedRow = (await history())[1]!;
+    expect(savedRow.targetLabel).toBe("the whole row “" + "x".repeat(92) + "…”");
+    await save(1, [first!, second!]);
+    expect((await history())[1]).toEqual(savedRow);
+    const visualRow = structuredClone(first!);
+    const visual = visualRow.primaryVisualSequence!.slots[0]!;
+    if (visual.kind !== "content" || visual.payload.kind !== "visual") throw new Error("Expected a visual fixture.");
+    if (cardTitle === "On Camera · Tight") {
+      visual.payload = { kind: "on_camera", presenterChoiceId: null, framing: "tight" };
+    } else {
+      visual.payload.displayName = cardTitle;
+    }
+    await save(2, [visualRow]);
+    const card = { kind: "reattach", threadId: orphan.threadId, anchor: h.anchors[1] };
+    const attachedCard = await operation(h, h.editor, 5, card);
+    const originalHistory = await history();
+    expect(originalHistory.map(step => step.targetLabel)).toEqual([undefined, savedRow.targetLabel, "“" + cardTitle + "”"]);
+    const { rows: [head] } = await h.db.query<{ state_json: string }>("SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId]);
+    const receipts = new Map([created, attachedRow, attachedCard].map(({ commentRevision, digest }) => [commentRevision, digest]));
+    const folded = compactCommentStateV2(deserializeCommentStateV2(head!.state_json), false, receipts);
+    const install = async () => {
+      const json = serializeCommentStateV2(folded);
+      await h.db.query("UPDATE stt_comment_heads SET state_json=$2,state_digest=$3 WHERE project_id=$1", [h.projectId, json, sha256(json)]);
+    };
+    expect(folded.compacted?.operations).toHaveLength(3);
+    await install();
+    expect(await history()).toEqual(originalHistory);
+    expect(await operation(h, h.editor, 2, wholeRow, attachedRow.clientMutationId))
+      .toEqual({ ...attachedRow, duplicateDelivery: true });
+    const older = folded.compacted?.operations[1]?.operation;
+    if (older?.kind !== "reattach") throw new Error("Expected folded reattachment.");
+    delete older.targetLabel;
+    await install();
+    expect(await history()).toEqual([originalHistory[0], {
+      kind: "reattach", actorId: h.editor.principalId, actedAt: savedRow.actedAt,
+    }, originalHistory[2]]);
   });
 
   it.each(["stash_rows", "delete_rows"] as const)("reattaches only newly orphaned row and card comments after saved %s Undo", async (kind) => {
@@ -727,4 +842,49 @@ describe("deleting your own comments (#1351)", () => {
     await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: id(), document: { ...h.document, title: "Still saving" } });
     expect(await h.comments.getComments(h.projectId, h.owner)).toMatchObject({ documentRevision: 1, threads: [] });
   });
+});
+
+it("persists a graphic event comment and reattachment label without granting Viewer editing authority", async () => {
+  const h = await setup();
+  const document = structuredClone(h.document);
+  const row = document.activeDraft.blocks[0] as NarrationBlockV2;
+  const event: NarrationBlockV2["overlayEvents"][number] = {
+    id: id(), version: 1,
+    payload: { kind: "visual", payloadId: id(), pictureKind: "graphic",
+      source: { kind: "graphic_revision", graphicId: id(), revisionId: id() },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+    timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {
+      blockId: row.id, tokenId: row.tokens[0]!.id, affinity: "before",
+      quotedWord: row.tokens[0]!.value, anchorVersion: row.version } } },
+  };
+  row.overlayEvents.push(event);
+  const save = (document: ScriptDocumentV2, expectedRevision: number) => h.service.putDocument(h.projectId, h.owner, {
+    expectedRevision, clientMutationId: id(), document,
+  });
+  await save(document, 0);
+  const anchor: CommentAnchorV2 = { kind: "card", blockId: row.id, cardId: event.id };
+  const original = create(anchor);
+  await operation(h, h.viewer, 0, original);
+  if (event.payload.kind !== "visual") throw new Error("Expected graphic payload");
+  await expect(operation(h, h.viewer, 1, create({ ...anchor, cardId: event.payload.payloadId }))).rejects.toMatchObject({ status: 400 });
+  const session = createRowEditSessionV2(document);
+  const removed = session.apply({ kind: "edit_row", rowId: row.id, row: { ...row, overlayEvents: [] } });
+  expect(removed.ok).toBe(true);
+  await save(removed.document, 1);
+  const read = () => new ProjectCommentService(h.pool, h.auth).getComments(h.projectId, h.viewer);
+  expect((await read()).threads[0]!.attachment).toMatchObject({ anchor, status: "stale" });
+  const restored = session.undo();
+  expect(restored.ok).toBe(true);
+  // A deliberately non-identical restore leaves the old discussion orphaned.
+  (restored.document.activeDraft.blocks[0] as NarrationBlockV2).notes.push("Independent edit");
+  await save(restored.document, 2);
+  const before = await read();
+  expect(before.threads[0]!.attachment.status).toBe("stale");
+  const reattach = { kind: "reattach", threadId: original.threadId, anchor };
+  await expect(operation(h, h.viewer, before.commentRevision, reattach)).rejects.toMatchObject({ status: 403 });
+  await operation(h, h.editor, before.commentRevision, reattach);
+  const after = await read();
+  expect(after.threads[0]!.attachment).toMatchObject({ anchor, status: "attached" });
+  expect(after.threads[0]!.history.at(-1)).toMatchObject({ targetLabel: "“Graphic”" });
+  expect(after.threads[0]!.messages).toEqual(before.threads[0]!.messages);
 });

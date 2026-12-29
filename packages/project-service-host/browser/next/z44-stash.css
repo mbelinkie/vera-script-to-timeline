@@ -38,6 +38,7 @@
   outline: 2px solid #c49b50;
   outline-offset: -2px;
 }
+[data-df-family="z44-stash"][data-df-variant] [data-z44-note-fold][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-secmorest][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-more][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-done][data-df-node]:focus-visible,
@@ -140,6 +141,13 @@
   bottom: 0;
   left: calc(100% + 13px);
 }
+
+/* Removing the Viewer checkbox must not shift the content into its 16px column. */
+[data-df-family="z44-stash"][data-df-variant] [data-sitem]:not(:has(> [data-done])) > [data-sbox] {
+  grid-column: 3;
+}
+[data-z44-readonly-content][disabled] { opacity: 1; cursor: default; }
+[data-z44-readonly-extras] { border: 1px solid #c9cdd3; border-radius: 5px; padding: 4px 8px; background: #fff; color: #252a30; font: 500 12px/1.25 Inter, sans-serif; cursor: pointer; }
 
 /* A saved row whose name is too long to show whole takes one line. The words sit in the
    button's own text element, which carries the note's captured pre-wrap, so both need the

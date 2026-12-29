@@ -12,7 +12,7 @@ import { loadFidelityInputs, stageDesign,
 import { LAUNCH_ARGS,
   startStaticServer, STAGING_ROOT } from "../visual-fidelity-capture.mjs";
 
-import { enrolledContext, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
+import { enrolledContext, holdCommentRefresh, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
 import { parseShard } from "./shard.mjs";
 import { captureComposition, loadCompositionCoverage, proveCompositionNegativeControl } from "./composition-coverage.mjs";
@@ -164,6 +164,9 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           assert.equal(await entry.locator("#home-view, #script-rows").count(), 0, "the old editor is not at /");
         } finally { await entry.close(); }
         const next = await context.newPage();
+        // Use the existing hidden-page fixture to pause background reads, including
+        // Clip Breaker polling. The recorder still counts every interaction request.
+        await holdCommentRefresh(next);
         const { requests, frames, settled } = recordNextRequests(next, origin);
         const responses = [];
         next.on("response", (res) => responses.push({ url: res.url(), status: res.status(), response: res }));
