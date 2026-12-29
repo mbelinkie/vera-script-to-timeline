@@ -227,7 +227,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onStashed, onComment, onPicker, onRange, commentable = () => false }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onQuoteBox, onStashed, onComment, onPicker, onRange, commentable = () => false }) {
   let footageIndex;
   edits.resetCardTypeTyping?.();
   const document = root.ownerDocument;
@@ -323,7 +323,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       node.append(line);
     };
     heading("TRANSPARENT", "over the picture underneath");
-    for (const [name, action, detail] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2"], ["EV24 Quote Box", null, "Pinned revision"],
+    for (const [name, action, detail] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2"], ["EV24 Quote Box", onQuoteBox && "select:quote-box", "Choose a saved Research quote"],
       ["EV24 Table", onTable && "select:table", "Pinned revision 1 · paste from a sheet"]]) {
       if (!action) continue;
       const choice = element("button", "", "");
@@ -394,7 +394,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (visual) visual.commentAnchor = commentable() && trigger.visual.commentAnchor ? cardAnchorFor(state.document, trigger.rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
-    return { ...trigger, basis, graphics: !!(onLowerThird || onTable), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false),
+    return { ...trigger, basis, graphics: !!(onLowerThird || onTable || onQuoteBox), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false),
       wallAllowed: canAddWallOfText(row, state.document.rowTransitions) };
   };
   const close = (restore, keepHold = false, leave = true) => {
@@ -524,8 +524,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (trigger.snapshot) {
       const type = action.startsWith("select:") ? action.slice(7) : null;
       if (!edits.writable) return;
-      if (type === "graphic" && (onTable || onLowerThird)) { showGraphicMenu(selected); return; }
-      const openPanel = type === "lower-third" ? onLowerThird : type === "table" ? onTable : null;
+      if (type === "graphic" && (onTable || onLowerThird || onQuoteBox)) { showGraphicMenu(selected); return; }
+      const openPanel = type === "lower-third" ? onLowerThird : type === "table" ? onTable : type === "quote-box" ? onQuoteBox : null;
       if (openPanel) {
         if (openPanel(trigger.snapshot, trigger.prose) && open === selected) close(false, false, false);
         return;
@@ -736,7 +736,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const words = resolveSelection(edits.state().document, snapshot);
     if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
-    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird), !!onPicker), keyboard);
+    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird || onQuoteBox), !!onPicker), keyboard);
     const graphic = open?.node.querySelector('[data-z51-action="select:graphic"]');
     graphic?.setAttribute("aria-haspopup", "menu");
     graphic?.setAttribute("aria-expanded", "false");
