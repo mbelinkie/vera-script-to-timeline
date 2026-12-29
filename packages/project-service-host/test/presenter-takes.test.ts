@@ -91,7 +91,8 @@ it("keeps an older take shortlisted after replacing its last chosen sentence", a
     const option = await h.request(path + `?expectedRevision=${current.revision}&rowId=${row.id}&takeId=${second!.takeId}&from=2&to=2`);
     expect(option.status).toBe(200);
     const { options } = await option.json() as { options: PresenterChoiceOptions };
-    const next = applyRowEditV2(current.document, current.document.rowEditRevision ?? 0, options.use!.command!);
+    if (!options.use || !("command" in options.use)) throw new Error("Take 2 should be available to use");
+    const next = applyRowEditV2(current.document, current.document.rowEditRevision ?? 0, options.use.command);
     expect(next.ok).toBe(true);
     expect(narrationRow(next.document, 0).presenterShortlist).toEqual([{ id: second!.takeId }, { id: first!.takeId }]);
     await h.save(next.document);
