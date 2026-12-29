@@ -400,6 +400,13 @@ function stillInsertRequest(value: unknown): (ResearchStillBrowserInsertV2 & {
     (value.document as ScriptDocumentV2).projectId?.toLowerCase() !== value.timelineProjectId.toLowerCase() ||
     !record(value.placement)) return null;
   const p = value.placement;
+  if (p.kind === "gap") {
+    const gap = p.destination;
+    return exact(p, ["kind", "destination"]) && record(gap) &&
+      exact(gap, ["sectionId", "afterRowId", "beforeRowId"]) &&
+      [gap.sectionId, gap.afterRowId, gap.beforeRowId].every((target) => target === null || uuid(target))
+      ? value as unknown as NonNullable<ReturnType<typeof stillInsertRequest>> : null;
+  }
   const keys = ["kind", "rowId", "expectedRowVersion", "expectedSequenceVersion"];
   if (p.kind === "selected_words") {
     if (!exact(p, [...keys, "startTokenId", "endTokenId"]) || !uuid(p.startTokenId) || !uuid(p.endTokenId)) return null;
@@ -516,7 +523,7 @@ function researchStashRequest(value: unknown) {
     }
     const parsed = stillInsertRequest({ ...common, researchProjectId: item.still.researchProjectId,
       itemId: item.still.itemId, itemVersion: item.still.itemVersion, placement: value.placement });
-    return parsed ? { ...common, action: "place" as const, item, target: { kind: "still" as const,
+    return parsed && parsed.placement.kind !== "gap" ? { ...common, action: "place" as const, item, target: { kind: "still" as const,
       placement: parsed.placement, expectedDocumentRevision: common.expectedDocumentRevision } } : null;
   }
   if (!record(value.location) || !exact(value.location, ["sectionId", "noteRowId", "afterItemId"]) ||
