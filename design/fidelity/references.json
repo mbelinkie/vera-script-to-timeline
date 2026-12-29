@@ -1427,6 +1427,615 @@
           }
         }
       }
+    },
+    {
+      "id": "s17-r11",
+      "title": "S17 Audio cues r11",
+      "revision": "r11",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1194"
+      },
+      "authority": [
+        "Audio cue placement without a sound type, trim and timing, fades and level",
+        "Supplied graphics panels and dark panel style"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1194/s17-audio-cues-r11-approved.zip",
+        "size": 74497,
+        "sha256": "3fe849d5f477e0279dd453b81cbb42d6d7c7dd2674db9487c21c8420fa2c3ee1",
+        "members": {
+          "exports/S17 Audio cues r11/README.md": {
+            "size": 1113,
+            "sha256": "21f9f02f46c1e06f5c8c2021c8455f276b34077fe4a7a0f910a825ae5bb5d392"
+          },
+          "exports/S17 Audio cues r11/S17 Audio cues r11.dc.html": {
+            "size": 177755,
+            "sha256": "98a62d0ec33d1ac07729b24ea7c0a2f710f1a9de8943cb99f36b6f796a50a1c2"
+          },
+          "exports/S17 Audio cues r11/SHA256SUMS": {
+            "size": 170,
+            "sha256": "43c73238f457aabfdfdd1583272022f72dbdff82ff46989fe903ed8ea32ddcfd"
+          },
+          "exports/S17 Audio cues r11/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/S17 Audio cues r11/S17 Audio cues r11.dc.html"
+      }
+    },
+    {
+      "id": "tl610-wall-of-text-r2",
+      "title": "TL610 Wall of Text r2",
+      "revision": "r2",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/610"
+      },
+      "authority": [
+        "Wall of Text row and card, wall audio and hold, countdown on the preceding row, Sorting and Stash, read-only and save failure"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-610/tl610-wall-of-text-r2-approved.zip",
+        "size": 383589,
+        "sha256": "6dc311e00dbe347db7a38805a621ecaa887ead28d168a5d56c99eb4b71f483f8",
+        "members": {
+          "exports/TL610-r2/02 TL610 design decisions.md": {
+            "size": 7493,
+            "sha256": "a11240a524878b233a57d6ba89e04f01c91d5a33f9d7de0e12a8dd13f3de4236"
+          },
+          "exports/TL610-r2/03 TL610 spec.md": {
+            "size": 3273,
+            "sha256": "83cb6387965b574615b5bfa8b38b248a95456575ba2bcfff6a4fc4082afb50d2"
+          },
+          "exports/TL610-r2/README.md": {
+            "size": 3335,
+            "sha256": "c59e07e5f2f6ef48654f9908e52d438db96a73c588d4a69dab39152fdcd51c99"
+          },
+          "exports/TL610-r2/TL610 Wall of Text r2.html": {
+            "size": 348379,
+            "sha256": "e4e7c2ce861825d5859455d19c4ba9db904b3fbac4adc46f322ac2d46be75c68"
+          },
+          "exports/TL610-r2/source/TL610 Wall of Text r2.dc.html": {
+            "size": 232096,
+            "sha256": "13ee6df6efd2b03e435398d12eb5b114169e02d5bc2e0e78a767969184be7ceb"
+          },
+          "exports/TL610-r2/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/TL610-r2/source/TL610 Wall of Text r2.dc.html"
+      }
+    },
+    {
+      "id": "tl1258-import-r3",
+      "title": "TL1258 Import from other projects r3",
+      "revision": "r3",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1258"
+      },
+      "authority": [
+        "Import dialog and outcomes in both modes, origin mark and Research arrivals",
+        "Authoring Library Stills and Audio, narrow Filters and placement from results"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1258/tl1258-import-r3-approved.zip",
+        "size": 3364239,
+        "sha256": "92274ef69c0cc00a54f453818a554cd13addc117e1d6f28a07aa2f36db6bf104",
+        "members": {
+          "exports/TL1258-r3/01 README.md": {
+            "size": 3549,
+            "sha256": "543cea7cda85548d0480b8b54e2a5ce4c6f4fae33a5402562b11232336ae2524"
+          },
+          "exports/TL1258-r3/02 TL1258 design decisions.md": {
+            "size": 21080,
+            "sha256": "52c9d595c696ec048f69233b00f160f1390e711f332b31cb25bc85eee0d18f19"
+          },
+          "exports/TL1258-r3/03 TL1258 spec.md": {
+            "size": 15529,
+            "sha256": "845e9d1b160c5b87aec491b8181549dbb40efb2d6c5d2785d893bfc6b88063b7"
+          },
+          "exports/TL1258-r3/TL1258 Import from other projects r3.html": {
+            "size": 725609,
+            "sha256": "3b4e85b6632816c81ab24e0bb20ef6ca760ad24c66ebf45adae8be0d9be69934"
+          },
+          "exports/TL1258-r3/docs/S03 design decisions.md": {
+            "size": 390091,
+            "sha256": "a03c7783f412a51280919f2ab907d90f8389fa488746359bbf58628d8d638cd9"
+          },
+          "exports/TL1258-r3/docs/S03 spec.md": {
+            "size": 201547,
+            "sha256": "209dc6395ebe70bfdc99a822ff770a7e96abea76bc2edc5e46d26ba19bd9e7db"
+          },
+          "exports/TL1258-r3/source/TL1258 Import from other projects r3.dc.html": {
+            "size": 202671,
+            "sha256": "9826d4587bbfe3b75a57da6f7e2c0dbfe45e5925452a8f4413c4c837fc0220b6"
+          },
+          "exports/TL1258-r3/source/assets/channel-light-ferry.png": {
+            "size": 345923,
+            "sha256": "75d311e223ff1c75a2464be6e859e38e3aa1ff02803dc169e733bf2b082b8774"
+          },
+          "exports/TL1258-r3/source/assets/channel-light-second-blink.png": {
+            "size": 329828,
+            "sha256": "63356ff4a0bd0e576ecede3455981ba1feafb4e451f4d762f000a25876f12f4c"
+          },
+          "exports/TL1258-r3/source/assets/fogged-lens-clearing.png": {
+            "size": 319652,
+            "sha256": "99c779560ce884a36348eec852af538e6717cbf6fd77b431197ada4ef4aa71c9"
+          },
+          "exports/TL1258-r3/source/assets/gulls-lift-off.png": {
+            "size": 389730,
+            "sha256": "93e6ecee2507d871120eb372333e9b7f3c8cbc1dd4752f90c603e39b2d65d5f1"
+          },
+          "exports/TL1258-r3/source/assets/harbor-mouth-wide.png": {
+            "size": 354849,
+            "sha256": "32e0eb2ff25a3fe6eef089a3ceb2f3e874db318d8318fd1276c771c923aaad10"
+          },
+          "exports/TL1258-r3/source/assets/harbour_wide_drone.png": {
+            "size": 121408,
+            "sha256": "d0c10ce2395567fd8112d1f5e90711e8bc66cc2c1dc84d6d6c0e15ecdf86956f"
+          },
+          "exports/TL1258-r3/source/assets/horizon-returns.png": {
+            "size": 303611,
+            "sha256": "ef8feed12abb0d5704b372b921a4e0bcf3b189cd8048506589187a7003c0bbad"
+          },
+          "exports/TL1258-r3/source/assets/sensor-housing-waterline.png": {
+            "size": 375832,
+            "sha256": "3326cd822a1c726b85154470a1ec00297114bc5967395fc68c046dc8caac036f"
+          },
+          "exports/TL1258-r3/source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/TL1258-r3/source/TL1258 Import from other projects r3.dc.html"
+      }
+    },
+    {
+      "id": "inbound-137-r14",
+      "title": "Shared S03 Review Foundation r14 (inbound review layer)",
+      "revision": "r14",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-10",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7591094319"
+      },
+      "authority": [
+        "Inbound reconciliation review layer only: panel, change marks, footer and wording; live shared script rows are governed by their own designs"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-137",
+        "files": {
+          "Shared S03 Review Foundation - issue 137 r14.dc.html": {
+            "size": 3718588,
+            "sha256": "e9242e5d8668e45068550852cdef88a00ab665b6c19966fe924aa6e2f63171a0"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "Issue 137 r14 build note.md": {
+            "size": 1035,
+            "sha256": "5626f65aaa27a41a691dce1827b3cb07c31e32b06af6ad058c03e49ea5fc8f03"
+          }
+        }
+      },
+      "entries": {
+        "default": "Shared S03 Review Foundation - issue 137 r14.dc.html"
+      }
+    },
+    {
+      "id": "tl2000-release-comments-r7",
+      "title": "Released projects and YouTube comments r7",
+      "revision": "r7",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-25",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2000"
+      },
+      "authority": [
+        "Projects release/archive/delete flow and YouTube comments card and settings across both modes"
+      ],
+      "source": {
+        "kind": "metadata-only",
+        "note": "Approved r7 recorded in #2000; no approved renderable export in this Timeline checkout."
+      }
+    },
+    {
+      "id": "rs248-pdf-sources-r3",
+      "title": "RS248 PDF sources r3",
+      "revision": "r3",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-08",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/248"
+      },
+      "authority": [
+        "Research PDF intake, preparation, reader, quote selection, page picture and Library PDF rows/quotes/stills"
+      ],
+      "source": {
+        "kind": "metadata-only",
+        "note": "Approved export belongs to Research; no Timeline renderable source."
+      }
+    },
+    {
+      "id": "tl153-prompter-r3",
+      "title": "TL153 Prompter and pickup scripts r3",
+      "revision": "r3",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-22",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/153"
+      },
+      "authority": [
+        "Prompter button, recording panel, full script, pickups, sentence selection and changes after export"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-153/r3",
+        "files": {
+          "assets/01-button-1024.png": {
+            "size": 224794,
+            "sha256": "51ad2f244f9cb49880b850467e6fe93e470844f56b1af0415b15b1dd66760943"
+          },
+          "assets/01-button-1400.png": {
+            "size": 341657,
+            "sha256": "5e793714d59dc083711f89dce14750989eade6015d68896105ba13affae5a069"
+          },
+          "assets/01b-toolbar-with-takes-1024.png": {
+            "size": 13015,
+            "sha256": "680d7e449cb3be16dceae69568c802b497fb1e084ea9a9af782252046fd619c8"
+          },
+          "assets/01b-toolbar-with-takes-1400.png": {
+            "size": 14293,
+            "sha256": "7f3ecd7a2d4eb16484ece5e5b002bfb0a3b1930588cfa13844aa8673c921b978"
+          },
+          "assets/02-recording-panel-1024.png": {
+            "size": 219447,
+            "sha256": "8bd10f058ffd0bab333e35e9b47ece53359045a612d4ceb3dcd81ffa5da7dc84"
+          },
+          "assets/02-recording-panel-1400.png": {
+            "size": 322560,
+            "sha256": "9be7c85e053c61228c9dc17ebfd0f3a3f80500598577f46a0c6d02b68341a429"
+          },
+          "assets/03-full-script-1024.png": {
+            "size": 172027,
+            "sha256": "9ffc5aa4370e5ccaf9b8c2786e3404f382b5086f967d18e75922cb90b0932fd4"
+          },
+          "assets/03-full-script-1400.png": {
+            "size": 236442,
+            "sha256": "4adf5d820d51780a1da75dc249bb6689efed360e348525ad029d84de4e6b71ba"
+          },
+          "assets/04-pickups-only-1024.png": {
+            "size": 139060,
+            "sha256": "9fa464414cf0c8785450071a39b65a6642753deebd73199bf70f062989a35b4d"
+          },
+          "assets/04-pickups-only-1400.png": {
+            "size": 194464,
+            "sha256": "64a7575033a7842f580403068d3e1ed9551c3676b82e46db29fe1949c461f847"
+          },
+          "assets/05-choose-lines-1024.png": {
+            "size": 132869,
+            "sha256": "730d0140861db0b1190bb9d51d288cd72d76d7e544134462f0fad67dda7f304e"
+          },
+          "assets/05-choose-lines-1400.png": {
+            "size": 182222,
+            "sha256": "39fca7aee791471cc480c958a300dc8472bbc7b2e8132d286d9acc3ac0cfbc02"
+          },
+          "assets/05b-line-added-1024.png": {
+            "size": 140968,
+            "sha256": "0f59ed0df6a6af7fd949d2b34ab3bf06094a165c1ad44c926cadb223af202a20"
+          },
+          "assets/05b-line-added-1400.png": {
+            "size": 189967,
+            "sha256": "72d4145bbd937b3ae22a5d8a91be0159a8e67854aaad49f592f8074fe5c318cf"
+          },
+          "assets/06-just-the-sentence-760.png": {
+            "size": 54431,
+            "sha256": "0262079de077f135fd4b8c0914ac740e1cfe8b53e3967f699ac5a7adaa38858f"
+          },
+          "assets/07-created-1024.png": {
+            "size": 144244,
+            "sha256": "102a5b48b87a625a037286f33df6a8f63f72d4953c6287abd43b305dbe5ad3b7"
+          },
+          "assets/07-created-1400.png": {
+            "size": 199721,
+            "sha256": "250007e0c5956c8eff2d74604e1b71f3eb0c1fa95923fc2d63efb65d7f8b0a86"
+          },
+          "assets/08-copied-text-1400.png": {
+            "size": 74612,
+            "sha256": "aa2aed4187139be61c8db6f4331d41ea5823f320c64ddebace8d9474152ed121"
+          },
+          "assets/09-missing-camera-1024.png": {
+            "size": 136530,
+            "sha256": "9425efb28f6ea531582a30e6f10bef999df6423a10455801e78db45c48f6f667"
+          },
+          "assets/09-missing-camera-1400.png": {
+            "size": 185800,
+            "sha256": "559b228aa9966e76443bd4a5bd7f0772938d303efce718258b94f10c04bc0b6a"
+          },
+          "assets/09b-missing-camera-full-1024.png": {
+            "size": 147842,
+            "sha256": "b77f499386556da4db0f7e2b7659eb60f038fd23930a08a2fae16f6dae022ef9"
+          },
+          "assets/09b-missing-camera-full-1400.png": {
+            "size": 186675,
+            "sha256": "4b77ee6d22a45d4c4dfceefd9a6bc9808f3fb80edfaad4690569779caf5bdbd3"
+          },
+          "assets/10-nothing-left-1024.png": {
+            "size": 57181,
+            "sha256": "98f9e4e4a9b4195defd299e77c88e1de6dae7dd90d6918b7d705b3f872a94e20"
+          },
+          "assets/10-nothing-left-1400.png": {
+            "size": 61755,
+            "sha256": "1a0852c97a858d8627f915c4cacdcc43e9bd2ba93dcd818ef51b83964d7ebdd7"
+          },
+          "assets/11-after-export-count-1024.png": {
+            "size": 240511,
+            "sha256": "600fb9b2664441acc44c7d8d89fe01cb885484181e0fd34e3a6a95c38ce67c2e"
+          },
+          "assets/11-after-export-count-1400.png": {
+            "size": 400659,
+            "sha256": "0b5d62c87bbaecea65d64f5b497e44e643432e255918ad97c66afbe876a00146"
+          },
+          "assets/12-new-script-1024.png": {
+            "size": 140087,
+            "sha256": "6d085c1c3f69363e27f7d3a740f66e6c5cccd9bae30982a0799f46f557fc92c3"
+          },
+          "assets/12-new-script-1400.png": {
+            "size": 191740,
+            "sha256": "ef0f3361aeedb4b6d2a041da3cd154d62d62d3ed19879c08bcf881adc860fc69"
+          },
+          "index.html": {
+            "size": 35607,
+            "sha256": "ac4a846f78a45702a96d11437622392f905a09ebfb96c7870048fcdf7114afca"
+          },
+          "rules.md": {
+            "size": 9053,
+            "sha256": "fb842f9fcc50e5f06fa48890179a8276d2b0318c367eea807fbc0035a6fb9f09"
+          },
+          "SHA256SUMS": {
+            "size": 2921,
+            "sha256": "2c1d8d42346302f2c96df0ac8cd328a5e93a112b14687d9b6530b68ac15ac415"
+          }
+        }
+      },
+      "entries": {
+        "default": "index.html"
+      }
+    },
+    {
+      "id": "tl124-presenter-takes-r5g",
+      "title": "TL124 Presenter takes r5G",
+      "revision": "r5G",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-21",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/124"
+      },
+      "authority": [
+        "Presenter takes review, recording intake, candidate selection, approved readings and preview"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-124/r5G",
+        "files": {
+          "TL124 Presenter takes r5G.dc.html": {
+            "size": 297288,
+            "sha256": "651424f6512ad144b707cc31dcbedac7762d84f7167bb3733324ebe288635311"
+          },
+          "rules.md": {
+            "size": 106889,
+            "sha256": "ba5656d314caadd807a075d1f3b2b06f1192011a2734dd03343c80670155780e"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "SHA256SUMS": {
+            "size": 252,
+            "sha256": "c9229a753b746aafb7e3eb3ffd9cc3a2c2128c3b6cd276ed72e55f15fc1d5dab"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL124 Presenter takes r5G.dc.html"
+      }
+    },
+    {
+      "id": "tl1531-recording-status-r6-3",
+      "title": "S03 Recording Status r6.3",
+      "revision": "r6.3",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-22",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1531"
+      },
+      "authority": [
+        "Sentence recording status, revised lines, missing picture at OC RESUMES and recording filters"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-1531/r6.3",
+        "files": {
+          "S03 Recording Status r6.3.dc.html": {
+            "size": 30485,
+            "sha256": "37cc10c82c5757ba5bde9e80c338722bb18b442d18887301cf166b741bd5c36f"
+          },
+          "assets/rs63/A1-1024.png": {
+            "size": 207874,
+            "sha256": "659822a1c7472c02a51e29fb1213d897f9bb6e10eee207362c110e6d999a354c"
+          },
+          "assets/rs63/A1-1400.png": {
+            "size": 318558,
+            "sha256": "c40022acf168c880d3c814a081305b03bc37cc4ada6f0a9244be5fdeae19e75b"
+          },
+          "assets/rs63/A2-1024.png": {
+            "size": 204225,
+            "sha256": "4cebdb3028e8434593c08bc61dd0fdf367a05001bbeb59038775ebacd6a36552"
+          },
+          "assets/rs63/A2-1400.png": {
+            "size": 327778,
+            "sha256": "3e978619d1bb998c32c84c6fa9c84b51abad28d4fee3c13a54a084f163f181bd"
+          },
+          "assets/rs63/C-hover-1024.png": {
+            "size": 143626,
+            "sha256": "05fa5213699730769aafd90ade0d5923def367897965bfd81c55f4be0d5d211a"
+          },
+          "assets/rs63/C-hover-1400.png": {
+            "size": 160861,
+            "sha256": "a4180001612950499827a8b4e1cd688c746d3110f2f3c66438760ff99520203c"
+          },
+          "assets/rs63/C-rest-1024.png": {
+            "size": 70356,
+            "sha256": "bc5510a569013bdd9458cdabd1b9c1d152fdfa6f9a4b96f17f22a4f7396a82f2"
+          },
+          "assets/rs63/C-rest-1400.png": {
+            "size": 98294,
+            "sha256": "10617e79655ebe553da7a95fdff94d97415a785027d66f234d46ccbb56dec61e"
+          },
+          "assets/rs63/after-1024.png": {
+            "size": 200031,
+            "sha256": "c4350dd5e8ae010876e455968d6c969ce4501d9aa76624617f1216e5474aba1a"
+          },
+          "assets/rs63/after-1400.png": {
+            "size": 308293,
+            "sha256": "01514c7abc98f489ba536859af7e33e7025f599365f1da5f57f22c014d4b2106"
+          },
+          "assets/rs63/attempt-1024.png": {
+            "size": 216078,
+            "sha256": "be76acc1a64ea977ff7ce0c7e3aa50ff3d1429785a56f71f47d1c0fbad6f6ab1"
+          },
+          "assets/rs63/attempt-1400.png": {
+            "size": 297969,
+            "sha256": "0625666b9683420ce6c7fc04befec05bbf9f454fce36cd3ce771cc3bfab18122"
+          },
+          "assets/rs63/bead-1024.png": {
+            "size": 200313,
+            "sha256": "ff878465659d06611bf3564af6e65eeb4b85c3eb11a19ad601790596f28eeb09"
+          },
+          "assets/rs63/bead-1400.png": {
+            "size": 331391,
+            "sha256": "1ad302afe0e8ee8e28cea97eddf081a7cbed7aa762007195c0ac40c72baa054a"
+          },
+          "assets/rs63/before-1024.png": {
+            "size": 200436,
+            "sha256": "73f30ac76e43519ad49cc4f03151e1531dc29284e17461e6cb683a79fec6545b"
+          },
+          "assets/rs63/before-1400.png": {
+            "size": 308277,
+            "sha256": "a7588e87817b77f6bc2901b5e3c371d7135fc146c195b50fb87cc6a070de9e9c"
+          },
+          "assets/rs63/done-1024.png": {
+            "size": 154655,
+            "sha256": "74aca3195127b8fa256d5935017711d236683743d0d9e39e077dfd1b03b15981"
+          },
+          "assets/rs63/done-1400.png": {
+            "size": 274965,
+            "sha256": "1ce9af1834f6ca1f25900cdef21e5c7df42dfe9ba1a800352e2ebe8e138c6165"
+          },
+          "assets/rs63/none-1024.png": {
+            "size": 159744,
+            "sha256": "b756071d4699660f9bf220edb79d3d991a75b11c45816037af639f1867e83b4d"
+          },
+          "assets/rs63/none-1400.png": {
+            "size": 280991,
+            "sha256": "5a4782f7da6e3cffc7b15ef876ab34831113b036955f497cbbd7d30710850d94"
+          },
+          "assets/rs63/normal-rest-1024.png": {
+            "size": 72083,
+            "sha256": "ef0704309fb99157fbb911494e692af84e4900740395021267df8de4da446e01"
+          },
+          "assets/rs63/normal-rest-1400.png": {
+            "size": 99569,
+            "sha256": "0a926ef104c947c2c0bf71acaa857d2f9fb7b6aa7b76baf05759a835004150df"
+          },
+          "assets/rs63/unshot-1024.png": {
+            "size": 202619,
+            "sha256": "17c7f78c0557d29baa864142d22a13d8aae8e3a9fa13b22affc4fa73bb5197fd"
+          },
+          "assets/rs63/unshot-1400.png": {
+            "size": 318918,
+            "sha256": "adc2a943b9048b13900adcf535f58e7de2b6f10a93fc788051d1c48daeeb3da7"
+          },
+          "assets/rs63/warnoff-1024.png": {
+            "size": 213184,
+            "sha256": "1d03675214b2c1756f8d31591bfb057e57965fca5fc38b79212600f2cdfa8490"
+          },
+          "assets/rs63/warnoff-1400.png": {
+            "size": 324788,
+            "sha256": "144d6867a2837bd2ae30264f3b2add51f3fe867e709302891bb0a7720e459fd5"
+          },
+          "rules.md": {
+            "size": 10180,
+            "sha256": "6778b20e5edd5697d657559c7b59d9805c213ca5b64a90ac01c8dd32e9bb810d"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "SHA256SUMS": {
+            "size": 2682,
+            "sha256": "87e210905fb49bcc27a24e8b88d22d9a2fccdac8c799f2b7c8e0b7c5cf606313"
+          }
+        }
+      },
+      "entries": {
+        "default": "S03 Recording Status r6.3.dc.html"
+      }
+    },
+    {
+      "id": "tl2048-ask-to-build-r1",
+      "title": "Ask someone to build r1",
+      "revision": "r1",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-23",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2048"
+      },
+      "authority": [
+        "Producer and Editor request, build status, messages, review and changes; wording, layout and behavior only"
+      ],
+      "source": {
+        "kind": "metadata-only",
+        "note": "Approved working mockup is private; the retained r1 reading copy does not run outside its private canvas. Styling is not pixel authority."
+      }
     }
   ]
 }

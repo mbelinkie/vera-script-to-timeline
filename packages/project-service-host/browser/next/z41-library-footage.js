@@ -1,6 +1,8 @@
+import { condition, identifyUnavailable, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import * as unused from "./z41-footage-unused-default.generated.js";
 import * as single from "./z41-footage-used-single-default.generated.js";
 import * as multiple from "./z41-footage-used-multiple-default.generated.js";
+import { appendImportMark } from "./library-import-mark.js";
 import { labelColors, loggedDate } from "./z41-library-data.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { mountLibraryLabels } from "./z41-library-labels.js";
@@ -26,7 +28,8 @@ export function cardText(card) {
     aria: title + ". " + (count ? usedLabel(count) : "Not in the script yet") + ". " +
       (labels.length ? "Labels: " + labels.join(", ") : "No labels") + ".",
     // Use only the authorized roster display name.
-    meta: [seconds, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
+    // r3: the import mark takes the place of who logged it.
+    meta: card.importMark ? (seconds ? seconds + " · " : "") : [seconds, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
     preview: "Preview " + title + " at its logged range",
     used: usedLabel(count),
     goAria: count === 1 ? "Used once. Go to it in the script" : "Used " + count + " times. Show the " + count + " script locations",
@@ -90,7 +93,10 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     if (node.tag === "button") {
       if (own === "data-fpill") {
         if (count > 1) part.setAttribute("aria-expanded", "false");
-      } else if (own !== "data-fplace" && !Object.hasOwn(node.attrs ?? {}, "data-flabfilter") && !Object.hasOwn(node.attrs ?? {}, "data-flabadd") && !Object.hasOwn(node.attrs ?? {}, "data-flabrm") && !(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
+      } else if (own !== "data-fplace" && !Object.hasOwn(node.attrs ?? {}, "data-flabfilter") && !Object.hasOwn(node.attrs ?? {}, "data-flabadd") && !Object.hasOwn(node.attrs ?? {}, "data-flabrm") && !(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) markUnavailable(part, "data-z41-unwired", controlDescriptor(part, {
+        "data-fthumb": condition("library.footage.preview-thumb.no-range"),
+        "data-ftitle": condition("library.footage.preview-title.no-range"),
+      }));
     }
     if (node.path === LABEL + ".0") part.style?.setProperty("background-color", colors.get(label) ?? "");
     for (const child of node.children ?? []) {
@@ -107,6 +113,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
         part.append(document.createTextNode(child.whitespace));
       }
     }
+    if (node.path === "0.0.1.1") appendImportMark(document, part, card.importMark);
     return part;
   }
   const root = build(tree);
@@ -124,7 +131,9 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     "data-z41-end-ms": card.endMs ?? "", "data-z41-script-count": card.scriptCount,
     "data-z41-stash-count": card.stashCount, "data-z41-media": "unavailable",
   })) root.setAttribute(name, String(v));
+  root.setAttribute("data-audit-controller", String(!!preview));
   if (preview) { root.setAttribute("data-z55-preview", ""); root.setAttribute("tabindex", "0"); }
+  else identifyUnavailable(root, condition("library.footage.preview.no-range"));
   cardOwners.set(root, card);
   return root;
 }
@@ -157,7 +166,10 @@ export function mountLibraryFootage(ctx) {
     dispose();
     if (writable) for (const node of next) {
       node.setAttribute("data-z53-library", "");
-      if (!node.hasAttribute("data-z55-preview")) node.title = "Preview is not available yet.";
+      if (!node.hasAttribute("data-z55-preview")) {
+        identifyUnavailable(node, condition("library.footage.preview.no-range"));
+        node.title = "Preview is not available yet.";
+      }
     }
     target.append(...next);
     nodes = next;

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Literal, TypedDict, TypeVar, cast
+from typing import Any, Literal, TypeVar, cast
 
 from . import resolve_studio_versions, studio_spike
 from .build_compiler_bridge import BlockedBuildReport, BridgeOutput, invoke_bridge
@@ -51,6 +51,7 @@ from .v2_package import V2PackageError, build_v2_package, verify_v2_package
 from .workflow_package import sha256
 from .workflow_v2 import (
     QUALIFIED_CLI_ROUTE,
+    DeliveryTargetKwargs,
     VerifiedPackageV2,
     load_verified_package_v2,
     run_workflow_delivery_v2,
@@ -59,10 +60,6 @@ from .workflow_v2_cli import attest_package_v2
 
 T = TypeVar("T")
 Bridge = Callable[[Literal["needs", "compile"], Path, Path], BridgeOutput]
-
-
-class _AssemblyRecoveryKwargs(TypedDict, total=False):
-    assembly_recovery: Mapping[str, Any]
 
 
 @dataclass(frozen=True)
@@ -805,14 +802,17 @@ def deliver_compiled(
     resolve_app: Path | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
     recover_assembly: Path | None = None,
+    expected_project_id: str | None = None,
     allow_unverified_2997: bool = False,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
-    recovery_kwargs: _AssemblyRecoveryKwargs = {}
+    target_kwargs: DeliveryTargetKwargs = {}
+    if expected_project_id is not None:
+        target_kwargs["expected_project_id"] = expected_project_id
     if recover_assembly is not None:
         if existing_project is None:
             raise NeedsAction("assembly recovery requires an existing project")
-        recovery_kwargs["assembly_recovery"] = _read_json(recover_assembly)
+        target_kwargs["assembly_recovery"] = _read_json(recover_assembly)
     checked, attestation, digest = package_compiled(
         compiled, timings=timings, package_cache=package_cache
     )
@@ -835,7 +835,7 @@ def deliver_compiled(
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
                 allow_unverified_2997=allow_unverified_2997,
-                **recovery_kwargs,
+                **target_kwargs,
             ),
         )
         _require_workflow_status(
@@ -856,7 +856,7 @@ def deliver_compiled(
             stage_observer=lambda label, elapsed, passed: timings.record(
                 label, elapsed, passed=passed
             ),
-            **recovery_kwargs,
+            **target_kwargs,
         )
         receipt = native.get("failedAssemblyRecovery")
         if (

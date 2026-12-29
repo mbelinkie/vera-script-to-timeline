@@ -1,3 +1,5 @@
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
+import { appendImportMark } from "./library-import-mark.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import * as article from "./z42-quote-article.generated.js";
 import * as sharedArticle from "./z42-quote-article-shared.generated.js";
@@ -25,6 +27,7 @@ export function quoteTemplate(card, picture = "unavailable", shared = false) {
 
 const sourceLabels = { article: "Web page", book: "Book", interview: "Interview", unknown: "Research quote" };
 function loggedMetadata(card) {
+  if (card.importMark) return ""; // r3: the import mark takes this line's place.
   const date = card.loggedAt ? new Intl.DateTimeFormat("en-GB", {
     day: "numeric", month: "short", timeZone: "UTC",
   }).format(new Date(card.loggedAt)) : "";
@@ -99,9 +102,13 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
       });
       continue;
     }
+    if (button.getAttribute("data-q30used") !== null) button.setAttribute("data-audit-controller", String(!!uses));
     // Keep the other affordances inert.
     button.setAttribute("aria-disabled", "true");
-    button.setAttribute("data-z42-unwired", "");
+    markUnavailable(button, "data-z42-unwired", controlDescriptor(button, {
+      "data-q30place": condition("library.quote.place.no-capability"),
+      "data-q30used": condition("library.quote.uses.none")
+    }));
     button.setAttribute("draggable", "false");
     button.addEventListener("click", suppress);
     button.addEventListener("keydown", event => {
@@ -119,6 +126,7 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
     "data-z42-text": card.text, "data-z42-use-count": card.useCount,
     "data-z42-picture": picture, "data-z42-kind": card.presentationKind,
   })) root.setAttribute(key, String(value));
+  appendImportMark(document, [...root.querySelectorAll("[data-df-node]")].find(node => node.getAttribute("data-df-node") === "0.2.0"), card.importMark);
   cardOwners.set(root, card);
   return root;
 }

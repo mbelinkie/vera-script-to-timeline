@@ -243,9 +243,16 @@ export function capturePickerTarget(doc, rowId, selection = null) {
   return resolveWordDrop(doc, target) ? { mode: "selected", target } : null;
 }
 
+/** A visuals-only row of its own between two rows. */
+export function captureGapTarget(doc, gap) {
+  const target = captureLibraryGap(doc, gap);
+  return target ? { mode: "gap", target } : null;
+}
+
 export function resolvePickerTarget(doc, target) {
   return target?.mode === "selected" ? resolveWordDrop(doc, target.target)
-    : target?.mode === "unattached" ? resolveUnattachedDrop(doc, target.target) : null;
+    : target?.mode === "unattached" ? resolveUnattachedDrop(doc, target.target)
+      : target?.mode === "gap" ? resolveLibraryGap(doc, target.target) : null;
 }
 
 export function captureStillCard(doc, catalog, identity) {

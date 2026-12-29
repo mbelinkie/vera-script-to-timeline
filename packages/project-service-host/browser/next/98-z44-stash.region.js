@@ -1,3 +1,4 @@
+import { mountStashAdd } from "./z44-stash-add.js";
 import { syncStashSize } from "./view-preferences.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
@@ -37,7 +38,7 @@ export default {
     const key = saved.head.document.projectId + ":" + saved.head.document.id;
     let foldState = foldsByOwner.get(owner);
     if (foldState?.key !== key) {
-      foldState = { key, folded: new Set(), foldedSections: new Set() };
+      foldState = { key, folded: new Set(), foldedSections: new Set(), foldedNotes: new Set() };
       foldsByOwner.set(owner, foldState);
     }
     const toggle = (set, marker, id) => {
@@ -47,7 +48,8 @@ export default {
       [...root.querySelectorAll("[" + marker + "]")]
         .find(node => node.getAttribute(marker) === id)?.focus();
     };
-    const folding = { folded: foldState.folded, foldedSections: foldState.foldedSections,
+    const folding = { folded: foldState.folded, foldedSections: foldState.foldedSections, foldedNotes: foldState.foldedNotes,
+      toggleNote: id => toggle(foldState.foldedNotes, "data-z44-note-fold", id),
       toggle: id => toggle(foldState.folded, "data-z44-group-fold", id),
       toggleSection: id => toggle(foldState.foldedSections, "data-z44-section-fold", id) };
     let title, root, viewport, disposed = false;
@@ -60,7 +62,14 @@ export default {
       const entry = section?.entries.find(entry => entry.rowId === rowId);
       const openedSection = section && foldState.foldedSections.delete(section.id);
       const openedGroup = entry?.groupId && foldState.folded.delete(entry.groupId);
-      if (openedSection || openedGroup) render();
+      let openedNote = false;
+      if (entry) {
+        const byId = new Map(section.entries.map(item => [item.rowId, item]));
+        for (let parentId = entry.parentRowId; parentId !== null; parentId = byId.get(parentId).parentRowId) {
+          if (foldState.foldedNotes.delete(parentId)) openedNote = true;
+        }
+      }
+      if (openedSection || openedGroup || openedNote) render();
       return revealCommentTarget(root, "data-sitem", rowId);
     };
     const preferences = ctx.viewPreferences;
@@ -86,6 +95,8 @@ export default {
         next.querySelectorAll("[data-stashctl]")[0].append(picker);
       }
       const sliderFocused = Boolean(root) && root.querySelectorAll("[data-strel]")[0] === ctx.document.activeElement;
+      const focusedNote = root && [...root.querySelectorAll("[data-z44-note-fold]")]
+        .find(node => node === ctx.document.activeElement)?.getAttribute("data-z44-note-fold");
       const scrollTop = root?.scrollTop;
       const nextTitle = renderSidePanelHeader(ctx.document, viewport, header, "Stash");
       nextTitle.querySelectorAll("button")[0].addEventListener("click", () => {
@@ -100,9 +111,12 @@ export default {
       root = next;
       if (scrollTop !== undefined) root.scrollTop = scrollTop;
       if (sliderFocused) root.querySelectorAll("[data-strel]")[0].focus({ preventScroll: true });
+      if (focusedNote != null) [...root.querySelectorAll("[data-z44-note-fold]")]
+        .find(node => node.getAttribute("data-z44-note-fold") === focusedNote)?.focus({ preventScroll: true });
     };
     render();
     ctx.onResize(render);
+    if (ctx.edits?.writable && ctx.edits.stashCommand) ctx.defer(mountStashAdd({ host: ctx.frame, edits: ctx.edits, onResize: ctx.onResize }));
     if (!saved.pictures?.loadClipPicture) return;
     const reads = new Map();
     for (const section of projectZ44(saved.head.document).sections) {

@@ -232,6 +232,10 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
       // #2010: Prompter stands just before Build, for every role, with no count until #2014.
       const buttons = root.querySelectorAll("button");
       assert.deepEqual(buttons.slice(-2).map(content), ["Prompter", state === "role-viewer" ? "Build results" : "Build"]);
+      const takes = marker(root, "data-takesbtn");
+      assert.equal(content(takes), "Presenter takes");
+      assert.equal(buttons[buttons.indexOf(takes) - 1], marker(root, "data-cxbtn"));
+      assert.equal(buttons[buttons.indexOf(takes) + 1], marker(root, "data-foot-btn"));
       assert.equal(content(marker(root, "data-cxbtn").children[0]), viewport === "1024x768" ? "Contributions" : "Show contributions");
       assert.match(marker(root, "data-cxbtn").attrs["aria-label"], /^Show contributions, /u);
       assert.equal(Boolean(marker(root, "data-otosort")), state !== "role-viewer");
@@ -249,7 +253,7 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
       for (const button of root.querySelectorAll("button")) {
         assert.equal(button.attrs.type, "button");
         assert.equal(button.attrs.tabindex, undefined, "every control is reachable by keyboard");
-        assert.equal(["data-z11-tab", "data-z11-unwired", "data-r32hist-btn", "data-prompter-btn"].filter(key => Object.hasOwn(button.attrs, key)).length, 1);
+        assert.equal(["data-z11-tab", "data-z11-unwired", "data-r32hist-btn", "data-prompter-btn", "data-takesbtn"].filter(key => Object.hasOwn(button.attrs, key)).length, 1);
         if (button.attrs["data-r32hist-btn"]) assert.equal(button.attrs["aria-controls"], "r32-history");
         // Only r36's own disabled Undo carries aria-disabled.
         assert.equal(button.attrs["aria-disabled"], button.attrs["data-undo"] ? "true" : undefined);
@@ -490,7 +494,10 @@ test("Z11 hidden mount and remount do not await counts; only the live badge chan
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
     headerContext: { role: "producer" },
   };
-  const frame = new EventTarget();
+  const frame = Object.assign(new EventTarget(), {
+    querySelector: () => null,
+    hasAttribute: () => false,
+  });
   let restoreLocked = false;
   const params = new URLSearchParams("panel=stash");
   let release, requests = 0;

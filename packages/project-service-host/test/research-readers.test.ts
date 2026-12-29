@@ -171,6 +171,7 @@ describe("shared Research loopback", () => {
     await db.query("INSERT INTO project_members VALUES ($1), ($2)", [editor.principalId, other.principalId]);
     const generation = new Map<string, string>([[editor.principalId, "0"], [other.principalId, "0"]]);
     const issued = new Map<string, { personId: string; admissionGeneration: string }>();
+    const usedProofs = new Set<string>();
     const seen: Array<{ target: string; bearer: string }> = [];
     const secret = "synthetic-front-door-secret";
     let credentialStatus = 204, readStatus = 200;
@@ -183,11 +184,14 @@ describe("shared Research loopback", () => {
         req.setEncoding("utf8").on("data", (part: string) => { body += part; }).on("end", () => {
           const claims = JSON.parse(body) as { personId: string; admissionGeneration: string; issuedAt: number };
           const proof = createHmac("sha256", secret).update("vera-authoring-research/v1\n").update(body).digest("base64url");
+          const age = Date.now() - claims.issuedAt;
           if (bearer || proof !== req.headers["x-vera-authoring-proof"] ||
-              Math.abs(Date.now() - claims.issuedAt) > 5_000 || generation.get(claims.personId) !== claims.admissionGeneration) {
+              age < 0 || age > 5_000 || generation.get(claims.personId) !== claims.admissionGeneration ||
+              usedProofs.has(proof)) {
             res.writeHead(403).end();
             return;
           }
+          usedProofs.add(proof);
           if (credentialStatus !== 204) { res.writeHead(credentialStatus).end(); return; }
           const token = randomUUID();
           issued.set(token, claims);
@@ -237,6 +241,14 @@ describe("shared Research loopback", () => {
     expect(reads.map(({ bearer }) => issued.get(bearer)?.personId)).toEqual([editor.principalId, editor.principalId, other.principalId]);
     expect(new Set(reads.map(({ bearer }) => bearer)).size).toBe(3);
     expect(await access.accountResearchCatalog(editor)).toBe(catalog);
+
+    const secondAccess = createSharedResearchAccess({ connect: () => Promise.resolve(db) }, url, secret);
+    const secondCatalog = await secondAccess.researchFor(editor);
+    const results = await Promise.allSettled(Array.from({ length: 50 }, (_, index) =>
+      (index % 2 ? secondCatalog : catalog).projects()));
+    expect(results).toEqual(Array.from({ length: 50 }, () => ({
+      status: "fulfilled", value: [{ id: latest.projectId, name: "Synthetic Research" }],
+    })));
 
     const dir = await mkdtemp(join(tmpdir(), "vera-shared-research-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
