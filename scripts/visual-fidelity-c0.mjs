@@ -166,7 +166,8 @@ export async function writeC0Sheet({ reportDirectories, comparisonDirectory, out
     state.governing === design.id)).map((design) => `<li><b>${escape(design.title)}</b>: ${escape(
     design.source.kind === "archive" ? "kept only in the design archive, so it is not rendered here; it gets its own state book in the Research repository (RS-DF-02)" :
       design.source.kind === "covered-by" ? `drawn inside ${design.source.designs.join(" and ")}; see the S03 states` :
-        design.source.kind === "unlocated" ? "the design file has not been found" : "no state book entry")}</li>`).join("");
+        design.source.kind === "unlocated" ? "the design file has not been found" :
+          design.source.kind === "metadata-only" ? "approval registered; not renderable in this gate" : "no state book entry")}</li>`).join("");
 
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>C0 · The reference book</title><style>
 body{margin:0;background:#f4f5f7;color:#1b1f24;font:15px/1.5 Inter,system-ui,sans-serif}

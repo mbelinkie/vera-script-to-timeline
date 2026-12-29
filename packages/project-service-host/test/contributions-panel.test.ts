@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { chromium, type Page } from "playwright";
 import { describe, expect, it, vi } from "vitest";
-import type { ContributionFilter, ContributionReference, ContributionsProjection } from "../browser/contributions-panel.js";
+import type { ContributionFilter, ContributionReference, ContributionsProjection } from "../browser/next/contributions-panel.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 const ref = (sequence: number, actorId: string, targetKind: string, removed = false): ContributionReference => ({
@@ -50,7 +50,7 @@ async function withPanel(width: number, pending: number, autoOpen: boolean, exer
       const path = new URL(route.request().url()).pathname;
       if (path === "/contributions-panel.js" || path === "/contributions-panel.css") {
         await route.fulfill({ contentType: path.endsWith(".js") ? "text/javascript" : "text/css",
-          body: await readFile(new URL("../browser" + path, import.meta.url), "utf8") });
+          body: await readFile(new URL("../browser/next" + path, import.meta.url), "utf8") });
       } else {
         await route.fulfill({ contentType: "text/html", body: `<!doctype html><link rel="stylesheet" href="/contributions-panel.css">
           <main style="width:70%;margin:auto" id="root"></main><script type="module">
@@ -191,6 +191,45 @@ describe("standalone contribution controls, real browser fixture", () => {
       });
     });
   }
+
+  it("keeps the chosen timeframe, person and place when a background look brings news", async () => {
+    await withPanel(1280, 0, true, async page => {
+      const look = (sequence: number) => page.evaluate(sequence => {
+        // What the page's own look brings always covers "Since last reviewed": nothing here.
+        const f = (window as unknown as { fixture: Fixture }).fixture;
+        f.panel.update({ projection: { ...f.project(), boundaryToken: "quiet-" + sequence, contributors: [], visibleReferences: [], rangeCount: 0 } });
+      }, sequence);
+      const mode = (value: Fixture["filterMode"]) => page.evaluate(value => {
+        (window as unknown as { fixture: Fixture }).fixture.filterMode = value;
+      }, value);
+      const kept = async () => {
+        expect(await control(page, "timeframe").innerText()).toContain("Past 7 days");
+        expect(await control(page, "actor:dana").getAttribute("aria-pressed")).toBe("true");
+        expect(await page.getByText("change 2 of 2", { exact: false }).count()).toBe(1);
+        expect(await page.getByText("Nothing in this range").count()).toBe(0);
+        expect(await page.getByText("Couldn’t load contributions.", { exact: false }).count()).toBe(0);
+      };
+      await control(page, "toggle").click();
+      await control(page, "timeframe").click();
+      await control(page, "range:d7").check();
+      await control(page, "actor:dana").click();
+      await control(page, "removed").check();
+      await control(page, "next").click();
+      await kept();
+      const before = (await fixture(page)).length;
+      await look(1);
+      await kept();
+      // It was read again for that timeframe, not taken from the look.
+      expect(await fixture(page)).toHaveLength(before + 1);
+      expect((await fixture(page)).at(-1)).toMatchObject({ range: "d7", actorId: "dana", showRemoved: true });
+      await mode("hold");
+      await look(2);
+      await kept();
+      await mode("reject");
+      await look(3);
+      await kept();
+    });
+  });
 
   it("clears failed custom loads after replacement without clearing review feedback", async () => {
     await withPanel(1280, 5, true, async page => {

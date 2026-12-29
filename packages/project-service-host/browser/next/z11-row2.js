@@ -1,3 +1,4 @@
+import { markUnavailable, controlDescriptor, debt, condition } from "./unavailable-control.js";
 import * as editor from "./z11-row2-default.generated.js";
 import * as producer from "./z11-row2-role-producer.generated.js";
 import * as viewer from "./z11-row2-role-viewer.generated.js";
@@ -55,13 +56,28 @@ export function renderRow2(document, viewport, state, counts) {
   const controls = [...root.children];
   controls[controls.findIndex(control => control.hasAttribute("data-cxbtn")) + 1].before(takes);
   const open = row2Tab(selected);
+  root.setAttribute("data-audit-current-tab", open ?? "");
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
+    if (tab) button.setAttribute("data-audit-tab-permitted", String(tab === "data-rec-btn" ||
+      selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library")));
+    if (["data-undo", "data-undomenu", "data-otosort", "data-cxbtn"].some(marker => button.hasAttribute(marker)))
+      button.setAttribute("data-audit-controller", "false");
     // Viewer Comments and closed reuse selected templates; reflect the actual panel.
     if (tab && (viewerPanels.includes(selected) || selected === "closed" || selected === "recording" || tab === "data-rec-btn")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
     if (tab && tabMarkers[tab] !== open && (tab === "data-rec-btn" || selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library"))) button.setAttribute("data-z11-tab", tabMarkers[tab]);
-    else if (!["data-r32hist-btn", "data-prompter-btn", "data-takesbtn"].some(marker => button.hasAttribute(marker))) button.setAttribute("data-z11-unwired", "");
+    else if (!["data-r32hist-btn", "data-prompter-btn", "data-takesbtn"].some(marker => button.hasAttribute(marker))) markUnavailable(button, "data-z11-unwired", controlDescriptor(button, {
+      "data-undo": condition("header.toolbar.undo.no-controller"),
+      "data-undomenu": condition("header.toolbar.undo-menu.no-controller"),
+      "data-otosort": condition("header.toolbar.sort.no-controller"),
+      "data-foot-btn": condition("header.toolbar.library.current-or-restricted"),
+      "data-stash-btn": condition("header.toolbar.stash.current-or-restricted"),
+      "data-cmt-view-btn": condition("header.toolbar.comments.current-or-restricted"),
+      "data-rec-btn": condition("header.toolbar.recording.current-or-restricted"),
+      "data-cxbtn": condition("header.toolbar.contributions.not-ready"),
+      "data-r32build-btn": debt("header.toolbar.build")
+    }));
   }
   if (viewerPanels.includes(selected)) root.setAttribute("data-z11-" + selected, "");
   if (selected === "closed") root.setAttribute("data-z11-sidebar-closed", "");
