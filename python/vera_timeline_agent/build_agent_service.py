@@ -30,6 +30,7 @@ from urllib.request import (
 from .build_compile_stage import CompileStagePort
 from .build_composition import (
     BuildComposition,
+    EffectState,
     FrozenBuildSnapshot,
     SnapshotRepository,
     StagePort,
@@ -41,6 +42,8 @@ from .build_jobs import (
     BuildJobStore,
     BuildRequest,
     NeedsAction,
+    StageContext,
+    publish_immutable_output,
 )
 from .build_media_stage import MediaStagePort
 from .build_narration_stage import NarrationStagePort
@@ -65,6 +68,7 @@ from .ordinary_pdf_build import (
     freeze_ordinary_pdf,
 )
 from .prep_media_pages import bind_page_captures, cued_page_occurrences
+from .update_plan_job import UpdatePlanJob
 from .v2_package import _compiler_hash
 from .wall_countdown import (
     MAX_FRAME_BYTES,
@@ -228,6 +232,7 @@ def _same_frozen_authority(
             "targetId",
             "snapshotDigest",
             "buildClass",
+            "jobKind",
             "mode",
             "documentRevision",
             "documentDigest",
@@ -317,6 +322,7 @@ class LoopbackBuildTransport:
         headers = {
             "Authorization": f"Bearer {self._credentials.token}",
             "X-Agent-Credential-Version": str(self._credentials.version),
+            "X-Agent-Update-Plan": "v1",
         }
         if data is not None:
             headers["Content-Type"] = "application/json"
@@ -399,6 +405,24 @@ class LoopbackBuildTransport:
         if not isinstance(jobs, list) or len(jobs) > 50:
             raise AgentTransportRefusal("invalid queue response")
         return [_uuid(item) for item in jobs]
+
+    def observe_update_plan_target(self, observation: dict[str, Any]) -> None:
+        reply = self._call("POST", self._root() + "/queue", observation)
+        if reply.get("recorded") is not True:
+            raise AgentTransportRefusal("update target not recorded")
+
+    def report_update_plan(
+        self, job_id: str, epoch: int, report: dict[str, Any]
+    ) -> None:
+        if type(epoch) is not int or epoch < 1:
+            raise AgentTransportRefusal("invalid lease epoch")
+        reply = self._call(
+            "POST",
+            self._root() + f"/jobs/{_uuid(job_id)}/leases/{epoch}/update-plan",
+            report,
+        )
+        if reply.get("recorded") is not True:
+            raise AgentTransportRefusal("update plan not recorded")
 
     def claim(self, job_id: str) -> tuple[int, str]:
         value = self._call("POST", self._root() + f"/jobs/{_uuid(job_id)}/claim")
@@ -536,6 +560,11 @@ def _checked_frozen(
         or value.get("jobId") != job_id
         or value.get("mode") not in ("free", "studio")
         or value.get("buildClass") not in ("preview", "release")
+        or value.get("jobKind", "build") not in ("build", "update_plan")
+        or (
+            value.get("jobKind") == "update_plan"
+            and (value["buildClass"], value["mode"]) != ("preview", "studio")
+        )
         or not isinstance(value.get("documentJson"), str)
         or not isinstance(value.get("settingsJson"), str)
         or type(value.get("documentRevision")) is not int
@@ -764,6 +793,7 @@ class LocalBuildAgentService:
         pipeline: QualifiedStagePipeline | None = None,
         native_authorization: NativeAuthorization | None = None,
         ordinary_pdf: OrdinaryPdfBuild | None = None,
+        update_plans: UpdatePlanJob | None = None,
     ) -> None:
         self.root = _private_root(root)
         self.project_id = _uuid(project_id)
@@ -782,6 +812,7 @@ class LocalBuildAgentService:
         self.input_authority = input_authority
         self.accepted_source_roots = accepted_source_roots
         self.ordinary_pdf = ordinary_pdf
+        self.update_plans = update_plans or UpdatePlanJob()
         if bool(self.ports) != bool(self.adapter_versions):
             raise AgentTransportRefusal("no independently pinned local adapters")
         if self.ports and any(
@@ -789,6 +820,123 @@ class LocalBuildAgentService:
         ):
             raise AgentTransportRefusal("unrequested render or delivery adapter")
         self.store = BuildJobStore(self.root / "jobs")
+
+    def poll(self) -> list[str]:
+        """Refresh plan targets during the existing queue poll."""
+        observe = getattr(self.transport, "observe_update_plan_target", None)
+        if callable(observe):
+            for document_id in self.update_plans.baselines.documents(self.project_id):
+                with suppress(AgentTransportRefusal):
+                    observe(self.update_plans.observe(self.project_id, document_id))
+        return self.transport.poll()
+
+    def _run_plan(
+        self,
+        manifest: dict[str, Any],
+        epoch: int,
+        root: Path,
+        prepare_inputs: Callable[[], Path] | None = None,
+    ) -> str:
+        report = getattr(self.transport, "report_update_plan", None)
+        observe = getattr(self.transport, "observe_update_plan_target", None)
+        if not callable(report) or not callable(observe):
+            raise AgentTransportRefusal("transport cannot report an update plan")
+        script = root / "document.json"
+        _immutable(script, manifest["documentJson"].encode())
+        _immutable(root / "settings.json", manifest["settingsJson"].encode())
+        receipt = root / "plan.json"
+        if not receipt.exists():
+            result = self.update_plans.plan(
+                manifest, script, root, prepare_inputs=prepare_inputs
+            )
+            publish_immutable_output(
+                receipt,
+                canonical_json_bytes(
+                    {
+                        "snapshotDigest": manifest["snapshotDigest"],
+                        "result": result,
+                    }
+                ),
+            )
+        return self._publish_plan(
+            manifest["jobId"], epoch, manifest["snapshotDigest"], root
+        )
+
+    def _prepare_plan_inputs(
+        self,
+        snapshot: FrozenBuildSnapshot,
+        epoch: int,
+        narration: NarrationStagePort,
+        media: MediaStagePort,
+        package: PackageStagePort,
+    ) -> Path:
+        """Prepare local cached inputs using the qualified Preview adapters."""
+        cache_only = NarrationStagePort(
+            narration.service,
+            additional_voices=narration.additional_voices,
+        )
+
+        def renew() -> None:
+            self.transport.progress(
+                snapshot.build_id,
+                epoch,
+                "update_plan",
+                "running",
+                None,
+                None,
+            )
+
+        root = snapshot.write_root / snapshot.build_id
+        for stage, port in (
+            ("generating_speech", cache_only),
+            ("resolving_media", media),
+            ("compiling", CompileStagePort()),
+        ):
+            context = StageContext(
+                self.project_id,
+                snapshot.build_id,
+                snapshot.snapshot_id,
+                stage,
+                f"update-plan:{snapshot.snapshot_id}:{stage}",
+                root / stage,
+                1,
+                epoch,
+                lambda _: None,
+                renew,
+            )
+            renew()
+            inspected = port.inspect(context, snapshot)
+            if inspected.state == EffectState.ABSENT:
+                port.execute(context, snapshot)
+                inspected = port.inspect(context, snapshot)
+            if inspected.state != EffectState.VERIFIED:
+                raise NeedsAction("the plan needs verified local compiler inputs")
+        preparations = package._preparations(context, snapshot)
+        locators = package._media(context, snapshot, preparations)
+        prepared = root / "planning-inputs"
+        for name in ("compiler-dependencies.json", "preparation-paths.json"):
+            publish_immutable_output(
+                prepared / name, (root / "resolving_media" / name).read_bytes()
+            )
+        publish_immutable_output(
+            prepared / "media-paths.json",
+            canonical_json_bytes({key: str(value) for key, value in locators.items()}),
+        )
+        return prepared
+
+    def _publish_plan(self, job_id: str, epoch: int, expected: str, root: Path) -> str:
+        saved = json.loads((root / "plan.json").read_bytes())
+        if saved["snapshotDigest"] != expected:
+            raise AgentTransportRefusal("plan belongs to another frozen snapshot")
+        document_id = json.loads((root / "document.json").read_bytes())["id"]
+        observe = getattr(self.transport, "observe_update_plan_target", None)
+        report = getattr(self.transport, "report_update_plan", None)
+        if not callable(observe) or not callable(report):
+            raise AgentTransportRefusal("transport cannot report an update plan")
+        observe(self.update_plans.observe(self.project_id, document_id))
+        result = saved["result"]
+        report(job_id, epoch, result)
+        return "refused" if result["refusal"] else "plan_ready"
 
     def run_one(
         self,
@@ -799,6 +947,7 @@ class LocalBuildAgentService:
     ) -> str:
         """Never retries an ambiguous external effect or upgrades native status."""
         _uuid(job_id)
+        plan_root = self.root / "update-plans" / job_id
         if resumed_epoch is None:
             epoch, expected = self.transport.claim(job_id)
         else:
@@ -807,9 +956,27 @@ class LocalBuildAgentService:
                     "restart needs original server lease digest"
                 )
             epoch, expected = resumed_epoch, resumed_digest
+        if (plan_root / "plan.json").is_file():
+            return self._publish_plan(job_id, epoch, expected, plan_root)
         manifest = _checked_frozen(
             self.transport.frozen(job_id, epoch), self.project_id, job_id, expected
         )
+        plan = manifest.get("jobKind") == "update_plan"
+        narration_port = self.ports.get("generating_speech")
+        media_port = self.ports.get("resolving_media")
+        package_port = self.ports.get("writing_interchange")
+        plan_ports = (
+            (narration_port, media_port, package_port)
+            if isinstance(narration_port, NarrationStagePort)
+            and isinstance(media_port, MediaStagePort)
+            and isinstance(package_port, PackageStagePort)
+            and self.input_authority is not None
+            else None
+        )
+        if plan and (
+            plan_ports is None or self.update_plans.prepared_inputs is not None
+        ):
+            return self._run_plan(manifest, epoch, _private_root(plan_root))
         # The backend lease is *never* permission to operate Resolve. #302's
         # installed native ports need explicit local authority, independently
         # pinned to this frozen snapshot below. No implicit render or upload.
@@ -830,7 +997,7 @@ class LocalBuildAgentService:
             or verify_port.authorization != native
             or build_port.driver is not verify_port.driver
         )
-        if not self.ports or native_ports_mismatch:
+        if not plan and (not self.ports or native_ports_mismatch):
             self.transport.progress(
                 job_id,
                 epoch,
@@ -1086,6 +1253,19 @@ class LocalBuildAgentService:
             },
             adapter_versions=self.adapter_versions,
         )
+        if plan:
+            assert plan_ports is not None
+            narration, media, package = plan_ports
+
+            def prepare_inputs() -> Path:
+                current()
+                return self._prepare_plan_inputs(
+                    snapshot, epoch, narration, media, package
+                )
+
+            return self._run_plan(
+                manifest, epoch, _private_root(plan_root), prepare_inputs
+            )
         if manifest["mode"] == "studio" and (
             native_permission_missing
             or native is None
@@ -1177,6 +1357,20 @@ class LocalBuildAgentService:
                 if not report_package(completed):
                     return "needs_action"
                 return str(after["status"])
+            if stage == "verifying_timeline" and isinstance(
+                verify_port, VerifyStudioStagePort
+            ):
+                folder = snapshot.write_root / local_job
+                result = folder / "building_resolve_timeline" / "native-result.json"
+                # Injected proofs can omit a row map. Only remember actual v2 baselines.
+                row_map = json.loads(result.read_bytes()).get("rowTimelineMap")
+                if isinstance(row_map, dict):
+                    _immutable(
+                        folder / "row-timeline-map.json",
+                        canonical_json_bytes(row_map),
+                        _MAX_MEDIA_DEPENDENCIES,
+                    )
+                    self.update_plans.baselines.remember(folder)
             self.transport.progress(job_id, epoch, stage, "running", digest, None)
             if stage in ("verifying_import_package", "verifying_timeline"):
                 # The remote status remains unverified unless a real trusted

@@ -85,6 +85,7 @@ from .timeline_update_baseline import (
     write_baseline,
 )
 from .transition_delivery_v2 import is_edge_wipe
+from .update_plan_job import remember_update_baseline
 from .workflow_v2 import (
     _UNVERIFIED_2997_RATE,
     VerifiedPackageV2,
@@ -236,18 +237,66 @@ def _note_changes(
     )
 
 
+@dataclass(frozen=True)
+class UpdatePreview:
+    rows: Sequence[Mapping[str, Any]]
+    moved: Sequence[Mapping[str, str]]
+    timeline_digest: str
+
+
+def plan_update(
+    options: UpdateOptions,
+    *,
+    resolve_factory: Callable[[], Any] | None = None,
+    prepare: Callable[
+        [UpdateOptions, StageTimings], VerifiedPackageV2
+    ] = prepare_current,
+) -> UpdatePreview:
+    """Read the same plan shown by the CLI without entering the apply path."""
+    result = _run_update(
+        options,
+        None,
+        emit=lambda _: None,
+        resolve_factory=resolve_factory,
+        prepare=prepare,
+    )
+    assert isinstance(result, UpdatePreview)
+    return result
+
+
 def update_once(
     options: UpdateOptions,
     choose: Chooser,
     *,
     emit: Callable[[str], None] = print,
     resolve_factory: Callable[[], Any] | None = None,
-    prepare: Callable[[UpdateOptions, StageTimings], VerifiedPackageV2] = (
-        prepare_current
-    ),
+    prepare: Callable[
+        [UpdateOptions, StageTimings], VerifiedPackageV2
+    ] = prepare_current,
     now: Callable[[], datetime] = datetime.now,
 ) -> dict[str, Any]:
     """Plan, ask, then update the agreed rows. Returns the report."""
+    result = _run_update(
+        options,
+        choose,
+        emit=emit,
+        resolve_factory=resolve_factory,
+        prepare=prepare,
+        now=now,
+    )
+    assert isinstance(result, dict)
+    return result
+
+
+def _run_update(
+    options: UpdateOptions,
+    choose: Chooser | None,
+    *,
+    emit: Callable[[str], None],
+    resolve_factory: Callable[[], Any] | None,
+    prepare: Callable[[UpdateOptions, StageTimings], VerifiedPackageV2],
+    now: Callable[[], datetime] = datetime.now,
+) -> dict[str, Any] | UpdatePreview:
     try:
         baseline = load_baseline(options.baseline_output)
     except ValueError as error:
@@ -365,6 +414,8 @@ def update_once(
                         f"could not verify the unfinished setup: {error}"
                     ) from error
                 if discarded:
+                    if choose is None:
+                        return  # A plan leaves the recovery record alone.
                     clear_started(baseline)
                     if read_started(baseline) is not None:
                         raise NeedsAction(
@@ -829,6 +880,12 @@ def update_once(
                 emit(f"Production note. {line}")
             for title in preview_notes.reworded:
                 emit(f"Your wording in {title} is replaced. The archive keeps it.")
+        if choose is None:
+            moved = evaluate(frozenset(safe)).moved_along if safe else ()
+            seen_again = read()[3]
+            if native.fingerprint(before) != native.fingerprint(seen_again):
+                raise NeedsAction("the open timeline changed while making the plan")
+            return UpdatePreview(plans, moved, "sha256:" + native.fingerprint(before))
         emit(planning.render_plan(plans, gaps))
         # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
@@ -1465,6 +1522,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         report = update_once(options, choose)
+        if report["status"] == "updated" and report["baselineSaved"]:
+            remember_update_baseline(options.output)
     except UncertainResult as error:
         print(f"STOPPED: {error}", file=sys.stderr)
         return 3

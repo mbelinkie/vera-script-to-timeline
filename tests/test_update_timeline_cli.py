@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,7 @@ from vera_timeline_agent.transition_delivery_v2 import QUALIFIED_EDGE_WIPE
 from vera_timeline_agent.workflow_v2 import _marker_stamp, _stamp
 
 DOCUMENT = "doc-1"
+PROJECT_ID = "project-1"
 ROWS = ("row-1", "row-2", "row-3")
 FIXTURE = (
     Path(__file__).resolve().parents[1]
@@ -606,7 +608,7 @@ def _build(
     document = {
         "schemaVersion": "script-document/v2",
         "id": DOCUMENT,
-        "projectId": "project-1",
+        "projectId": PROJECT_ID,
         "activeDraft": {
             "blocks": [
                 {"type": "visual_only", "id": row, "text": f"About {row}"}
@@ -620,7 +622,7 @@ def _build(
         "buildId": build,
         "document": {
             "documentId": DOCUMENT,
-            "projectId": "project-1",
+            "projectId": PROJECT_ID,
             "revision": 1,
             "contentHash": f"sha256:{build}",
         },
@@ -2652,3 +2654,116 @@ def test_a_reframed_clip_explains_why_its_update_is_refused(
     refusal = next(row for row in report["rowsRefused"] if row["rowId"] == "row-2")
     assert "reframed by hand in Resolve" in refusal["reason"]
     assert len(case.project.timelines) == 1
+
+
+def test_app_plan_reuses_cli_decisions_and_replays_without_resolve_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import pickle
+
+    from test_issue382_build_agent import JOB, PROJECT, SNAPSHOT, FakeTransport
+    from vera_timeline_agent import update_plan_job
+    from vera_timeline_agent.build_agent_service import (
+        AgentTransportRefusal,
+        LocalBuildAgentService,
+    )
+
+    document_id = "aaa77777-1111-4444-a111-111111111111"
+    monkeypatch.setattr(sys.modules[__name__], "DOCUMENT", document_id)
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ID", PROJECT)
+    monkeypatch.setattr(Item, "GetProperty", Item.GetProperties, raising=False)
+    case = Case(
+        tmp_path,
+        monkeypatch,
+        {
+            "row-1": ("new-picture", 10),
+            "row-2": ("clip-row-2", 14),
+        },
+        version=V212,
+    )
+    case.clip("row-1").properties["ZoomX"] = 1.25
+    monkeypatch.setattr(
+        update_plan_job,
+        "exclusive_resolve_build",
+        lambda: exclusive_resolve_build(tmp_path / "resolve.lock"),
+    )
+
+    def prepare(options: cli.UpdateOptions, timings: StageTimings) -> Any:
+        assert json.loads(options.script.read_bytes()) == case.document
+        return case.prepare(options, timings)
+
+    monkeypatch.setattr(cli, "prepare_current", prepare)
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    closed = update_plan_job.UpdatePlanJob(registry, resolve_factory=lambda: None)
+    request = {"projectId": PROJECT, "documentJson": json.dumps(case.document)}
+    assert closed.plan(request, case.script, tmp_path)["refusal"] == "no_earlier_build"
+    registry.remember(case.baseline)
+    assert closed.plan(request, case.script, tmp_path)["refusal"] == "resolve_closed"
+
+    class Transport(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            script = json.dumps(case.document)
+            self.data.update(
+                jobKind="update_plan",
+                mode="studio",
+                documentJson=script,
+                documentRevision=1,
+                documentDigest="sha256:" + hashlib.sha256(script.encode()).hexdigest(),
+            )
+            self.results: list[dict[str, Any]] = []
+            self.observations: list[dict[str, Any]] = []
+
+        def observe_update_plan_target(self, observation: dict[str, Any]) -> None:
+            self.observations.append(observation)
+
+        def report_update_plan(
+            self, job_id: str, epoch: int, report: dict[str, Any]
+        ) -> None:
+            assert (job_id, epoch) == (JOB, 1)
+            self.results.append(report)
+            if len(self.results) == 1:
+                raise AgentTransportRefusal("response lost")
+
+    transport = Transport()
+    project = case.project
+    real_open = project.current
+    assert real_open is not None
+    project.current = Timeline(project, "Other", "other-uid", 30)
+    late = update_plan_job.UpdatePlanJob(registry, resolve_factory=lambda: case.resolve)
+    assert (
+        late.plan(request, case.script, tmp_path)["refusal"] == "another_timeline_open"
+    )
+    project.current = real_open
+
+    def agent() -> LocalBuildAgentService:
+        return LocalBuildAgentService(
+            tmp_path / "agent",
+            PROJECT,
+            transport,
+            update_plans=update_plan_job.UpdatePlanJob(
+                update_plan_job.UpdateBaselines(registry.root),
+                resolve_factory=lambda: case.resolve,
+            ),
+        )
+
+    before = pickle.dumps(project)
+    baseline_bytes = (case.baseline / "row-timeline-map.json").read_bytes()
+    with pytest.raises(AgentTransportRefusal, match="response lost"):
+        agent().run_one(JOB)
+    assert (
+        agent().run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "plan_ready"
+    )
+    first, replay = transport.results
+    assert first == replay
+    assert first["timelineDigest"] == transport.observations[-1]["timelineDigest"]
+    assert str(case.baseline) not in json.dumps(first)
+    assert {row["rowId"]: row["disposition"] for row in first["rows"]} == {
+        "row-1": "refused",
+        "row-2": "will_update",
+        "row-3": "also_moves",
+    }
+    assert "reframed by hand in Resolve" in first["rows"][0]["reason"]
+    assert pickle.dumps(project) == before
+    assert (case.baseline / "row-timeline-map.json").read_bytes() == baseline_bytes
