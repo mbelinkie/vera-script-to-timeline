@@ -1580,6 +1580,8 @@ it("#2269 standalone logged clip completion preserves the clip identity and sour
     expect(original).toMatchObject({ type: "visual_only", researchClip: { clipId: loggedRange.id } });
     const box = page.locator('[data-done="' + clip.rowId + '"]');
     const hide = page.locator("[data-hidedone]");
+    expect(await box.getAttribute("data-z44-unwired")).toBeNull();
+    expect(await box.isEnabled()).toBe(true);
     await box.click();
     await expect.poll(row).toMatchObject({ ...original, stashChecklist: { completed: true, manualRevision: 1 } });
     await expect.poll(() => box.isChecked()).toBe(true);
