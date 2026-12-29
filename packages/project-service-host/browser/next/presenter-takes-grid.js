@@ -34,12 +34,13 @@ export function renderTakesGrid(panel, view, row, number, actions) {
   const status = [
     row.allChosen && "✓ All readings chosen",
     row.missing > 0 && row.missing + (row.missing === 1 ? " sentence needs a take" : " sentences need takes"),
-    row.noTakeChosen > 0 && row.noTakeChosen + " without a chosen take",
+    row.noTakeChosen > 0 && row.noTakeChosen + (row.noTakeChosen === 1 ? " sentence has no take" : " sentences have no take"),
     row.jumpCuts > 0 && row.jumpCuts + (row.jumpCuts === 1 ? " jump cut" : " jump cuts"),
   ].filter(Boolean).join(" · ");
   header.append(title);
   if (detail) header.append(add("span", "takes-detail", detail));
-  if (status) header.append(add("span", "takes-badge" + (row.allChosen ? " takes-badge-ok" : ""), status));
+  if (status) header.append(add("span", "takes-badge" + (row.mark === "warning" ? " takes-badge-warning" :
+    row.allChosen ? " takes-badge-ok" : ""), status));
   else if (row.takes.length) header.append(add("span", "takes-badge", "Choose a take"));
   else header.append(add("span", "takes-badge", "No takes for this row"));
 
@@ -63,10 +64,20 @@ export function renderTakesGrid(panel, view, row, number, actions) {
   th.append(add("span", "", "Take"), add("span", "", "Len"));
   headings.append(th);
   for (const { sentence } of row.sentences) {
-    const cell = add("th", "takes-num", String(sentence));
+    const cell = add("th", "takes-num");
     cell.scope = "col";
     cell.setAttribute("aria-label", "Sentence " + sentence);
     cell.dataset.takesSentence = sentence;
+    const target = add("button", "takes-sentence-button", String(sentence));
+    target.type = "button";
+    target.setAttribute("aria-label", "Select sentence " + sentence);
+    const pickup = actions.pickupAt(sentence);
+    if (pickup) {
+      target.classList.add("takes-underlined");
+      if (pickup.note) target.title = pickup.note;
+      target.setAttribute("aria-label", "Select sentence " + sentence + ", marked for pickup");
+    }
+    cell.append(target);
     headings.append(cell);
   }
 
@@ -98,6 +109,13 @@ export function renderTakesGrid(panel, view, row, number, actions) {
     const segment = add("span", "takes-segment " + part.kind, part.kind === "takes" ? label : "–");
     segment.title = label;
     segment.setAttribute("aria-label", part.kind === "takes" ? "Take " + label : label);
+    if (part.kind === "missing" || part.kind === "no_take_chosen") {
+      const open = add("button", "takes-gap");
+      open.type = "button";
+      open.setAttribute("aria-label", label + " sentence " + part.from);
+      open.dataset.takesGap = part.from;
+      segment.append(open);
+    }
     cell.append(segment);
   }
 
@@ -115,7 +133,7 @@ export function renderTakesGrid(panel, view, row, number, actions) {
     const line = group.insertRow();
     const label = add("th", "takes-grid-label", nameOfTake(take.number));
     label.scope = "row";
-    if (actions) {
+    if (actions.editable) {
       const tick = add("input", "takes-tick");
       tick.type = "checkbox";
       tick.checked = take.shortlisted || take.inUse.length > 0;
@@ -145,7 +163,7 @@ export function renderTakesGrid(panel, view, row, number, actions) {
       const chosen = take.inUse.includes(sentence);
       const reads = take.reads.includes(sentence);
       const kind = chosen ? "chosen" : reads ? "reads" : "empty";
-      const control = actions && (reads || chosen);
+      const control = actions.editable && (reads || chosen);
       const box = add(control ? "button" : "span", "takes-box " + kind);
       const cell = line.insertCell();
       cell.setAttribute("aria-label", chosen ? "Chosen" : reads ? "Reads" : "Doesn’t read");
@@ -169,8 +187,8 @@ export function renderTakesGrid(panel, view, row, number, actions) {
   if (suggested.length) {
     const group = table.createTBody();
     heading(group, "Suggested", "by VERA · not chosen");
-    for (const take of suggested.filter(take => !actions || !shortlisted.includes(take))) takeLine(group, take);
-    if (actions) {
+    for (const take of suggested.filter(take => !actions.editable || !shortlisted.includes(take))) takeLine(group, take);
+    if (actions.editable) {
       const cell = group.insertRow().insertCell();
       cell.colSpan = row.sentences.length + 1;
       cell.className = "takes-suggested";
@@ -208,5 +226,5 @@ export function renderTakesGrid(panel, view, row, number, actions) {
   }
   scroll.append(table);
   panel.replaceChildren(header, key, scroll);
-  if (actions) return wireTakesSelection(panel, scroll, row, actions);
+  return wireTakesSelection(panel, scroll, row, actions);
 }

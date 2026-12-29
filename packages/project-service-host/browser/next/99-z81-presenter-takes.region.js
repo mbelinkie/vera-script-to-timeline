@@ -1,7 +1,8 @@
 import { renderTakesGrid, takesElement } from "./presenter-takes-grid.js";
-import { wordElement } from "./narration-region.js";
+import { tokenAtPoint, wordElement } from "./narration-region.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
+import { issueName, pickupControls, reviewDock, rowWhileEditing, takesReview, visibleIssues } from "./presenter-takes-review.js";
 
 const BUTTON = "[data-takesbtn]";
 const ROW = '[data-rowband][data-z20-row-kind="narration"]';
@@ -10,6 +11,9 @@ const MIN_WIDTH = 340;
 const STALE = "The script has changed. Return to the script and reopen Presenter takes once it is saved.";
 const UPDATED = "The script changed elsewhere. Presenter takes are up to date.";
 const HIGHLIGHT = "presenter-takes-selection";
+const WARNING = "presenter-takes-warning";
+const PICKUP = "presenter-takes-pickup";
+const PICKED_PICKUP = "presenter-takes-picked-pickup";
 
 export default {
   id: "z81-presenter-takes",
@@ -30,9 +34,17 @@ export default {
     bar.setAttribute("aria-label", "Presenter takes");
     const status = add("span", "takes-bar-status");
     status.setAttribute("role", "status");
+    const attention = add("span", "takes-recordings-attention");
+    attention.hidden = true;
     const done = add("button", "takes-done", "Done");
     done.type = "button";
-    bar.append(add("strong", "", "Presenter takes"), status, done);
+    const listeners = new AbortController();
+    const review = takesReview(document, {
+      go: goToSentence, numberOf: rowId => rowViews.get(rowId)?.number,
+      moveOn() { if (rowInHand) { clearSelection(); rowInHand = null; paintReview(); } },
+      signal: listeners.signal,
+    });
+    bar.append(add("strong", "", "Presenter takes"), status, review.root, attention, done);
 
     const panel = add("section", "takes-panel");
     panel.setAttribute("aria-label", "Takes panel");
@@ -45,8 +57,11 @@ export default {
     panel.append(divider, content);
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
-    let rowLifetime, endSelection, writing = false, refreshing = false;
+    let rowLifetime, selection, writing = false, refreshing = false;
+    let rowInHand, passage, activeSentence, noteTimer, closing = false;
     const controls = new Map();
+    const rowViews = new Map();
+    const noteDrafts = new Map();
     const inert = new Set();
     const restoreProse = [];
     const framingLabels = [];
@@ -71,23 +86,35 @@ export default {
       return view.fetch(path + "?" + query, { headers: { ...saved.requestHeaders }, credentials: "same-origin",
         cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
     }
-    function highlight(node, row, range) {
-      view.CSS.highlights?.delete(HIGHLIGHT);
-      for (const undo of selectionSplits.splice(0).reverse()) undo();
-      const prose = node?.querySelector("[data-prose]");
-      if (!range || !prose || !view.Highlight) return;
-      const first = wordElement(prose, row.sentences[range.from - 1].startTokenId, selectionSplits);
-      const last = wordElement(prose, row.sentences[range.to - 1].endTokenId, selectionSplits);
+    function sentenceRange(prose, row, from, to, splits) {
+      if (!prose || !from || !to || !view.Highlight) return;
+      const first = wordElement(prose, row.sentences.find(line => line.sentence === from).startTokenId, splits);
+      const last = wordElement(prose, row.sentences.find(line => line.sentence === to).endTokenId, splits);
       if (!first || !last) return;
       const passage = document.createRange();
       passage.setStartBefore(first);
       passage.setEndAfter(last);
-      view.CSS.highlights.set(HIGHLIGHT, new view.Highlight(passage));
+      return passage;
+    }
+    const pickupAt = (rowId, sentence) => result?.edit.pickups.find(item => item.rowId === rowId && item.sentences.includes(sentence));
+    function highlight(node, row, range) {
+      view.CSS.highlights?.delete(HIGHLIGHT);
+      view.CSS.highlights?.delete(PICKED_PICKUP);
+      for (const undo of selectionSplits.splice(0).reverse()) undo();
+      if (!range) return;
+      const prose = node.querySelector("[data-prose]");
+      const words = sentenceRange(prose, row, range.from, range.to, selectionSplits);
+      if (!words) return;
+      const highlightName = range.from === range.to && pickupAt(row.rowId, range.from) ? PICKED_PICKUP : HIGHLIGHT;
+      const paint = new view.Highlight(words);
+      paint.priority = 2;
+      view.CSS.highlights?.set(highlightName, paint);
     }
     function clearSelection() {
       rowLifetime?.abort();
-      endSelection?.();
-      endSelection = null;
+      selection?.dispose();
+      selection = null;
+      activeSentence = null;
       highlight();
     }
     function disable(node) {
@@ -98,6 +125,8 @@ export default {
     }
     function clearRows() {
       clearSelection();
+      view.CSS.highlights?.delete(WARNING);
+      view.CSS.highlights?.delete(PICKUP);
       delete frame.dataset.takesRows;
       delete frame.dataset.takesEditable;
       panel.remove();
@@ -106,6 +135,12 @@ export default {
         control.parentElement.remove();
       }
       controls.clear();
+      for (const { node, tooltip } of rowViews.values()) {
+        const prose = node.querySelector("[data-prose]");
+        if (tooltip === null) prose?.removeAttribute("title");
+        else prose?.setAttribute("title", tooltip);
+      }
+      rowViews.clear();
       for (const node of inert) node.inert = false;
       inert.clear();
       for (const label of framingLabels.splice(0)) label.remove();
@@ -117,6 +152,12 @@ export default {
       if (!openedAt) return;
       request?.abort();
       openedAt = result = selected = null;
+      passage = rowInHand = null;
+      closing = false;
+      view.clearTimeout(noteTimer);
+      noteDrafts.clear();
+      review.render(null);
+      attention.hidden = true;
       const hadRows = controls.size > 0;
       bar.remove();
       clearRows();
@@ -129,6 +170,7 @@ export default {
         [...controls.values()].includes(document.activeElement));
       const hadRows = controls.size > 0;
       result = null;
+      review.render(null);
       clearRows();
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       status.textContent = message;
@@ -160,10 +202,55 @@ export default {
       divider.addEventListener("lostpointercapture", () => divider.removeEventListener("pointermove", move), { once: true });
     });
     divider.addEventListener("dblclick", () => fit(DEFAULT_WIDTH));
-    done.addEventListener("click", () => close());
+    done.addEventListener("click", () => void finish());
 
-    function showRow(node, row, number) {
+    function paintReview() {
+      review.render(result.edit, rowInHand);
+      for (const { node, row, number } of rowViews.values()) {
+        const { mark } = rowWhileEditing(row, rowInHand);
+        controls.get(node).textContent = "Row " + number + (mark === "ok" ? " ✓" : mark === "warning" ? " !" : "");
+      }
+      if (!view.Highlight || !view.CSS.highlights) return;
+      const warnings = new view.Highlight();
+      const pickups = new view.Highlight();
+      warnings.priority = 3;
+      function mark(item, style) {
+        const entry = rowViews.get(item.rowId);
+        if (!entry) return;
+        const words = sentenceRange(entry.node.querySelector("[data-prose]"), entry.row, item.sentence, item.sentence, framingSplits);
+        if (words) style.add(words);
+      }
+      for (const issue of visibleIssues(result.edit, rowInHand)) {
+        if (issue.kind === "missing" || issue.kind === "no_take_chosen") mark(issue, warnings);
+      }
+      for (const item of result.edit.pickups) {
+        for (const sentence of item.sentences) mark({ rowId: item.rowId, sentence }, pickups);
+      }
+      view.CSS.highlights?.set(WARNING, warnings);
+      view.CSS.highlights?.set(PICKUP, pickups);
+    }
+
+    function goToSentence(target, announcement, focusNote) {
+      const entry = rowViews.get(target.rowId);
+      const sentence = entry?.row.sentences.find(line => line.sentence === target.sentence);
+      if (!sentence) return;
+      if (rowInHand && rowInHand !== target.rowId) {
+        clearSelection();
+        rowInHand = null;
+        paintReview();
+      }
+      passage = { ...target, startTokenId: sentence.startTokenId };
+      showRow(entry, focusNote);
+      const prose = entry.node.querySelector("[data-prose]");
+      const word = wordElement(prose, sentence.startTokenId, framingSplits);
+      (word ?? entry.node).scrollIntoView({ block: "nearest" });
+      if (announcement) status.textContent = announcement + " · Row " + entry.number + " · " +
+        (target.kind ? issueName(target) : "Sentence " + target.sentence);
+    }
+
+    function showRow({ node, row: savedRow, number }, focusNote) {
       clearSelection();
+      const row = rowWhileEditing(savedRow, rowInHand);
       selected = row.rowId;
       for (const [other, control] of controls) {
         const active = other === node;
@@ -172,9 +259,40 @@ export default {
       }
       const lifetime = rowLifetime = new AbortController();
       const basis = openedAt;
-      endSelection = renderTakesGrid(content, result, row, number, writable() ? {
+      let dock, restoring = false;
+      const controlsFor = (sentence, takeId) => {
+        const pickup = pickupAt(row.rowId, sentence);
+        return pickupControls(document, pickup, {
+          editable: writable(), dock: !takeId, draft: noteDrafts.get(pickup?.id)?.text,
+          toggle: source => void togglePickup(row.rowId, sentence, takeId, source),
+          change: text => draftNote(pickup, text),
+        });
+      };
+      selection = renderTakesGrid(content, result, row, number, {
+        editable: writable(),
         signal: lifetime.signal,
-        highlight: range => highlight(node, row, range),
+        pickupAt: sentence => pickupAt(row.rowId, sentence),
+        pickupControls: controlsFor,
+        highlight(range) {
+          highlight(node, row, range);
+          dock?.remove();
+          activeSentence = range && range.from === range.to ? { sentence: range.from, takeId: range.takeId } : null;
+          if (!restoring) {
+            const line = activeSentence && row.sentences.find(line => line.sentence === activeSentence.sentence);
+            passage = line && !activeSentence.takeId ? { rowId: row.rowId, sentence: line.sentence, startTokenId: line.startTokenId } : null;
+          }
+          if (!activeSentence || activeSentence.takeId) return;
+          const { sentence } = activeSentence;
+          const pickup = pickupAt(row.rowId, sentence);
+          const issue = visibleIssues(result.edit, rowInHand).find(issue => issue.rowId === row.rowId &&
+            issue.sentence === sentence && (issue.kind === "missing" || issue.kind === "no_take_chosen"));
+          dock = reviewDock(document, issue, row, sentence, pickup, controlsFor(sentence), () => {
+            dock.remove();
+            passage = null;
+            content.querySelector(`.takes-num[data-takes-sentence="${sentence}"] button`)?.focus();
+          });
+          if (dock) content.append(dock);
+        },
         async options(scope, signal = lifetime.signal) {
           try {
             const response = await read(basis, scope, AbortSignal.any([signal, lifetime.signal]));
@@ -186,7 +304,17 @@ export default {
           } catch { /* The menu explains when the cuts couldn't be checked. */ }
         },
         save: (command, label, focus) => saveChoice(basis, command, label, focus),
-      } : null);
+      });
+      if (passage?.rowId !== row.rowId) return;
+      const pickup = passage.id && result.edit.pickups.find(item => item.id === passage.id && item.rowId === row.rowId);
+      const line = row.sentences.find(line => line.startTokenId === passage.startTokenId) ??
+        row.sentences.find(line => pickup?.sentences.includes(line.sentence));
+      if (!line) { passage = null; return; }
+      restoring = true;
+      const chosenTake = row.takes.find(take => take.takeId === passage.takeId && take.inUse.includes(line.sentence));
+      selection.selectSentence(line.sentence, chosenTake?.takeId, focusNote);
+      restoring = false;
+      if (dock && focusNote) focusNote(dock);
     }
 
     function showFraming(prose, row) {
@@ -207,13 +335,13 @@ export default {
       }
     }
 
-    function showRows() {
+    function showRows(focusNote) {
       const rowsById = new Map(result.edit.rows.map(row => [row.rowId, row]));
       const rows = [...frame.querySelectorAll("[data-rowband]")];
       frame.dataset.takesRows = "";
       frame.toggleAttribute("data-takes-editable", !!writable());
       const visible = scroller().getBoundingClientRect();
-      let first, inSight, picked;
+      let first, inSight, picked, withPickup;
       for (const [index, node] of rows.entries()) {
         const row = rowsById.get(node.getAttribute("data-rowband"));
         if (!row || !node.matches(ROW)) continue;
@@ -229,16 +357,26 @@ export default {
         if (audio) label.append(add("span", "takes-voice", "Voice-over"));
         node.querySelector("[data-leftcell]").prepend(label);
         controls.set(node, selector);
-        selector.addEventListener("click", () => showRow(node, row, number));
-        const choice = { node, row, number };
+        const choice = { node, row, number, tooltip: prose?.getAttribute("title") ?? null };
+        rowViews.set(row.rowId, choice);
+        selector.addEventListener("click", () => {
+          passage = null;
+          if (rowInHand && rowInHand !== row.rowId) {
+            clearSelection();
+            rowInHand = null;
+            paintReview();
+          }
+          showRow(choice);
+        });
         if (row.rowId === selected) picked = choice;
+        if (row.pickups) withPickup ??= choice;
         if (row.takes.length) {
           first ??= choice;
           const bounds = node.getBoundingClientRect();
           if (!inSight && bounds.bottom > visible.top && bounds.top < visible.bottom) inSight = choice;
         }
       }
-      const initial = picked ?? inSight ?? first;
+      const initial = picked ?? inSight ?? first ?? withPickup;
       if (!initial) { notice("No takes match this script."); return; }
       // Keep the live script, but prevent its authoring controls and the covered sidebar from receiving input.
       for (const node of frame.querySelectorAll(
@@ -256,7 +394,8 @@ export default {
       syncPresenterTakesToolbar(frame);
       body().append(panel);
       fit(!picked && initial.row.sentences.length >= 9 ? MIN_WIDTH : width);
-      showRow(initial.node, initial.row, initial.number);
+      paintReview();
+      showRow(initial, focusNote);
       if (!picked && !inSight) initial.node.scrollIntoView({ block: "nearest" });
     }
 
@@ -273,8 +412,14 @@ export default {
         if (pending.signal.aborted) return;
         if (!stillCurrent() || !matches(basis, answer.script)) { notice(STALE); return; }
         if (answer.projectId !== saved.project.projectId) throw new Error("Wrong project");
-        if (answer.recordings.length === 0) { notice("No presenter recordings yet."); return; }
-        if (answer.edit.nothingRecorded && !answer.edit.rows.some(row => row.takes.length)) {
+        const failures = answer.recordingsNeedingAttention;
+        attention.hidden = !failures;
+        attention.textContent = failures ? "⚠ Recordings need attention (" + failures + ")" : "";
+        const hasPickups = answer.edit.pickups.length > 0;
+        const hasTakes = answer.edit.rows.some(row => row.takes.length);
+        if (failures && !hasTakes && !hasPickups) { notice(message); return; }
+        if (answer.recordings.length === 0 && !hasPickups) { notice("No presenter recordings yet."); return; }
+        if (answer.edit.nothingRecorded && !hasTakes && !hasPickups) {
           notice("No takes found in the presenter recordings."); return;
         }
         result = answer;
@@ -315,9 +460,9 @@ export default {
       }
     }
 
-    async function saveChoice(basis, command, label, source) {
-      if (writing || refreshing || !writable() || basis !== openedAt) return;
-      if (!stillCurrent()) { void reload(UPDATED, true); return; }
+    async function saveChoice(basis, command, label, source, { receipt, afterSave } = {}) {
+      if (writing || refreshing || !writable() || basis !== openedAt) return false;
+      if (!stillCurrent()) { void reload(UPDATED, true); return false; }
       writing = true;
       const startRow = selected;
       const cell = source?.closest("[data-takes-take]");
@@ -331,15 +476,21 @@ export default {
       content.setAttribute("aria-busy", "true");
       status.textContent = "Saving presenter choice…";
       try {
-        const answer = await ctx.edits.presenterChoice(result.script, command, label);
-        if (basis !== openedAt) return;
+        const answer = await ctx.edits.presenterChoice(result.script, command, label, receipt);
+        if (basis !== openedAt) return false;
         if (answer.stale || answer.ok) {
+          if (answer.ok) {
+            if (selected === startRow && command.changes.some(change =>
+              change.rowId === startRow && ["use_reading", "clear_readings", "clear_reading"].includes(change.kind))) rowInHand = startRow;
+            afterSave?.();
+          }
           await reload(answer.stale ? UPDATED : "Presenter choice saved.",
-            answer.stale || answer.arrived === false || !script().ready, restoreFocus);
+            answer.stale || answer.arrived === false || !script().ready, receipt || label === "Edit pickup note" ? undefined : restoreFocus);
         } else {
           status.textContent = answer.message || "The reading change could not be saved.";
           if (source?.isConnected) source.focus({ preventScroll: true });
         }
+        return answer.ok;
       } finally {
         writing = false;
         if (!refreshing) content.removeAttribute("aria-busy");
@@ -347,15 +498,145 @@ export default {
       }
     }
 
-    const listeners = new AbortController();
+    const wordsOf = line => ({ startTokenId: line.startTokenId, endTokenId: line.endTokenId });
+    const editPickup = change => ({ kind: "edit_presenter_choices", changes: [change] });
+    const focusNote = container => container.querySelector(".takes-pickup-note textarea")?.focus({ preventScroll: true });
+    function openPickupNote(rowId, id) {
+      if (!writable() || !stillCurrent()) return;
+      const pickup = result?.edit.pickups.find(item => item.rowId === rowId && item.id === id);
+      if (pickup) goToSentence({ ...pickup, sentence: pickup.sentences[0] }, null, focusNote);
+    }
+    async function togglePickup(rowId, sentence, takeId, source, markOnly = false) {
+      const entry = rowViews.get(rowId);
+      const line = entry?.row.sentences.find(line => line.sentence === sentence);
+      const pickup = pickupAt(rowId, sentence);
+      if (!line || !writable() || writing || refreshing) return;
+      if (pickup && markOnly) {
+        if (activeSentence?.sentence === sentence && content.querySelector(".takes-pickup-note textarea")) focusNote(content);
+        else openPickupNote(rowId, pickup.id);
+        return;
+      }
+      if (pickup && noteDrafts.has(pickup.id) && !await flushNotes()) return;
+      const id = pickup?.id ?? view.crypto.randomUUID();
+      const change = pickup ? { kind: "clear_pickup", rowId, id } :
+        { kind: "set_pickup", rowId, id, words: wordsOf(line), note: "" };
+      let saving;
+      const receipt = pickup ? { message: "Pickup removed · row " + entry.number + ", sentence " + sentence } :
+        { message: "Marked for pickup · row " + entry.number + ", sentence " + sentence,
+          addNote: () => void saving.then(ok => { if (ok) openPickupNote(rowId, id); }) };
+      saving = saveChoice(openedAt, editPickup(change), pickup ? "Remove pickup" : "Mark for pickup", source, {
+        receipt,
+        afterSave() {
+          if (selected === rowId) passage = { rowId, id, sentence, takeId, startTokenId: line.startTokenId };
+        },
+      });
+      const saved = await saving;
+      if (!saved || selected !== rowId || passage?.id !== id) return;
+      if (!pickup) {
+        // The take menu and the dock open the same note, with focus ready for typing.
+        focusNote(content);
+      } else {
+        (content.querySelector(".takes-pickup-toggle") ??
+          content.querySelector(`.takes-num[data-takes-sentence="${sentence}"] button`))?.focus({ preventScroll: true });
+      }
+    }
+    function scheduleNotes(delay = 450) {
+      view.clearTimeout(noteTimer);
+      noteTimer = view.setTimeout(() => void flushNotes(), delay);
+    }
+    function draftNote(pickup, text) {
+      const draft = noteDrafts.get(pickup.id);
+      noteDrafts.set(pickup.id, { ...pickup, text, note: draft?.note ?? pickup.note });
+      scheduleNotes();
+    }
+    async function flushNotes() {
+      view.clearTimeout(noteTimer);
+      if (writing || refreshing) {
+        if (noteDrafts.size) scheduleNotes();
+        return false;
+      }
+      for (const [id, draft] of noteDrafts) {
+        const pickup = result?.edit.pickups.find(item => item.id === id && item.rowId === draft.rowId);
+        const row = openedAt?.document?.activeDraft.blocks.find(row => row.id === draft.rowId);
+        const mark = row?.presenterPickups?.find(item => item.id === id);
+        if (!pickup || !mark || pickup.note !== draft.note) {
+          status.textContent = "The pickup changed elsewhere. Review the saved pickup before editing the note again.";
+          noteDrafts.delete(id);
+          closing = false;
+          return false;
+        }
+        if (draft.text === pickup.note) { noteDrafts.delete(id); continue; }
+        const sentences = rowViews.get(draft.rowId)?.row.sentences.filter(line => pickup.sentences.includes(line.sentence));
+        const tokens = new Set(row.tokens.map(token => token.id));
+        const words = tokens.has(mark.words.startTokenId) && tokens.has(mark.words.endTokenId) ? wordsOf(mark.words) :
+          sentences?.length ? { startTokenId: sentences[0].startTokenId, endTokenId: sentences.at(-1).endTokenId } : null;
+        if (!words) { closing = false; return false; }
+        const saved = await saveChoice(openedAt, editPickup({ kind: "set_pickup", rowId: draft.rowId, id, words, note: draft.text }),
+          "Edit pickup note", null, {
+            afterSave() {
+              const latest = noteDrafts.get(id);
+              if (latest) latest.note = draft.text;
+            },
+          });
+        if (!saved) { closing = false; return false; }
+        if (noteDrafts.get(id)?.text === draft.text) noteDrafts.delete(id);
+      }
+      if (noteDrafts.size) scheduleNotes();
+      else if (closing) close();
+      return true;
+    }
+    async function finish() {
+      if (closing) return;
+      if (!noteDrafts.size) { close(); return; }
+      closing = true;
+      await flushNotes();
+    }
+
     frame.addEventListener("click", event => {
-      if (!event.target.closest?.(BUTTON)) return;
-      if (openedAt) close(); else void open();
+      if (event.target.closest?.(BUTTON)) {
+        if (openedAt) void finish(); else void open();
+        return;
+      }
+      const prose = event.target.closest?.("[data-prose]");
+      if (!result || !prose || !event.detail) return;
+      const target = sentenceAtPoint(prose, event);
+      if (target) goToSentence(target);
+    }, { signal: listeners.signal });
+    function sentenceAtPoint(prose, event) {
+      const rowId = prose.getAttribute("data-prose");
+      const entry = rowViews.get(rowId);
+      const tokenId = entry && tokenAtPoint(prose, event.clientX, event.clientY);
+      if (!tokenId) return;
+      const row = openedAt.document?.activeDraft.blocks.find(row => row.id === rowId);
+      const offsets = new Map(row?.tokens.map(token => [token.id, token]));
+      const token = offsets.get(tokenId);
+      if (!token) return;
+      const line = entry.row.sentences.find(line => token.startOffset >= offsets.get(line.startTokenId)?.startOffset &&
+        token.endOffset <= offsets.get(line.endTokenId)?.endOffset);
+      if (line) return { rowId, sentence: line.sentence };
+    }
+    let hovered;
+    frame.addEventListener("pointermove", event => {
+      const prose = event.target.closest?.("[data-prose]");
+      if (hovered && hovered !== prose) hovered.removeAttribute("title");
+      hovered = result && prose;
+      if (!hovered || !result.edit.pickups.some(item => item.rowId === prose.getAttribute("data-prose"))) return;
+      const target = sentenceAtPoint(prose, event);
+      const note = target && pickupAt(target.rowId, target.sentence)?.note;
+      if (note && prose.title !== note) prose.title = note;
+      else if (!note && prose.title) prose.removeAttribute("title");
     }, { signal: listeners.signal });
     frame.addEventListener("keydown", event => {
-      if (!openedAt || event.defaultPrevented || event.key !== "Escape") return;
+      if (!openedAt || event.defaultPrevented) return;
+      if (event.key === "Escape") { event.preventDefault(); void finish(); return; }
+      if (!result || !writable() || event.key.toLowerCase() !== "p" || event.repeat || event.isComposing ||
+        event.ctrlKey || event.metaKey || event.altKey ||
+        event.target.isContentEditable || event.target.closest?.("input, textarea, select, [role=textbox]")) return;
+      const focused = event.target.closest?.("[data-takes-sentence]");
+      const sentence = focused ? Number(focused.dataset.takesSentence) : activeSentence?.sentence;
+      if (!sentence) return;
       event.preventDefault();
-      close();
+      void togglePickup(selected, sentence, focused?.dataset.takesTake ?? activeSentence?.takeId, event.target, true);
     }, { signal: listeners.signal });
     function refreshRows(keepFocus) {
       if (!result) return;
@@ -364,11 +645,17 @@ export default {
         return;
       }
       const focus = document.activeElement;
+      const noteId = focus?.dataset.takesPickupNote;
+      const noteSelection = noteId ? [focus.selectionStart, focus.selectionEnd, focus.selectionDirection] : null;
       const focusedRow = [...controls].find(([, control]) => control === focus)?.[0];
       const at = content.querySelector(".takes-grid-scroll");
       const position = [at?.scrollLeft ?? 0, at?.scrollTop ?? 0];
       clearRows();
-      showRows();
+      showRows(noteId ? container => {
+        const field = container.querySelector(`[data-takes-pickup-note="${CSS.escape(noteId)}"]`);
+        field?.focus({ preventScroll: true });
+        field?.setSelectionRange(...noteSelection);
+      } : null);
       const grid = content.querySelector(".takes-grid-scroll");
       if (grid) [grid.scrollLeft, grid.scrollTop] = position;
       if (focus === divider) divider.focus({ preventScroll: true });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
 import { presenterEdit } from "@vera/contracts/presenter-edit";
 import { ProjectCommentService } from "@vera/project-documents";
 import { chromium, type Browser, type Page } from "playwright";
@@ -531,5 +531,150 @@ it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads
         expect(await panel(reader).getByRole("checkbox").count()).toBe(0);
       } finally { await reader.context().close(); }
     }
+  } finally { await fixture.stop(); }
+});
+
+it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups at %i × %i", async (width, height) => {
+  const fixture = await takesFixture(false, true, true);
+  try {
+    const analysis = await fixture.publish(0);
+    const { document: savedDocument } = await fixture.saved();
+    const row = narrationRow(savedDocument, 0);
+    for (const [sentence, number] of [[0, 1], [1, 2], [2, 1], [4, 1]] as const) {
+      const reading = analysis.takes.find(take => take.number === number)!.readings.find(item => item.sentenceIndex === sentence)!;
+      choose(row, reading.readingId, analysis.sentences[sentence]!.words);
+    }
+    await fixture.save(savedDocument);
+    const page = await open(width, height, "owner", "", fixture);
+    const clickKey = async (name: string) => {
+      await tabTo(page, name);
+      await page.keyboard.press("Enter");
+    };
+    const issueGroup = page.getByRole("group", { name: "Issues to fix" });
+    const fixCount = () => issueGroup.getByRole("button", { name: /^(To fix|Missing|Jump cuts|Timing) \d+$/u });
+    const selectionText = () => page.evaluate(() => {
+      const passage = CSS.highlights.get("presenter-takes-selection")?.values().next().value;
+      return passage instanceof Range ? passage.toString().trim() : null;
+    });
+    const note = () => panel(page).getByRole("textbox", { name: "Pickup note · optional" });
+    const savedPickups = async () => narrationRow((await fixture.saved()).document, 0).presenterPickups ?? [];
+    const long = "🙂" + "x".repeat(498) + "P";
+    async function category(name: string) {
+      await fixCount().click();
+      await page.getByRole("menuitemradio", { name: new RegExp("^" + name + " \\d+$", "u") }).click();
+    }
+    try {
+      await clickKey("Presenter takes");
+      await fixCount().waitFor();
+      await tabTo(page, await fixCount().getAttribute("aria-label") ?? "");
+      await page.keyboard.press("ArrowDown");
+      const menu = page.getByRole("menu", { name: "Step through issues" });
+      expect(await menu.getByRole("menuitemradio").allTextContents()).toEqual([
+        expect.stringMatching(/All issues[1-9]/u), "Missing or unchosen readings2",
+        expect.stringMatching(/Jump cuts[1-9]/u), expect.stringMatching(/Uncertain timing[1-9]/u),
+      ]);
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      expect(await fixCount().getAttribute("aria-label")).toMatch(/^Timing [1-9]/u);
+      await clickKey("Next issue");
+      expect(await actionStatus(page).textContent()).toContain("Uncertain timing in sentence 1");
+      expect(await selectionText()).toBe("The gate opened.");
+      await category("Jump cuts");
+      await clickKey("Next issue");
+      expect(await actionStatus(page).textContent()).toContain("Jump cut into sentence");
+      await category("Missing or unchosen readings");
+      await clickKey("Previous issue");
+      expect(await actionStatus(page).textContent()).toContain("Issue 2 of 2 · Row 2");
+      await clickKey("Next issue");
+      await panel(page).getByRole("region", { name: "Sentence 4 needs a take" }).waitFor();
+      expect(await selectionText()).toBe("The ferry waited.");
+      await clickKey("Next issue");
+      expect(await actionStatus(page).textContent()).toContain("Issue 2 of 2 · Row 2");
+
+      await clickKey("Show takes for row 1");
+      await box(page, 1, 3).click();
+      await choice(page, "Don’t use").click();
+      await untilSaved(page);
+      expect(await fixCount().getAttribute("aria-label")).toBe("Missing 2");
+      expect(await panel(page).locator(".takes-segment.undecided").count()).toBe(1);
+      await clickKey("Show takes for row 2");
+      expect(await fixCount().getAttribute("aria-label")).toBe("Missing 3");
+      await clickKey("Previous issue");
+      await clickKey("Previous issue");
+      await panel(page).getByRole("region", { name: "Sentence 3 has no take chosen" }).waitFor();
+      await panel(page).getByRole("checkbox", { name: "Mark for pickup" }).click();
+      await note().waitFor();
+      expect(await fixCount().getAttribute("aria-label")).toBe("Missing 3");
+      expect(await panel(page).getByRole("checkbox", { name: "Mark for pickup" }).getAttribute("aria-checked")).toBe("true");
+
+      await category("All issues");
+      const beforePickup = await fixCount().getAttribute("aria-label");
+      await clickKey("Take 2, sentence 2, chosen");
+      await panel(page).getByRole("button", { name: "Mark for pickup", exact: true }).waitFor();
+      await page.keyboard.press("p");
+      await expect.poll(async () => (await savedPickups()).length).toBe(2);
+      await note().waitFor();
+      expect(await box(page, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      expect(await fixCount().getAttribute("aria-label")).toBe(beforePickup);
+      const toast = page.locator("[data-cmt-toast]").filter({ hasText: "Marked for pickup · row 1, sentence 2" });
+      await toast.getByRole("button", { name: "Add note" }).click();
+      await expect.poll(() => note().evaluate(field => field === document.activeElement)).toBe(true);
+      await note().fill(long.slice(0, -1));
+      await page.keyboard.press("P"); // P is ordinary input in the note.
+      await page.keyboard.press("x"); // One past the 500-code-point limit.
+      await expect.poll(async () => (await savedPickups()).find(item => item.words.startTokenId === analysis.sentences[1]!.words[0].id)?.note)
+        .toBe(long);
+      expect(await note().inputValue()).toBe(long);
+      expect(await savedPickups()).toHaveLength(2);
+
+      await box(page, 1, 2).click();
+      await choice(page, "Use sentence 2").click();
+      await untilSaved(page);
+      expect(await box(page, 1, 2).getAttribute("aria-label")).toContain("chosen");
+      await clickKey("Next pickup");
+      await expect.poll(() => note().inputValue()).toBe(long);
+      await clickKey("Previous pickup");
+      expect(await note().inputValue()).toBe("");
+      await clickKey("Previous pickup");
+      expect(await note().inputValue()).toBe(long);
+      await panel(page).getByRole("checkbox", { name: "Mark for pickup" }).click();
+      await expect.poll(async () => (await savedPickups()).length).toBe(1);
+      await page.locator("[data-cmt-toast]").filter({ hasText: "Pickup removed · row 1, sentence 2" })
+        .getByRole("button", { name: "Undo", exact: true }).click();
+      await expect.poll(async () => (await savedPickups()).some(item => item.note === long)).toBe(true);
+
+      await clickKey("Done");
+      const current = (await fixture.saved()).document;
+      const rewrite = narrationRow(current, 0).text.indexOf("slowly");
+      const changed = applyRowEditV2(current, current.rowEditRevision ?? 0, {
+        kind: "edit_narration_text", rowId: row.id, startOffset: rewrite, endOffset: rewrite + "slowly".length,
+        insertedText: "quickly", editId: randomUUID(),
+      });
+      expect(changed.ok).toBe(true);
+      await fixture.save(changed.document);
+      await expect.poll(() => prose(page, row.id).textContent()).toContain("We crossed quickly.");
+      await clickKey("Presenter takes");
+      await clickKey("Next pickup");
+      expect(await note().inputValue()).toBe(long);
+      await clickKey("Done");
+      await page.locator("[data-rec-btn]").click();
+      await page.getByText(long, { exact: false }).first().waitFor();
+      await page.locator("[data-prompter-btn]").click();
+      await page.getByRole("button", { name: /^Pickups only/u }).waitFor();
+      await page.locator(".z77-passage").filter({ hasText: "Marked for pickup" }).filter({ hasText: long }).first().waitFor();
+      expect(await pageHasNoSideScroll(page)).toBe(true);
+    } finally { await page.context().close(); }
+
+    const viewer = await open(width, height, "viewer", "", fixture);
+    try {
+      const before = (await fixture.saved()).revision;
+      await opener(viewer).click();
+      await viewer.getByRole("button", { name: "Next pickup" }).click();
+      await panel(viewer).getByText(long, { exact: true }).waitFor();
+      expect(await panel(viewer).getByRole("textbox").count()).toBe(0);
+      await viewer.keyboard.press("p");
+      expect((await fixture.saved()).revision).toBe(before);
+      expect(await viewer.getByRole("group", { name: "Issues to fix" }).isVisible()).toBe(true);
+    } finally { await viewer.context().close(); }
   } finally { await fixture.stop(); }
 });
