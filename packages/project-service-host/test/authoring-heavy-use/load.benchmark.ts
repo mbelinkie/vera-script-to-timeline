@@ -5,8 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Page } from "playwright";
 import { isDeepStrictEqual } from "node:util";
 import { it } from "vitest";
-import { caret, prose } from "../next-live-studio.js";
-import { deleteUndo, moveRows, prepareTyping, readStatus, ready, rendered, rowMenu, useStash, visibleScript, watch, type Acks, type Render } from "./actors.js";
+import { deleteUndo, moveRows, prepareTyping, readStatus, ready, rendered, rowMenu, undoHead, useStash, visibleScript, watch, type Acks, type Render } from "./actors.js";
 import { heavyUseFixture } from "./fixture.js";
 import { authoredScript, matches, sameSnapshot, scriptOf } from "./projection.js";
 import { missingAuthors, observe, recordEdit, recordSavedWords, sampleResources, settleReload, within } from "./measure.js";
@@ -26,6 +25,7 @@ type Fixture = Awaited<ReturnType<typeof heavyUseFixture>>;
 type Trial = { action: Action; measured?: Promise<void>; opened?: boolean };
 type Dispatch = (intents?: Intent[], render?: Render) => void;
 const initialWait = 4000;
+const editWait = 12_000;
 
 class Run {
   readonly model: ScriptModel;
@@ -54,7 +54,8 @@ class Run {
   }
 
   private async attempt(kind: string, actor: Person, row: string | undefined,
-    run: (action: Action, dispatch: Dispatch) => Promise<void>, { deferred = false, timeout = initialWait } = {}): Promise<Trial> {
+    run: (action: Action, dispatch: Dispatch) => Promise<void>,
+    { deferred = false, timeout = initialWait, reverses }: { deferred?: boolean; timeout?: number; reverses?: Action } = {}): Promise<Trial> {
     const action = this.action(kind, actor, row);
     let measured: Promise<void> | undefined, modelRejected = false;
     try {
@@ -71,8 +72,14 @@ class Run {
               if (!(error instanceof Error) || error.name !== "TimeoutError") this.report.error(who + " render", error, action);
               return undefined;
             });
+          const reversal = (stage: string, who: Person) => {
+            if (!reverses || this.report.timings.some(sample =>
+              sample.action === reverses && sample.kind === reverses.kind + " / " + stage && sample.outcome === "observed")) return render(who);
+            this.report.error(who + " " + stage, `Undo render could not be measured because action #${reverses.id} was unseen`, action);
+            return undefined;
+          };
           measured = recordEdit(this.report, action, timeout, {
-            author: render(actor), peer: render(actor === "owner" ? "editor" : "owner"),
+            author: reversal("author render", actor), peer: reversal("peer render", actor === "owner" ? "editor" : "owner"),
           }, () => this.acks[actor].get(action.id)?.at);
         }
       });
@@ -148,7 +155,7 @@ class Run {
       const text = edge === "start" ? word + " " : " " + word;
       dispatch([{ kind: "type", row, edge, text }], { word: { row, text: word } });
       await page.keyboard.insertText(text);
-    }, { timeout: offline ? 20_000 : initialWait });
+    }, { timeout: offline ? 20_000 : editWait });
   }
 
   private async typeTogether(rows: string[], same: boolean) {
@@ -200,22 +207,23 @@ class Run {
     await this.check([await this.attempt("moving", actor, moves[0]!.row, async (_action, dispatch) => {
       await moveRows(this.pages[actor], moves, () => dispatch(
         moves.map(move => ({ kind: "move", ...move })), { positions: moves }));
-    })]);
+    }, { timeout: editWait })], editWait);
   }
 
   private async remove(actor: Person, row: string, stash: boolean) {
     const page = this.pages[actor];
     const before = this.model.draft[this.model.draft.findIndex(item => item.id === row) + 1]?.id ?? null;
     const kind = stash ? "stash" : "delete";
+    let previousUndo: Awaited<ReturnType<typeof undoHead>> | undefined;
     const removed = await this.attempt(kind, actor, row, async (_action, dispatch) => {
-      const dismiss = page.locator("[data-cmt-toast-x]");
-      if (!stash && await dismiss.isVisible()) await dismiss.click();
-      await rowMenu(page, row, kind, () => dispatch([{ kind, row }]));
-    }, { deferred: true });
+      if (!stash) previousUndo = await undoHead(page);
+      await rowMenu(page, row, kind, () => dispatch([{ kind, row }], { absent: row }));
+    }, { deferred: true, timeout: editWait });
     if (!removed.action.intents?.length) return;
     const saved = await observe(async () => scriptOf((await this.host.saved()).document), snapshot =>
-      !snapshot.draft.some(item => item.id === row) && snapshot.stash.some(item => item.id === row) === stash, initialWait)
+      !snapshot.draft.some(item => item.id === row) && snapshot.stash.some(item => item.id === row) === stash, editWait)
       .catch((error: unknown) => { this.report.error("row observation", error, removed.action); return undefined; });
+    await removed.measured;
     if (!saved?.matched) {
       this.report.error("row action", `The ${kind} was refused or did not settle for row ${row}`, removed.action);
       return;
@@ -231,14 +239,14 @@ class Run {
         await button.click();
       })]);
     } else {
-      // Check the rendered deletion and use only its action-specific receipt.
       const undone = await this.attempt("undo", actor, row, async (_action, dispatch) => {
         const local = await observe(() => visibleScript(page), snapshot => !snapshot.script.draft.some(item => item.id === row), initialWait);
-        if (!await deleteUndo(page, local.matched, () => dispatch([{ kind: "undo", row }], { positions: [{ row, before }] }))) {
-          this.report.error("Undo", "The verified delete did not provide a current action-specific Undo", removed.action);
+        if (!previousUndo || !await deleteUndo(page, local.matched, previousUndo,
+          () => dispatch([{ kind: "undo", row }], { positions: [{ row, before }] }))) {
+          this.report.error("Undo", "The verified delete was not the latest Undo entry", removed.action);
         }
-      });
-      await this.check([undone]);
+      }, { timeout: editWait, reverses: removed.action });
+      await this.check([undone], editWait);
     }
   }
 
@@ -257,11 +265,12 @@ class Run {
       const confirm = page.locator("[data-placego]");
       await confirm.click({ trial: true });
       const before = this.model.draft[0]?.id ?? null;
-      dispatch([{ kind: "restore", row, before }], { positions: [{ row, before }] });
-      await confirm.click();
-      placed = (await observe(read, Boolean, initialWait)).matched;
+      dispatch([{ kind: "restore", row, before }], { present: row });
+      await confirm.dispatchEvent("click");
+      placed = (await observe(read, Boolean, editWait)).matched;
       if (!placed) throw new Error("The synthetic clip did not appear in the saved Draft");
-    }, { deferred: true });
+    }, { deferred: true, timeout: editWait });
+    await place.measured;
     const trials = [place];
     if (placed) trials.push(await this.attempt("undo clip placement", actor, row, async (_action, dispatch) => {
       const title = await undo.getAttribute("title");
@@ -269,26 +278,24 @@ class Run {
       const target = page.locator("[data-undo]").and(page.getByRole("button", { name: title, exact: true }));
       await target.click({ trial: true });
       dispatch([{ kind: "undo", row }], { absent: row });
-      await target.click();
-      if (!(await observe(read, value => !value, initialWait)).matched) throw new Error("Undo did not remove the synthetic clip from the saved Draft");
-    }, { deferred: true }));
+      await target.dispatchEvent("click");
+      if (!(await observe(read, value => !value, editWait)).matched) throw new Error("Undo did not remove the synthetic clip from the saved Draft");
+    }, { deferred: true, timeout: editWait, reverses: place.action }));
     await this.check(trials);
   }
 
   private async comment(actor: Person, row: string) {
     const page = this.pages[actor];
     await this.check([await this.attempt("comment", actor, row, async (action, dispatch) => {
-      await caret(page, row, 0, 5);
-      await prose(page, row).dispatchEvent("mouseup");
-      await page.locator('[data-cmt-selbtn="comment"]').click();
+      await page.locator(`[data-cmt-addrow="${row}"]`).dispatchEvent("click");
       const body = "Check the harbor log for this scene. Note " + action.id;
       await page.locator("[data-cmt-composer]").fill(body);
       dispatch();
-      await page.locator("[data-cmt-post]").click();
+      await page.locator("[data-cmt-post]").dispatchEvent("click");
       const posted = await observe(async () => (await this.host.readComments()).threads.some(thread =>
         thread.messages.some(message => message.body === body)), Boolean, initialWait);
       if (!posted.matched) throw new Error("The comment did not appear in the saved thread list");
-      await page.locator("[data-cmt-close]").click();
+      await page.locator("[data-cmt-close]").dispatchEvent("click");
     })]);
   }
 

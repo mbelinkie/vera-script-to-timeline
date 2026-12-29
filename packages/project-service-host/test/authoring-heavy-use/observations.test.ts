@@ -131,23 +131,25 @@ it("attributes an aborted mutation to its initiating action and ignores static r
   expect(report.findings).toEqual([expect.objectContaining({ detail: "POST /authoring/projects/test/sorting-trial net::ERR_ABORTED", action: sort })]);
 });
 
-it("never issues Undo after a refused delete or a missing delete receipt", async () => {
-  const click = vi.fn(), dispatch = vi.fn();
-  const timeout = Object.assign(new Error("No visible delete receipt"), { name: "TimeoutError" });
-  const receipt = { waitFor: vi.fn<() => Promise<void>>().mockRejectedValueOnce(timeout).mockResolvedValue(undefined), click };
-  const findUndo = vi.fn(() => receipt);
-  const filter = vi.fn(() => ({ locator: findUndo }));
-  const locator = vi.fn(() => ({ filter }));
-  const page = { locator } as unknown as Page;
-  await expect(deleteUndo(page, false, dispatch)).resolves.toBe(false);
+it("issues Undo only after a verified delete advances the local history to that action", async () => {
+  const dispatchEvent = vi.fn(), dispatch = vi.fn();
+  const undo = { isVisible: vi.fn(() => Promise.resolve(true)), dispatchEvent };
+  const locator = vi.fn(() => undo);
+  const original = { epoch: 10, label: "Type narration" };
+  const evaluate = vi.fn()
+    .mockResolvedValueOnce({ epoch: 10, label: "Delete row" })
+    .mockResolvedValueOnce({ epoch: 11, label: "Type narration" })
+    .mockResolvedValueOnce({ epoch: 11, label: "Delete row" });
+  const page = { locator, evaluate } as unknown as Page;
+  await expect(deleteUndo(page, false, original, dispatch)).resolves.toBe(false);
+  expect(evaluate).not.toHaveBeenCalled();
+  await expect(deleteUndo(page, true, original, dispatch)).resolves.toBe(false);
+  await expect(deleteUndo(page, true, original, dispatch)).resolves.toBe(false);
   expect(locator).not.toHaveBeenCalled();
-  await expect(deleteUndo(page, true, dispatch)).resolves.toBe(false);
-  expect(click).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
-  await expect(deleteUndo(page, true, dispatch)).resolves.toBe(true);
-  expect(filter).toHaveBeenCalledWith({ hasText: "Delete row completed." });
-  expect(findUndo).toHaveBeenCalledWith("[data-cmt-undo]");
-  expect(click).toHaveBeenCalledOnce();
+  await expect(deleteUndo(page, true, original, dispatch)).resolves.toBe(true);
+  expect(locator).toHaveBeenCalledWith('[data-undo][title="Undo Delete row (Cmd/Ctrl+Z)"][aria-disabled="false"]');
+  expect(dispatchEvent).toHaveBeenCalledOnce();
   expect(dispatch).toHaveBeenCalledOnce();
 });
 

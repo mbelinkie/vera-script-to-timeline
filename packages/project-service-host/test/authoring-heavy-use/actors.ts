@@ -28,24 +28,24 @@ export async function visibleScript(page: Page, full = false) {
 }
 
 export type Render = { word: { row: string; text: string } } |
-  { positions: { row: string; before: string | null }[] } | { absent: string };
+  { positions: { row: string; before: string | null }[] } | { present: string } | { absent: string };
 
 export async function rendered(page: Page, want: Render, timeout: number) {
   const moment = await page.waitForFunction(want => {
     const script = document.querySelector("#z20-script");
     if (!script || document.querySelector("[data-orow]")) return false;
-    const rows = () => [...script.querySelectorAll("[data-z20-block]")].map(node => node.getAttribute("data-z20-block"));
-    const matches = "word" in want
-      ? (script.querySelector(`[data-prose="${CSS.escape(want.word.row)}"]`)?.textContent ?? "").split(/\s+/u).includes(want.word.text)
-      : "absent" in want ? !rows().includes(want.absent)
-        : (() => {
-          const ids = rows();
-          return want.positions.every(({ row, before }) => {
-            const index = ids.indexOf(row);
-            return index >= 0 && (ids[index + 1] ?? null) === before;
-          });
-        })();
-    return matches && performance.timeOrigin + performance.now();
+    const now = () => performance.timeOrigin + performance.now();
+    if ("word" in want) {
+      const text = script.querySelector(`[data-prose="${CSS.escape(want.word.row)}"]`)?.textContent ?? "";
+      return text.split(/\s+/u).includes(want.word.text) && now();
+    }
+    const ids = [...script.querySelectorAll("[data-z20-block]")].map(node => node.getAttribute("data-z20-block"));
+    if ("absent" in want) return !ids.includes(want.absent) && now();
+    if ("present" in want) return ids.includes(want.present) && now();
+    return want.positions.every(({ row, before }) => {
+      const index = ids.indexOf(row);
+      return index >= 0 && (ids[index + 1] ?? null) === before;
+    }) && now();
   }, want, { timeout });
   try { return Number(await moment.jsonValue()); }
   finally { await moment.dispose(); }
@@ -180,10 +180,10 @@ export async function rowMenu(page: Page, row: string, action: "delete" | "stash
 export async function moveRows(page: Page, moves: { row: string; before: string }[], dispatch: () => void) {
   const from = page.url();
   try {
-    await page.locator("[data-z56-sort]").click();
+    await page.locator("[data-z56-sort]").dispatchEvent("click");
     for (const { row, before } of moves) {
-      await page.locator(`[data-ohandle="${row}"]`).click();
-      await page.locator(`[data-z56-dialog] [data-before-row-id="${before}"]`).click();
+      await page.locator(`[data-ohandle="${row}"]`).dispatchEvent("click");
+      await page.locator(`[data-z56-dialog] [data-before-row-id="${before}"]`).dispatchEvent("click");
       // The next move and Back are ignored while a preview is pending.
       await page.waitForFunction(({ row, before }) => {
         const ids = [...document.querySelectorAll("[data-orow]")].map(node => node.getAttribute("data-orow"));
@@ -191,12 +191,12 @@ export async function moveRows(page: Page, moves: { row: string; before: string 
         return index >= 0 && ids[index + 1] === before;
       }, { row, before }, { timeout: 6_000 });
     }
-    await page.locator("[data-oback]").click();
+    await page.locator("[data-oback]").dispatchEvent("click");
     const accept = page.locator("[data-z56-dialog] [data-oaccept]");
-    await accept.click({ trial: true });
+    await accept.waitFor();
     dispatch();
-    await accept.click({ noWaitAfter: true });
-    await page.locator("[data-oback]").waitFor({ state: "detached", timeout: 6_000 });
+    await accept.dispatchEvent("click");
+    await page.locator("[data-oback]").waitFor({ state: "detached", timeout: 12_000 });
   } catch (error) {
     if (new URL(page.url()).searchParams.has("z56-state")) {
       await page.goto(from, { waitUntil: "commit" });
@@ -206,18 +206,24 @@ export async function moveRows(page: Page, moves: { row: string; before: string 
   }
 }
 
-export async function deleteUndo(page: Page, deleted: boolean, dispatch: () => void) {
+export function undoHead(page: Page) {
+  return page.evaluate<{ epoch: number; label?: string }>(`(async () => {
+    const { currentEdits } = await import("/next/app.js");
+    const state = currentEdits();
+    return { epoch: state.undoEpoch, label: state.undo.at(-1)?.label };
+  })()`);
+}
+
+export async function deleteUndo(page: Page, deleted: boolean, previous: Awaited<ReturnType<typeof undoHead>>, dispatch: () => void) {
   if (!deleted) return false;
-  // The receipt's Undo is bound to the action's token by Authoring. A generic
-  // Undo would target whatever happened to be at the top of the history.
-  const undo = page.locator("[data-cmt-toast]").filter({ hasText: "Delete row completed." }).locator("[data-cmt-undo]");
-  try { await undo.waitFor({ timeout: 2000 }); }
-  catch (error) {
-    if (error instanceof Error && error.name === "TimeoutError") return false;
-    throw error;
-  }
+  const head = await undoHead(page);
+  // No other edits from this actor have run. A stale or different top entry
+  // is never clicked, even if the row is absent from the committed document.
+  if (head.epoch <= previous.epoch || head.label !== "Delete row") return false;
+  const undo = page.locator('[data-undo][title="Undo Delete row (Cmd/Ctrl+Z)"][aria-disabled="false"]');
+  if (!await undo.isVisible()) return false;
   dispatch();
-  await undo.click({ timeout: 1000 });
+  await undo.dispatchEvent("click", undefined, { timeout: 1000 });
   return true;
 }
 

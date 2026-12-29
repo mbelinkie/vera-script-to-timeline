@@ -32,13 +32,13 @@ export function settleReload(read: () => Promise<Snapshot>, baseline: Snapshot, 
 
 /** Browser observers and the socket listener preserve their own observation times. */
 export async function recordEdit(report: HeavyUseReport, action: Action, timeout: number,
-  renders: { author: Promise<number | undefined>; peer: Promise<number | undefined> }, ack: () => number | undefined) {
+  renders: { author: Promise<number | undefined> | undefined; peer: Promise<number | undefined> | undefined }, ack: () => number | undefined) {
   const began = action.dispatched!;
   const writeTiming = (stage: string, at: number | undefined) =>
     report.timing(action.kind + " / " + stage, action, began, at !== undefined, at);
   await Promise.all([
-    renders.author.then(at => writeTiming("author render", at)),
-    renders.peer.then(at => writeTiming("peer render", at)),
+    renders.author?.then(at => writeTiming("author render", at)),
+    renders.peer?.then(at => writeTiming("peer render", at)),
     observe(() => Promise.resolve(ack()), at => at !== undefined, Math.max(0, began + timeout - report.now()), 50)
       .then(({ value }) => writeTiming("durable ack", value)),
   ]);
