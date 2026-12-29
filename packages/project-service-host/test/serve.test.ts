@@ -1780,6 +1780,7 @@ function fakeResearchCatalog() {
       still, { ...still, id: LEGACY_STILL },
     ]));
     if (pathname === `${project}/items/${RESEARCH_STILL}`) return Promise.resolve(Response.json(still));
+    if (pathname.startsWith(`${project}/items/`)) return Promise.resolve(new Response(null, { status: 404 }));
     if (pathname === `${project}/stills/${LEGACY_STILL}/assets` ||
         (state.missingStill && pathname === `${project}/stills/${RESEARCH_STILL}/assets`)) {
       return Promise.resolve(new Response(null, { status: 404 }));
