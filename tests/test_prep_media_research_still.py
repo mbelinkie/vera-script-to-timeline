@@ -113,10 +113,8 @@ def test_kept_webp_materializes_without_following_dead_origin(tmp_path: Path) ->
 def test_wordless_kept_still_build_holds_silently_and_requires_the_pin(
     tmp_path: Path,
 ) -> None:
-    fixture = (
-        Path(__file__).parent
-        / "data/authoring_v2/issue_173/compiler/visual-only-image-still-25fps-default.input.golden.json"
-    )
+    fixtures = Path(__file__).parent / "data/authoring_v2/issue_173/compiler"
+    fixture = fixtures / "visual-only-image-still-25fps-default.input.golden.json"
     inputs = json.loads(fixture.read_text())
     document, dependencies = inputs["document"], inputs["dependencies"]
     snapshot, reader = _case()
