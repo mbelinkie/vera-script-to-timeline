@@ -623,7 +623,7 @@ export {
 } from "./authoring-v2-spotlight-cues.js";
 
 export {
-  adaptYouTubePresentationV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+  adaptYouTubePresentationV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
 } from "./authoring-v2-youtube-presentation.js";
 export type {
   AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,

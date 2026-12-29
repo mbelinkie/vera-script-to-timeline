@@ -1,3 +1,4 @@
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { appendImportMark } from "./library-import-mark.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import * as article from "./z42-quote-article.generated.js";
@@ -101,9 +102,13 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
       });
       continue;
     }
+    if (button.getAttribute("data-q30used") !== null) button.setAttribute("data-audit-controller", String(!!uses));
     // Keep the other affordances inert.
     button.setAttribute("aria-disabled", "true");
-    button.setAttribute("data-z42-unwired", "");
+    markUnavailable(button, "data-z42-unwired", controlDescriptor(button, {
+      "data-q30place": condition("library.quote.place.no-capability"),
+      "data-q30used": condition("library.quote.uses.none")
+    }));
     button.setAttribute("draggable", "false");
     button.addEventListener("click", suppress);
     button.addEventListener("keydown", event => {

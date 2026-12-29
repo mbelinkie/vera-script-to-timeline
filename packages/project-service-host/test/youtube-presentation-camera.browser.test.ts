@@ -25,7 +25,8 @@ declare global {
 async function mount(page: Page, size: "full" | "bounded" | "short" = "full", trim?: { start: number; end: number; extendFirst?: boolean },
   options: { cropWidth?: number; outputRaster?: { width: number; height: number }; captureWidth?: number; captureHeight?: number; throughEnd?: boolean;
     /** A blank presentation over twelve words, on a page measured with this player and comment. */
-    blank?: { playerHeight: number; comment?: { y: number; height: number; textRight?: number } } } = {}) {
+    blank?: { playerHeight: number; comment?: { y: number; height: number; textRight?: number } };
+    untimed?: boolean } = {}) {
   const { head, row, card } = fixture();
   const raster = captureFixture(options.captureWidth, options.captureHeight);
   const initial = state();
@@ -47,7 +48,8 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
     if (trim.extendFirst) initial.frames[0]!.last = anchor(2);
   }
   row.payload.youtubePresentation = { ...initial, capture: raster.pin };
-  const fullEvidence: PresentationEvidence = options.blank ? twelveWords : trim ? trimmedEvidence(trim.start, trim.end) : size === "short" ? evidence : { ...evidence, timing: {
+  const fullEvidence: PresentationEvidence = options.untimed ?
+    { timing: { status: "unavailable", reason: "missing_clock" }, footage: null, durationSeconds: 1.5 } : options.blank ? twelveWords : trim ? trimmedEvidence(trim.start, trim.end) : size === "short" ? evidence : { ...evidence, timing: {
     status: "word", sourceTrackRole: "english_only", sourceBasis: full,
   } };
   const project = () => {
@@ -128,6 +130,18 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
   }, project());
   return { calls, row, authored, historyDepth: () => ({ undo: undo.length, redo: redo.length }) };
 }
+
+it("shows the default camera and says when timing will be ready for a clip whose words are not timed", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await mount(page, "full", undefined, { blank: { playerHeight: 720 }, untimed: true });
+    await page.getByAltText("Static audience camera view").waitFor();
+    expect(await page.getByLabel("Presentation inspector").innerText()).toContain("Timing will be ready in about a day.");
+    expect(await page.getByText("Timing will be ready in about a day", { exact: true }).isVisible()).toBe(true);
+    expect(await page.getByRole("button", { name: "Add camera frame" }).getAttribute("aria-disabled")).toBe("true");
+  } finally { await browser.close(); }
+}, 60_000);
 
 it("warns for the selected 160-unit crop and ignores source-canvas zoom and pan", async () => {
   const browser = await chromium.launch({ headless: true });

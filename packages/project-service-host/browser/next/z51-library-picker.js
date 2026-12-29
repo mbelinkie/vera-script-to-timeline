@@ -1,5 +1,6 @@
 // A chooser lives with the page's writer, not a transient region or native
 // text selection. Navigation, searching and dismissal do not edit the script.
+import { debt, identifyUnavailable } from "./unavailable-control.js";
 import { capturePickerTarget, resolvePickerTarget, captureLibraryCard, captureStillCard } from "./z53-card-drag-model.js";
 import { tabAddress, openAddress, rememberOpener } from "./sidebar-navigation.js";
 import { matchesQuery } from "./z40-library-filter.js";
@@ -258,6 +259,7 @@ export function mountVisualPicker(ctx, interior, footageList) {
     research.textContent = "Open in VERA Research";
     const help = document.createElement("span");
     help.textContent = "Not available yet in this view";
+    identifyUnavailable(research, debt("script.picker.open-research"));
     research.append(help);
     strip.append(header, search, status, list, research);
     interior.prepend(strip);
