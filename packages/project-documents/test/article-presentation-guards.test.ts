@@ -7,6 +7,7 @@ import { pageSource } from "@vera/contracts/research-clip-client";
 import { pinNewPlacement } from "@vera/contracts/page-revision";
 import { buildBaseHistory } from "../../contracts/test/page-revision-scenario.js";
 import { assertPageWrites, editPage, pageOccurrence, PageAuthoringService, type PageOperation, type PageAuthoringPort } from "../src/page-authoring.js";
+import { projectArticlePresentation } from "../src/article-presentation.js";
 import type { DocumentView, ProjectDocumentService } from "../src/service.js";
 
 function fixture() {
@@ -94,4 +95,44 @@ it("article projection repeats authorization and exact head check after reading 
   after = new Error("Access revoked");
   await assert.rejects(read, /Access revoked/);
   assert.equal(reads, 8);
+});
+
+it("article timeline word, camera and highlight boundaries share the exact rational clock", () => {
+  const f = fixture();
+  const words = ["The", "jury", "and", "the", "public", "disagreed", "about", "the", "evidence", "today"];
+  let offset = 0;
+  f.row.text = words.join(" ");
+  f.row.tokens = words.map(value => {
+    const startOffset = offset;
+    offset += value.length + 1;
+    return { id: randomUUID(), value, startOffset, endOffset: offset - 1 };
+  });
+  const payload = pageOccurrence(f.document, f.payloadId).payload;
+  const args = { payload, row: f.row, start: 0, end: words.length,
+    documentId: f.document.id, projectId: f.projectId, revision: 1, digest: f.digest,
+    rowEditRevision: 1, rasterBase64: "cGljdHVyZQ==", researchRevision: f.revision };
+  const initial = projectArticlePresentation(args);
+  assert.equal(initial.timeline.holds.length, 2);
+  const basis = initial.timing.sourceBasis;
+  for (const [i, word] of initial.timeline.words.entries()) {
+    const hold = basis.holds[i]!;
+    assert.equal(word.startSeconds, hold.playerOnset.numerator / hold.playerOnset.denominator);
+    assert.equal(word.onsetSeconds, word.startSeconds);
+    assert.equal(word.endSeconds, hold.loggedHold.end.numerator / hold.loggedHold.end.denominator);
+  }
+  assert.equal(initial.timeline.use.endSeconds, initial.timeline.words.at(-1)!.endSeconds);
+  for (const [i, frame] of initial.saved.frames.entries()) {
+    assert.equal(initial.timeline.holds[i]!.startSeconds, initial.timeline.words[frame.first.ordinal]!.startSeconds);
+    assert.equal(initial.timeline.holds[i]!.endSeconds, initial.timeline.words[frame.last.ordinal]!.endSeconds);
+  }
+  payload.articlePresentation = {
+    ...articlePin(payload)!,
+    frames: initial.saved.frames.map(frame => ({ ...frame, first: initial.anchors[frame.first.ordinal]!,
+      last: initial.anchors[frame.last.ordinal]! })),
+    groups: [{ id: randomUUID(), on: initial.anchors[3]!, off: initial.anchors[6]!,
+      fadeInSeconds: .3, fadeOutSeconds: .3, boxes: [{ id: randomUUID(), x: 10, y: 10, width: 20, height: 20 }] }],
+  };
+  const edited = projectArticlePresentation(args);
+  assert.equal(edited.resolution.input.groups[0]!.onSeconds, edited.timeline.words[3]!.onsetSeconds);
+  assert.equal(edited.resolution.input.groups[0]!.offSeconds, edited.timeline.words[6]!.onsetSeconds);
 });

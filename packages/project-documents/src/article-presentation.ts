@@ -14,6 +14,9 @@ const id = (payloadId: string, key: string) => {
 };
 const invalid = (message: string) => new ProjectDocumentInputError(message);
 const seconds = (i: number) => ({ numerator: i * 2, denominator: 5 });
+// The shared timeline checks exact word-edge equality. Use the same rational
+// conversion for every projected boundary, including the acoustic onset.
+const elapsed = (i: number) => seconds(i).numerator / seconds(i).denominator;
 
 export function articleSavedHighlights(payloadId: string, revision: PageRevision | undefined, pageWidth: number) {
   if (!revision) return [];
@@ -87,7 +90,7 @@ export function projectArticlePresentation(input: {
     playerOnset: seconds(i), visibleElapsed: { start: seconds(i), end: seconds(i + 1) },
   }));
   const span = { start: seconds(0), end: seconds(anchors.length) };
-  const use = { startSeconds: 0, endSeconds: anchors.length * .4 };
+  const use = { startSeconds: 0, endSeconds: elapsed(anchors.length) };
   const ordinal = (anchor: WordInpointAnchor) => anchors.findIndex(a => a.tokenId === anchor.tokenId);
   const word = (anchor: WordInpointAnchor) => {
     const i = ordinal(anchor), hold = holds[i]!;
@@ -98,9 +101,9 @@ export function projectArticlePresentation(input: {
   const resolved = {
     page, use,
     frames: frames.map(frame => ({ id: frame.id, crop: frame.crop, outgoing: frame.outgoing,
-      hold: { startSeconds: frame.first.ordinal * .4, endSeconds: (frame.last.ordinal + 1) * .4 } })),
+      hold: { startSeconds: elapsed(frame.first.ordinal), endSeconds: elapsed(frame.last.ordinal + 1) } })),
     groups: groups.map(group => ({ id: group.id, boxes: group.boxes,
-      onSeconds: group.on.ordinal * .4, ...(group.off && { offSeconds: group.off.ordinal * .4 }),
+      onSeconds: elapsed(group.on.ordinal), ...(group.off && { offSeconds: elapsed(group.off.ordinal) }),
       fadeInSeconds: group.fadeInSeconds, fadeOutSeconds: group.fadeOutSeconds })),
   };
   const sorted = [...resolved.frames].sort((a,b) => a.hold.startSeconds - b.hold.startSeconds);
@@ -125,12 +128,12 @@ export function projectArticlePresentation(input: {
     timing: { status: "word", sourceBasis: { track, holds, alignmentRange: span, playerRange: span, duration: seconds(anchors.length) } },
     resolution: { status: "ready", input: resolved, frames: frameLabels, groups: groupLabels },
     timeline: { footage: use, use, words: holds.map((hold, i) => ({ id: hold.ref.tokenId, text: hold.text,
-      startSeconds: i * .4, endSeconds: (i + 1) * .4, onsetSeconds: i * .4 })),
+      startSeconds: elapsed(i), endSeconds: elapsed(i + 1), onsetSeconds: elapsed(i) })),
       holds: resolved.frames.map(frame => ({ id: frame.id, ...frame.hold })),
       highlights: resolved.groups.map(group => ({ id: group.id, ...groupLabels.find(label => label.id === group.id), startSeconds: group.onSeconds,
         endSeconds: Math.min(use.endSeconds, group.offSeconds === undefined ? Infinity :
           group.offSeconds === group.onSeconds ? group.onSeconds : group.offSeconds + group.fadeOutSeconds) })) },
-    cameraSamples: Object.fromEntries(holds.map((hold, i) => [hold.ref.tokenId, evaluateYouTubeCamera(resolved, i * .4).crop])),
+    cameraSamples: Object.fromEntries(holds.map((hold, i) => [hold.ref.tokenId, evaluateYouTubeCamera(resolved, elapsed(i)).crop])),
     staticPreview: preview, durationSeconds: use.endSeconds, canEnable: false, canDisable: false, trimRange: null,
   };
 }
