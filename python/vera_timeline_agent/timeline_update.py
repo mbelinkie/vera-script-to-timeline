@@ -18,7 +18,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 from .production_notes import NOTES_ROW, NoteChanges, split_markers
-from .timeline_mixed import marker_facts
+from .timeline_mixed import marker_facts, row_extents
 from .timeline_rows import (
     ROUTE_PLACE,
     ROUTE_REMOVE,
@@ -37,6 +37,7 @@ ROUTE_RETIME = "retime"
 ROUTE_TRANSITION = "transition"
 ROUTE_NOTES = "production_notes"
 LENGTH_CHANGE = "timeline-length-change"
+ALLOW_ROW_STRUCTURE_CHANGES = False  # Enable after the real Resolve check for #593.
 PICTURE_KINDS = frozenset({"primary_visual", "overlay_visual"})
 
 # #102 reports this against where clips are now; on a retime they move too.
@@ -47,6 +48,10 @@ _NO_MOVE = (
     "Resolve 21.1.1 cannot move or trim existing clips from a script. "
     "Doing this would mean deleting and recreating clips and losing the "
     "finishing on them. Make this change by hand on a copy, or upgrade Resolve."
+)
+_HAND_REFRAMED = (
+    "A clip in this row was reframed by hand in Resolve. VERA cannot apply "
+    "this update while preserving that framing."
 )
 NOTHING_TO_UPDATE = (
     "The script change to this row does not alter any clip VERA placed, so "
@@ -205,6 +210,9 @@ def _retime_row(
     saved_map: Mapping[str, Any],
     observation: Mapping[str, Any],
     kind_of_change: str | None,
+    hand_music_ends: Mapping[str, int] | None = None,
+    edited_music_cues: Collection[str] = (),
+    music_over_resized_rows: Collection[str] = (),
 ) -> tuple[str | None, list[dict[str, Any]], list[str]]:
     """Per-clip moves, resizes and replacements for one row on 21.2."""
     row_id = row["rowId"]
@@ -238,6 +246,22 @@ def _retime_row(
     warnings: list[str] = []
     for key in sorted(before, key=str):
         for old, new in zip(before[key], after[key], strict=True):
+            saved = saved_items[old["id"]]
+            uid = saved["resolveItemId"]
+            hand_end = hand_music_ends.get(uid) if hand_music_ends else None
+            keep_hand_end = uid in music_over_resized_rows
+            slide = slides(old, new) and not keep_hand_end
+            if (
+                hand_end is not None
+                and not slide
+                and old["v2Event"]["music"]["spanId"] in edited_music_cues
+            ):
+                return (
+                    "The script changes where the music ends, and you trimmed it "
+                    "in Resolve. Review the music before applying this row.",
+                    [],
+                    [],
+                )
             if old["v2Event"] == new["v2Event"]:
                 continue
             kind = new["v2Event"]["kind"]
@@ -254,15 +278,15 @@ def _retime_row(
                     [],
                     [],
                 )
-            saved = saved_items[old["id"]]
-            uid = saved["resolveItemId"]
             seen = observed.get(uid)
-            if slides(old, new):
+            if slide:
                 # Any clip can slide as it stands, hand work and all.
                 edit, problem = _slide(old, new, saved, seen)
                 if problem is not None:
                     return problem, [], []
                 if edit is not None:
+                    if hand_end is not None:
+                        edit["preserveTrim"] = True
                     edits.append(edit)
                 continue
             source, old_source = sources[new["sourceId"]], old_sources[old["sourceId"]]
@@ -295,6 +319,24 @@ def _retime_row(
                     [],
                     [],
                 )
+            if hand_end is not None and kind == "music" and same_media:
+                edit, problem = _slide(old, new, saved, seen)
+                if problem is not None or edit is None:
+                    return problem, [], []
+                if keep_hand_end:
+                    duration = hand_end - edit["startFrame"]
+                    if duration <= 0:
+                        return (
+                            "The music would start at or after your hand-set end.",
+                            [],
+                            [],
+                        )
+                    edit["durationFrames"] = duration
+                edit["preserveTrim"] = True
+                edits.append(edit)
+                continue
+            if seen is not None and seen["status"] == ["reframed"]:
+                return _HAND_REFRAMED, [], []
             if (
                 seen is None
                 or seen["status"] != ["unchanged"]
@@ -482,6 +524,76 @@ def _music_settings(event: Mapping[str, Any]) -> Any:
     return {key: value for key, value in music.items() if key != "requestedEndFrame"}
 
 
+def hand_trimmed_music(
+    view: Mapping[str, Any],
+    saved: Mapping[str, Any],
+    observation: Mapping[str, Any],
+    recorded_ends: Mapping[str, int],
+) -> dict[str, tuple[int, int]]:
+    """Live ranges for music with a hand-set tail and a readable, unchanged in."""
+    music = {event["id"] for event in view["events"] if event["kind"] == "music"}
+    items = {
+        item["resolveItemId"]: item
+        for row in saved["rows"]
+        for item in row["items"]
+        if item["eventId"] in music
+    }
+    ranges = {}
+    for row in observation["rows"]:
+        for item in row["items"]:
+            uid = item["resolveItemId"]
+            if uid not in items or item.get("cannotRead"):
+                continue
+            prior = items[uid]
+            start = prior["startFrame"]
+            changes = item.get("changes") or {}
+            length = changes.get("durationFrames", {}).get(
+                "after", prior["durationFrames"]
+            )
+            end = start + length
+            if (
+                item["status"] == ["trimmed"]
+                and changes.keys() <= {"durationFrames", "sourceEndFrame"}
+            ) or (item["status"] == ["unchanged"] and recorded_ends.get(uid) == end):
+                ranges[uid] = (start, end)
+    return ranges
+
+
+def _edited_music_cues(
+    baseline_document: Mapping[str, Any],
+    current_document: Mapping[str, Any],
+    baseline_manifest: Mapping[str, Any],
+    current_manifest: Mapping[str, Any],
+) -> set[str]:
+    """Find authored cue edits separately from the frames set by row layout."""
+
+    def cues(document: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            span["id"]: (span["endRowId"], span.get("timing"))
+            for span in document.get("rowAudioSpans") or ()
+        }
+
+    def ends(manifest: Mapping[str, Any]) -> dict[str, tuple[str, int]]:
+        extents = row_extents(manifest)
+        result = {}
+        for event in manifest["events"]:
+            if event["kind"] == "music":
+                music = event["music"]
+                if (row := extents.get(music["endRowId"])) is not None:
+                    frame = music["requestedEndFrame"]
+                    result[music["spanId"]] = (
+                        ("end", 0) if frame == row[1] else ("start", frame - row[0])
+                    )
+        return result
+
+    old, new = cues(baseline_document), cues(current_document)
+    old_ends, new_ends = ends(baseline_manifest), ends(current_manifest)
+    edited = {key for key in old.keys() | new.keys() if old.get(key) != new.get(key)}
+    without_cues = (old_ends.keys() & new_ends.keys()) - old.keys() - new.keys()
+    edited.update(key for key in without_cues if old_ends[key] != new_ends[key])
+    return edited
+
+
 def _relative(plan: Mapping[str, Any]) -> dict[str, Any]:
     """A transition plan without clip IDs or its absolute position."""
     value = _strip(plan, _TRANSITION_IDENTITY_FIELDS)
@@ -665,6 +777,7 @@ def plan_rows(
     takes: Mapping[str, int | None],
     can_retime: bool = False,
     changes: RowChanges | None = None,
+    hand_music_ends: Mapping[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """One entry per row the script change affects, in script order.
 
@@ -679,6 +792,21 @@ def plan_rows(
     """
     if changes is None:
         changes = row_changes(baseline_document, current_document)
+    if hand_music_ends is None and can_retime:
+        hand_music_ends = {
+            uid: end
+            for uid, (_, end) in hand_trimmed_music(
+                baseline_view, saved_map, observation, {}
+            ).items()
+        }
+    hand_music_ends = hand_music_ends or {}
+    edited_music_cues = (
+        _edited_music_cues(
+            baseline_document, current_document, baseline_manifest, current_manifest
+        )
+        if hand_music_ends
+        else set()
+    )
     saved_items = {
         item["eventId"]: item for row in saved_map["rows"] for item in row["items"]
     }
@@ -688,10 +816,49 @@ def plan_rows(
         for item in row["items"]
     }
     observed_rows = {row.get("rowId"): row["items"] for row in observation["rows"]}
+    music_over_resized_rows = set()
+    if hand_music_ends:
+        old_spans = row_extents(baseline_manifest)
+        new_spans = row_extents(current_manifest)
+        resized = [
+            (old_spans[row], new_spans[row])
+            for row in old_spans.keys() & new_spans.keys()
+            if old_spans[row][1] - old_spans[row][0]
+            != new_spans[row][1] - new_spans[row][0]
+        ]
+        new_events = {event["id"]: event for event in current_view["events"]}
+        for old in baseline_view["events"]:
+            if old["kind"] != "music":
+                continue
+            saved = saved_items[old["id"]]
+            uid = saved["resolveItemId"]
+            new = new_events.get(old["id"])
+            if uid not in hand_music_ends or new is None:
+                continue
+            start, end = saved["startFrame"], hand_music_ends[uid]
+            shift = new["recordRange"]["startFrame"] - old["recordRange"]["startFrame"]
+            if any(
+                (old_row[0] < end and start < old_row[1])
+                or (new_row[0] < end + shift and start + shift < new_row[1])
+                for old_row, new_row in resized
+            ):
+                music_over_resized_rows.add(uid)
     sources = {source["id"]: source for source in current_view["sources"]}
     old_sources = {source["id"]: source for source in baseline_view["sources"]}
     old_labels = _row_labels(baseline_document)
     new_labels = _row_labels(current_document)
+    old_music = {
+        event["eventId"]: event["music"].get("requestedEndFrame")
+        for event in baseline_manifest["events"]
+        if event["kind"] == "music"
+    }
+    music_end_changed = {
+        event["provenance"].get("blockId")
+        for event in current_manifest["events"]
+        if event["kind"] == "music"
+        and event["eventId"] in old_music
+        and event["music"].get("requestedEndFrame") != old_music[event["eventId"]]
+    }
     plans: list[dict[str, Any]] = []
     for row in comparison["rows"]:
         row_id = row["rowId"]
@@ -702,10 +869,12 @@ def plan_rows(
         transition_edited = _relative_transitions(
             old_transitions
         ) != _relative_transitions(new_transitions)
+        music_retimed = can_retime and row_id in music_end_changed
         if (
             row["scriptChange"] == "unchanged"
             and not row["shiftFrames"]
             and not transition_changed
+            and not music_retimed
         ):
             continue
         refusal: str | None = None
@@ -718,9 +887,15 @@ def plan_rows(
             or row["reordered"]
             or row["shiftFrames"]
             or old_length != new_length
+            or music_retimed
             or _layout(baseline_view, row_id) != _layout(current_view, row_id)
         )
-        if can_retime and structural:
+        if changes.kind(row_id) is not None and not ALLOW_ROW_STRUCTURE_CHANGES:
+            refusal = (
+                "Adding, removing or moving rows in a finished timeline is blocked "
+                "until these changes have been tested in real Resolve."
+            )
+        elif can_retime and structural:
             group = ROUTE_RETIME
             refusal, edits, warnings = _retime_row(
                 row,
@@ -734,6 +909,9 @@ def plan_rows(
                 saved_map=saved_map,
                 observation=observation,
                 kind_of_change=changes.kind(row_id),
+                hand_music_ends=hand_music_ends,
+                edited_music_cues=edited_music_cues,
+                music_over_resized_rows=music_over_resized_rows,
             )
         elif row["scriptChange"] == "added":
             refusal = f"This row is new in the script. {_NO_MOVE}"
@@ -798,6 +976,8 @@ def plan_rows(
                         "treated, not only which picture it shows. That needs "
                         "the clip recreated, which would lose its finishing."
                     )
+                elif seen is not None and seen["status"] == ["reframed"]:
+                    refusal = _HAND_REFRAMED
                 elif (
                     seen is None
                     or seen["status"] != ["unchanged"]
@@ -872,7 +1052,12 @@ def plan_rows(
                     for edit in edits
                 )
                 or (
-                    resolve_first(row, observation) is None
+                    resolve_first(
+                        row,
+                        observation,
+                        preserved_trims=hand_music_ends.keys(),
+                    )
+                    is None
                     and all(
                         impact["kind"] == "music" for impact in row["dependencyImpacts"]
                     )
@@ -1370,7 +1555,10 @@ def settle_safe(
 
 
 def choose_rows(
-    plans: Sequence[Mapping[str, Any]], choice: Sequence[str] | str | None
+    plans: Sequence[Mapping[str, Any]],
+    choice: Sequence[str] | str | None,
+    *,
+    exact_ids: bool = False,
 ) -> list[str]:
     """Turn "all safe rows" or named rows into row IDs. Empty means do nothing.
 
@@ -1404,12 +1592,15 @@ def choose_rows(
     by_name: dict[str, Mapping[str, Any]] = {}
     for plan in plans:
         by_name[plan["rowId"]] = plan
-        by_name[_name(plan)] = plan
-        if plan["rowId"] == NOTES_ROW:
-            by_name[plan["label"]] = plan
+        if not exact_ids:
+            by_name[_name(plan)] = plan
+            if plan["rowId"] == NOTES_ROW:
+                by_name[plan["label"]] = plan
     chosen: list[str] = []
     for name in choice:
-        found = by_name.get(name.strip().removeprefix("Row ").strip())
+        found = by_name.get(
+            name if exact_ids else name.strip().removeprefix("Row ").strip()
+        )
         if found is None:
             raise UpdatePlanError(f"row {name!r} is not in the update plan")
         # Rows whose lengths cancel out can work together when neither works
@@ -1877,6 +2068,7 @@ def render_report(report: Mapping[str, Any]) -> str:
                 lines.append(f"  {row['label']}{reason}")
     lines.extend(f"Not updated: {gap}" for gap in report["notUpdated"])
     lines.extend(f"Production note. {line}" for line in report.get("noteChanges", []))
+    lines.extend(f"Note: {warning}" for warning in report.get("warnings", []))
     if report["handWorkKept"]:
         lines.append("Checked unchanged on every clip VERA did not touch:")
         lines.extend(f"  {item}" for item in report["handWorkKept"])

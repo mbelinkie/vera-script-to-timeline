@@ -3,6 +3,37 @@
   display: contents;
 }
 
+#next-z11-row2 [data-takesbtn] {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12.5px/1 var(--font-ui, Inter, sans-serif);
+  white-space: nowrap;
+  cursor: pointer;
+}
+#next-z11-row2 [data-takesbtn]:hover {
+  border-color: #5a616b;
+  background: #232833;
+}
+#next-z11-row2 [data-takesbtn]:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+#next-z11-row2 [data-takesbtn][aria-pressed="true"] {
+  border-color: #c49b50;
+  box-shadow: 0 0 0 1px #c49b50;
+}
+/* Keep the compact toolbar on one line with the takes and Recording buttons. */
+#next-z11-row2 [data-df-variant="1024x768"] [data-r33side] > button {
+  padding-inline: 4px;
+}
+#next-z11-row2 [data-df-variant="1024x768"] [data-takesbtn] {
+  padding-inline: 6px;
+}
 /* r36's style-hover and style-focus for row 2 (S03 Integrated Authoring r36.dc.html). */
 #next-z11-row2 [data-undo]:hover,
 #next-z11-row2 [data-otosort]:hover,

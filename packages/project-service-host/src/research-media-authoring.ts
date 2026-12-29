@@ -10,6 +10,7 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { isPlainResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
+import { isSavedOrTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { presentationTimeBase, type PresentationTime, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type {
   OccurrenceMediaResolutionV2, PixelSizeV1, ResearchClipSnapshotV2, ResearchFrameBindingV2, ResearchPlainClipSnapshotV2,
@@ -99,7 +100,7 @@ export async function readAuthorizedClipAudioPin(
 /** The client supplies only a logged clip identity, never media or source pins. */
 export async function resolveResearchClipAudioSource(
   research: AuthoringResearchAccess, config: ResearchMediaConfig,
-  projectId: string, researchProjectId: string, clipId: string, clipVersion: number,
+  projectId: string, researchProjectId: string, clipId: string, clipVersion: number, signal?: AbortSignal,
 ): Promise<{ source: RowAudioSourceV2; durationSamples: number }> {
   if (config.projectId !== projectId || !config.exportRoot) {
     throw new ResearchReadError(503, "Verified logged clip audio is unavailable for this project.");
@@ -111,10 +112,12 @@ export async function resolveResearchClipAudioSource(
   try {
     prepared = JSON.parse((await runResearchMediaWorker(config, {
       action: "prepare_clip_audio", projectId, pin, ...(credentials && { privateResearchOrigin: credentials.origin }),
-    }, undefined, undefined, credentials?.currentBearer)).toString()) as typeof prepared;
+    }, undefined, signal, credentials?.currentBearer)).toString()) as typeof prepared;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === 5) {
-      throw new ResearchReadError(403, "Research cut authorization was refused.");
+    signal?.throwIfAborted();
+    if (error instanceof Error && "code" in error) {
+      if (error.code === 5) throw new ResearchReadError(403, "Research cut authorization was refused.");
+      if (error.code === 7) throw new ResearchReadError(503, "Research is busy. Try again shortly.");
     }
     throw new ResearchReadError(422, "Logged clip audio is unavailable or the saved source window could not be verified.");
   }
@@ -500,7 +503,7 @@ async function authorizePresentationPin(research: AuthoringResearchAccess,
   if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
     throw new ResearchReadError(403, "Research project access was refused.");
   }
-  if (!isDeepStrictEqual(snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)), pin)) {
+  if (!isSavedOrTimedVersionV2(pin, snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)))) {
     throw new ResearchReadError(409, "The logged clip changed.");
   }
 }
@@ -710,12 +713,6 @@ export async function handleResearchMedia(
   const matches = (head: SavedHead) => head.revision === value.expectedRevision && head.digest === value.expectedDigest &&
     (head.document.rowEditRevision ?? 0) === value.expectedRowEditRevision;
   const stale = () => response(409, { error: "research_media_stale" });
-  const authorizeResearch = async (pin: ResearchClipSnapshotV2) => {
-    const current = await research.catalog.clip(pin.researchProjectId, pin.clipId);
-    // The cut package verifies the logged artifact identity. The catalog independently
-    // authorizes the source and establishes an exact match for the current revision.
-    return isDeepStrictEqual(snapshotResearchCandidateV2(current), pin);
-  };
   await research.authorizeTimelineProject(value.timelineProjectId,
     action === "bind" || stashTrim ? "edit_document" : "view_document");
   const saved = await read();
@@ -735,7 +732,15 @@ export async function handleResearchMedia(
     return result;
   }
   if (!config) return response(404, { error: "research_media_unconfigured" });
-  if (!(await authorizeResearch(pin))) return response(409, { error: "research_pin_changed" });
+  const authorizeResearch = async () => {
+    const current = await research.catalog.clip(pin.researchProjectId, pin.clipId);
+    // The cut package verifies the logged artifact identity. The catalog independently
+    // authorizes the source and establishes an exact match for the current revision.
+    // A saved cut stays usable while the clip's timed version is prepared; a new one is only made for the current clip.
+    const latest = snapshotResearchCandidateV2(current);
+    return owner.binding ? isSavedOrTimedVersionV2(pin, latest) : isDeepStrictEqual(latest, pin);
+  };
+  if (!(await authorizeResearch())) return response(409, { error: "research_pin_changed" });
   if (action === "bind" && (selector === "additionalPayloadId" || !owner.binding && !owner.bindable))
     return response(422, { error: "research_binding_unsupported" });
   const descriptorInput = { pin, rowId: owner.rowId, payloadId: owner.payloadId };
@@ -759,7 +764,7 @@ export async function handleResearchMedia(
     const transcriptTiming = verified.transcriptClock && action === "describe"
       ? await research.catalog.matchedCutTranscript?.(pin, verified.transcriptClock, request.signal).catch(() => null)
       : null;
-    if (!(await authorizeResearch(pin))) return response(409, { error: "research_pin_changed" });
+    if (!(await authorizeResearch())) return response(409, { error: "research_pin_changed" });
     const latest = await read();
     if (!latest.ok) return latest;
     if (!matches(await latest.json() as SavedHead)) return stale();
