@@ -74,6 +74,7 @@ class BuildOptions:
     # of the finished build instead, or None if it had none.
     row_audio_treatment: Mapping[str, Any] | Literal["prepared"] | None = "prepared"
     recover_assembly: Path | None = None
+    allow_unverified_2997: bool = False
 
 
 @dataclass(frozen=True)
@@ -793,6 +794,7 @@ def deliver_compiled(
     resolve_app: Path | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
     recover_assembly: Path | None = None,
+    allow_unverified_2997: bool = False,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
     recovery_kwargs: _AssemblyRecoveryKwargs = {}
@@ -821,6 +823,7 @@ def deliver_compiled(
                 qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
+                allow_unverified_2997=allow_unverified_2997,
                 **recovery_kwargs,
             ),
         )
@@ -838,6 +841,7 @@ def deliver_compiled(
             qualified_route=QUALIFIED_CLI_ROUTE,
             existing_project=existing_project,
             allow_fractional_native=existing_project is None,
+            allow_unverified_2997=allow_unverified_2997,
             stage_observer=lambda label, elapsed, passed: timings.record(
                 label, elapsed, passed=passed
             ),
@@ -952,4 +956,5 @@ def build_once(options: BuildOptions, *, timings: StageTimings) -> DeliveryResul
         resolve_app=options.resolve_app,
         quote_template_registry=options.quote_template_registry,
         recover_assembly=options.recover_assembly,
+        allow_unverified_2997=options.allow_unverified_2997,
     )

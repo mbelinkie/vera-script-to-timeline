@@ -69,6 +69,12 @@ let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 // Do not retire these with the classic view. Generated schema/collaboration
 // modules are handled by their existing dedicated routes.
 const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+  ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
+  ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-model.js", ["clip-breaker-model.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-segments.js", ["clip-breaker-segments.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/member-controls.js", ["member-controls.js", "text/javascript; charset=utf-8"]],
   ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
@@ -115,12 +121,6 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/classic", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
-  ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
-  ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-model.js", ["clip-breaker-model.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-segments.js", ["clip-breaker-segments.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
   ["/typed-drafts.js", ["typed-drafts.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
@@ -170,7 +170,7 @@ export const isSettingsBrowserRead = (path: string, method: string): boolean =>
   method === "GET" && PROJECT.exec(path)?.[1] === "/settings";
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
-const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/status|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:status|pace-samples)|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -957,6 +957,7 @@ export function createAuthoringHandler(
   readReplacementReceipt?: (request: FootageReplacementRequest) =>
     ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
   localActorId?: () => Promise<string>,
+  prepareStashWordPlacements?: import("./account-session.js").AccountAuthoring["prepareStashWordPlacements"],
 ) {
   const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
@@ -1681,7 +1682,11 @@ export function createAuthoringHandler(
         }
         // The normal authorized document PUT still uses the original revision.
         const outcome = body.outcome as "all" | "edits_only" | "sorting_only" | undefined;
-        return researchResponse(200, trial.accept(baseline, outcome ?? (legacy ? "sorting_only" : "all")));
+        const { stashWordPlacements, ...accepted } = trial.accept(baseline, outcome ?? (legacy ? "sorting_only" : "all"));
+        if (accepted.ok && accepted.changed && stashWordPlacements?.length) {
+          await prepareStashWordPlacements?.(projectId, request.headers.get("x-vera-write-session") || undefined, stashWordPlacements);
+        }
+        return researchResponse(200, accepted);
       } catch {
         return researchResponse(503, { error: "sorting_trial_unavailable" });
       }
@@ -3040,7 +3045,13 @@ export function createAuthoringHandler(
           }
         }
         const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
-        if (result.ok) lastSplit = null;
+        if (result.ok) {
+          lastSplit = null;
+          if (result.stashWordPlacements?.length) await prepareStashWordPlacements?.(document.projectId,
+            request.headers.get("x-vera-write-session") || undefined, result.stashWordPlacements);
+        }
+        delete result.stashWordPlacements;
+        delete result.reversibleStashCopyId;
         return Response.json(result);
       } catch {
         return Response.json({ error: "invalid_command" }, { status: 400 });

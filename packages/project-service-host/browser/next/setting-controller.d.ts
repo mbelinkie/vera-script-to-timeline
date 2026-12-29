@@ -6,7 +6,7 @@ export type SettingState<T> = {
 };
 export type SettingPatch<T> = { baseSettingsRevision: number; setting: string; value: T | null; clientMutationId: string };
 export type SettingKind<T, P = SettingPatch<T>> = {
-  defaultValue: T; note: string;
+  defaultValue: T; note: string; readFailure?: string;
   valid(value: unknown): boolean;
   label(value: T | null): string;
   same(a: T | null, b: T | null): boolean;
