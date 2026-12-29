@@ -1217,7 +1217,11 @@ test("a disposed, edited or superseded capture cannot finalize a late ready resp
     let finish, current = true;
     const controller = new AbortController();
     const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
-      onAcquisition: () => new Promise(resolve => { finish = resolve; }) });
+      onAcquisition: body => {
+        assert.equal(body.acquisition.kind, "begin", "a cancelled capture must not issue a follow-up request");
+        assert.equal(finish, undefined, "only one pending acquisition is allowed");
+        return new Promise(resolve => { finish = resolve; });
+      } });
     const c = card("v1"), projection = await w.presentation(c);
     const result = w.togglePresentation(c, projection, true, null, { signal: controller.signal, current: () => current });
     await flushPresentation();
@@ -1241,7 +1245,11 @@ test("a disposed, edited or superseded capture cannot finalize a late ready resp
 test("closing the footage through edits invalidates a pending acquisition", async () => {
   let finish;
   const s = await livePresentation({ onPresentation: acquisitionProjection,
-    onAcquisition: () => new Promise(resolve => { finish = resolve; }) });
+    onAcquisition: body => {
+        assert.equal(body.acquisition.kind, "begin", "a cancelled capture must not issue a follow-up request");
+        assert.equal(finish, undefined, "only one pending acquisition is allowed");
+        return new Promise(resolve => { finish = resolve; });
+      } });
   try {
     await flushPresentation();
     const c = s.card("v1");
