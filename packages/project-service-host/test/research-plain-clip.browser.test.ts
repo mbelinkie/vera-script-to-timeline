@@ -179,7 +179,8 @@ it("places each plain clip through the host, reloads it in a fresh tab, and undo
         `import("/app.js").then(app => app.queueResearchClipInsert(${JSON.stringify(insertion)}))`,
       );
       expect(placed).toBe(true);
-      await expect.poll(async () => (await saved()).document.activeDraft.blocks[1])
+      // Account edits materialize after the host's save delay.
+      await expect.poll(async () => (await saved()).document.activeDraft.blocks[1], { timeout: 10_000 })
         .toMatchObject({ type: "visual_only", researchClip: pin });
       const added = await saved();
       const row = added.document.activeDraft.blocks[1] as VisualOnlyBlockV2;
@@ -187,7 +188,8 @@ it("places each plain clip through the host, reloads it in a fresh tab, and undo
       await fresh.goto(url);
       await fresh.locator(`[data-footage-placement="${row.id}"]`).waitFor();
       await undo.click();
-      await expect.poll(async () => (await saved()).document.activeDraft.blocks).toEqual(head.document.activeDraft.blocks);
+      await expect.poll(async () => (await saved()).document.activeDraft.blocks, { timeout: 10_000 })
+        .toEqual(head.document.activeDraft.blocks);
       expect((await saved()).revision).toBe(added.revision + 1);
       expect(await undo.isDisabled()).toBe(true);
     }
@@ -231,9 +233,11 @@ it("plays a stored local preview from classic Stash and shows relink when it is 
     await preview.click();
     const panel = page.locator("#occurrence-footage");
     const play = panel.getByRole("button", { name: "Play source preview" });
-    const playback = page.waitForResponse(response => response.url().endsWith("/authoring/research-media"));
-    await play.click();
-    expect((await playback).status()).toBe(200);
+    const [playback] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/authoring/research-media")),
+      play.click(),
+    ]);
+    expect(playback.status()).toBe(200);
     await expect.poll(() => panel.locator("video").evaluate(video => (video as HTMLVideoElement).currentTime))
       .toBeGreaterThan(0);
     await panel.getByRole("button", { name: "Close occurrence footage" }).click();
