@@ -20,7 +20,7 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
-import { presenterEdit, type PresenterEditResult } from "@vera/contracts/presenter-edit";
+import { presenterChoiceOptions, presenterEdit, type PresenterChoiceScope, type PresenterEditResult } from "@vera/contracts/presenter-edit";
 import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
@@ -540,10 +540,8 @@ export class PresenterRecordingsService {
     }));
   }
 
-  /** The saved edit and its evidence are read under one authorized snapshot. */
-  async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
-    const projectId = requireUuid(projectIdInput);
-    const snapshot = await this.authorized(projectId, principal, "view_document", async (db) => {
+  private async takesSnapshot(projectId: string, principal: PrincipalRef, expectedRevision?: number) {
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
       const head = await this.scriptHead(db, projectId);
       const revision = Number(head.revision);
       if (expectedRevision !== undefined && expectedRevision !== revision) {
@@ -559,13 +557,26 @@ export class PresenterRecordingsService {
       const chosenIds = [...new Set(document.activeDraft.blocks.flatMap((row) =>
         row.type === "narration" ? (row.presenterReadings ?? []).map(({ readingId }) => readingId) : []))];
       const records = chosenIds.length === 0 ? [] : await this.readingRecords(db, projectId, chosenIds);
-      const chosenTakeIds = [...new Set(records.map(({ takeId }) => takeId))];
-      const retainedTakes = chosenTakeIds.length === 0 ? [] : (await db.query<Pick<KnownTake, "take_id" | "recording_id" | "start_frame" | "end_frame">>(
-        "SELECT take_id,recording_id,start_frame::text,end_frame::text FROM stt_presenter_takes WHERE project_id=$1 AND take_id=ANY($2::uuid[])",
-        [projectId, chosenTakeIds],
-      )).rows;
+      const savedTakeIds = [...new Set([...records.map(({ takeId }) => takeId), ...document.activeDraft.blocks.flatMap(row =>
+        row.type === "narration" ? (row.presenterShortlist ?? []).map(take => take.id) : [])])];
+      const retainedTakes = (savedTakeIds.length === 0 ? [] : (await db.query<Omit<KnownTake, "row_id">>(
+        "SELECT take_id,recording_id,take_number::text,start_frame::text,end_frame::text FROM stt_presenter_takes WHERE project_id=$1 AND take_id=ANY($2::uuid[])",
+        [projectId, savedTakeIds],
+      )).rows).map(take => ({ takeId: take.take_id, recordingId: take.recording_id, number: Number(take.take_number),
+        frameCount: Number(take.end_frame) - Number(take.start_frame) }));
       return { document, script: { documentId: head.document_id, revision, digest: head.content_digest }, recordings, analyses, records, retainedTakes };
     });
+  }
+
+  async takeChoiceOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, scope: PresenterChoiceScope) {
+    const snapshot = await this.takesSnapshot(requireUuid(projectIdInput), principal, expectedRevision);
+    return { script: snapshot.script, options: presenterChoiceOptions(snapshot.document, snapshot, scope, randomUUID) };
+  }
+
+  /** The saved edit and its evidence are read under one authorized snapshot. */
+  async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
+    const projectId = requireUuid(projectIdInput);
+    const snapshot = await this.takesSnapshot(projectId, principal, expectedRevision);
     const { document, script, recordings, analyses } = snapshot;
     const latest = new Map(recordings.map((recording) => [recording.recordingId, recording]));
     const takeLengthsMs = Object.fromEntries(analyses.flatMap((analysis) => analysis.takes.flatMap((take) => {
@@ -574,12 +585,9 @@ export class PresenterRecordingsService {
         [[take.takeId, (take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate)]] : [];
     })));
     const edit = presenterEdit(document, snapshot);
-    const inUse = new Set(edit.rows.flatMap(row => row.takes.filter(take => take.inUse.length).map(take => take.takeId)));
-    for (const take of snapshot.retainedTakes) {
-      const recording = latest.get(take.recording_id);
-      if (recording && inUse.has(take.take_id)) {
-        takeLengthsMs[take.take_id] ??= (Number(take.end_frame) - Number(take.start_frame)) * msPerFrame(recording.frameRate);
-      }
+    for (const { takeId, recordingId, frameCount } of snapshot.retainedTakes) {
+      const recording = latest.get(recordingId);
+      if (recording) takeLengthsMs[takeId] ??= frameCount * msPerFrame(recording.frameRate);
     }
     return {
       projectId, script, edit, takeLengthsMs,

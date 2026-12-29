@@ -373,6 +373,21 @@ export function createEdits({ document, status, remount }) {
     get live() { return !!writer?.live; },
     get request() { return writer?.request; },
     settledHead: () => writer?.settledHead?.(),
+    async refreshPresenterHead() {
+      const owner = writer;
+      const head = await owner?.refreshPresenterHead();
+      if (head && owner === writer && !owner.live) await redraw();
+      return owner === writer ? head : null;
+    },
+    async presenterChoice(basis, command, label) {
+      const owner = writer;
+      if (!owner?.read().writable) return { ok: false };
+      const sequence = ++receiptSequence;
+      const result = await owner.presenterChoice(basis, command, label);
+      if (result.ok && owner === writer) await redraw();
+      await actionReceipt(owner, sequence, result, label + " saved.");
+      return result;
+    },
     setScriptLock: on => writer?.setScriptLock?.(on) ?? Promise.resolve(false),
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
@@ -1228,11 +1243,13 @@ export function mountHistoryBlur(document, edits) {
 export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
-    if (document.querySelector?.("#next-presenter-takes")) return;
+    if (document.querySelector?.("#next-presenter-takes") && !edits.writable) return;
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;
-    const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
+    // The shortlist checkbox saves to script history, just like a sentence button.
+    const field = target?.closest?.("input:not(.takes-tick[type=checkbox]), textarea, select") ||
+      (target?.isContentEditable && !editableProse(target));
     // The hidden input that holds typing during a remount is the controller's own, not another field.
     if (field && !edits.writingTarget(target)) return;
     event.preventDefault();

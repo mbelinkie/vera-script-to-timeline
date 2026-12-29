@@ -89,6 +89,48 @@ const movedMessage = "The script changed while that edit was being prepared. Try
 const savedAttempts = 6;
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
+/** Replay the changed records on a newer script, keeping other editors' records. */
+function mergePresenterHistory(current, expected, desired) {
+  if (current.id !== expected.id || current.activeDraft.id !== expected.activeDraft.id) return null;
+  const next = structuredClone(current);
+  const fields = ["presenterReadings", "presenterShortlist", "presenterCuts"];
+  const wantedRows = new Map(desired.activeDraft.blocks.map(row => [row.id, row]));
+  const nextRows = new Map(next.activeDraft.blocks.map(row => [row.id, row]));
+  for (const before of expected.activeDraft.blocks) {
+    if (before.type !== "narration") continue;
+    const wanted = wantedRows.get(before.id), row = nextRows.get(before.id);
+    for (const field of fields) {
+      const old = before[field] ?? [], replacement = wanted[field] ?? [];
+      if (same(old, replacement)) continue;
+      if (row?.type !== "narration" || (field !== "presenterShortlist" && !same(row.tokens, before.tokens))) return null;
+      const items = row[field] ?? [];
+      const byId = list => new Map(list.map(item => [item.id, item]));
+      const oldById = byId(old), wantedById = byId(replacement), currentById = byId(items);
+      const changedIds = new Set([...oldById.keys(), ...wantedById.keys()].filter(id => !same(oldById.get(id), wantedById.get(id))));
+      if ([...changedIds].some(id => !same(currentById.get(id), oldById.get(id)))) return null;
+
+      // A replacement on any of the same words can have a brand-new ID.
+      const peerChanges = [...old, ...items].filter(item => !same(oldById.get(item.id), currentById.get(item.id)));
+      const affected = [...old, ...replacement].filter(item => changedIds.has(item.id));
+      if (field === "presenterReadings" && peerChanges.length) {
+        const positions = new Map(row.tokens.map((token, index) => [token.id, index]));
+        const span = item => [positions.get(item.words.startTokenId), positions.get(item.words.endTokenId)];
+        const touched = affected.map(span);
+        if (peerChanges.map(span).some(([first, last]) => touched.some(([start, end]) =>
+          [first, last, start, end].includes(undefined) || first <= end && start <= last))) return null;
+      }
+      if (field === "presenterCuts" && peerChanges.some(peer => affected.some(item => item.at.tokenId === peer.at.tokenId))) return null;
+
+      const kept = items.filter(item => !changedIds.has(item.id));
+      kept.push(...replacement.filter(item => changedIds.has(item.id)));
+      if (kept.length) row[field] = kept;
+      else delete row[field];
+    }
+  }
+  next.rowEditRevision = (current.rowEditRevision ?? 0) + 1;
+  return next;
+}
+
 // Diff two texts, widened to whole UTF-16 scalars (classic narration-editor changedRange).
 export function textEdit(before, after) {
   if (before === after) return null;
@@ -641,34 +683,95 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   const rowAudioChanged = "The script changed. Choose audio again.";
   const rowAudioUnconfirmed = "The audio save could not be confirmed. Check the saved script.";
+  const presenterChanged = "The script changed elsewhere. Choose the reading again.";
   const cueAt = (script, id) => script.rowAudioSpans?.find(cue => cue.id === id);
-  async function saveRowAudio(at, next) {
+  async function saveGuardedDocument(at, next, { stale, refused, unconfirmed, recover = false }) {
     const path = `/authoring/projects/${projectId}/document`;
     const clientMutationId = newId();
     const body = { expectedRevision: at.revision, clientMutationId, document: next,
       ...(live && { liveHead: { digest: at.digest, liveSequence: at.liveSequence } }) };
-    // The host checks the live head in the write transaction and can replay a
-    // lost receipt by mutation ID. Never retry against a newer script.
-    for (let delivery = 0; delivery < 2; delivery++) {
-      let response;
-      try { response = await send(path, "PUT", body); } catch { continue; }
-      if (response.status === 409) return refuse(rowAudioChanged);
-      if (!response.ok && response.status < 500 && response.status !== 408)
-        return refuse(limited(response, await response.json().catch(() => null)) ?? "The script refused the audio save.");
-      if (!response.ok) continue;
-      const receipt = await response.json().catch(() => null);
-      if (receipt?.projectId !== projectId || receipt.clientMutationId !== clientMutationId ||
-          receipt.revision !== at.revision + 1 || !savedDigest.test(receipt.digest)) continue;
+    const matches = receipt => receipt?.projectId === projectId && receipt.clientMutationId === clientMutationId &&
+      receipt.revision === at.revision + 1 && savedDigest.test(receipt.digest);
+    const staleResult = () => ({ ...refuse(stale), stale: true });
+    async function recoverReceipt() {
+      const response = await send(`/authoring/projects/${projectId}/history/${at.revision + 1}`, "GET").catch(() => null);
+      const saved = response?.ok && await response.json().catch(() => null);
+      if (saved?.projectId !== projectId || saved.revision !== at.revision + 1 || !savedDigest.test(saved.digest) ||
+          typeof saved.attribution?.clientMutationId !== "string") return null;
+      return { ...saved, clientMutationId: saved.attribution.clientMutationId };
+    }
+    // Keep one immutable write in the queue while its outcome is unknown. The
+    // saved head may already be newer, so check the attempted revision by ID.
+    for (let delivery = 0; !disposed && (delivery < 2 || recover); delivery++) {
+      if (delivery > 2) await new Promise(resolve => scheduleRetry(resolve));
+      if (disposed) break;
+      let receipt = delivery >= 2 ? await recoverReceipt() : null;
+      if (receipt && !matches(receipt)) return staleResult();
+      if (!receipt) {
+        const response = await send(path, "PUT", body).catch(() => null);
+        const reply = response && await response.json().catch(() => null);
+        if (response?.ok && matches(reply)) receipt = reply;
+        else if (response && !response.ok && response.status < 500 && response.status !== 408) {
+          // After a lost answer, an intervening lock or a competing write can
+          // refuse a resend. Check for a saved receipt before reporting it.
+          receipt = recover && delivery > 0 ? await recoverReceipt() : null;
+          if (recover && delivery > 0 && response.status === 409 && !receipt) continue;
+          if (!matches(receipt)) return response.status === 409 ? staleResult() : refuse(limited(response, reply) ?? refused);
+        } else continue;
+      }
       if (live) {
-        await live.arrived(receipt.revision);
+        const arrived = await live.arrived(receipt.revision);
         document = latest();
+        return { ok: true, saved: true, arrived };
       } else {
         document = next;
         ({ revision, digest } = receipt);
       }
       return { ok: true, saved: true };
     }
-    return refuse(rowAudioUnconfirmed, true);
+    return refuse(unconfirmed, true);
+  }
+  const saveRowAudio = (at, next) => saveGuardedDocument(at, next, {
+    stale: rowAudioChanged, refused: "The script refused the audio save.", unconfirmed: rowAudioUnconfirmed,
+  });
+  const savePresenterDocument = (at, next) => saveGuardedDocument(at, next, {
+    recover: true, stale: presenterChanged, refused: "The reading change could not be saved.",
+    unconfirmed: "The reading save could not be confirmed. Reopen the saved script before choosing again.",
+  });
+  async function readPresenterHead() {
+    const response = await send(`/authoring/projects/${projectId}/document`, "GET");
+    const saved = response.ok && await response.json();
+    if (saved?.document?.id !== document.id || saved.document.projectId !== projectId ||
+        !Number.isSafeInteger(saved.revision) || saved.revision < revision || !savedDigest.test(saved.digest)) return null;
+    return saved;
+  }
+  async function refreshPresenterHead() {
+    const saved = await readPresenterHead();
+    if (!saved) return null;
+    if (live) return await live.arrived(saved.revision) ? live.shownHead() : null;
+    if (saved.revision !== revision) {
+      // Local snapshot history cannot overwrite a newly received document.
+      undo.length = redo.length = 0;
+      historyChanged();
+    }
+    ({ document, revision, digest } = saved);
+    changed();
+    return headNow();
+  }
+  async function replayPresenter(direction, before, after) {
+    const [expected, desired] = direction === "undo" ? [after, before] : [before, after];
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      const at = await live.settledHead();
+      if (!at) break;
+      const next = same(savedContent(at.document), savedContent(expected)) ? desired
+        : mergePresenterHistory(at.document, expected, desired);
+      if (!next) return { ...refuse(presenterChanged), incompatible: true };
+      const result = await savePresenterDocument(at, next);
+      if (!result.stale) return result;
+      if (!await refreshPresenterHead()) break;
+      refusal = "";
+    }
+    return refuse("The reading history could not be saved. Try again on the current script.");
   }
   async function replayRowAudio(direction, row, cue) {
     const at = await live.settledHead();
@@ -1463,6 +1566,39 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     openPresence: live?.openPresence,
     request: live?.send,
     settledHead: live?.settledHead,
+    refreshPresenterHead: () => settled().then(refreshPresenterHead).catch(() => null),
+    presenterChoice(basis, command, label) {
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (!read().writable || !await acknowledged()) return refuse("Finish saving before choosing a reading.");
+        const at = live ? await live.settledHead() : headNow();
+        if (!at || at.revision !== basis.revision || at.digest !== basis.digest || at.document.id !== basis.documentId)
+          return { ...refuse(presenterChanged), stale: true };
+        let prior, next;
+        try {
+          // Yjs can return the same object keys in a different order. Keep the
+          // stored document itself so Undo can restore its exact saved bytes.
+          const saved = live ? await readPresenterHead() : at;
+          if (!saved) return refuse("The saved script could not be read.");
+          if (saved.revision !== at.revision || saved.digest !== at.digest)
+            return { ...refuse(presenterChanged), stale: true };
+          prior = saved.document;
+          next = await apply(prior, command, { expectedRowEditRevision: prior.rowEditRevision ?? 0 });
+        }
+        catch (error) { return refuse(error.message || "The reading change was refused."); }
+        if (!read().writable || !same(at.document, latest())) return { ...refuse(presenterChanged), stale: true };
+        const result = await savePresenterDocument(at, next);
+        if (!result.ok) return result;
+        if (live) live.recordSaved(label, { replay: direction => replayPresenter(direction, prior, next) });
+        else {
+          undo.push({ document: prior, label });
+          redo.length = 0;
+        }
+        historyChanged();
+        return { ...result, undoToken: undoEpoch };
+      });
+    },
     busy: () => queued > 0,
     /** #2046: only a signed-in session has anyone to lock out. */
     ...(live?.setScriptLock && { setScriptLock: on => live.setScriptLock(on) }),
