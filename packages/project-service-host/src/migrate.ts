@@ -471,6 +471,15 @@ async function applySharedRuntimeGrants(db: SqlClient): Promise<void> {
     await db.query("REVOKE ALL ON ALL TABLES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
     await db.query("REVOKE ALL ON ALL SEQUENCES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
     await db.query("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    // Shared catalog 003 predates Update plans. Guard fresh installs and upgrades.
+    for (const table of ["stt_update_plans", "stt_update_plan_observations"]) {
+      await db.query("CREATE OR REPLACE TRIGGER vera_shared_project_archive_guard BEFORE INSERT OR UPDATE OR DELETE " +
+        "ON stt_authoring." + table + " FOR EACH ROW " +
+        "EXECUTE FUNCTION stt_authoring.vera_shared_project_archive_guard('project_id')");
+      await db.query("CREATE OR REPLACE TRIGGER vera_shared_no_truncate BEFORE TRUNCATE " +
+        "ON stt_authoring." + table + " FOR EACH STATEMENT " +
+        "EXECUTE FUNCTION stt_authoring.vera_shared_archive_immutable()");
+    }
     await db.query("GRANT USAGE ON SCHEMA stt_authoring TO vera_authoring_runtime");
     for (const [table, grants] of Object.entries(SHARED_RUNTIME_GRANTS)) {
       await db.query("GRANT " + grants.join(",") + " ON stt_authoring." + table + " TO vera_authoring_runtime");
