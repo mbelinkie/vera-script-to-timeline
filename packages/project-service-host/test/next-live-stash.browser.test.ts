@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
-import { caret, prose, savedTexts, shows, studio, undoFocused } from "./next-live-studio.js";
+import { actAndHold, caret, interceptable, place, prose, savedTexts, shows, studio, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #2229: a Stash item's own actions in a signed-in session, with someone else writing.
 async function stashRow(page: Page, rowId: string) {
@@ -292,6 +292,115 @@ it("#2267 creates Stash notes and logged clips at the approved top and section c
     await f.stop();
   }
 }, 90_000);
+
+const noteBox = (page: Page) => page.locator("[data-noteedit]");
+const savedNotes = async (h: Fixture) => {
+  const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+  const rows = document.stash?.flatMap(bundle => bundle.rows) ?? [];
+  return (document.stashOutline ?? []).map(entry => rows.find(row => row.id === entry.rowId))
+    .map(row => row?.type === "narration" ? row.text : null);
+};
+const shownNotes = (page: Page) => page.locator("[data-cmt-stash] [data-sitem]").count();
+
+it("#2267 leaving a blank note leaves the caret where the writer clicked", async () => {
+  await studio(["alpha beta"], async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=stash");
+    await page.locator("[data-addnote]").click();
+    await noteBox(page).fill("Kept");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => savedNotes(h)).toEqual(["Kept"]);
+    expect(await noteBox(page).inputValue()).toBe("");
+    await prose(page, rows[0]!).click();
+    await noteBox(page).waitFor({ state: "detached" });
+    // The click's own caret, not one the test puts back.
+    expect((await place(page))?.[0]).toBe(rows[0]);
+    await page.keyboard.press("End");
+    await page.keyboard.type(" gamma");
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha beta gamma"]);
+    expect(await savedNotes(h)).toEqual(["Kept"]);
+    // Leaving the script draws the saved note as an ordinary Stash item.
+    await page.keyboard.press("Escape");
+    await expect.poll(() => shownNotes(page)).toBe(1);
+    expect(await page.locator("[data-z44-note-line]").count()).toBe(0);
+  });
+}, 60_000);
+
+it("#2267 a note saved by clicking away leaves the caret in the script", async () => {
+  await studio(["alpha beta"], async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=stash", interceptable);
+    await page.locator("[data-addnote]").click();
+    await noteBox(page).fill("Clicked away");
+    const save = await actAndHold(page, "command", "the note", () => prose(page, rows[0]!).click());
+    await caret(page, rows[0]!, 10);
+    await page.keyboard.type(" ga");
+    await save.continue();
+    await expect.poll(() => savedNotes(h)).toEqual(["Clicked away"]);
+    await page.keyboard.type("mma");
+    expect(await place(page)).toEqual([rows[0], 16, 16]);
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha beta gamma"]);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => shownNotes(page)).toBe(1);
+  });
+}, 60_000);
+
+it("#2267 words typed straight after Enter reach the next note", async () => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const page = await open("owner", "&panel=stash", interceptable);
+    await page.locator("[data-addnote]").click();
+    await page.keyboard.type("First");
+    const save = await actAndHold(page, "command", "the note", () => page.keyboard.press("Enter"));
+    await page.keyboard.type("Sec");
+    await save.continue();
+    await expect.poll(() => savedNotes(h)).toEqual(["First"]);
+    await page.keyboard.type("ond");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Third");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => savedNotes(h)).toEqual(["First", "Second", "Third"]);
+    await page.keyboard.press("Escape");
+    await noteBox(page).waitFor({ state: "detached" });
+    await expect.poll(() => shownNotes(page)).toBe(3);
+  });
+}, 60_000);
+
+it("#2267 a refused note keeps its words, and a collaborator's own Stash note does not refuse it", async () => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const page = await open("owner", "&panel=stash", interceptable), peer = await open("editor", "&panel=stash");
+    await page.locator("[data-addnote]").click();
+    await page.keyboard.type("Mine");
+    const save = await actAndHold(page, "command", "the note", () => page.keyboard.press("Enter"));
+    await page.keyboard.type("More");
+    await save.abort();
+    await expect.poll(() => noteBox(page).inputValue()).toBe("Mine\nMore");
+    expect(await savedNotes(h)).toEqual([]);
+    expect(await noteBox(page).evaluate(node => node === document.activeElement)).toBe(true);
+    await peer.locator("[data-addnote]").click();
+    await peer.keyboard.type("Theirs");
+    await peer.keyboard.press("Enter");
+    await expect.poll(() => savedNotes(h)).toEqual(["Theirs"]);
+    // Whether or not their note has arrived here yet, the next Enter keeps or saves the words.
+    await expect.poll(async () => {
+      if (await noteBox(page).inputValue()) await noteBox(page).press("Enter");
+      return (await savedNotes(h)).sort();
+    }).toEqual(["Mine\nMore", "Theirs"]);
+  });
+}, 60_000);
+
+it("#2267 switching windows keeps a half-written note open and unsaved", async () => {
+  await studio(["alpha beta"], async ({ h, open }) => {
+    const page = await open("owner", "&panel=stash");
+    await page.locator("[data-addnote]").click();
+    await page.keyboard.type("Half ");
+    // What Chromium sends when the window loses focus: the box stays the active element.
+    await noteBox(page).evaluate(node => { node.dispatchEvent(new FocusEvent("blur")); });
+    await page.evaluate(() => new Promise(done => { setTimeout(done, 500); }));
+    expect(await savedNotes(h)).toEqual([]);
+    await page.keyboard.type("written");
+    expect(await noteBox(page).inputValue()).toBe("Half written");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => savedNotes(h)).toEqual(["Half written"]);
+  });
+}, 60_000);
 
 // #2252: minimal red/green oracle. The old selection button was inert.
 it("#2252 stashes only the selected repeated word as a note, saves and undoes", async () => {

@@ -765,12 +765,18 @@ export function createEdits({ document, status, remount }) {
     stashClip: pin => writer?.stashClip(pin),
     stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
-    async stashCommand(resolve, label, focus, basis, research = false, after = focus) {
+    /** `beforeRedraw` runs once the edit is in the script. It names where focus goes instead of `after`,
+     * or returns false to leave the page as it is until the writer leaves what they are typing in. */
+    async stashCommand(resolve, label, focus, basis, research = false, after = focus, beforeRedraw) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.stashCommand(resolve, label, focus, basis, research, after);
       if (writer !== owner) return result;
-      if (result.ok || result.committed) await redraw(result.focus);
+      const saved = result.ok || result.committed;
+      const next = saved ? await beforeRedraw?.() : undefined;
+      if (writer !== owner) return result;
+      if (next === false) typedSinceMount = true;
+      else if (saved) await redraw(next ?? result.focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },

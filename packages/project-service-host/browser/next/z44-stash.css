@@ -183,6 +183,7 @@
   padding: 2px 6px; border: 1px solid #b8933f; border-radius: 5px;
   background: #fff; color: #16181c; font: inherit;
 }
+[data-cmt-stash] [data-z44-note-line] { padding: 3px 7px; color: #16181c; white-space: pre-wrap; overflow-wrap: anywhere; }
 [data-cmt-stash]:has(> [data-picker]) > :not([data-picker]) { display: none !important; }
 [data-cmt-stash] [data-picker] {
   position: relative; min-height: 240px; max-height: 70vh; box-sizing: border-box;

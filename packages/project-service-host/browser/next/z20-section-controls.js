@@ -30,7 +30,7 @@ export function sectionMenuItems(blocks, sectionId) {
 }
 
 /** The control the writer is on now, in terms that still find it after the script is redrawn. */
-function focusNow(document) {
+export function focusNow(document) {
   const active = document.activeElement;
   if (active?.id) return { selector: "#" + CSS.escape(active.id) };
   const named = element => [...element.attributes].filter(({ name }) => name.startsWith("data-") && !name.startsWith("data-df-"))
