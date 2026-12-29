@@ -89,3 +89,36 @@ test("a candidate cannot delete previously mapped coverage or downgrade a lock",
   assert.throws(() => assertCoverageRetained(manifest, dropped), /finding removed/);
   assert.doesNotThrow(() => assertCoverageRetained(manifest, structuredClone(manifest)));
 });
+
+test("unavailable control declarations require scoped unique identities, exact issues and source sites", () => {
+  assert.ok(manifest.unavailableControls.length > 0);
+  const checks = [
+    [m => delete m.unavailableControls, /inventory required/],
+    [m => m.unavailableControls.push(m.unavailableControls[0]), /duplicate unavailable control/],
+    [m => m.unavailableControls[0].id = "button", /invalid unavailable control id/],
+    [m => m.unavailableControls[0].area = "unknown", /unknown composition area/],
+    [m => m.unavailableControls[0].control = "", /control name required/],
+    [m => m.unavailableControls[0].issue = "https://github.com/mbelinkie/vera-script-to-timeline/pull/2226", /exact owner issue/],
+    [m => m.unavailableControls[0].issue = "https://github.com/other/vera-script-to-timeline/issues/2226", /exact owner issue/],
+    [m => m.unavailableControls[0].sites = [], /source sites required/],
+    [m => m.unavailableControls[0].sites.push(m.unavailableControls[0].sites[0]), /duplicate source site/],
+    [m => m.unavailableControls[0].sites = ["*.js#*"], /invalid source site/],
+  ];
+  for (const [mutate, error] of checks) {
+    const candidate = structuredClone(manifest);
+    mutate(candidate);
+    assert.throws(() => validateCoverage(candidate, map.regions), error);
+  }
+});
+
+test("a retained unavailable debt cannot be laundered into a contextual exception", () => {
+  const changed = structuredClone(manifest);
+  const [row] = changed.unavailableControls.splice(0, 1);
+  changed.unavailableConditions[row.id] = row.sites;
+  assert.throws(() => assertCoverageRetained(manifest, changed), /unavailable debt became a contextual exception/);
+});
+
+test("#2225 the screen-closure rule stays in the fidelity README", async () => {
+  const readme = (await readFile(new URL("../../design/fidelity/README.md", import.meta.url), "utf8")).replace(/[*\s]+/gu, " ");
+  assert.match(readme, /A screen ticket closes only when its controls work, or every genuinely unfinished control has a specific open implementation\/bug issue/u);
+});
