@@ -547,7 +547,7 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
         seed(token.startOffset - start) !== token.id)) return;
   const at = Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, id), doc);
   if (at?.type !== text) return;
-  const live = text.toString();
+  const live = text.toJSON();
   if (live.slice(0, at.index) + live.slice(at.index + insert.length) === before.text)
     text.delete(at.index, insert.length);
 }
