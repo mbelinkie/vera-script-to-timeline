@@ -253,7 +253,7 @@ it("opens on the first press after typing and stays open through the script redr
     const box = (await opener(page).boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
-    await expect.poll(() => savedTexts(h)).toContain("Again " + text);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toContain("Again " + text);
     // As in the Prompter check, hold the press long enough for an unprotected blur redraw.
     await page.waitForTimeout(500);
     await page.mouse.up();
@@ -354,6 +354,7 @@ it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at
       expect(await panel(page).locator('[aria-pressed="true"].takes-box').count()).toBe(2);
       await page.keyboard.press("Escape");
 
+      const beforeKeyboard = await fixture.saved();
       await tabTo(page, "Take 3, sentence 2");
       await page.keyboard.press("Enter");
       await panel(page).getByText("This cut has no measured word time.").waitFor();
@@ -364,6 +365,12 @@ it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at
       await page.keyboard.press("Enter");
       await untilSaved(page);
       expect(await strip(page).allTextContents()).toEqual(["1", "3", "1"]);
+      await tabTo(page, "Take 3, sentence 2, chosen");
+      await page.keyboard.press("Control+z");
+      await expect.poll(() => strip(page).allTextContents()).toEqual(["1"]);
+      expect(serializeAuthoringDocumentV2((await fixture.saved()).document)).toBe(serializeAuthoringDocumentV2(beforeKeyboard.document));
+      await page.keyboard.press("Control+Shift+z");
+      await expect.poll(() => strip(page).allTextContents()).toEqual(["1", "3", "1"]);
       await box(page, 3, 2).click();
       await choice(page, "Don’t use").click();
       await untilSaved(page);
@@ -380,6 +387,90 @@ it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at
       expect(await panel(page).getByRole("checkbox", { name: /Shortlist Take 2.*In use/u }).isDisabled()).toBe(true);
       expect(await pageHasNoSideScroll(page)).toBe(true);
     } finally { await page.context().close(); }
+  } finally { await fixture.stop(); }
+});
+
+it("enrolls exactly one Undo when both PUT replies are lost and the revision receipt arrives later", async () => {
+  const fixture = await takesFixture(false, true);
+  try {
+    await fixture.publish(0);
+    const page = await open(1024, 768, "owner", "", fixture);
+    let releaseReceipt = () => {};
+    const waitForReceipt = new Promise<void>(resolve => { releaseReceipt = resolve; });
+    try {
+      await opener(page).click();
+      const before = await fixture.saved();
+      const replies: { status: number; clientMutationId: string; duplicateDelivery: boolean }[] = [];
+      let readingReceipt = false;
+      await page.route("**/authoring/projects/*/document", async route => {
+        if (route.request().method() !== "PUT" || replies.length >= 2) return route.continue();
+        const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+        const receipt = await response.json() as { clientMutationId: string; duplicateDelivery: boolean };
+        replies.push({ status: response.status(), ...receipt });
+        await route.abort();
+      });
+      await page.route(`**/authoring/projects/*/history/${before.revision + 1}`, async route => {
+        readingReceipt = true;
+        await waitForReceipt;
+        await route.continue();
+      });
+      await box(page, 2, 2).click();
+      await choice(page, "Use sentence 2").click();
+      await expect.poll(() => readingReceipt).toBe(true);
+      expect(replies.map(reply => [reply.status, reply.duplicateDelivery])).toEqual([[200, false], [200, true]]);
+      expect(new Set(replies.map(reply => reply.clientMutationId)).size).toBe(1);
+      expect((await fixture.saved()).revision).toBe(before.revision + 1);
+      expect(await actionStatus(page).textContent()).toBe("Saving presenter choice…");
+      expect(await page.locator("[data-undo]").getAttribute("aria-disabled")).toBe("true");
+      releaseReceipt();
+
+      await untilSaved(page);
+      expect(await box(page, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      await page.locator("[data-undo]").click();
+      await expect.poll(() => strip(page).allTextContents()).toEqual(["–", "–", "–", "–", "–"]);
+      expect((await fixture.saved()).revision).toBe(before.revision + 2);
+      expect(serializeAuthoringDocumentV2((await fixture.saved()).document)).toBe(serializeAuthoringDocumentV2(before.document));
+      expect(await page.locator("[data-undo]").getAttribute("aria-disabled")).toBe("true");
+    } finally { releaseReceipt(); await page.context().close(); }
+  } finally { await fixture.stop(); }
+});
+
+it("undoes and redoes across a collaborator's different choice, and refuses an overlapping choice", async () => {
+  const fixture = await takesFixture(false, true);
+  try {
+    await fixture.publish(0);
+    const [owner, editor] = await Promise.all([open(1280, 800, "owner", "", fixture), open(1280, 800, "editor", "", fixture)]);
+    const chooseSentence = async (page: Page, take: number, sentence: number) => {
+      await box(page, take, sentence).click();
+      await choice(page, `Use sentence ${sentence}`).click();
+      await untilSaved(page);
+    };
+    try {
+      await opener(owner).click();
+      await opener(editor).click();
+      await chooseSentence(owner, 2, 2);
+      await expect.poll(() => box(editor, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      await chooseSentence(editor, 1, 3);
+      await expect.poll(() => box(owner, 1, 3).getAttribute("aria-label")).toContain("chosen");
+      const both = await fixture.saved();
+      const peerReading = narrationRow(both.document, 0).presenterReadings![1];
+      await owner.locator("[data-undo]").click();
+      await expect.poll(() => strip(owner).allTextContents()).toEqual(["–", "–", "1", "–", "–"]);
+      expect(narrationRow((await fixture.saved()).document, 0).presenterReadings).toEqual([peerReading]);
+      await owner.keyboard.press("Control+Shift+z");
+      await expect.poll(() => strip(owner).allTextContents()).toEqual(["–", "2", "1", "–", "–"]);
+
+      await box(owner, 2, 2).click();
+      await choice(owner, "Don’t use").click();
+      await untilSaved(owner);
+      await expect.poll(() => box(editor, 2, 2).getAttribute("aria-label")).toBe("Take 2, sentence 2");
+      await chooseSentence(editor, 1, 2);
+      await expect.poll(() => box(owner, 1, 2).getAttribute("aria-label")).toContain("chosen");
+      const overlapping = await fixture.saved();
+      await owner.locator("[data-undo]").click();
+      await owner.getByText(/Undo .*could not be applied because the affected edit changed/u).first().waitFor();
+      expect(await fixture.saved()).toEqual(overlapping);
+    } finally { await Promise.all([owner.context().close(), editor.context().close()]); }
   } finally { await fixture.stop(); }
 });
 

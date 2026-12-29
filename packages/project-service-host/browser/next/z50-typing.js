@@ -1208,7 +1208,7 @@ export function mountHistoryBlur(document, edits) {
 export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
-    if (document.querySelector?.("#next-presenter-takes")) return;
+    if (document.querySelector?.("#next-presenter-takes") && !edits.writable) return;
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;
