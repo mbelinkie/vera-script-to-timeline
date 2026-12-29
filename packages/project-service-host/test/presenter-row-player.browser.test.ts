@@ -440,6 +440,7 @@ it("starts in hand, holds the current row on click, and plays cached speech, an 
     expect(await playhead(p)).toBeGreaterThanOrEqual(beforeEdit);
     await take(p, 1, 1).click();
     await dialog.getByRole("button", { name: "Resume" }).waitFor();
+    expect(await dialog.locator("header strong").textContent()).toBe("Play all · paused");
     await p.getByText("❚❚ Paused here").waitFor();
     expect(await p.locator("[data-takes-held]").getAttribute("data-rowband")).toBe(rows[1]);
     const paused = await playhead(p);

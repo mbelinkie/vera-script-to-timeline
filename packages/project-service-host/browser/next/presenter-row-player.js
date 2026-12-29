@@ -74,7 +74,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
   }, "primary");
 
   let closed = false, config, command, loading, player, audio, active, playing, stripCells = [], built;
-  let wanted = true, failed = false, resumeFrame = 0, startSentence, currentRow, rowTrack = [];
+  let wanted = true, failed = false, resumeFrame = 0, startSentence, currentRow, sequenceStart, rowTrack = [];
   const waveforms = new Map();
   const request = (url, init = {}) => view.fetch(url, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store",
     headers: { ...headers, ...init.headers } });
@@ -105,6 +105,9 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
   function setText(node, value) {
     if (node.textContent !== value) node.textContent = value;
   }
+  function showSequenceTitle() {
+    setText(title, "Play all · " + (wanted ? sequenceStart : "paused"));
+  }
   function draw(state) {
     const busy = wanted && (state.status === "playing" || state.status === "loading");
     const label = busy ? "Pause" : sequence ? "Resume" : "Play";
@@ -112,6 +115,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
     toggle.setAttribute("aria-label", label);
     toggle.title = label;
     if (sequence) {
+      showSequenceTitle();
       toggle.setAttribute("aria-keyshortcuts", "Space");
       resumePicture.hidden = busy;
       if (!busy) setText(upcoming, "Space resumes");
@@ -296,7 +300,8 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
     next.disabled = !following;
     upcoming.dataset.nextRow = following ? "Next: row " + following.number : "Last row";
     if (wanted) showUpcoming();
-    setText(title, "Play all · " + startLabel);
+    sequenceStart = startLabel;
+    showSequenceTitle();
   }
   function showUpcoming() {
     const following = active?.kind === "slate" && built?.moments.find(item => item.sentence > active.sentence);
