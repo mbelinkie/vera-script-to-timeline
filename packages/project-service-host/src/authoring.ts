@@ -1,3 +1,4 @@
+import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
@@ -1296,9 +1297,10 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
+    const resolveCheckRoute = isResolveCheckBrowserRoute(path, request.method);
     const presenterTakes = isPresenterTakesRead(path, request.method) && request.body === null;
     const presenterImport = isPresenterImportRoute(path, request.method);
-    const allowed = presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = resolveCheckRoute || presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1328,6 +1330,11 @@ export function createAuthoringHandler(
       !trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
+    }
+    if (resolveCheckRoute) {
+      if (request.body !== null) return Response.json({ error: "invalid_request" }, { status: 400 });
+      return await projects(new Request(origin + "/v1" + path, { method: "POST",
+        headers: { authorization }, signal: request.signal }));
     }
     if (localFileRoute) return await localFiles(request, path);
     if (restoreRoute && !trustedAccountBrowser) {

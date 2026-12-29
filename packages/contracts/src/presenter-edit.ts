@@ -214,6 +214,8 @@ export interface PresenterRowResult {
 export interface PresenterTimingIssue {
   rowId: string;
   sentence: number;
+  /** First word of this use of the reading. */
+  startTokenId: string;
   takeNumber: number | null;
   readingId: string;
   choiceIds: string[];
@@ -224,6 +226,8 @@ export interface PresenterTimingIssue {
 }
 
 export interface PresenterToFix {
+  /** Anchored to the words of the warning across sentence renumbering. */
+  id: string;
   kind: "missing" | "no_take_chosen" | "jump_cut" | "uncertain_timing";
   rowId: string;
   /** For a jump cut, the sentence it leads into. */
@@ -1083,7 +1087,8 @@ function timingOf(stretches: readonly Stretch[], cuts: readonly (PresenterCut | 
       const [leading, trailing] = [cuts[index], cuts[index + 1]].map((item) => item?.canFlag ? item : null);
       const cut = opens || !closes ? leading ?? trailing : trailing ?? leading;
       return [{
-        rowId: piece.rowId, sentence: piece.sentence, takeNumber: piece.reading.takeNumber, readingId: piece.reading.id,
+        rowId: piece.rowId, sentence: piece.sentence, startTokenId: parts[0]!.startTokenId,
+        takeNumber: piece.reading.takeNumber, readingId: piece.reading.id,
         choiceIds: [...new Set(parts.map((part) => part.choice.id))], reasons: [...new Set(found.map(({ reason }) => reason))], cut: cut?.at ?? null,
         settled: found.every((item) => item.piece.choice.timingAccepted) ? "accepted" : cut?.flag?.clearedTiming ? "flagged" : null,
       }];
@@ -1322,11 +1327,13 @@ function editFromCatalogue(
     const rowCuts = cuts.filter((cut) => cut.rowId === row.id);
     const rowTiming = timing.filter((issue) => issue.rowId === row.id && issue.settled === null);
     for (const line of mine) {
-      const add = (kind: PresenterToFix["kind"]) => toFix.push({ kind, rowId: row.id, sentence: line.number });
-      for (const cut of rowCuts) if (cut.into.sentence === line.number && cut.jumpCut === "warns") add("jump_cut");
+      const add = (kind: PresenterToFix["kind"], tokenId: string) => toFix.push({
+        id: JSON.stringify([kind, row.id, tokenId]), kind, rowId: row.id, sentence: line.number,
+      });
+      for (const cut of rowCuts) if (cut.into.sentence === line.number && cut.jumpCut === "warns") add("jump_cut", cut.at.tokenId);
       const gap = gaps.get(line);
-      if (gap && gap !== "undecided") add(gap);
-      for (const issue of rowTiming) if (issue.sentence === line.number) add("uncertain_timing");
+      if (gap && gap !== "undecided") add(gap, firstToken(line));
+      for (const issue of rowTiming) if (issue.sentence === line.number) add("uncertain_timing", issue.startTokenId);
     }
 
     const rowPickups = (row.presenterPickups ?? []).flatMap((pickup) => {

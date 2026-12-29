@@ -3,7 +3,7 @@ import { cssZoom } from "./css-zoom.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import {
   bySection, chosenOption, entryKey, entryNote, FILTERS, filterEntries, filtering, KINDS, offeredOptions,
-  pickupNote, pictureName, plural, quoteParts, recordedLabel,
+  pictureName, plural, quoteParts, recordedLabel,
 } from "./z75-recording-model.js";
 
 const FONT = "400 12.5px Inter";
@@ -197,13 +197,17 @@ export function createRecordingList(document, { read, view, retry, select }) {
     if (entry.kind === "pickup") {
       const shot = read.status.sentences.find(line => line.startTokenId === entry.startTokenId);
       if (shot?.state === "recorded") node.append(el("span", "z75-note", recordedLabel(shot.shotOn)));
-      const note = pickupNote(entry);
-      if (note) {
+    } else node.append(el("span", "z75-note", entryNote(entry, read.status.lastShotOn)));
+    // A missing or rewritten recording can carry pickup notes of its own.
+    if (entry.kind !== "video_missing") {
+      for (const { note } of entry.pickups) {
+        if (!note.trim()) continue;
         const detail = el("span", "z75-note");
-        detail.append(el("strong", "", "Note:"), " " + note);
+        detail.append(el("strong", "", "Note:"), " " + note.trim());
+        detail.title = note;
         node.append(detail);
       }
-    } else node.append(el("span", "z75-note", entryNote(entry, read.status.lastShotOn)));
+    }
     return node;
   }
 

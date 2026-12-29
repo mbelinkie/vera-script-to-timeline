@@ -393,7 +393,9 @@ it("previews the framing fix across a saved cut and applies it as hand framing i
     const before = await h.saved();
     page = await open(h, analysis.recordings);
     const p = page;
-    await exact(p, "Next jump cut").click();
+    await p.getByRole("button", { name: /^To fix \d+$/u }).click();
+    await p.getByRole("menuitemradio", { name: "Jump cuts 2" }).click();
+    await exact(p, "Next issue").click();
     const dock = p.getByRole("region", { name: "Jump cut after 1", exact: true });
     await dock.getByRole("button", { name: "Tight after", exact: true }).waitFor();
     await expect.poll(() => dock.locator("video").first().evaluate(video => video.style.visibility)).toBe("visible");
