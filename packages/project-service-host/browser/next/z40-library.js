@@ -1,3 +1,6 @@
+import { ownedQuoteCard } from "./z42-quotes.js";
+import { openLibraryImport } from "./library-import-entry.js";
+import { audioMarks } from "./library-import-mark.js";
 import { currentVisualPicker, mountVisualPicker } from "./z51-library-picker.js";
 import * as shell from "./z40-library-shell.generated.js";
 import * as header from "./z40-library-header.generated.js";
@@ -10,9 +13,7 @@ import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
 import { closeSidebar, shouldMountLibrary } from "./sidebar-navigation.js";
 export { shouldMountLibrary } from "./sidebar-navigation.js";
 import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList, updateLibraryOptions } from "./z40-library-controls.js";
-import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, preferenceKey, displayPreferences, libraryFilterOptions, transcriptSnippet, SORTS, USES } from "./z40-library-filter.js";
-
-import { ownedQuoteCard } from "./z42-quotes.js";
+import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, preferenceKey, displayPreferences, libraryFilterOptions, importOrigins, originAllows, matchesQuery, transcriptSnippet, SORTS, USES } from "./z40-library-filter.js";
 
 // The Show kind picks the lifted control tree: r30 styles the chosen kind.
 export const controlTemplates = Object.freeze({ all: controlsAll, footage: controlsFootage, quotes: controlsQuotes });
@@ -44,7 +45,8 @@ function toggle(node, hidden) {
 
 export function mountLibrary(ctx) {
   if (!shouldMountLibrary(ctx)) return;
-  let interior, title, filterBlock, quoteList, footageList, none, observer;
+  let interior, title, filterBlock, quoteList, footageList, none, observer, entryRow, entry, entryStatus, carry, closeImport, showAll;
+  let filtersOpen = false, disposed = false, imports = false;
   const slots = [["libraryQuotes", () => quoteList], ["libraryFootage", () => footageList]];
   for (const [name] of slots) {
     if (ctx.slots.has(name)) throw new Error("Duplicate Library slot: " + name);
@@ -55,18 +57,22 @@ export function mountLibrary(ctx) {
   let stored = {};
   try { if (key) stored = JSON.parse(store?.getItem(key) ?? "{}"); } catch { /* No saved preferences. */ }
   const filters = initialFilters(stored);
-  const expanded = new Set();
-  let options = { logger: [], label: [] };
+  const expanded = new Set(), origins = new Map();
+  let options = { logger: [], label: [], from: [] };
+  const importPort = () => { const port = ctx.slots.get("libraryImportDialog"); return typeof port?.open === "function" ? port : null; };
   const kept = ctx.carry?.(() => ({ actor, filters: { ...filters }, expanded: [...expanded] }));
   if (kept && kept.actor === actor && !ctx.opensView?.("panel")) {
     Object.assign(filters, kept.filters);
     for (const id of kept.expanded) expanded.add(id);
   }
   ctx.defer(() => {
+    disposed = true;
     observer?.disconnect();
+    closeImport?.();
     for (const [name, element] of slots) {
       if (ctx.slots.get(name) === element()) ctx.slots.delete(name);
     }
+    entry?.remove();
     title?.remove();
     interior?.remove();
   });
@@ -77,16 +83,29 @@ export function mountLibrary(ctx) {
     if (!filterBlock) return;
     const catalog = ctx.savedProject?.libraryFootage;
     const { clips, quoteCards } = listed(catalog, footageList, quoteList);
-    options = libraryFilterOptions([...clips, ...(quoteCards ?? [])]);
+    const cards = [...clips, ...(quoteCards ?? [])];
+    const audio = [...interior.querySelectorAll("[data-z71-audio-item]")].map(node => ({ node, importMark: audioMarks.get(node) }));
+    options = { ...libraryFilterOptions(cards), from: importOrigins([...cards, ...audio], origins) };
+    // TL1258 r3's extra controls have a use only with the import dialog or an
+    // imported item; any other Library keeps the approved r36 controls. A
+    // script redraw empties the lists for a moment, so `origins` remembers what
+    // was imported: a box someone is typing in is not replaced.
+    const wanted = importPort() !== null || options.from.length > 0;
+    if (wanted ? !imports : imports && !ctx.scriptRemountToken) {
+      imports = wanted;
+      redrawControls();
+    }
     // Once both catalogs settle, an obsolete option cannot silently keep
     // filtering the cards while its native select displays "Any".
     if (catalog?.status === "available" && clips.length === catalog.cards.length && quoteCards !== null) {
-      for (const name of ["logger", "label"]) {
+      for (const name of ["logger", "label", "from"]) {
+        if (name === "from" && filters.from === "this" && imports) continue;
         if (filters[name] && !options[name].some(([value]) => value === filters[name])) filters[name] = "";
       }
     }
     updateLibraryOptions(filterBlock, options, filters, ctx.document);
-    const plan = planLibrary(filters, clips, quoteCards);
+    if (imports) syncImportControls();
+    const plan = planLibrary(filters, clips, quoteCards, { imports });
     interior.setAttribute("data-z40-thumb", String(filters.thumb));
     if (filters.thumb >= 60) interior.setAttribute("data-z40-stack", "");
     else interior.removeAttribute("data-z40-stack");
@@ -118,11 +137,31 @@ export function mountLibrary(ctx) {
     }
     for (const card of clips) toggle(card.node, !plan.footageShown.has(card.id));
     for (const card of quoteCards ?? []) toggle(card.node, !plan.quotesShown.has(card.id));
+    // r3's filters cover sounds too. A sound has no logger, label or known use here.
+    const heard = !imports ? audio : audio.filter(item => originAllows(item.importMark, filters) && filters.kind === "all" &&
+      filters.use === "all" && !filters.logger && !filters.label && matchesQuery([item.node.getAttribute("data-z71-audio-item")], filters.query));
+    for (const item of audio) toggle(item.node, !heard.includes(item));
+    const audioSection = audio[0]?.node.parentElement;
+    if (audioSection) toggle(audioSection, !heard.length);
     // Z43 supplies positive evidence of a wholly empty authorized catalog.
     // Retain the real list slots and hide only their chrome; a search with
     // zero matches or an unread catalog is not a Library-wide empty state.
-    const empty = confirmedEmptyLibrary(ctx.savedProject?.libraryStatus, quoteList, footageList);
+    // An imported sound is something to filter; the approved r36 empty card covers clips and quotes only.
+    const empty = !(imports && audio.length) && confirmedEmptyLibrary(ctx.savedProject?.libraryStatus, quoteList, footageList);
+    const nothingYet = interior.querySelector('[data-z43-status="empty"]');
+    if (nothingYet) toggle(nothingYet, !empty);
     toggle(filterBlock, empty);
+    const narrow = ctx.viewport() === "1024x768";
+    const thumbRow = filterBlock.querySelector("[data-fp-thumb]").parentElement.parentElement;
+    const entryParent = empty || narrow ? (title ?? entryRow) : thumbRow;
+    if (!importPort()) entry.remove();
+    else if (entry.parentNode !== entryParent) {
+      if (entryParent === title) title.insertBefore(entry, title.querySelector("[data-cmt-side-close]"));
+      else entryParent.append(entry);
+    }
+    toggle(entryRow, (!importPort() || entryParent !== entryRow) && !entryStatus.textContent);
+    toggle(carry, !importPort() || !filters.query.trim());
+    if (filters.query.trim()) carry.textContent = "Search other projects for “" + filters.query.trim() + "”";
     toggle(footageList, empty);
     toggle(quoteList, empty || !plan.quotesListOn);
     const nodes = new Map(clips.map(card => [card.id, card.node]));
@@ -140,12 +179,25 @@ export function mountLibrary(ctx) {
     if (target.textContent !== line) target.textContent = line;
     // Wait for Z41's mounted inventory as well as the authorized read.
     const knownClips = catalog?.status === "available" && clips.length === catalog.cards.length ? clips : null;
-    const showNone = !empty && noMatch(filters, plan, knownClips, quoteCards);
+    const showNone = !empty && !(imports && heard.length) && noMatch(filters, plan, knownClips, quoteCards);
     toggle(none, !showNone);
     if (showNone) {
       const message = none.firstElementChild ?? none.children[0];
       const text = noneText(filters);
       if (message.textContent !== text) message.textContent = text;
+    }
+  }
+
+  function openImport(opener, query) {
+    const port = importPort();
+    if (!port) return;
+    entryStatus.textContent = "";
+    closeImport?.();
+    const cleanup = openLibraryImport(ctx, port, { opener, query, current: () => !disposed && ctx.slots.get("libraryFootage") === footageList });
+    closeImport = typeof cleanup === "function" ? cleanup : undefined;
+    if (!closeImport) {
+      entryStatus.textContent = "The import window didn’t open. Try again.";
+      toggle(entryRow, false);
     }
   }
 
@@ -182,12 +234,21 @@ export function mountLibrary(ctx) {
     block.addEventListener("click", event => {
       const target = event.target.closest?.("button, input");
       if (!target) return;
-      if (target.hasAttribute("data-q30kind")) setFilters({ kind: target.getAttribute("data-q30kind") }, '[data-q30kind="' + target.getAttribute("data-q30kind") + '"]');
+      if (target.hasAttribute("data-fp-filters-btn")) {
+        filtersOpen = !filtersOpen;
+        syncImportControls();
+      } else if (target.hasAttribute("data-fp-showall")) {
+        setFilters({ kind: "all", query: "", use: "all", logger: "", label: "", from: "" }, "[data-fp-q]");
+      } else if (target.hasAttribute("data-q30kind")) setFilters({ kind: target.getAttribute("data-q30kind") }, '[data-q30kind="' + target.getAttribute("data-q30kind") + '"]');
       else if (target.hasAttribute("data-fp-use")) setFilters({ use: target.getAttribute("data-fp-use") });
     });
     block.addEventListener("keydown", event => {
       const group = event.target.hasAttribute?.("data-q30kind") ? ["kind", KINDS, "data-q30kind"]
         : event.target.hasAttribute?.("data-fp-use") ? ["use", USES, "data-fp-use"] : null;
+      if (event.key === "Escape" && filtersOpen && ctx.viewport() === "1024x768") {
+        filtersOpen = false; syncImportControls(); focusIn("[data-fp-filters-btn]");
+        event.preventDefault(); return;
+      }
       if (!group) return;
       const next = radioKey(group[1], filters[group[0]], event.key);
       if (next === null) return;
@@ -204,20 +265,47 @@ export function mountLibrary(ctx) {
       if (target.hasAttribute("data-fp-shortcb")) setFilters({ short: target.checked });
       else if (target.hasAttribute("data-fp-thumb")) setFilters({ thumb: Number(target.value) });
       else if (target.hasAttribute("data-fp-sort") && SORTS.some(([key]) => key === target.value)) setFilters({ sort: target.value });
-      else for (const name of ["logger", "label"]) {
-        if (target.hasAttribute("data-fp-" + name) && (!target.value || options[name].some(([value]) => value === target.value))) {
+      else for (const name of ["logger", "label", "from"]) {
+        if (target.hasAttribute("data-fp-" + name) && (!target.value || [...target.children].some(option => option.getAttribute("value") === target.value))) {
           setFilters({ [name]: target.value });
         }
       }
     });
   }
 
+  function syncImportControls() {
+    const button = filterBlock.querySelector("[data-fp-filters-btn]");
+    const count = ["logger", "label", "from"].filter(key => filters[key]).length + (filters.use === "all" ? 0 : 1);
+    if (button) {
+      button.setAttribute("aria-expanded", String(filtersOpen));
+      const label = count ? "Filters (" + count + ")" : "Filters";
+      if (button.textContent !== label) button.textContent = label;
+      toggle(filterBlock.querySelector("[data-fp-filters]"), !filtersOpen);
+    }
+    toggle(showAll, !count && filters.kind === "all" && !filters.query.trim());
+  }
+
   function renderControls() {
-    const next = renderLibraryControls(ctx.document, ctx.viewport(), controlTemplates[filters.kind], filters);
+    const next = renderLibraryControls(ctx.document, ctx.viewport(), controlTemplates[filters.kind], filters, { imports });
     if (next.addEventListener) wire(next);
     if (filterBlock) filterBlock.replaceWith(next);
     else interior.append(next, none, quoteList, footageList);
     filterBlock = next;
+    if (!imports) return;
+    showAll = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
+    showAll.setAttribute("type", "button");
+    showAll.setAttribute("data-fp-showall", "1");
+    showAll.append(ctx.document.createTextNode("Show all"));
+    filterBlock.insertBefore(showAll, filterBlock.querySelector("[data-fp-count]"));
+    syncImportControls();
+  }
+
+  // Replace the controls and leave keyboard focus on the same one.
+  function redrawControls() {
+    const focused = filterBlock?.contains?.(ctx.document.activeElement) ? ctx.document.activeElement : null;
+    const marker = focused && ["data-q30kind", "data-fp-use", "data-fp-q", "data-fp-sort", "data-fp-shortcb", "data-fp-thumb", "data-fp-logger", "data-fp-label", "data-fp-from", "data-fp-filters-btn"].find(key => focused.hasAttribute(key));
+    renderControls();
+    if (marker) focusIn("[" + marker + (focused.getAttribute(marker) === "1" ? "]" : '="' + focused.getAttribute(marker) + '"]'));
   }
 
   function render() {
@@ -230,6 +318,19 @@ export function mountLibrary(ctx) {
       // S03 r30/r36 fpNone: a sibling of the filter block, not a Library-wide
       // empty card. Keep the real card slots mounted and use native button activation.
       const element = tag => ctx.document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+      entryRow = element("div");
+      entryRow.setAttribute("data-imp-entry-row", "1");
+      entry = element("button");
+      entry.setAttribute("type", "button");
+      entry.setAttribute("data-imp-entry", "1");
+      entry.setAttribute("aria-haspopup", "dialog");
+      entry.append(ctx.document.createTextNode("Import from other projects…"));
+      entryStatus = element("span");
+      entryStatus.setAttribute("role", "status");
+      entryStatus.setAttribute("data-imp-entry-status", "1");
+      entryRow.append(entry, entryStatus);
+      interior.append(entryRow);
+      entry.addEventListener("click", () => openImport(entry, ""));
       none = element("div");
       none.setAttribute("data-fp-none", "1");
       const message = element("span");
@@ -242,7 +343,13 @@ export function mountLibrary(ctx) {
         const { clips, quoteCards } = listed(ctx.savedProject?.libraryFootage, footageList, quoteList);
         setFilters(clearMatchFilters(filters, clips, quoteCards), "[data-fp-q]");
       });
-      none.append(message, clear);
+      carry = element("button");
+      carry.setAttribute("type", "button");
+      carry.setAttribute("data-imp-entry-carry", "1");
+      carry.setAttribute("aria-haspopup", "dialog");
+      carry.addEventListener("click", () => openImport(carry, filters.query.trim()));
+      toggle(carry, true);
+      none.append(message, clear, carry);
       footageList.addEventListener("click", event => {
         const button = event.target.closest?.("[data-fexp], [data-flabfilter]");
         if (!button) return;
@@ -262,10 +369,8 @@ export function mountLibrary(ctx) {
     // Z12 transfers children to a new panel when the breakpoint changes.
     // Preserve the owned Library root and the list nodes for later card owners.
     for (const node of [interior, quoteList, footageList]) node.setAttribute("data-df-variant", viewport);
-    const focused = filterBlock?.contains?.(ctx.document.activeElement) ? ctx.document.activeElement : null;
-    const marker = focused && ["data-q30kind", "data-fp-use", "data-fp-q", "data-fp-sort", "data-fp-shortcb", "data-fp-thumb", "data-fp-logger", "data-fp-label"].find(key => focused.hasAttribute(key));
-    renderControls();
-    if (marker) focusIn("[" + marker + (focused.getAttribute(marker) === "1" ? "]" : '="' + focused.getAttribute(marker) + '"]'));
+    const entryFocused = ctx.document.activeElement === entry;
+    redrawControls();
     // A shared panel owner may already supply the header; never duplicate it.
     const sharedClose = [...panel.children].some(child =>
       child !== title && child !== interior &&
@@ -282,6 +387,7 @@ export function mountLibrary(ctx) {
     }
     if (interior.parentNode !== panel) panel.append(interior);
     apply();
+    if (entryFocused) entry.focus();
   }
   render();
   // A menu-started quote choice opens the actual saved quote list, even if
@@ -291,7 +397,7 @@ export function mountLibrary(ctx) {
     const pick = ctx.edits && currentVisualPicker(ctx.edits);
     if (pick?.media === "quote" && pick !== lastQuotePick) {
       lastQuotePick = pick;
-      setFilters({ kind: "quotes", query: "", use: "all", logger: "", label: "" });
+      setFilters({ kind: "quotes", query: "", use: "all", logger: "", label: "", from: "" });
     } else if (pick?.media !== "quote") lastQuotePick = undefined;
   };
   // Like the picker itself, this subscription belongs only to a mount with
@@ -307,6 +413,7 @@ export function mountLibrary(ctx) {
   // re-render them on resize; filter whatever they put in the lists.
   if (view?.MutationObserver) {
     observer = new view.MutationObserver(apply);
+    interior.addEventListener("vera:library-audio", apply);
     observer.observe(footageList, { childList: true });
     observer.observe(quoteList, { childList: true, attributes: true, attributeFilter: ["data-z42-state"] });
   }

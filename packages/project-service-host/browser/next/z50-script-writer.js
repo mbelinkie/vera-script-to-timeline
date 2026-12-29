@@ -2590,7 +2590,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const picker = intent?.kind === "library-picker" ? structuredClone(intent) : null;
       // A picked clip is a Library placement like any other: same checks, same prepared use.
       const pickedClip = picker?.media === "clip" &&
-        { selected: "library-selected", unattached: "library-unattached" }[picker.destination?.mode];
+        { selected: "library-selected", unattached: "library-unattached", gap: "library-gap" }[picker.destination?.mode];
       if (pickedClip) intent = { kind: pickedClip, source: picker.source, target: picker.destination.target };
       return run(async () => {
         group = null;
