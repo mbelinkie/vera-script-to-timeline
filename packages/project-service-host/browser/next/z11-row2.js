@@ -5,6 +5,7 @@ import * as viewer from "./z11-row2-role-viewer.generated.js";
 import * as stash from "./z11-row2-stash.generated.js";
 import * as comments from "./z11-row2-comments.generated.js";
 import { prompterBindings, recordingBindings, row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-data.js";
+import { createdAt, prompterChanges } from "./z77-prompter-model.js";
 
 const templates = new Map([
   ["default", editor], ["role-producer", producer], ["role-viewer", viewer],
@@ -75,7 +76,28 @@ function addPrompterButton(root, document, viewport, state, counts) {
   button.removeAttribute("data-r32build-btn");
   button.removeAttribute("aria-controls");
   button.setAttribute("data-prompter-btn", "1");
+  button.setAttribute("aria-label", "Prompter");
+  showPrompterCount(button, counts.lastPrompter);
   root.querySelectorAll("[data-r32build-btn]")[0].before(button);
+}
+
+function showPrompterCount(button, last) {
+  const document = button.ownerDocument;
+  button.querySelectorAll("[data-prompter-count]")[0]?.remove();
+  button.querySelectorAll("[role=tooltip]")[0]?.remove();
+  button.removeAttribute("aria-describedby");
+  if (!last?.count) return;
+  const badge = document.createElement("span"), tip = document.createElement("span"), heading = document.createElement("strong");
+  badge.dataset.prompterCount = "";
+  badge.setAttribute("aria-hidden", "true");
+  badge.textContent = last.count;
+  tip.id = "prompter-changes";
+  tip.setAttribute("role", "tooltip");
+  heading.textContent = prompterChanges(last.count) + " since the last script";
+  tip.append(heading, (last.scope === "pickups" ? "Pickup script" : "Full script") +
+    " made " + createdAt(new Date(last.createdAt)) + ". Make a new one before you record.");
+  button.setAttribute("aria-describedby", tip.id);
+  button.append(badge, tip);
 }
 
 // One row per breakpoint; counts may arrive later. A tab click asks the caller
@@ -126,9 +148,11 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
       button.setAttribute("aria-label", next.getAttribute("aria-label"));
       button.replaceChildren(...next.childNodes);
     },
-    /** Only the Recording count changes, so the tab keeps its focus. */
-    updateRecording(recording) {
-      current = { ...current, recording };
+    /** Update both counts in place so the buttons keep their focus. */
+    updateRecording(recording, lastPrompter) {
+      current = { ...current, recording, lastPrompter };
+      const prompter = host.querySelectorAll("[data-prompter-btn]")[0];
+      if (prompter) showPrompterCount(prompter, lastPrompter);
       const button = host.querySelectorAll("[data-rec-btn]")[0];
       if (!button) return;
       const next = renderRow2(host.ownerDocument, renderedViewport, state, current).querySelectorAll("[data-rec-btn]")[0];

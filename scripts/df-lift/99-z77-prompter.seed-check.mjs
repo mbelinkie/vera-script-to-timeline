@@ -68,7 +68,10 @@ export default {
         await create.click();
         const madeResponse = await making;
         assert.equal(madeResponse.status(), 200);
-        assert.deepEqual(await madeResponse.json(), pair);
+        const { createdAt, ...madePair } = await madeResponse.json();
+        assert.match(createdAt, /^\d{4}-\d{2}-\d{2}T/u);
+        assert.ok(Number.isFinite(Date.parse(createdAt)), "Create returns the saved script date");
+        assert.deepEqual(madePair, pair, "Create preserves the complete preview payload");
         const downloadText = state.getByRole("button", { name: "Download prompter text" });
         await downloadText.waitFor({ state: "visible" });
         const downloading = next.waitForEvent("download");

@@ -39,6 +39,14 @@ const PRESENTER_RECORDINGS_SQL = readFileSync(new URL("../migrations/007_stt_pre
 export const PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST = createHash("sha256")
   .update(PRESENTER_RECORDINGS_SQL).digest("hex");
 
+export const PROJECT_PROMPTER_EXPORTS_MIGRATION = "stt_prompter_exports_011";
+const PROMPTER_EXPORTS_SQL = readFileSync(new URL("../migrations/011_stt_prompter_exports.sql", import.meta.url), "utf8");
+export const PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST = createHash("sha256").update(PROMPTER_EXPORTS_SQL).digest("hex");
+
+export const PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION = "stt_prompter_export_receipts_012";
+const PROMPTER_EXPORT_RECEIPTS_SQL = readFileSync(new URL("../migrations/012_stt_prompter_export_receipts.sql", import.meta.url), "utf8");
+export const PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION_DIGEST = createHash("sha256").update(PROMPTER_EXPORT_RECEIPTS_SQL).digest("hex");
+
 /** Part of applyProjectDocumentsMigration, so no host can have the table without these columns. */
 export const PROJECT_VERSION_STORAGE_MIGRATION = "stt_version_storage_009";
 const VERSION_STORAGE_SQL = readFileSync(new URL("../migrations/009_stt_version_storage.sql", import.meta.url), "utf8");
@@ -270,7 +278,7 @@ export async function applyProjectSubtitleCopiesMigration(db: SqlClient): Promis
   }
 }
 
-/** Forward-only presenter catalogue; run after 001. Existing tables are untouched. */
+/** Forward-only presenter catalogue and prompter exports; run after 001. */
 export async function applyProjectPresenterRecordingsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
@@ -291,6 +299,26 @@ export async function applyProjectPresenterRecordingsMigration(db: SqlClient): P
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,7,decode($2,'hex'))",
         [PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST],
       );
+    }
+    for (const [name, version, checksum, sql] of [
+      [PROJECT_PROMPTER_EXPORTS_MIGRATION, 11, PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST, PROMPTER_EXPORTS_SQL],
+      [PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION, 12, PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION_DIGEST, PROMPTER_EXPORT_RECEIPTS_SQL],
+    ] as const) {
+      const { rows } = await db.query<{ checksum: string; schema_version: number }>(
+        "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1", [name],
+      );
+      if (rows[0]) {
+        if (rows[0].checksum !== checksum || Number(rows[0].schema_version) !== version) {
+          throw new Error("project prompter exports migration checksum mismatch");
+        }
+      } else {
+        if (db.exec) await db.exec(sql);
+        else await db.query(sql);
+        await db.query(
+          "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,$2,decode($3,'hex'))",
+          [name, version, checksum],
+        );
+      }
     }
     await db.query("COMMIT");
   } catch (error) {

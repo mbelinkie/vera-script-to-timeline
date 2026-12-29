@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkedPickups, contextParts, firstWords, otherWarnings, passageCount, passageReasons, pickupRequest, readBlocks, readNoMore,
-  readToo, unlabeledPassages } from "../../packages/project-service-host/browser/next/z77-pickups-model.js";
+  readToo, recordingStatusKey, unlabeledPassages } from "../../packages/project-service-host/browser/next/z77-pickups-model.js";
 import { defaultPrompterOptions } from "../../packages/project-service-host/browser/next/z77-prompter-model.js";
 
 const digest = "sha256:" + "a".repeat(64), head = { projectId: "p", revision: 7, digest };
@@ -25,6 +25,14 @@ test("an answer for another version, or a damaged one, is refused", () => {
     { passages: [{ ...good.passages[0], lines: [] }] }, { passages: [{ ...good.passages[0], entries: [] }] }, { passages: [{ ...good.passages[0], after: {} }] }]) {
     assert.throws(() => checkedPickups({ ...good, ...bad }, head), undefined, JSON.stringify(bad));
   }
+});
+
+test("a saved pickup receipt matches the same recording status even when its JSON keys moved", () => {
+  const entries = [{ kind: "pickup", pickups: [{ id: "p", note: "Again" }] }, { kind: "changed" }];
+  const receipt = [{ pickups: [{ note: "Again", id: "p" }], kind: "pickup" }, { kind: "changed" }];
+  assert.equal(recordingStatusKey(entries), recordingStatusKey(receipt));
+  assert.notEqual(recordingStatusKey(entries), recordingStatusKey(receipt.toReversed()));
+  assert.notEqual(recordingStatusKey(entries), recordingStatusKey([{ kind: "changed" }, { kind: "changed" }]));
 });
 
 test("reasons use the Recording panel's words, and a shoot day stays that day in any time zone", () => {
