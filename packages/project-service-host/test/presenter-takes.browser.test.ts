@@ -656,10 +656,10 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       expect(await note().inputValue()).toBe(long);
       await clickKey("Done");
       await page.locator("[data-rec-btn]").click();
-      await page.getByText(long, { exact: false }).first().waitFor();
+      await page.locator('[data-z75-kind="changed"]').getByText(long, { exact: false }).waitFor();
       await page.locator("[data-prompter-btn]").click();
       await page.getByRole("button", { name: /^Pickups only/u }).waitFor();
-      await page.locator(".z77-passage").filter({ hasText: "Marked for pickup" }).filter({ hasText: long }).first().waitFor();
+      await page.locator(".z77-passage").filter({ hasText: "We crossed quickly." }).getByText(long, { exact: false }).waitFor();
       expect(await pageHasNoSideScroll(page)).toBe(true);
     } finally { await page.context().close(); }
 
