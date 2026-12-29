@@ -1,17 +1,27 @@
 import assert from "node:assert/strict";
 
+import { randomUUID } from "node:crypto";
+
+import { applyRowEditV2, type RowEditCommandV2 } from "@vera/contracts/authoring-v2-rows";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { CollaborationClient } from "../src/client.js";
-import { editRow, harness, link, settle } from "./helpers.js";
+import { decodeMessage } from "../src/protocol.js";
+import type { JsonObject } from "../src/tree.js";
+import { editRow, harness, link, server, settle } from "./helpers.js";
 
 function documentOf(client: CollaborationClient) {
   return client.read().document as unknown as ScriptDocumentV2;
 }
 
-function checkWords(document: ScriptDocumentV2, expected: string[][], action: string) {
+function checkWords(document: ScriptDocumentV2, expected: string[][], action: string, parked: string[][] = []) {
   const actual = document.activeDraft.blocks.flatMap(row => row.type === "narration" ? [row.text.split(/\s+/u)] : []);
+  const stash = (document.stash ?? []).flatMap(bundle => bundle.rows.map(row => {
+    assert.ok(row.type === "narration");
+    return row.text.split(/\s+/u);
+  }));
+  assert.deepEqual(stash, parked, "Stash words differ");
   assert.deepEqual(actual, expected, `${action}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 }
 
@@ -47,3 +57,306 @@ it.each(["drop", "double", "peer Undo", "reorder"])("detects %s", async fault =>
     await h.hub.close();
   }
 });
+
+// Each choice is an editing gesture or an interleaving of two gestures.
+// Row and word offsets refer to the current script, never random database IDs.
+type Step = {
+  kind: "type" | "same" | "different" | "delete" | "split" | "join" | "move" | "stash" | "unstash" |
+    "undo" | "redo" | "offline" | "reload" | "duplicate" | "restart" | "checkpoint";
+  by: 0 | 1;
+  row: number;
+  at: number;
+  id: number;
+};
+
+function generator(seed: number) {
+  let state = seed;
+  function pick(bound: number) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) % bound;
+  }
+  return (draft: string[][], parked: string[][], id: number): Step => {
+    const row = pick(draft.length);
+    const count = draft[row]!.length;
+    const choices: Step["kind"][] = ["type", "same", "undo", "redo", "offline", "reload", "duplicate", "restart", "checkpoint"];
+    if (draft.length > 1) choices.push("different", "join", "move");
+    if (draft.length > 1 && !parked.length) choices.push("stash");
+    if (parked.length) choices.push("unstash");
+    if (count > 1) choices.push("delete", "split");
+    const kind = choices[pick(choices.length)]!;
+    const at = kind === "split" ? 1 + pick(count - 1) : kind === "delete" ? pick(count) : pick(count + 1);
+    return { kind, by: pick(2) === 0 ? 0 : 1, row, at, id };
+  };
+}
+
+const initial = ["one two three", "four five six", "seven eight nine"];
+const startingWords = () => initial.map(text => text.split(" "));
+
+function rows(client: CollaborationClient) {
+  return documentOf(client).activeDraft.blocks.filter(row => row.type === "narration");
+}
+
+// Give the client the exact edit range like the writer does, including the
+// separating space. The independent account below deals only in whole words.
+function replace(client: CollaborationClient, row: number, at: number, word: string | null) {
+  const { tokens, text, id } = rows(client)[row]!;
+  const last = at === tokens.length - 1;
+  const start = word === null && last ? tokens[at - 1]!.endOffset : tokens[at]?.startOffset ?? text.length;
+  const end = word === null ? tokens[at + 1]?.startOffset ?? text.length : start;
+  const insertedText = word === null ? "" : at === tokens.length ? " " + word : word + " ";
+  client.change(root => {
+    const document = root.document as unknown as ScriptDocumentV2;
+    const block = document.activeDraft.blocks.find(item => item.id === id)!;
+    assert.ok(block.type === "narration");
+    block.text = text.slice(0, start) + insertedText + text.slice(end);
+    block.version++;
+  }, { rowId: id, startOffset: start, endOffset: end, insertedText });
+}
+
+function structural(client: CollaborationClient, command: RowEditCommandV2) {
+  const doc = documentOf(client);
+  const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0, command);
+  assert.ok(result.ok, JSON.stringify(result.diagnostics));
+  client.change(root => { root.document = result.document as unknown as JsonObject; });
+}
+
+function content(doc: ScriptDocumentV2) {
+  const copy = { ...doc } as unknown as JsonObject;
+  for (const field of ["liveHeadSequence", "liveStateVector", "liveContentHash"]) delete copy[field];
+  return copy;
+}
+
+async function session(seed: number, trace: Step[], replay?: Step[]) {
+  const options = { materializeDelayMs: 60_000 };
+  const h = await harness(initial, options);
+  const { projectId, owner, editor } = h;
+  let running = h as ReturnType<typeof server>;
+  const create = () => new CollaborationClient({ undoCaptureMs: 0 });
+  const actors = [owner, editor] as const;
+  const clients: [CollaborationClient, CollaborationClient] = [create(), create()];
+  let draft = startingWords();
+  const parked: string[][] = [];
+  const checkpointId = randomUUID();
+  const next = generator(seed);
+  const connect = (by: 0 | 1) => link(running.hub, projectId, actors[by], clients[by]);
+  const saved = async () => {
+    const status = await running.collaboration.flush(projectId);
+    assert.equal(status?.materialization, "current", JSON.stringify(status?.diagnostics));
+    return running.documents.getDocument(projectId, owner);
+  };
+  try {
+    const links = [await connect(0), await connect(1)];
+    const sync = () => settle(...links);
+    await sync();
+    const start = await saved();
+    await running.documents.createCheckpoint(projectId, owner, {
+      checkpointId, clientMutationId: randomUUID(), name: "Opening", sourceRevision: start.revision,
+    });
+    const verify = (action: string) => {
+      for (const client of clients) {
+        assert.equal(client.state, "synced", client.failure);
+        assert.equal(client.updateRefusals, 0);
+        checkWords(documentOf(client), draft, action, parked);
+      }
+      assert.deepEqual(documentOf(clients[0]), documentOf(clients[1]), "clients disagree");
+    };
+
+    for (let i = 0; i < (replay?.length ?? 14); i++) {
+      const step = replay ? replay[i]! : next(draft, parked, i);
+      trace.push(step);
+      const { kind, by, row, at, id } = step;
+      const other = by === 0 ? 1 : 0;
+      const client = clients[by], peer = clients[other];
+      const word = (who: number) => (who === 0 ? "alice" : "bob") + id;
+      const words = draft[row]!;
+      const blocks = rows(client);
+      const rowId = blocks[row]!.id;
+      const sectionId = h.document.activeDraft.blocks[0]!.id;
+      switch (kind) {
+        case "type":
+          replace(client, row, at, word(by));
+          words.splice(at, 0, word(by));
+          break;
+        case "delete":
+          replace(client, row, at, null);
+          words.splice(at, 1);
+          break;
+        case "split":
+          structural(client, { kind: "split_row", rowId, newRowId: randomUUID(),
+            at: { beforeTokenId: blocks[row]!.tokens[at]!.id } });
+          draft.splice(row + 1, 0, words.splice(at));
+          break;
+        case "join": {
+          const source = Math.max(row, 1);
+          structural(client, { kind: "join_rows", rowId: blocks[source]!.id, direction: "previous", words: null });
+          draft[source - 1]!.push(...draft.splice(source, 1)[0]!);
+          break;
+        }
+        case "move": {
+          const first = row !== 0;
+          structural(client, { kind: "move_rows", rowIds: [rowId], destination: { sectionId,
+            afterRowId: first ? null : blocks.at(-1)!.id, beforeRowId: first ? blocks[0]!.id : null } });
+          draft.splice(row, 1);
+          draft.splice(first ? 0 : draft.length, 0, words);
+          break;
+        }
+        case "stash":
+        case "unstash": {
+          const before = await saved();
+          await running.documents.applyExtrasOperation(projectId, actors[by], {
+            expectedRevision: before.revision, clientMutationId: randomUUID(),
+            operation: kind === "stash" ? { kind: "stash_rows", rowIds: [rowId], bundleId: randomUUID() } :
+              { kind: "restore_stash", bundleId: before.document.stash![0]!.id,
+                destination: { sectionId, afterRowId: blocks.at(-1)!.id, beforeRowId: null } },
+          });
+          if (kind === "stash") parked.push(...draft.splice(row, 1));
+          else draft.push(parked.pop()!);
+          await running.collaboration.flush(projectId);
+          break;
+        }
+        case "checkpoint": {
+          const before = await saved();
+          await running.documents.restoreCheckpoint(projectId, owner, checkpointId, {
+            expectedRevision: before.revision, clientMutationId: randomUUID(),
+          });
+          draft = startingWords();
+          parked.length = 0;
+          await running.collaboration.flush(projectId);
+          break;
+        }
+        case "restart":
+          await running.hub.close(true);
+          running = server(h.db, options);
+          links[0] = await connect(0);
+          links[1] = await connect(1);
+          break;
+        case "same":
+        case "different":
+        case "offline":
+        case "reload":
+        case "duplicate":
+        case "undo":
+        case "redo": {
+          // Both writers start from the same revision. Use different gaps so
+          // either delivery order must give the same sequence of words.
+          const away = kind === "offline" || kind === "reload";
+          const connection = links[by]!.connection;
+          const capture = kind === "duplicate" ? vi.spyOn(connection, "receive") : undefined;
+          if (away) links[by]!.drop();
+          replace(client, row, at, word(by));
+          words.splice(at, 0, word(by));
+          const target = kind === "different" ? (row + 1) % blocks.length : row;
+          const front = at !== 0;
+          replace(peer, target, front ? 0 : blocks[target]!.tokens.length, word(other));
+          const theirs = draft[target]!;
+          theirs.splice(front ? 0 : theirs.length, 0, word(other));
+          if (away) {
+            await sync();
+            const kept = client.unsentUpdate();
+            assert.ok(kept);
+            if (kind === "reload") {
+              client.destroy();
+              clients[by] = create();
+            }
+            links[by] = await connect(by);
+            await sync();
+            if (kind === "reload") assert.ok(clients[by].adopt(kept));
+          }
+          if (capture) {
+            await sync();
+            const frame = capture.mock.calls.find(([bytes]) => decodeMessage(bytes)?.type === "clientUpdate");
+            capture.mockRestore();
+            assert.ok(frame);
+            connection.receive(frame[0]);
+          }
+          if (kind === "undo" || kind === "redo") {
+            await sync();
+            verify("before Undo");
+            const index = words.indexOf(word(by));
+            client.undo();
+            words.splice(index, 1);
+            if (kind === "redo") {
+              await sync();
+              verify("Undo");
+              client.redo();
+              words.splice(index, 0, word(by));
+            }
+          }
+          break;
+        }
+      }
+      await sync();
+      verify(kind);
+    }
+
+    const head = await saved();
+    await sync();
+    verify("save");
+    assert.deepEqual(content(head.document), content(documentOf(clients[0])), "saved script differs");
+    clients[0].destroy();
+    clients[0] = create();
+    links[0] = await connect(0);
+    await sync();
+    verify("reload");
+    assert.deepEqual(content(head.document), content(documentOf(clients[0])), "reloaded script differs");
+  } finally {
+    for (const client of clients) client.destroy();
+    await running.hub.close();
+  }
+}
+
+// Try subsequences in increasing length, in their original order. A smaller
+// script that fails a different check (e.g. has no row to join) doesn't count.
+async function shortest<T>(steps: T[], fails: (candidate: T[]) => Promise<boolean>): Promise<T[]> {
+  async function search(prefix: T[], start: number, left: number): Promise<T[] | undefined> {
+    if (!left) return await fails(prefix) ? prefix : undefined;
+    for (let i = start; i <= steps.length - left; i++) {
+      const match = await search([...prefix, steps[i]!], i + 1, left - 1);
+      if (match) return match;
+    }
+  }
+  for (let length = 0; length < steps.length; length++) {
+    const match = await search([], 0, length);
+    if (match) return match;
+  }
+  return steps;
+}
+
+it("finds the shortest replay even when dropping one step at a time gets stuck", async () => {
+  const result = await shortest([1, 2, 3, 4], steps => Promise.resolve(
+    steps.length === 4 || steps.join() === "1,4" || steps.join() === "2,3,4"));
+  expect(result).toEqual([1, 4]);
+});
+
+function signature(error: unknown) {
+  if (!(error instanceof Error)) return String(error);
+  return error.message.split(/: expected |\n/u)[0];
+}
+
+// From packages/project-collaboration, e.g.
+// VERA_EDIT_SEED=100 VERA_EDIT_RUNS=100 npm test -- test/random-editing.test.ts
+const first = Number(process.env.VERA_EDIT_SEED ?? 1);
+const runs = Number(process.env.VERA_EDIT_RUNS ?? (process.env.VERA_EDIT_SEED ? 1 : 5));
+it("preserves both writers' words through seeded live editing", async () => {
+  assert.ok(Number.isSafeInteger(first) && first > 0 && first + runs <= 2 ** 32);
+  assert.ok(Number.isSafeInteger(runs) && runs > 0);
+  const counts = new Map<string, number>();
+  for (let seed = first; seed < first + runs; seed++) {
+    const trace: Step[] = [];
+    try {
+      await session(seed, trace);
+    } catch (error) {
+      console.error(`VERA_EDIT_SEED=${seed} ${JSON.stringify(trace)}`, error);
+      const steps = await shortest(trace, async candidate => {
+        try { await session(seed, [], candidate); }
+        catch (other) { return signature(other) === signature(error); }
+        return false;
+      });
+      throw new Error(`VERA_EDIT_SEED=${seed} shortest steps=${JSON.stringify(steps)}`, { cause: error });
+    }
+    for (const { kind } of trace) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  }
+  console.log(`Seeds ${first}..${first + runs - 1}`, Object.fromEntries(counts));
+}, process.env.VERA_EDIT_RUNS ? 2_000_000_000 : 55_000);
