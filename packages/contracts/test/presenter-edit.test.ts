@@ -1144,6 +1144,20 @@ describe("r5G jump cut repairs", () => {
     expect(presenterEdit(edit(document, keep!), takes).cuts[0]!.jumpCut).toBe("kept");
   });
 
+  it("uses the same take through a join after the script row was split", () => {
+    const document = saved();
+    const originalCut = presenterEdit(document, takes).cuts[0]!;
+    const broken = edit(document, { kind: "split_row", rowId: originalCut.rowId, newRowId: fresh(),
+      at: { beforeTokenId: originalCut.at.tokenId } });
+    const crossing = presenterEdit(broken, takes).cuts[0]!;
+    expect(crossing).toMatchObject({ jumpCut: "warns", betweenRows: true });
+    const reading = offers(broken).reading!;
+    const continuous = presenterEdit(edit(broken, reading.command), takes);
+    expect(continuous.cuts.find(cut => cut.at.tokenId === crossing.at.tokenId)?.jumpCut ?? null).toBeNull();
+    expect(continuous.plays.some(play => play.kind === "take" &&
+      play.pieces.some(piece => piece.rowId === crossing.after.rowId) && play.pieces.some(piece => piece.rowId === crossing.into.rowId))).toBe(true);
+  });
+
   it("uses known recording dimensions and the editor can explicitly release hand framing", () => {
     const document = saved();
     const equal = offers(document, { ...settings, width: 3840, height: 2160 });
@@ -1204,7 +1218,7 @@ describe("r5G jump cut repairs", () => {
       to: { type: "onscreen_placeholder", text: "Synthetic cover" } });
     expect(cut(filled)).toMatchObject({ jumpCut: null, cover: { overTheCut: true, toFill: false } });
     // Take 4 ends at sentence 3. Replace the cut with a take that runs through it.
-    const reading = offers(document).reading!.command;
+    const reading = offers(document, { ...settings, allowJumpCuts: true }).reading!.command;
     const emptied = edit(covered, reading);
     expect(card(emptied)).toBeUndefined();
     expect(rowAt(emptied).presenterCuts?.some(item => item.coverPayloadId === coverPayloadId)).toBeFalsy();
