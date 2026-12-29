@@ -2403,6 +2403,55 @@ def test_music_at_25_fps_without_a_measured_picture_tells_the_user_why(
 
 
 @pytest.mark.parametrize(
+    ("graphics", "sounds", "found"),
+    [
+        (["table"], ["music"], "a Table and Music"),
+        (["quote_box"], ["music"], "a quote box and Music"),
+        (["lower_third"], ["music"], "a lower third and Music"),
+        (["table", "quote_box"], ["music"], "a quote box and a Table and Music"),
+        (["table"], ["row_audio"], "a Table and sounds added to a row"),
+    ],
+)
+def test_music_with_a_graphic_says_they_cannot_be_built_together_yet(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    graphics: list[str],
+    sounds: list[str],
+    found: str,
+) -> None:
+    # The installed Table title has its own check, covered in test_table_native.
+    monkeypatch.setattr(workflow_v2, "_require_native_tables", lambda _events: None)
+
+    def configure(package: workflow_v2.VerifiedPackageV2) -> None:
+        events = package.view["events"]
+        audio = next(e for e in events if e["kind"] == "source_audio")
+        audio.update(kind=sounds[0], gainDb=None)
+        pictures = [e for e in events if e["kind"] == "primary_visual"]
+        for picture, kind in zip(pictures, graphics, strict=False):
+            picture["kind"] = kind
+
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        [],
+        action="preflight",
+        source_audio=True,
+        configure_package=configure,
+    )
+    assert adapter.calls == ["connected_facts"]
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    # What the build command prints.
+    with pytest.raises(NeedsAction) as error:
+        build_timeline_once._require_workflow_status(result, "preflight_passed")
+    assert str(error.value) == (
+        f"This script has {found}, which can't be built together yet. "
+        "Remove one or the other and build again."
+    )
+
+
+@pytest.mark.parametrize(
     ("attribute", "mutated", "expected"),
     [
         ("gain", 0, "event-properties"),

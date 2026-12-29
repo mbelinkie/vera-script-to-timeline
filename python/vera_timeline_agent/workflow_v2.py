@@ -4712,6 +4712,29 @@ _FIXED_GUARD_REFUSALS = frozenset(
 )
 
 
+_GRAPHIC_NAMES = {
+    "quote_box": "quote box",
+    "lower_third": "lower third",
+    "table": "Table",
+}
+_SOUND_NAMES = {"music": "Music", "row_audio": "sounds added to a row"}
+
+
+def _music_graphics_refusal(events: Sequence[Mapping[str, Any]]) -> str | None:
+    """Say which graphics can't share a build with Music or a row's own sounds."""
+    kinds = {event.get("kind") for event in events}
+    names = [name for kind, name in _GRAPHIC_NAMES.items() if kind in kinds]
+    # Sounds added to a row take the same route as Music.
+    sounds = [name for kind, name in _SOUND_NAMES.items() if kind in kinds]
+    if not names or not sounds:
+        return None
+    graphics = " and ".join(f"a {name}" for name in names)
+    return (
+        f"This script has {graphics} and {' and '.join(sounds)}, which can't be "
+        "built together yet. Remove one or the other and build again."
+    )
+
+
 def _require_native_tables(events: Sequence[Mapping[str, Any]]) -> None:
     for event in events:
         if event.get("kind") != "table":
@@ -5145,6 +5168,9 @@ def run_workflow_delivery_v2(
                     for event in stills
                 )
             ):
+                refusal = _music_graphics_refusal(view["events"])
+                if refusal is not None:
+                    result["refusal"] = refusal
                 raise WorkflowV2Error(
                     "native OTIO treatment lacks qualification on this Studio build"
                 )
