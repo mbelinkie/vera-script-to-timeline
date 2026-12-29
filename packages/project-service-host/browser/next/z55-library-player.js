@@ -4,6 +4,7 @@ import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
 import { APPROXIMATE_TIMES } from "./approximate-times.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
+import { libraryWords, setLibraryTrimOwner, libraryTrimMemory, selectedInRange, refreshLibraryButtons } from "./z41-library-selection.js";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
 
 const untrimmedHint = "Plays the logged range. Opening and closing changes nothing.";
@@ -244,6 +245,8 @@ export function mountLibraryPlayer(ctx) {
   if (!list || !saved?.actorId || !saved.requestHeaders) return;
   const doc = ctx.document, view = doc.defaultView;
   const projectId = saved.project.projectId;
+  const scriptModel = () => ctx.edits?.state()?.document ?? saved.head.document;
+  setLibraryTrimOwner(doc, saved.actorId, scriptModel());
   let current;
   let browserStorage;
   try { browserStorage = view.localStorage; } catch { /* session-only trim */ }
@@ -322,8 +325,10 @@ export function mountLibraryPlayer(ctx) {
     const controls = node("div", "z55-controls");
     controls.id = "trim-controls";
     const tools = node("div", "z55-actions z55-tools", undefined, controls);
-    const setIn = button("Set in", tools, () => { if (presented !== null) change("start", presented); });
-    const setOut = button("Set out", tools, () => { if (presented !== null) change("end", presented + 1); });
+    const setIn = button("Set in", tools, () => { if (presented !== null) change("start", presented); }, "Set in");
+    const setOut = button("Set out", tools, () => { if (presented !== null) change("end", presented + 1); }, "Set out");
+    const wordsLabel = node("span", "z55-selected-words", "", controls);
+    wordsLabel.hidden = true;
     const clearOut = button("Clear out", tools, () => change("end", description.totalFrames));
     const track = node("div", "z55-track", undefined, controls);
     track.dataset.trimtrack = "1";
@@ -342,6 +347,29 @@ export function mountLibraryPlayer(ctx) {
     const resize = button("⤡", panel, () => {}, "Resize the clip player; arrow keys adjust width");
     resize.className = "z55-resize";
     let description, position = 0, presented = null, expanded = canTrim, pending = false, gesture;
+    let normalModel, selectedModel, selectedMemory, entry;
+    function useSelection() {
+      if (!normalModel || pending || gesture) return;
+      const held = canTrim && libraryWords(doc, scriptModel());
+      entry = libraryTrimMemory(doc, scriptModel(), card, description, normalModel.committed(), held);
+      if (held && entry?.selected) {
+        if (selectedMemory !== entry.selected) {
+          selectedMemory = entry.selected;
+          selectedModel = createTrimModel(description, key, null);
+          selectedModel.begin(); selectedModel.update("start", selectedMemory.start); selectedModel.commit();
+        }
+        state.model = selectedModel;
+      } else state.model = normalModel;
+      return held;
+    }
+    const selectedMode = () => !!selectedModel && state.model === selectedModel;
+    function displayedRange() {
+      const held = libraryWords(doc, scriptModel());
+      const r = state.model.range();
+      if (!selectedMode() || !held) return { ...r, shortfall: 0 };
+      return selectedInRange(r.start, description.totalFrames, held.tokens.length, saved.runtimePace?.wpm, description.frameRate);
+    }
+    state.refreshWords = () => { if (alive() && normalModel && state.model && !pending && !gesture) { useSelection(); draw(); clamp(); } };
     const buttons = [play, trim, setIn, setOut, clearOut, inHandle, outHandle];
     trim.hidden = !canTrim; controls.hidden = !canTrim;
     trim.setAttribute("aria-expanded", String(expanded));
@@ -372,7 +400,19 @@ export function mountLibraryPlayer(ctx) {
     function seconds(n) { return (n * description.frameRate.denominator / description.frameRate.numerator).toFixed(1) + "s"; }
     function draw() {
       if (!state.model) return;
-      const r = state.model.range(), total = description.totalFrames;
+      const r = displayedRange(), total = description.totalFrames;
+      const held = selectedMode() && libraryWords(doc, scriptModel());
+      wordsLabel.hidden = !held;
+      wordsLabel.textContent = held ? "Selected words: “" + held.target.range.text.slice(held.target.range.startOffset, held.target.range.endOffset) + "”" : "";
+      wordsLabel.title = wordsLabel.textContent;
+      tools.classList.toggle("z55-three-point", Boolean(held));
+      setIn.textContent = held ? "Set in · " + seconds(r.start) + " · ◆ You set this" : "Set in";
+      setOut.textContent = held ? "Set out · " + seconds(r.end) + " · VERA works this out" : "Set out";
+      clearOut.hidden = Boolean(held);
+      if (held) hint.textContent = r.shortfall ? "⚠ " + seconds(r.shortfall) + " too short for selected words" :
+        "Selected words determine length. Set the in point; VERA works out the out point.";
+      else { const retained = normalModel?.committed();
+        hint.textContent = retained && (retained.start || retained.end !== total) ? "Plays your latest trim for this clip. Opening and closing changes nothing." : untrimmedHint; }
       panel.dataset.z55StartFrame = String(r.start); panel.dataset.z55EndFrame = String(r.end);
       if (presented === null) delete panel.dataset.z55Frame;
       else panel.dataset.z55Frame = String(presented);
@@ -381,7 +421,11 @@ export function mountLibraryPlayer(ctx) {
       inHandle.style.left = percent(r.start); outHandle.style.left = percent(r.end);
       head.style.left = percent(position); bar.style.width = percent(position);
       stamp.textContent = presented === null ? "—" : seconds(presented);
-      setIn.disabled = setOut.disabled = pending || !canTrim || presented === null;
+      setIn.disabled = pending || !canTrim || presented === null;
+      setOut.disabled = setIn.disabled || Boolean(held);
+      if (held) setOut.title = "Pinned out-point placement is not yet available for selected words.";
+      else setOut.removeAttribute("title");
+      outHandle.disabled = Boolean(held) || pending || !canTrim;
       readout.textContent = seconds(total) + " logged · in " + seconds(r.start) + " · out " + seconds(r.end) +
         " · " + seconds(r.end - r.start) + " selected";
       rangeLabel.textContent = expanded ? "auditioning 0.0s – " + seconds(total) +
@@ -391,7 +435,7 @@ export function mountLibraryPlayer(ctx) {
         handle.setAttribute("role", "slider");
         handle.setAttribute("aria-label", "Trim " + (edge === "start" ? "in" : "out"));
         handle.setAttribute("aria-valuemin", String(edge === "start" ? 0 : r.start + 1));
-        handle.setAttribute("aria-valuemax", String(edge === "start" ? r.end - 1 : total));
+        handle.setAttribute("aria-valuemax", String(edge === "start" ? (held ? total - 1 : r.end - 1) : total));
         handle.setAttribute("aria-valuenow", String(r[edge]));
         handle.setAttribute("aria-valuetext", seconds(r[edge]) + ", frame " + r[edge]);
       }
@@ -430,8 +474,21 @@ export function mountLibraryPlayer(ctx) {
         // tied to the dialog's abort signal (the request has its own timeout).
         state.saving = commitVerifiedTrim({ read, card, description, model, signal: new AbortController().signal,
           isCurrent: () => state.model === model });
-        saving.set(key, state.saving.catch(() => {}));
-        if (!await state.saving || !alive()) return;
+        const memory = selectedMemory;
+        const selectedEdit = model === selectedModel;
+        const retainedEntry = entry;
+        const completed = state.saving.then(ok => {
+          if (ok && retainedEntry) {
+            if (selectedEdit && retainedEntry.selected === memory) memory.start = model.committed().start;
+            if (!selectedEdit) retainedEntry.normal = model.committed();
+          }
+          return ok;
+        }, () => false);
+        if (retainedEntry) retainedEntry.pending = completed;
+        saving.set(key, completed);
+        if (!await completed) { fail(); return; }
+        refreshLibraryButtons(doc, scriptModel(), saved.runtimePace?.wpm);
+        if (!alive()) return;
         const retained = model.committed();
         hint.textContent = retained.start || retained.end !== description.totalFrames ? (persistent ?
           "Plays your latest trim for this clip. Opening and closing changes nothing." :
@@ -445,7 +502,7 @@ export function mountLibraryPlayer(ctx) {
       }
     }
     function change(edge, frame) {
-      if (!canTrim || !state.model || pending || gesture) return;
+      if (!canTrim || !state.model || pending || gesture || selectedMode() && edge === "end") return;
       state.model.begin(); state.model.update(edge, frame); draw(); void commit();
     }
     const trackFrame = event => {
@@ -454,7 +511,7 @@ export function mountLibraryPlayer(ctx) {
     };
     for (const [handle, edge] of [[inHandle,"start"], [outHandle,"end"]]) {
       handle.addEventListener("pointerdown", event => {
-        if (!canTrim || !state.model || pending || event.button !== 0) return;
+        if (!canTrim || !state.model || pending || event.button !== 0 || selectedMode() && edge === "end") return;
         event.preventDefault(); handle.focus(); handle.setPointerCapture(event.pointerId);
         state.model.begin(); gesture = { edge, id: event.pointerId, handle };
         state.transport.clear(); presented = null; draw();
@@ -512,7 +569,10 @@ export function mountLibraryPlayer(ctx) {
         if (!description) { fail(); return; }
         await saving.get(key);
         if (!alive()) return;
-        state.model = createTrimModel(description, key, storage);
+        normalModel = createTrimModel(description, key, storage);
+        state.model = normalModel;
+        useSelection();
+        refreshLibraryButtons(doc, scriptModel(), saved.runtimePace?.wpm);
         position = state.model.committed().start;
         const initial = state.model.committed();
         if (initial.start || initial.end !== description.totalFrames) hint.textContent = persistent ?
@@ -533,6 +593,8 @@ export function mountLibraryPlayer(ctx) {
       } catch { fail(); }
     })();
   }
+  const wordsChanged = () => current?.refreshWords?.();
+  doc.addEventListener("vera:library-words", wordsChanged);
   list.addEventListener("click", activate);
   list.addEventListener("keydown", activate);
   // A resize can replace card nodes but not their catalog owner. A hidden or
@@ -553,5 +615,5 @@ export function mountLibraryPlayer(ctx) {
   ctx.onScriptRedraw?.(() => { saved = ctx.savedProject; follow(); });
   observer.observe(ctx.frame, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-z40-hidden", "hidden"] });
   ctx.onResize(() => current?.clamp());
-  ctx.defer(() => { observer.disconnect(); list.removeEventListener("click", activate); list.removeEventListener("keydown", activate); close(false); });
+  ctx.defer(() => { doc.removeEventListener("vera:library-words", wordsChanged); observer.disconnect(); list.removeEventListener("click", activate); list.removeEventListener("keydown", activate); close(false); });
 }

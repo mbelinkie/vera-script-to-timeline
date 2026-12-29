@@ -15,7 +15,7 @@ import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, snapshotResearchCandidateV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
@@ -47,7 +47,7 @@ import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { readAuthorizedAudioSelection, resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, resolveResearchMedia, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
@@ -355,13 +355,19 @@ function savedPrompterReply({ output, createdAt, lastPrompter }: PrompterExportR
 function researchInsertRequest(value: unknown): (ResearchClipBrowserInsertV2 & { timelineProjectId: string;
   document: ScriptDocumentV2 }) | null {
   if (!record(value) || !exact(value, ["timelineProjectId", "document", "researchProjectId", "clipId",
-    "clipVersion", "expectedDocumentRevision", "placement"]) ||
+    "clipVersion", "expectedDocumentRevision", "placement", ...(Object.hasOwn(value, "trim") ? ["trim"] : [])]) ||
     !uuid(value.timelineProjectId) || !uuid(value.researchProjectId) || !uuid(value.clipId) ||
     !Number.isSafeInteger(value.clipVersion) || (value.clipVersion as number) < 1 ||
     !Number.isSafeInteger(value.expectedDocumentRevision) || (value.expectedDocumentRevision as number) < 0 ||
     !validateScriptDocumentV2(value.document).valid ||
     (value.document as ScriptDocumentV2).projectId?.toLowerCase() !== value.timelineProjectId.toLowerCase() ||
     !record(value.placement)) return null;
+  if (Object.hasOwn(value, "trim")) {
+    const trim = value.trim;
+    if (!record(trim) || !exact(trim, ["mediaReferenceId", "startFrame", "endFrame"]) ||
+        !uuid(trim.mediaReferenceId) || !Number.isSafeInteger(trim.startFrame) || !Number.isSafeInteger(trim.endFrame) ||
+        Number(trim.startFrame) < 0 || Number(trim.endFrame) <= Number(trim.startFrame)) return null;
+  }
   const placement = value.placement;
   if (placement.kind === "gap") {
     const destination = placement.destination;
@@ -2541,7 +2547,34 @@ export function createAuthoringHandler(
       } catch {
         return researchResponse(503, { error: "research_unavailable" });
       }
-      const result = insertResearchClipBrowserV2(body.document, candidate, body);
+      let binding: Awaited<ReturnType<typeof resolveResearchMedia>>["binding"] | undefined;
+      if (body.trim) {
+        if (!researchMedia || researchMedia.projectId !== body.timelineProjectId) {
+          return researchResponse(404, { error: "Verified Library media is unavailable for this script." });
+        }
+        try {
+          const pin = snapshotResearchCandidateV2(candidate);
+          if (pin.clipId !== body.clipId || pin.clipVersion !== body.clipVersion || pin.researchProjectId !== body.researchProjectId) {
+            return researchResponse(409, { error: "The logged clip changed." });
+          }
+          const cut = await resolveResearchMedia(researchMedia, pin, randomUUID(), randomUUID(), false, false, request.signal);
+          binding = cut.binding;
+          if (binding.mediaReferenceId !== body.trim.mediaReferenceId || binding.loggedStartFrame !== 0 ||
+              cut.sourceFrameMap?.decodedPackageFrameCount !== binding.loggedEndFrame || body.trim.endFrame > binding.loggedEndFrame) {
+            return researchResponse(409, { error: "The verified Library trim changed." });
+          }
+          await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
+          const fresh = await authorizedResearchClip(research, body.researchProjectId, body.clipId);
+          if (!fresh || !isDeepStrictEqual(snapshotResearchCandidateV2(fresh), pin)) {
+            return researchResponse(409, { error: "The logged clip changed." });
+          }
+          request.signal.throwIfAborted();
+        } catch (error) {
+          if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+          return researchResponse(422, { error: "Verified Library trim is unavailable." });
+        }
+      }
+      const result = insertResearchClipBrowserV2(body.document, candidate, body, undefined, binding);
       if (result.ok) lastSplit = null;
       return researchResponse(200, result);
     }

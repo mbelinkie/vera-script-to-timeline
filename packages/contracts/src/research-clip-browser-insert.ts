@@ -1,7 +1,7 @@
 /** Pure, one-revision bridge from an authorized Research candidate to a script picture. */
 import { randomUUID } from "node:crypto";
 
-import type { RowGapV2, ScriptDocumentV2 } from "./generated/contracts-v2.js";
+import type { ResearchFrameBindingV2, RowGapV2, ScriptDocumentV2 } from "./generated/contracts-v2.js";
 import { createResearchClipOccurrenceV2, type ResearchLoggedCandidateInputV2 } from "./authoring-v2-research-snapshot.js";
 import { isCoverageRefusalV2 } from "./authoring-v2-coverage.js";
 import { applyRowEditV2, type RowEditCommandV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
@@ -22,6 +22,7 @@ export interface ResearchClipBrowserInsertV2 {
   clipId: string;
   clipVersion: number;
   placement: ResearchClipBrowserDestinationV2;
+  trim?: { mediaReferenceId: string; startFrame: number; endFrame: number };
 }
 
 function refused(document: ScriptDocumentV2, code: string, message: string): RowEditResultV2 {
@@ -44,6 +45,7 @@ export function insertResearchClipBrowserV2(
   candidate: ResearchLoggedCandidateInputV2,
   request: ResearchClipBrowserInsertV2,
   makeId: () => string = randomUUID,
+  verifiedBinding?: ResearchFrameBindingV2,
 ): RowEditResultV2 & { rowCommands?: RowEditCommandV2[] } {
   if (!request || !candidate || !uuid.test(request.researchProjectId ?? "") ||
       !uuid.test(request.clipId ?? "") || !Number.isSafeInteger(request.clipVersion) || request.clipVersion < 1 ||
@@ -57,6 +59,12 @@ export function insertResearchClipBrowserV2(
     return refused(document, "ROW_REVISION_STALE", "The script changed before this clip was chosen.");
   }
   const placement = request.placement;
+  const trim = request.trim;
+  if (trim && (!verifiedBinding || verifiedBinding.mediaReferenceId !== trim.mediaReferenceId ||
+      verifiedBinding.clipId !== request.clipId || verifiedBinding.clipVersion !== request.clipVersion ||
+      !Number.isSafeInteger(trim.startFrame) || !Number.isSafeInteger(trim.endFrame) ||
+      trim.startFrame < verifiedBinding.loggedStartFrame || trim.endFrame > verifiedBinding.loggedEndFrame ||
+      trim.startFrame >= trim.endFrame)) return refused(document, "RESEARCH_TRIM_STALE", "The verified Library trim changed. Choose it again.");
   if (!placement || !["gap", "stash", "unattached", "selected_words"].includes(placement.kind)) {
     return refused(document, "RESEARCH_PLACEMENT_INVALID", "Choose a current script gap or narration row.");
   }
@@ -86,7 +94,9 @@ export function insertResearchClipBrowserV2(
   try {
     const occurrence = createResearchClipOccurrenceV2({
       rowId: nextId(), payloadId: nextId(), orderKey: `research-${nextId()}`, candidate,
-      // No frameBinding or selectedRange: logged milliseconds are not media frames.
+      // Only the host can supply frame authority, never the browser.
+      ...(trim && verifiedBinding ? { frameBinding: verifiedBinding,
+        selectedRange: { startFrame: trim.startFrame, endFrame: trim.endFrame } } : {}),
     });
     if (placement.kind === "gap") {
       return applyRowEditV2(document, request.expectedDocumentRevision, {

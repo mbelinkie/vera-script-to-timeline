@@ -1,3 +1,4 @@
+import { libraryTrimForIntent } from "./z41-library-selection.js";
 import { textRanges } from "../spellcheck-controller.js";
 // DF-50 (#1157): typing and Undo on the rebuilt script, as S03 r29 (carried in r36) does it.
 // The browser edits the focused narration natively; each input becomes one
@@ -875,7 +876,9 @@ export function createEdits({ document, status, remount }) {
     async placeFootage(intent, { current = () => true, undoFocus = null, after = null } = {}) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
+      const choice = await libraryTrimForIntent(document, owner.read().document, intent);
+      if (!choice.ok || writer !== owner || !current()) return { ok: false };
+      const result = await owner.drag(choice.trim ? { ...intent, trim: choice.trim } : intent, undoFocus, { current: () => writer === owner && current() });
       if (writer !== owner) return result;
       if (result.ok || result.committed) await redraw(after);
       if (writer === owner && result.ok && result.use) document.dispatchEvent(new document.defaultView.CustomEvent("vera:footage-jump", { detail: { use: result.use } }));
@@ -887,7 +890,9 @@ export function createEdits({ document, status, remount }) {
       if (!writer) return { ok: false };
       const owner = writer, picker = intent?.kind === "library-picker";
       const sequence = picker ? ++receiptSequence : null;
-      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
+      const choice = await libraryTrimForIntent(document, owner.read().document, intent);
+      if (!choice.ok || writer !== owner || !current()) return { ok: false };
+      const result = await owner.drag(choice.trim ? { ...intent, trim: choice.trim } : intent, undoFocus, { current: () => writer === owner && current() });
       if (owner !== writer) return result;
       await redraw(result.ok || result.committed ? after : null);
       if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
