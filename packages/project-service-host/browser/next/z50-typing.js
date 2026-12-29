@@ -603,6 +603,21 @@ export function createEdits({ document, status, remount }) {
       if (result.ok && choice === "update" && owner === writer) await redraw();
       return result;
     },
+    /** #2465: a version that only timed the words. Nobody asked for this now,
+     * so an open footage panel keeps its clip, and a local script being typed in is not redrawn. */
+    get canTakeUpTimed() { return !footage && !!writer?.canTakeUpTimed && (!!writer?.live || !editableProse(document.activeElement)); },
+    async takeUpTimed(use) {
+      const owner = writer;
+      if (!owner?.read().writable || !edits.canTakeUpTimed) return { ok: false };
+      const result = await owner.takeUpTimed(use);
+      // A shared script draws the save when it arrives, around whatever is being typed.
+      if (result.ok && owner === writer && !owner.live) {
+        // They may have clicked into a row while this was saving.
+        const prose = editableProse(document.activeElement);
+        await redraw(prose ? { rowId: prose.getAttribute("data-prose"), offset: caretOffset(prose, document.getSelection()) ?? 0 } : null);
+      }
+      return result;
+    },
     async bindFootage(basis, owner, focus) {
       const result = await writer.bindFootage(basis, owner, focus);
       if (result.ok) await redraw();
@@ -781,12 +796,18 @@ export function createEdits({ document, status, remount }) {
     stashClip: pin => writer?.stashClip(pin),
     stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
-    async stashCommand(resolve, label, focus, basis, research = false, after = focus) {
+    /** `beforeRedraw` runs once the edit is in the script. It names where focus goes instead of `after`,
+     * or returns false to leave the page as it is until the writer leaves what they are typing in. */
+    async stashCommand(resolve, label, focus, basis, research = false, after = focus, beforeRedraw) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.stashCommand(resolve, label, focus, basis, research, after);
       if (writer !== owner) return result;
-      if (result.ok || result.committed) await redraw(result.focus);
+      const saved = result.ok || result.committed;
+      const next = saved ? await beforeRedraw?.() : undefined;
+      if (writer !== owner) return result;
+      if (next === false) typedSinceMount = true;
+      else if (saved) await redraw(next ?? result.focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
@@ -941,6 +962,7 @@ export function decorateUndo(root, edits) {
   if (!button || !edits.state()) return;
   const state = edits.state();
   const title = undoTitle(state);
+  button.setAttribute("data-audit-controller", "true");
   button.removeAttribute("data-z11-unwired");
   button.setAttribute("aria-disabled", state.undo.length && (state.writable || state.commentUndo === true) ? "false" : "true");
   button.setAttribute("title", title);
@@ -1213,7 +1235,9 @@ export function mountUndoKeys(document, edits) {
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;
-    const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
+    // The shortlist checkbox saves to script history, just like a sentence button.
+    const field = target?.closest?.("input:not(.takes-tick[type=checkbox]), textarea, select") ||
+      (target?.isContentEditable && !editableProse(target));
     // The hidden input that holds typing during a remount is the controller's own, not another field.
     if (field && !edits.writingTarget(target)) return;
     event.preventDefault();

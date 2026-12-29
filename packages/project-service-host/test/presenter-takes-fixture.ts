@@ -4,6 +4,7 @@ import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysis
 import { presenterWordMarkV2 } from "@vera/contracts/presenter-choices";
 import { presenterScript } from "@vera/contracts/presenter-sentences";
 import { expect } from "vitest";
+import type { PresenterImportConfig } from "../src/presenter-import.js";
 import { accountFixture } from "./account-fixture.js";
 import { narration } from "./next-live-studio.js";
 
@@ -27,7 +28,9 @@ function wordsOf<T>([first, ...rest]: T[]): [T, ...T[]] {
   return [first, ...rest];
 }
 
-export async function takesFixture(crowded = false, choices = false, audioAlternate = false) {
+export async function takesFixture(crowded = false, { choices, imports, audioAlternate }: {
+  choices?: boolean; imports?: PresenterImportConfig; audioAlternate?: boolean;
+} = {}) {
   const { script: seed, submissions } = structuredClone(sample);
   if (choices) {
     const row = narration("The gate opened. We crossed slowly. The bell rang. The ferry waited. Its lamps glowed.");
@@ -79,7 +82,7 @@ export async function takesFixture(crowded = false, choices = false, audioAltern
     }
   }
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-    false, undefined, undefined, undefined, seed);
+    false, undefined, undefined, undefined, seed, undefined, undefined, imports && { imports, edit: () => {} });
   const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
   return {
     ...h, saved,

@@ -155,7 +155,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     let host = await startHost(true);
     setupHost = host;
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth);
+    const documents = new ProjectDocumentService(pool, auth, accountInfrastructure?.quoteTemplates);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,
       await auth.resolveActor({ issuer: localMode ? qaIssuer : "https://account.synthetic.test", subject: localMode ? who : subjects.get(who)! })] as const)));
     const document = seed ? structuredClone(seed) : (JSON.parse(readFileSync(new URL(

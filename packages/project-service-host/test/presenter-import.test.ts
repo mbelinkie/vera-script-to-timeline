@@ -164,9 +164,10 @@ it("lists what it finds while one file is unreadable, one matches nothing and on
 
     // Nothing in the script was said in this one, whichever sound it uses.
     const other = t.named(view, "other day.mov");
-    await t.act(`files/${other.fileId}/sync`, { sound: "camera", nudgeFrames: 0 });
+    await t.act(`files/${other.fileId}/sync`, { sound: "camera", nudgeFrames: 0, syncVersion: other.sync!.version });
     await t.until({ "other day.mov": "not_matched" });
     expect((await t.catalogue()).recordings).toHaveLength(1);
+    expect((await t.act(`files/${other.fileId}/remove`)).files.some(file => file.fileId === other.fileId)).toBe(false);
 
     // Each file has its own way on: this one was replaced and tried again.
     const damaged = t.named(view, "damaged.mov");
@@ -181,6 +182,8 @@ it("lists what it finds while one file is unreadable, one matches nothing and on
       .map((entry) => createHash("sha256").update(readFileSync(join(entry.parentPath, entry.name))).digest("hex"));
     expect(written.length).toBeGreaterThan(5);
     for (const { sha256 } of originals) expect(written).not.toContain(sha256);
+    await t.h.restart();
+    expect((await t.view()).files.some(file => file.fileId === other.fileId)).toBe(false);
   } finally { await t.stop(); }
 });
 
@@ -345,9 +348,11 @@ it("moves the sound without touching a choice, and can go back", async () => {
     const clip = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
     const before = await t.analysis(clip.published!.analysisId);
     const script = await t.h.documents.getDocument(t.h.projectId, t.h.actors.owner!);
+    let syncVersion = clip.sync!.version;
     const nudge = async (nudgeFrames: number) => {
-      await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames });
-      const { published } = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
+      await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames, syncVersion });
+      const { published, sync } = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
+      syncVersion = sync!.version;
       const { recordings } = await t.catalogue();
       expect(recordings).toHaveLength(1);
       expect(recordings[0]!.latestAnalysisId).toBe(published!.analysisId);
@@ -366,11 +371,11 @@ it("moves the sound without touching a choice, and can go back", async () => {
     expect(back.takes).toEqual(before.takes);
     expect(await t.h.documents.getDocument(t.h.projectId, t.h.actors.owner!)).toEqual(script);
     expect(t.runs()).toBe(1); // Nothing was recognised again.
-    const far = await t.call(`/presenter-import/files/${clip.fileId}/sync`, "editor", { sound: "separate", nudgeFrames: -200 });
+    const far = await t.call(`/presenter-import/files/${clip.fileId}/sync`, "editor", { sound: "separate", nudgeFrames: -200, syncVersion });
     expect([far.status, await far.json()]).toEqual([409, { error: "nudge_out_of_range" }]);
 
     // The camera's own sound means listening again, and the pairing is still on record.
-    await t.act(`files/${clip.fileId}/sync`, { sound: "camera", nudgeFrames: 0 });
+    await t.act(`files/${clip.fileId}/sync`, { sound: "camera", nudgeFrames: 0, syncVersion });
     await t.until({ "A001.mov": "done" });
     expect(t.runs()).toBe(2);
     expect((await t.catalogue()).recordings[0]).toMatchObject({ sync: { state: "own_sound", offsetMs: null }, separateSound: { name: "ZOOM0001.wav" } });
@@ -512,7 +517,7 @@ it("imports a whole shoot over 512 KB, then a pickup of a row that already has m
 
     // Moving the sound publishes it all again. Every take and reading is still
     // itself, even the one with no times to compare.
-    await t.act(`files/${shoot.fileId}/sync`, { sound: "separate", nudgeFrames: 3 });
+    await t.act(`files/${shoot.fileId}/sync`, { sound: "separate", nudgeFrames: 3, syncVersion: shoot.sync!.version });
     const nudged = t.named(await t.until({ "shoot.mov": "done" }), "shoot.mov").published!;
     expect(nudged.analysisId).not.toBe(first.analysisId);
     const moved = await t.analysis(nudged.analysisId);
@@ -590,7 +595,7 @@ it("serves the exact 29.97 frame range and synced sound through the private prev
     const clip = t.named(await t.until(done), name);
     expect(clip.sync!.frameRate).toBe("30000/1001");
     expect(clip.sync!.offsetMs).toBeCloseTo(500, 0);
-    await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames: 2 });
+    await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames: 2, syncVersion: clip.sync!.version });
     const current = t.named(await t.until(done), name);
     expect(current.previewProblem).toBeNull();
     const path = `/presenter-recordings/${current.published!.recordingId}/preview`;
@@ -692,7 +697,7 @@ it("serves the exact 29.97 frame range and synced sound through the private prev
     await t.h.auth.changeMembership(t.h.projectId, t.h.actors.owner!, t.h.actors.viewer!.principalId, null);
     expect((await nextBytes("bytes=64-127")).status).toBe(403);
 
-    await t.act(`files/${clip.fileId}/sync`, { sound: "camera", nudgeFrames: 2 });
+    await t.act(`files/${clip.fileId}/sync`, { sound: "camera", nudgeFrames: 2, syncVersion: current.sync!.version });
     await t.until(done);
     expect(await (await t.call(path + range)).json()).toMatchObject({
       audioKind: "camera", atFrameZero: { audio: { numerator: "0", denominator: "1" } },
@@ -714,7 +719,7 @@ it("maps nudged separate sound when the picture starts after the camera audio", 
     const done = { [name]: "done", [sound]: "done" };
     const clip = t.named(await t.until(done), name);
     expect(clip.sync!.offsetMs).toBe(500);
-    await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames: 2 });
+    await t.act(`files/${clip.fileId}/sync`, { sound: "separate", nudgeFrames: 2, syncVersion: clip.sync!.version });
     const current = t.named(await t.until(done), name);
     const response = await t.call(`/presenter-recordings/${current.published!.recordingId}/preview?startFrame=0&endFrame=1`);
     expect(response.status, await response.clone().text()).toBe(200);

@@ -233,6 +233,12 @@ function labels(projections: readonly TrimProjection[], orderedIds: readonly str
   return orderedIds.map((id, i) => ({ ...byId.get(id)!, rank: i + 1, label: letter(i + 1) }));
 }
 
+/** The page with its default camera: nothing in it is anchored to a word, so it
+ * needs no word timing to save, preview or build. */
+export function isDefaultYouTubeMoveV2(state: Pick<YouTubePresentationV2, "frames" | "groups">): boolean {
+  return state.frames.length === 0 && state.groups.length === 0;
+}
+
 /**
  * Resolve the complete authored candidate even when disabled, for edit
  * validation and independent review. Never return a partial evaluator input.

@@ -137,7 +137,7 @@ async function probeFrame(page: Page) {
 }
 
 it("plays the saved row and auditions an alternate in step, with steppers, Cancel and one Undo at 1024 × 768", async () => {
-  const h = await takesFixture(false, true);
+  const h = await takesFixture(false, { choices: true });
   let page: Page | undefined;
   try {
     const analysis = await h.publish(0), { document: script } = await h.saved();
@@ -216,7 +216,7 @@ it("plays the saved row and auditions an alternate in step, with steppers, Cance
 });
 
 it("keeps playing from an offline video into an audio-only reading and recovers blocked sound", async () => {
-  const h = await takesFixture(false, true, true);
+  const h = await takesFixture(false, { choices: true, audioAlternate: true });
   let page: Page | undefined;
   try {
     const analysis = await h.publish(0), { document } = await h.saved();
@@ -247,7 +247,7 @@ it("keeps playing from an offline video into an audio-only reading and recovers 
 });
 
 it("plays the suggested row without using any suggested readings", async () => {
-  const h = await takesFixture(false, true);
+  const h = await takesFixture(false, { choices: true });
   let page: Page | undefined;
   try {
     const analysis = await h.publish(0), saved = await h.saved();
