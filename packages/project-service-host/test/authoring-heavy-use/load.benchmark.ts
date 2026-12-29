@@ -13,7 +13,7 @@ import { HeavyUseReport, type Action } from "./report.js";
 
 const mode = process.env.VERA_HEAVY_USE_MODE ?? "postgres";
 const minutes = Number(process.env.VERA_HEAVY_USE_MINUTES ?? 60);
-const seed = Number(process.env.VERA_HEAVY_USE_SEED ?? randomInt(2 ** 32));
+const seed = Number(process.env.VERA_HEAVY_USE_SEED || randomInt(2 ** 32));
 if ((mode !== "memory" && mode !== "postgres") || !Number.isInteger(minutes) || minutes < 1 || minutes > 75 ||
     !Number.isInteger(seed) || seed < 0 || seed >= 2 ** 32) {
   throw new Error("Heavy use needs mode postgres or memory, 1–75 whole minutes, and a 32-bit unsigned seed");

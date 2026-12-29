@@ -7,6 +7,9 @@ on:
         description: Whole minutes of load (1–75)
         type: number
         default: 60
+      seed:
+        description: Optional unsigned 32-bit seed from a previous run
+        type: string
   pull_request:
     paths:
       - 'packages/project-service-host/test/authoring-heavy-use/**'
@@ -43,6 +46,7 @@ jobs:
         env:
           VERA_HEAVY_USE_MODE: postgres
           VERA_HEAVY_USE_MINUTES: ${{ inputs.minutes || 60 }}
+          VERA_HEAVY_USE_SEED: ${{ inputs.seed }}
           VERA_HEAVY_USE_OUTPUT: ${{ runner.temp }}/authoring-heavy-use
         run: npm exec --workspace @vera/project-service-host -- vitest run --config test/authoring-heavy-use/vitest.config.ts
       - name: Write job summary
