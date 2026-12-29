@@ -95,7 +95,7 @@ export function presenterPlayback(saved: ScriptDocumentV2, takes: PresenterTakes
   const joinIndex = cut ? spans.findIndex(span => span.kind === "take" && span.join) : -1;
   if (cut && joinIndex < 0) return null;
   return {
-    spans, ...(cut && { joinIndex }),
+    spans, ...(cut && { joinIndex, jumpAtCut: edit.cuts.some(item => item.at.tokenId === cut.at.tokenId && item.jumpCut === "warns") }),
     jumpCuts: edit.cuts.filter(cut => cut.jumpCut === "warns" && !cut.betweenRows)
       .map(cut => ({ after: cut.after.sentence, into: cut.into.sentence, insideSentence: cut.insideSentence })),
     uncertain: edit.timing.filter(issue => issue.rowId === rowId && !issue.settled).map(issue => issue.sentence),

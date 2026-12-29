@@ -36,14 +36,14 @@ export function renderTakesGrid(panel, view, row, number, actions) {
   playRow.setAttribute("aria-label", "Play row " + number);
   playRow.addEventListener("click", () => actions.play({ kind: "current", source: playRow }));
   const status = [
-    row.allChosen && "✓ All readings chosen",
+    row.allChosen && !row.jumpCuts && "✓ All readings chosen",
     row.missing > 0 && row.missing + (row.missing === 1 ? " sentence needs a take" : " sentences need takes"),
     row.noTakeChosen > 0 && row.noTakeChosen + " without a chosen take",
     row.jumpCuts > 0 && row.jumpCuts + (row.jumpCuts === 1 ? " jump cut" : " jump cuts"),
   ].filter(Boolean).join(" · ");
   header.append(title);
   if (detail) header.append(add("span", "takes-detail", detail));
-  if (status) header.append(add("span", "takes-badge" + (row.allChosen ? " takes-badge-ok" : ""), status));
+  if (status) header.append(add("span", "takes-badge" + (row.jumpCuts ? " takes-badge-warn" : row.allChosen ? " takes-badge-ok" : ""), status));
   else if (row.takes.length) header.append(add("span", "takes-badge", "Choose a take"));
   else header.append(add("span", "takes-badge", "No takes for this row"));
   header.append(playRow);

@@ -89,6 +89,7 @@ export function renderCutDock(panel, cut, actions) {
         select(selected);
         const preview = button("▶ Preview", source => actions.play(selected.side, framingName(selected.framing) + " " + selected.side, source));
         preview.setAttribute("aria-label", "Preview");
+        preview.dataset.cutPreview = "";
         line.append(group, preview);
         offers.append(line);
       }

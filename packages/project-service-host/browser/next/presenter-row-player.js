@@ -265,7 +265,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       toggle.disabled = replay.disabled = back.disabled = next.disabled = false;
       drawStrip(built.moments, range);
       if (cut) {
-        const stillJumps = answer.playback.jumpCuts.some(join => join.after === cut.after.sentence && join.into === cut.into.sentence);
+        const stillJumps = answer.playback.jumpAtCut;
         const savedLabel = cut.cover?.overTheCut && cut.cover.toFill ? "Footage to add"
           : cut.jumpCut === "kept" ? "Jump cut kept" : "";
         setText(warning, repair === "current" && savedLabel ? savedLabel : stillJumps ? "⚠ Jump cut" : "✓ Ordinary join");

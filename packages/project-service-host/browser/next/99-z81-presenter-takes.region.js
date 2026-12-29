@@ -269,7 +269,7 @@ export default {
         } catch { /* The menu explains when the cuts couldn't be checked. */ }
       }
       const save = (command, label, focus) => saveChoice(basis, command, label, focus);
-      let playRow, lastSentence, lastTake, ring, head, dockLifetime;
+      let playRow, lastSentence, lastTake, ring, head, dockLifetime, previewButton;
       const playLabel = "Play row " + number;
       function position(moment, fraction, range, take) {
         if (!moment && range) {
@@ -301,13 +301,27 @@ export default {
           head.style.setProperty("--takes-playhead", offset * 100 + "%");
         }
       }
+      function resetPreviewButton() {
+        if (!previewButton) return;
+        previewButton.textContent = "▶ Preview";
+        previewButton.setAttribute("aria-label", "Preview");
+        previewButton = null;
+      }
       function play(change) {
+        if (previewButton && change.source === previewButton) { player?.close(); return; }
+        resetPreviewButton();
+        if (change.source?.hasAttribute("data-cut-preview")) {
+          previewButton = change.source;
+          previewButton.textContent = "■ Previewing";
+          previewButton.setAttribute("aria-label", "Stop preview");
+        }
         if (change.kind === "current" && playRow.hasAttribute("data-stopping")) { player?.close(); return; }
         if (!player) {
           player = createPresenterRowPlayer({ host: body(), path: path.replace(/\/takes$/u, ""),
             headers: saved.requestHeaders, row, number, result, answers, save, onPosition: position,
             onClose(source) {
               player = null;
+              resetPreviewButton();
               position(null);
               endSelection?.audition(null);
               highlightCut();
