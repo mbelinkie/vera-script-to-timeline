@@ -20,7 +20,8 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
-import { presenterChoiceOptions, presenterEdit, type PresenterChoiceScope, type PresenterEditResult } from "@vera/contracts/presenter-edit";
+import { avoidNewPresenterJumpCuts, presenterChoiceOptions, presenterCutRepairs, presenterEdit, type PresenterChoiceScope,
+  type PresenterCutRepairs, type PresenterEditResult, type PresenterJumpCutSettings } from "@vera/contracts/presenter-edit";
 import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
@@ -571,7 +572,7 @@ export class PresenterRecordingsService {
   }
 
   async takeChoiceOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, scope: PresenterChoiceScope,
-    play?: "current" | "proposed") {
+    play: "current" | "proposed" | undefined, settings: PresenterJumpCutSettings) {
     const projectId = requireUuid(projectIdInput);
     const snapshot = await this.takesSnapshot(projectId, principal, expectedRevision);
     const { document, script } = snapshot;
@@ -579,14 +580,35 @@ export class PresenterRecordingsService {
       return { script, recordings: this.playbackRecordings(snapshot), playback: presenterPlayback(document, snapshot, scope.rowId) };
     }
     const options = presenterChoiceOptions(document, snapshot, scope, randomUUID);
+    for (const option of [options.use, options.whole, options.suggested]) {
+      if (option && "command" in option) option.command = avoidNewPresenterJumpCuts(document, snapshot, option.command, settings);
+    }
     if (play !== "proposed") return { script, options };
     const option = scope.takeId ? options.use : options.suggested;
     const command = option && "command" in option ? option.command : undefined;
     const playback = command || options.auditionCurrent
-      ? presenterPlayback(document, snapshot, scope.rowId, command, Boolean(scope.takeId))
+      ? presenterPlayback(document, snapshot, scope.rowId, command, Boolean(scope.takeId) &&
+        !command?.changes.some(change => change.kind === "frame_reading"))
       : null;
     return { script, options, playback, recordings: this.playbackRecordings(snapshot),
       ...(scope.takeId === undefined && { takes: this.takesView(projectId, snapshot) }) };
+  }
+
+  async cutRepairOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, rowId: string,
+    tokenId: string, repair: "current" | "reading" | "before" | "after" | "release" | undefined, settings: PresenterJumpCutSettings) {
+    const snapshot = await this.takesSnapshot(requireUuid(projectIdInput), principal, expectedRevision);
+    const { document, script } = snapshot;
+    const edit = presenterEdit(document, snapshot);
+    const cut = edit.cuts.find(cut => cut.rowId === rowId && cut.at.tokenId === tokenId);
+    if (!cut) return { script };
+    const repairs: PresenterCutRepairs = repair === "current" ? { framing: [] }
+      : presenterCutRepairs(document, snapshot, edit, cut, settings, randomUUID);
+    if (!repair) return { script, repairs };
+    const command = repair === "reading" ? repairs.reading?.command : repair === "release" ? repairs.release :
+      repairs.framing.find(offer => offer.side === repair)?.command;
+    if (repair !== "current" && !command) return { script };
+    return { script, command, playback: presenterPlayback(document, snapshot, rowId, command, false, cut),
+      recordings: this.playbackRecordings(snapshot) };
   }
 
   /** The saved edit and its evidence are read under one authorized snapshot. */

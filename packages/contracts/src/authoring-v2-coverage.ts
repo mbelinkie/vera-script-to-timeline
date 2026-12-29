@@ -414,6 +414,7 @@ export function setOnCameraFramingRangeV2(
   endTokenId: string,
   framing: OnCameraFramingV2,
   framingBy?: "vera",
+  releaseHand = false,
 ): CoverageEditOutcomeV2 | CoverageRefusalV2 {
   const sequence = row.primaryVisualSequence;
   if (!sequence) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no primary visual sequence.");
@@ -434,13 +435,13 @@ export function setOnCameraFramingRangeV2(
     return refusal("FRAMING_NO_CAMERA_WORDS", "A visual covers all of the selected words. Choose words that are On Camera.");
   }
   const differs = (shot: { framing: OnCameraFramingV2; chosen: FramingChoice }) =>
-    shot.framing !== framing || (chosen === "hand" && shot.chosen !== "hand");
+    shot.framing !== framing || (chosen === "hand" && shot.chosen !== "hand") || (releaseHand && shot.chosen === "hand");
   const changing = selected.filter(differs);
   const recut = cutaways.filter(differs);
   if (changing.length === 0 && recut.length === 0) {
     return refusal("FRAMING_UNCHANGED", `These words are already ${framing === "wide" ? "Wide" : "Tight"}.`);
   }
-  if (chosen === "vera" && [...changing, ...recut].some((shot) => shot.chosen === "hand")) {
+  if (chosen === "vera" && !releaseHand && [...changing, ...recut].some((shot) => shot.chosen === "hand")) {
     return refusal("FRAMING_SET_BY_HAND", "The framing of these words was set by hand, so VERA leaves it alone.");
   }
   const passages = runs.flatMap((run): Passage[] => {

@@ -240,8 +240,14 @@ function applyCommand(
       ));
     case "change_visual_type":
       return lifecycleInRow(document, command.blockId, command.slotId, (row) => changeVisualTypeV2(row, command.slotId, command.to));
-    case "delete_visual":
-      return lifecycleInRow(document, command.blockId, command.slotId, (row) => deleteVisualV2(row, command.slotId));
+    case "delete_visual": {
+      const row = findRow(document, command.blockId);
+      const slot = row?.primaryVisualSequence?.slots.find(slot => slot.id === command.slotId);
+      const payloadId = slot?.kind === "content" && slot.payload.kind !== "on_camera" ? slot.payload.payloadId : null;
+      const cover = payloadId !== null && document.activeDraft.blocks.some(block =>
+        block.type === "narration" && block.presenterCuts?.some(cut => cut.coverPayloadId === payloadId));
+      return lifecycleInRow(document, command.blockId, command.slotId, (row) => deleteVisualV2(row, command.slotId, cover));
+    }
     case "move_payload":
       return movePayload(document, expectedVersion, command);
     case "delete_slot":

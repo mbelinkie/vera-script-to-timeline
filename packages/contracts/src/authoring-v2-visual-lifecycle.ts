@@ -178,6 +178,7 @@ export function addVisualOnSelectionV2(
   startTokenId: string,
   endTokenId: string,
   visualType: Extract<VisualSequenceEditCommandV2, { kind: "add_visual_on_selection" }>["visualType"],
+  description = "No visual has been chosen for these words.",
 ): VisualLifecycleResultV2 {
   const version = row.primaryVisualSequence?.version;
   if (version === undefined) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no picture sequence.", row.id);
@@ -207,7 +208,7 @@ export function addVisualOnSelectionV2(
   // The existing Attach/Change functions mutate rows on success; never expose
   // their intermediate changes or version bumps to the caller on failure.
   const scratch = structuredClone(row);
-  const source = { kind: "undefined" as const, payloadId, description: "No visual has been chosen for these words." };
+  const source = { kind: "undefined" as const, payloadId, description };
   const initial = retypeVisualPayloadV2(source, {
     type: visualType === "visual_undefined" ? "need_to_find" : visualType,
   });
@@ -238,7 +239,7 @@ export function addVisualOnSelectionV2(
 }
 
 /** Delete (D100): On Camera fills the words; the row's last visual leaves Visual Undefined on them instead. */
-export function deleteVisualV2(row: NarrationBlockV2, slotId: string): VisualLifecycleResultV2 {
+export function deleteVisualV2(row: NarrationBlockV2, slotId: string, restoreCamera = false): VisualLifecycleResultV2 {
   const waiting = (row.unattachedVisuals ?? []).find((item) => item.slotId === slotId);
   if (waiting) {
     dropWaiting(row, slotId);
@@ -256,7 +257,7 @@ export function deleteVisualV2(row: NarrationBlockV2, slotId: string): VisualLif
   const others = sequence.slots.some((candidate) =>
     candidate.kind === "content" && candidate.id !== slotId && candidate.payload.kind !== "on_camera") ||
     (row.unattachedVisuals ?? []).length > 0;
-  if (others) return unplace(row, slotId);
+  if (others || restoreCamera) return unplace(row, slotId);
   if (slot.payload.kind === "undefined") {
     return refusal("VISUAL_UNDEFINED_LAST", "This row's only card is already Visual Undefined, so there is nothing left to delete.", slotId);
   }
