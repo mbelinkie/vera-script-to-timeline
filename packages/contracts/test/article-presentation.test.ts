@@ -8,7 +8,7 @@ import type { ArticlePresentationV2, NarratedVisualPayloadV2, NarrationBlockV2, 
 function fixture() {
   const row: NarrationBlockV2 = {
     type: "narration", id: randomUUID(), orderKey: "1", text: "The news is here", version: 1,
-    tokens: [..."The news is here".matchAll(/\S+/gu)].map(m => ({ id: randomUUID(), value: m[0], startOffset: m.index!, endOffset: m.index! + m[0].length })),
+    tokens: [..."The news is here".matchAll(/\S+/gu)].map(m => ({ id: randomUUID(), value: m[0], startOffset: m.index, endOffset: m.index + m[0].length })),
     overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [],
   };
   const hash = "sha256:" + "a".repeat(64);
@@ -41,10 +41,10 @@ describe("article presentation saved intent", () => {
     state.captureVersion = "old";
     expect(articlePresentationProblem(payload)).toMatch(/exact saved capture/);
     state.captureVersion = articlePin(payload)!.captureVersion;
-    state.groups[0]!.boxes[0]!.y = 4800;
+    state.groups[0]!.boxes[0].y = 4800;
     expect(articlePresentationProblem(payload)).toMatch(/inside/);
-    state.groups[0]!.boxes[0]!.y = 4200;
-    state.groups[0]!.boxes[0]!.id = state.frames[0]!.id;
+    state.groups[0]!.boxes[0].y = 4200;
+    state.groups[0]!.boxes[0].id = state.frames[0]!.id;
     expect(articlePresentationProblem(payload)).toMatch(/distinct IDs/);
   });
   it("does not accept overlapping holds, changed words or unrecognized request fields", () => {

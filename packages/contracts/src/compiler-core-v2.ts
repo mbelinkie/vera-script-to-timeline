@@ -792,7 +792,7 @@ function bindArticleFrames(dependencies: CompilerDependenciesV2, articles: Retur
     delivery.shots.reduce((sum, shot) => sum + shot.frameCount, 0) <= 18000 &&
     expected.every(shot => delivery.shots.filter(candidate => sameJson(candidate, shot)).length === 1);
   if (!matches || articles.diagnostics.length) {
-    diagnostics.push(spotlightUnavailable(expected[0]?.payloadId ?? delivery.shots[0]!.payloadId,
+    diagnostics.push(spotlightUnavailable(expected[0]?.payloadId ?? delivery.shots[0].payloadId,
       "Article frame delivery differs from its exact capture or recorded shot."));
     return;
   }
