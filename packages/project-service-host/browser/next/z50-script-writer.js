@@ -607,19 +607,18 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         : row.unattachedVisuals.find(item => item.slotId === slotId);
     };
     const original = slot(mounted, oldCard);
-    if (original.payload.researchClip) {
-      return oldCard.occurrence === "content" && mounted === current && resolveMoveCard(current, oldCard)
-        ? Object.freeze({ ...newCard, draftId: current.activeDraft.id ?? null, revision: state.revision, digest: state.digest }) : null;
-    }
-    if (original.payload.researchStill) return null;
-    const captured = Object.freeze({ ...newCard, draftId: current.activeDraft.id ?? null });
-    if (resolveMoveCard(current, oldCard)) return captured;
+    const pinned = !!original.payload.researchClip;
+    if (original.payload.researchStill || pinned && oldCard.occurrence !== "content") return null;
+    const captured = Object.freeze({ ...newCard, draftId: current.activeDraft.id ?? null,
+      ...(pinned && { revision: state.revision, digest: state.digest }) });
+    if ((!pinned || mounted === current) && resolveMoveCard(current, oldCard)) return captured;
     let cursor = current;
     while (cursor !== mounted) {
       const step = typingTransitions.get(cursor);
       const card = captureNarratedCard(cursor, basis.rowId, slotId, payloadId);
-      if (!step || step.generation !== nonTypingGeneration || step.rowId !== basis.rowId ||
+      if (!step || step.generation !== nonTypingGeneration ||
           !card || card.sequenceId !== oldCard.sequenceId || card.occurrence !== oldCard.occurrence ||
+          (step.rowId !== basis.rowId && (!pinned || !resolveMoveCard(step.before, card))) ||
           cursor.activeDraft.id !== mounted.activeDraft.id ||
           !same(slot(cursor, card).payload, original.payload) ||
           !same(slot(cursor, card).relation ?? null, original.relation ?? null)) return null;
@@ -1367,8 +1366,18 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       rowId, caret: edit.startOffset + edit.insertedText.length,
       ...(exact && !cleared ? { draftEdit: { rowId, ...edit } } : {}), continueUndo: merge, groupTyping: !!kind,
       shown: !paint && !relocated && text === before && row?.text === after })) return refused("This text changed before the edit was saved.");
-    if (typing && exact && !cleared && !relocated && same(live.document(), result.document))
-      rememberTyping(basis, live.document(), rowId);
+    if (typing && exact && !cleared && !relocated) {
+      const committed = live.document();
+      let matches = same(committed, result.document);
+      // The live binding can omit explicit spoken:true on the edited row's tokens.
+      if (!matches && row.tokens.some(token => token.spoken === true)) {
+        const tokens = row.tokens.map(({ spoken, ...token }) => spoken === true ? token : { ...token, ...(spoken !== undefined && { spoken }) });
+        const activeDraft = result.document.activeDraft;
+        const blocks = activeDraft.blocks.map(block => block === row ? { ...row, tokens } : block);
+        matches = same(committed, { ...result.document, activeDraft: { ...activeDraft, blocks } });
+      }
+      if (matches) rememberTyping(basis, committed, rowId);
+    }
     historyChanged();
     if (!queued) document = live.document();
     group = kind && !cleared && row.type === "narration"

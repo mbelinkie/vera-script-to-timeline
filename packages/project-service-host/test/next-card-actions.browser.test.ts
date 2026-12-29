@@ -197,6 +197,33 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     });
   }, 180_000);
 
+it("#2296 Editor can change a pinned shot's type straight after typing", async () => {
+  const { doc, row, slot } = boundPrimaryFixture();
+  await opened(await pinnedFixture(doc), async ({ h, open }) => {
+    const page = await open("editor");
+    await caret(page, row.id, row.text.length);
+    await page.keyboard.type(" today");
+    await chooseShotType(page, slot.id);
+    const savedRow = async () => (await saved(h)).document.activeDraft.blocks.find(block => block.id === row.id);
+    await expect.poll(savedRow, poll).toMatchObject({ text: row.text + " today" });
+    const typed = await saved(h);
+    const typedRow = typed.document.activeDraft.blocks.find(block => block.id === row.id);
+    await confirmShotType(page, "needfind");
+    await page.locator(`[data-z32-row="${row.id}"][data-z32-kind="need-to-find"]`).waitFor();
+    expect((await saved(h)).revision).toBe(typed.revision + 1);
+
+    await undo(page);
+    await page.locator(`[data-vmore="${slot.id}"]`).waitFor({ state: "attached" });
+    const restored = await saved(h);
+    expect(restored.revision).toBe(typed.revision + 2);
+    const restoredRow = restored.document.activeDraft.blocks.find(block => block.id === row.id);
+    if (typedRow?.type !== "narration" || restoredRow?.type !== "narration") throw new Error("Missing narration");
+    expect(restoredRow.text).toBe(typedRow.text);
+    expect(restoredRow.tokens).toEqual(typedRow.tokens);
+    expect(restoredRow.primaryVisualSequence?.slots).toEqual(typedRow.primaryVisualSequence?.slots);
+  });
+}, 90_000);
+
 it("#2296 refuses a confirmed shot choice held behind a second editor's saved choice", async () => {
   const { doc, row, slot } = boundPrimaryFixture();
   await opened(await pinnedFixture(doc), async ({ h, open }) => {
