@@ -33,11 +33,11 @@ it("shows plain Research metadata and reports missing or changed local previews 
     const page = await browser.newPage();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.evaluate(async (source) => {
-      const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-      try { Object.assign(window, { fixture: await import(url) as unknown }); }
+    await page.evaluate(`(async () => {
+      const url = URL.createObjectURL(new Blob([${JSON.stringify(bundle.outputFiles[0]!.text)}], { type: "text/javascript" }));
+      try { window.fixture = await import(url); }
       finally { URL.revokeObjectURL(url); }
-    }, bundle.outputFiles[0]!.text);
+    })()`);
     const plain = plainOccurrence(800000);
     const logged = researchOccurrence(800100, false);
     const cards = await page.evaluate(({ blocks, stashRow }) => {
@@ -175,13 +175,9 @@ it("places each plain clip through the host, reloads it in a fresh tab, and undo
           destination: { sectionId: null, afterRowId: anchor.id, beforeRowId: null } } };
       const head = await saved();
       await page.locator("[data-narration-editor][contenteditable=true]").first().waitFor();
-      const placed = await page.evaluate(async input => {
-        const entry = "/app.js";
-        const { queueResearchClipInsert } = await import(/* @vite-ignore */ entry) as {
-          queueResearchClipInsert: (request: typeof input) => Promise<boolean>;
-        };
-        return queueResearchClipInsert(input);
-      }, insertion);
+      const placed = await page.evaluate<boolean>(
+        `import("/app.js").then(app => app.queueResearchClipInsert(${JSON.stringify(insertion)}))`,
+      );
       expect(placed).toBe(true);
       await expect.poll(async () => (await saved()).document.activeDraft.blocks[1])
         .toMatchObject({ type: "visual_only", researchClip: pin });
@@ -226,7 +222,7 @@ it("plays a stored local preview from classic Stash and shows relink when it is 
   const browser = await chromium.launch();
   try {
     const context = await browser.newContext();
-    await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11),
+    await context.addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11),
       url: h.origin, httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage();
     await page.goto(h.origin + "/classic?project=" + h.projectId);

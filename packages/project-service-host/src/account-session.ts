@@ -352,18 +352,17 @@ export function createAccountAuthoringHandler(
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
-          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown; action?: unknown; stashClipRowId?: unknown;
+          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown; action?: unknown;
         } | null;
         projectId ??= body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
-        const mediaReadWithoutLease = !writeSessionId && request.method === "POST" &&
-          url.pathname === "/authoring/research-media" && (body?.action === "frame" ||
-            (body?.action === "saved" && typeof body.stashClipRowId === "string"));
-        if (!projectId || (!writeSessionId && !mediaReadWithoutLease)) return reply(403, { error: "write_session_required" });
+        const cardFrameWithoutLease = !writeSessionId && request.method === "POST" &&
+          url.pathname === "/authoring/research-media" && body?.action === "frame";
+        if (!projectId || (!writeSessionId && !cardFrameWithoutLease)) return reply(403, { error: "write_session_required" });
         // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
         const reads = /\/research-(?:library-media|footage-overlap|clip-prior-use|trim-timing)$/u.test(url.pathname) ||
           url.pathname.endsWith("/research-media") && body?.action !== "bind";
-        const action = mediaReadWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
+        const action = cardFrameWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
         await auth.authorizeRequest(projectId, principal, action, writeSessionId || undefined);
         if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
           if (!body?.liveHead) return reply(409, { error: "live_head_required" });
