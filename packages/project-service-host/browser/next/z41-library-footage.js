@@ -173,6 +173,7 @@ export function mountLibraryFootage(ctx) {
     }
     target.append(...next);
     nodes = next;
+    controller.refresh?.();
   }
   render();
   ctx.onResize(render);

@@ -75,10 +75,14 @@
   outline-offset: 1px;
 }
 
-/* Place in script is hidden until it has keyboard focus (r36 style-focus). */
-#next-side-panel [data-z41-card] [data-fplace]:focus-visible {
+/* #2476: reserve the same button footprint in every selection state. */
+#next-side-panel [data-z41-card] [data-fplace] {
   position: static;
-  width: auto;
+  width: 154px;
+  min-width: 154px;
+  max-width: 154px;
+  box-sizing: border-box;
+  white-space: nowrap;
   height: 24px;
   margin: 0;
   padding: 0 8px;
@@ -89,6 +93,9 @@
   background: #ffffff;
   color: #2b2f36;
   font: 600 11px/1 Inter, sans-serif;
+  outline: none;
+}
+#next-side-panel [data-z41-card] [data-fplace]:focus-visible {
   outline: 2px solid #c49b50;
   outline-offset: 1px;
 }
@@ -193,3 +200,5 @@
 
 /* The Library uses the shared Stash chooser, with r36 gold radios. */
 [data-library-footage-place] input[type="radio"] { accent-color: #c49b50; }
+
+::highlight(vera-library-words) { background-color: #f4e1b9; color: #2b2f36; }

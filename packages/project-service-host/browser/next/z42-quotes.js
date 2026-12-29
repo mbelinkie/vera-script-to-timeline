@@ -1,3 +1,4 @@
+import { refreshLibraryButtons } from "./z41-library-selection.js";
 import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { appendImportMark } from "./library-import-mark.js";
 import { canEditAuthoring } from "./authoring-role.js";
@@ -206,6 +207,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
     nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, uses, readOnly: !ctx.edits?.writable || !canEditAuthoring(saved.headerContext?.role), placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
       ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role) }));
     list.append(...nodes);
+    refreshLibraryButtons(ctx.document, ctx.edits?.state()?.document ?? saved.head.document, saved.runtimePace?.wpm);
     list.setAttribute("data-z42-state", "available");
   }
   function render() {

@@ -3,7 +3,7 @@
 import { rowGaps, rowLabel, rowSections } from "../row-model.js";
 import { captureLibraryCard, captureLibraryGap, captureMoveRow, captureWordDrop,
   resolveUnattachedDrop, resolveWordDrop } from "./z53-card-drag-model.js";
-import { readSelection } from "./z51-selection-toolbar.js";
+import { libraryWords, libraryWordsStale, trackLibraryWords, refreshLibraryButtons } from "./z41-library-selection.js";
 import { renderPlacementDialog } from "./z57-stash-placement.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { beatName } from "./z56-sort-model.js";
@@ -103,20 +103,16 @@ export function mountFootagePlacement(ctx, list, owned) {
   const live = () => !disposed && ctx.savedProject === saved && ctx.slots.get("libraryFootage") === list;
   const acquire = () => { if (!hold) hold = edits?.holdBlurRefresh?.(); };
   const release = () => { view.clearTimeout(pressTimer); pressTimer = null; const fn = hold; hold = null; void fn?.(); };
-  function rememberSelection() {
-    const root = ctx.slots.get("z20Root"), current = model();
-    if (!root || !current?.activeDraft?.blocks) return;
-    const hit = readSelection(root, document.getSelection(), { caret: true });
-    if (!hit) return; // Focus left the script: retain the last exact selection.
-    const raw = hit.target, row = current.activeDraft.blocks.find(block => block.id === raw?.rowId);
-    selected = raw && row && raw.selection.start !== raw.selection.end ? captureWordDrop(current, {
-      ...raw, selected: true, rowVersion: row.version, sequenceVersion: row.primaryVisualSequence?.version,
-    }) : null;
+  function refresh(readNative = false) {
+    const root = ctx.slots.get("z20Root");
+    selected = trackLibraryWords(document, root, model(), { readNative })?.target ?? null;
+    refreshLibraryButtons(document, model(), saved.runtimePace?.wpm);
   }
+  function rememberSelection() { refresh(true); }
   function close(restore = true) {
     const old = active;
     active = null;
-    old?.node.remove();
+    old?.node?.remove();
     for (const [node, inert] of old?.background ?? []) node.inert = inert;
     old?.button.setAttribute("aria-expanded", "false");
     releaseOverlay(document, close);
@@ -177,6 +173,21 @@ export function mountFootagePlacement(ctx, list, owned) {
     acquire();
     // selectionchange can still be on its way when the button is pressed from the keyboard.
     rememberSelection();
+    if (libraryWordsStale(document, model())) { release(); announce("The selected words changed. Select them again."); return; }
+    const kept = libraryWords(document, model());
+    if (kept) {
+      const source = captureLibraryCard(model(), catalog(), card);
+      if (!source) { release(); return; }
+      const target = kept.target;
+      const focus = { selector: '[data-z41-card=' + JSON.stringify(card.clipId) + '] [data-fplace]' };
+      const intent = { kind: "library-selected", source, target };
+      const info = active = { button, root, card, pending: true };
+      void edits.placeFootage(intent, { undoFocus: focus, after: focus,
+        current: () => active === info && edits.writable && currentCard(root, card) &&
+          Boolean(resolveWordDrop(model(), target)) &&
+          JSON.stringify(libraryWords(document, model())?.target) === JSON.stringify(target) }).finally(() => { if (active === info) close(false); });
+      return;
+    }
     const chooser = footageChoices(model(), catalog(), card, selected);
     if (!chooser) { release(); return; }
     claimOverlay(document, close);
@@ -211,15 +222,21 @@ export function mountFootagePlacement(ctx, list, owned) {
     if (!hit) return;
     event.preventDefault();
     event.stopPropagation();
+    if (active?.pending) return;
     if (active?.button === hit.button) { close(true); return; }
     if (active) close(false);
     if (hit.button.hasAttribute("data-fplace")) showPlacement(hit.root, hit.button, hit.card);
     else { release(); showUses(hit.root, hit.button, hit.card); }
   }
   function pointerdown(event) {
-    if (active && !active.node.contains(event.target) && !active.button.contains(event.target) && !active.ui) close(false);
+    if (active?.node && !active.node.contains(event.target) && !active.button.contains(event.target) && !active.ui) close(false);
     // r36: a press outside the placement window dismisses it. Focus returns to Place in script….
     if (active?.ui && !active.pending && !active.ui.dialog.contains(event.target)) { event.preventDefault(); close(true); return; }
+    const script = ctx.slots.get("z20Root");
+    if (script?.contains(event.target) && !active?.pending && !event.target.closest?.("[data-cmt-selbar]")) {
+      trackLibraryWords(document, script, model(), { clear: true });
+      refreshLibraryButtons(document, model(), saved.runtimePace?.wpm);
+    }
     const hit = trigger(event.target);
     if (!active && hit?.button.hasAttribute("data-fplace") && event.button === 0) { rememberSelection(); acquire(); }
   }
@@ -227,7 +244,14 @@ export function mountFootagePlacement(ctx, list, owned) {
     if (!active && hold) pressTimer = view.setTimeout(release, 0);
   }
   function keydown(event) {
-    if (!active) return;
+    if (!active) {
+      const script = ctx.slots.get("z20Root");
+      if (script?.contains(event.target) && !event.shiftKey && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Escape"].includes(event.key)) {
+        trackLibraryWords(document, script, model(), { clear: true });
+        refreshLibraryButtons(document, model(), saved.runtimePace?.wpm);
+      }
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault(); event.stopImmediatePropagation();
       if (!active.pending) close(true);
@@ -240,7 +264,7 @@ export function mountFootagePlacement(ctx, list, owned) {
           event.preventDefault(); nodes[event.shiftKey ? nodes.length - 1 : 0]?.focus();
         }
       }
-    } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+    } else if (active.node && ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
       const items = [...active.node.querySelectorAll("button")], at = items.indexOf(document.activeElement);
       if (at < 0) return;
       event.preventDefault();
@@ -250,7 +274,7 @@ export function mountFootagePlacement(ctx, list, owned) {
     }
   }
   function focusin(event) {
-    if (active && !active.ui && !active.node.contains(event.target) && event.target !== active.button) close(false);
+    if (active?.node && !active.ui && !active.node.contains(event.target) && event.target !== active.button) close(false);
     if (active?.ui && !active.ui.dialog.contains(event.target)) active.ui.focus();
   }
   const listeners = [[list, "click", click], [document, "selectionchange", rememberSelection],
@@ -258,7 +282,7 @@ export function mountFootagePlacement(ctx, list, owned) {
     [document, "pointercancel", pointerend, true], [document, "focusin", focusin, true],
     [view, "keydown", keydown, true]];
   for (const [target, type, handler, capture] of listeners) target.addEventListener(type, handler, capture);
-  return { close, dispose() {
+  return { close, refresh, dispose() {
     disposed = true;
     close(false);
     for (const [target, type, handler, capture] of listeners) target.removeEventListener(type, handler, capture);

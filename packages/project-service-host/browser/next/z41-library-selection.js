@@ -1,0 +1,141 @@
+// Keep exact committed narration identities while a Library control has focus.
+// The queued writer still independently resolves the current row and sequence.
+import { captureWordDrop, resolveWordDrop } from "./z53-card-drag-model.js";
+import { proseRange, readSelection } from "./z51-selection-toolbar.js";
+
+const kept = new WeakMap();
+const trimOwners = new WeakMap();
+const trimIdentity = (source, model) => JSON.stringify([model.projectId, model.id, source.projectId, source.clipId, source.clipVersion]);
+const wordsIdentity = held => held && JSON.stringify([held.target.row.rowId, held.target.row.sequenceId, held.tokens]);
+
+export function setLibraryTrimOwner(document, actorId, model) {
+  const key = JSON.stringify([actorId, model?.projectId, model?.id]);
+  const previous = trimOwners.get(document);
+  if (previous?.key !== key) trimOwners.set(document, { key, clips: new Map() });
+}
+
+function trimEntry(document, model, source, create = false) {
+  const owner = trimOwners.get(document);
+  if (!owner || !model || !source) return null;
+  const key = trimIdentity(source, model);
+  if (create && !owner.clips.has(key)) owner.clips.set(key, {});
+  return owner.clips.get(key) ?? null;
+}
+
+export function libraryTrimMemory(document, model, source, description, normal, held) {
+  const entry = trimEntry(document, model, source, true);
+  if (!entry) return null;
+  if (entry.description?.mediaReferenceId !== description.mediaReferenceId || entry.description?.totalFrames !== description.totalFrames) {
+    delete entry.selected; delete entry.pending;
+  }
+  entry.description = description;
+  entry.normal = { ...normal };
+  const words = wordsIdentity(held);
+  if (words && entry.selected?.words !== words) entry.selected = { words, start: normal.start };
+  return entry;
+}
+
+export async function libraryTrimForIntent(document, model, intent) {
+  const source = intent?.kind === "library-picker" && intent.media === "clip" ? intent.source :
+    ["library-selected", "library-unattached", "library-gap"].includes(intent?.kind) ? intent.source : null;
+  const entry = trimEntry(document, model, source);
+  if (!entry) return { ok: true };
+  if (entry.pending && !await entry.pending) return { ok: false };
+  const destination = intent.kind === "library-picker" ? intent.destination?.target : intent.target;
+  const selected = intent.kind === "library-selected" || intent.kind === "library-picker" && intent.destination?.mode === "selected";
+  const held = libraryWords(document, model);
+  const sameWords = selected && held && destination?.range &&
+    destination.range.rowId === held.target.range.rowId && destination.range.startTokenId === held.target.range.startTokenId &&
+    destination.range.endTokenId === held.target.range.endTokenId;
+  const range = selected ? { start: sameWords && entry.selected?.words === wordsIdentity(held) ? entry.selected.start : entry.normal.start,
+    end: entry.description.totalFrames } : entry.normal;
+  if (!range || range.start < 0 || range.start >= range.end || range.end > entry.description.totalFrames) return { ok: false };
+  return { ok: true, trim: { mediaReferenceId: entry.description.mediaReferenceId, startFrame: range.start, endFrame: range.end } };
+}
+
+export function selectedInRange(start, total, wordCount, wpm, rate) {
+  const length = Number.isFinite(wpm) && wpm > 0 ? Math.ceil(wordCount * 60 / wpm * rate.numerator / rate.denominator) : null;
+  const inFrame = Math.max(0, Math.min(total - 1, Math.round(start)));
+  return { start: inFrame, end: length === null ? total : Math.min(total, inFrame + length),
+    shortfall: length === null ? 0 : Math.max(0, inFrame + length - total) };
+}
+const tokensIn = (row, range) => row.tokens.filter(t => t.spoken !== false &&
+  t.endOffset > range.startOffset && t.startOffset < range.endOffset).map(t => [t.id, t.value, t.startOffset, t.endOffset]);
+
+export function captureLibraryWords(model, raw) {
+  const row = model?.activeDraft?.blocks.find(block => block.id === raw?.rowId);
+  if (!row || raw.selection.start === raw.selection.end) return null;
+  const target = captureWordDrop(model, { ...raw, selected: true, rowVersion: row.version,
+    sequenceVersion: row.primaryVisualSequence?.version });
+  return target ? { target, tokens: tokensIn(row, target.range) } : null;
+}
+
+// Rebase only unchanged text, identical sequence, and every original spoken
+// token. A picture insertion/undo can change versions without changing words.
+export function refreshLibraryWords(model, held) {
+  if (!held || model?.projectId !== held.target.row.projectId || model?.id !== held.target.row.documentId) return null;
+  const { rowId, text, selection } = held.target.range;
+  const current = captureLibraryWords(model, { rowId, text, selection });
+  return current && current.target.row.sequenceId === held.target.row.sequenceId &&
+    JSON.stringify(current.tokens) === JSON.stringify(held.tokens) && resolveWordDrop(model, current.target) ? current : null;
+}
+
+export function libraryWords(document, model) {
+  const held = kept.get(document);
+  if (!held || model?.projectId !== held.target.row.projectId || model?.id !== held.target.row.documentId) return null;
+  return refreshLibraryWords(model, held);
+}
+
+export function libraryWordsStale(document, model) {
+  const held = kept.get(document);
+  return !!held && model?.projectId === held.target.row.projectId && model?.id === held.target.row.documentId && !libraryWords(document, model);
+}
+
+export function trackLibraryWords(document, root, model, { clear = false, readNative = true } = {}) {
+  if (clear) {
+    kept.delete(document);
+    for (const entry of trimOwners.get(document)?.clips.values() ?? []) delete entry.selected;
+  }
+  else if (readNative && root && model && root.contains(document.activeElement)) {
+    const hit = readSelection(root, document.getSelection(), { caret: true });
+    if (hit) {
+      const held = hit.target && captureLibraryWords(model, hit.target);
+      if (held) {
+        if (wordsIdentity(held) !== wordsIdentity(kept.get(document))) {
+          for (const entry of trimOwners.get(document)?.clips.values() ?? []) delete entry.selected;
+        }
+        kept.set(document, held);
+      } else if (hit.bad) kept.delete(document);
+    }
+  }
+  const held = libraryWords(document, model);
+  const highlights = document.defaultView?.CSS?.highlights;
+  if (highlights) {
+    const prose = held && root?.querySelector('[data-prose=' + JSON.stringify(held.target.row.rowId) + ']');
+    const range = prose && proseRange(prose, held.target.range);
+    if (range) highlights.set("vera-library-words", new document.defaultView.Highlight(range));
+    else highlights.delete("vera-library-words");
+  }
+  return held;
+}
+
+export function refreshLibraryButtons(document, model, wpm) {
+  const held = libraryWords(document, model), stale = libraryWordsStale(document, model);
+  for (const button of document.querySelectorAll('#next-side-panel [data-fplace], #next-side-panel [data-q30place]:not([aria-disabled="true"])')) {
+    let text = held || stale ? "Add to selected words" : "Place in script…";
+    const clip = button.closest("[data-z41-card]");
+    if (held && clip && Number.isFinite(wpm) && wpm > 0) {
+      // Only display the precise warning once the clip geometry has been verified.
+      for (const [key, entry] of trimOwners.get(document)?.clips ?? []) {
+        if (JSON.parse(key)[3] !== clip.getAttribute("data-z41-card") || !entry.description) continue;
+        const { totalFrames, frameRate } = entry.description;
+        const { shortfall } = selectedInRange(entry.selected?.start ?? entry.normal.start, totalFrames, held.tokens.length, wpm, frameRate);
+        if (shortfall) text = "⚠ Add · " + (shortfall * frameRate.denominator / frameRate.numerator).toFixed(1) + "s too short";
+        break;
+      }
+    }
+    if (button.textContent !== text) button.textContent = text;
+    button.setAttribute("aria-label", text);
+  }
+  document.dispatchEvent(new document.defaultView.CustomEvent("vera:library-words"));
+}
