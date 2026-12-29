@@ -45,7 +45,7 @@ import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authori
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
-import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
+import { readAuthorizedAudioSelection, resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
@@ -1015,6 +1015,7 @@ export function createAuthoringHandler(
   const launchProof = randomBytes(32);
   const clipAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin);
   const stashAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "stash");
+  const fileAudioReceipts = clipAudioReceiptCodec(randomBytes(32), origin, "file");
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
@@ -1269,7 +1270,8 @@ export function createAuthoringHandler(
     const isResearchInsert = path === RESEARCH_INSERT && request.method === "POST";
     const isResearchClipAudioPrepare = path === "/research-clip-audio-prepare" && request.method === "POST";
     const isResearchClipAudio = path === "/research-clip-audio-insert" && request.method === "POST";
-    const isResearchAudio = path === "/research-audio-insert" && request.method === "POST";
+    const isResearchAudioPrepare = path === "/research-audio-prepare" && request.method === "POST";
+    const isResearchAudio = (path === "/research-audio-insert" || isResearchAudioPrepare) && request.method === "POST";
     const isStillInsert = path === "/research-still-insert" && request.method === "POST";
     const isQuoteInsert = path === "/research-quote-insert" && request.method === "POST";
     const isResearchStashAudioPrepare = path === "/research-stash-audio-prepare" && request.method === "POST";
@@ -2404,7 +2406,9 @@ export function createAuthoringHandler(
       if (!record(body) || !exact(body, ["timelineProjectId", "document", "researchProjectId",
         ...(isResearchAudio ? ["itemId", "itemVersion", "sourceVersion", "role"] : ["clipId", "clipVersion", "authorizationConfirmed"]),
         "expectedDocumentRevision", "placement", "cueId", policyRequest ? "overlapPolicy" : "acknowledgeNarrationOverlap",
-        ...(isResearchClipAudio ? ["preparedReceipt"] : [])]) ||
+        // A page loaded before #2444 still places a saved file without a receipt.
+        ...(isResearchClipAudio || isResearchAudio && !isResearchAudioPrepare && Object.hasOwn(body, "preparedReceipt")
+          ? ["preparedReceipt"] : [])]) ||
         !uuid(body.timelineProjectId) || !uuid(body.researchProjectId) || !uuid(body.cueId) ||
         (isResearchAudio ? !uuid(body.itemId) || !revision(body.itemVersion) || body.itemVersion === 0 ||
           !revision(body.sourceVersion) || body.sourceVersion === 0 ||
@@ -2439,23 +2443,46 @@ export function createAuthoringHandler(
         await research.authorizeTimelineProject(projectId, "edit_document");
         const rate = await researchAudioFrameRate(researchMedia, projectId);
         let prepared: PreparedResearchMusic;
+        const { row, tokens, first, last } = destination;
+        const placement = body.placement;
+        const researchProjectId = body.researchProjectId.toLowerCase();
+        const fingerprint = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
+        // Exclude the whole-document revision: unrelated edits may advance it
+        // while acquisition runs. Bind the exact selected row and word range.
+        const selection = fingerprint([row.id, row.version, row.primaryVisualSequence?.version,
+          row.text, placement.startTokenId, placement.endTokenId,
+          tokens.slice(first, last + 1).map(token => [token.id, token.value])]);
         if (isResearchAudio) {
-          prepared = await resolveResearchAudioSource(research, researchMedia, projectId,
-            body.researchProjectId.toLowerCase(), (body.itemId as string).toLowerCase(), body.itemVersion as number, role, body.sourceVersion as number);
+          const itemId = (body.itemId as string).toLowerCase();
+          const itemVersion = body.itemVersion as number;
+          const sourceVersion = body.sourceVersion as number;
+          const identity = fingerprint([projectId, document.id, researchProjectId, itemId, itemVersion, sourceVersion, role,
+            body.cueId, body.acknowledgeNarrationOverlap]);
+          if (isResearchAudioPrepare || !Object.hasOwn(body, "preparedReceipt")) {
+            prepared = await resolveResearchAudioSource(research, researchMedia, projectId,
+              researchProjectId, itemId, itemVersion, role, sourceVersion);
+            if (isResearchAudioPrepare) {
+              return researchResponse(200, { ok: true, preparedReceipt: fileAudioReceipts.seal({
+                identity, selection, source: prepared.source, durationSamples: prepared.durationSamples,
+              }) });
+            }
+          } else {
+            const receipt = fileAudioReceipts.open(body.preparedReceipt);
+            if (!receipt || receipt.identity !== identity) {
+              return researchResponse(422, { error: "The prepared audio receipt is invalid or expired." });
+            }
+            if (receipt.selection !== selection) return staleSelection("The selected narration changed. Select the words again.");
+            const live = await readAuthorizedAudioSelection(research, projectId, researchProjectId, itemId, itemVersion, role, sourceVersion);
+            if (!isDeepStrictEqual(live.selection, receipt.source.researchSelection)) {
+              return researchResponse(409, { error: "The saved audio selection changed. Choose the item again." });
+            }
+            prepared = receipt;
+          }
         } else {
-          const { row, tokens, first, last } = destination;
-          const placement = body.placement;
-          const researchProjectId = body.researchProjectId.toLowerCase();
           const clipId = (body.clipId as string).toLowerCase();
           const clipVersion = body.clipVersion as number;
-          const fingerprint = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
-          // Exclude the whole-document revision: unrelated edits may advance it
-          // while acquisition runs. Bind the exact selected row and word range.
           const identity = fingerprint([projectId, document.id, researchProjectId, clipId, clipVersion,
             body.cueId, body.authorizationConfirmed, policyRequest ? body.overlapPolicy : body.acknowledgeNarrationOverlap]);
-          const selection = fingerprint([row.id, row.version, row.primaryVisualSequence?.version,
-            row.text, placement.startTokenId, placement.endTokenId,
-            tokens.slice(first, last + 1).map(token => [token.id, token.value])]);
           if (isResearchClipAudioPrepare) {
             prepared = await resolveResearchClipAudioSource(research, researchMedia, projectId,
               researchProjectId, clipId, clipVersion, request.signal);
