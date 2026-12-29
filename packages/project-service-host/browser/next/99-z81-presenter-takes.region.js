@@ -213,7 +213,7 @@ export default {
         coverNotice?.remove();
       });
       coverNotice.append(message, show);
-      frame.append(coverNotice);
+      body().append(coverNotice);
       const notice = coverNotice;
       view.setTimeout(() => { if (!notice.contains(document.activeElement)) notice.remove(); }, 8000);
     });
