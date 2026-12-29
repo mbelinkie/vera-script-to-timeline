@@ -889,3 +889,42 @@ test("Sorting keyboard and cross-panel drag use only current contiguous row iden
   zone.listeners.get("drop")(event); assert.equal(calls.length, 2);
   dispose();
 });
+
+test("summary expansion is singular, trial-bound, nonmutating and independent of selection", async () => {
+  const { createSortInteraction } = await import("../../packages/project-service-host/browser/next/z56-sorting.js");
+  const blocks = ["a", "b", "c"].map(id => ({ id, type: "narration", text: id, tokens: [], primaryVisualSequence: { slots: [] } }));
+  const document = { activeDraft: { blocks }, stash: [] };
+  const original = structuredClone(document);
+  let state = { document, writable: true, busy: false, pending: true };
+  const writes = [];
+  const trial = { read: () => state, move: x => writes.push(x), undo: () => writes.push("undo"),
+    accept: () => writes.push("accept"), discard: () => writes.push("discard") };
+  const interaction = createSortInteraction({ head: { document }, sortTrial: trial }, {}, () => {});
+  interaction.toggle("a");
+  assert.equal(interaction.toggleSummary("b"), true);
+  assert.equal(interaction.expanded(), "b");
+  assert.deepEqual(interaction.selected(), ["a"]);
+  assert.equal(interaction.toggleSummary("c"), true);
+  assert.equal(interaction.expanded(), "c");
+  assert.equal(interaction.toggleSummary("missing"), false);
+  assert.equal(interaction.toggleSummary("c"), true);
+  assert.equal(interaction.expanded(), null);
+  interaction.toggleSummary("b");
+  assert.equal(interaction.collapseSummary(), "b");
+  assert.deepEqual(interaction.selected(), ["a"]);
+  interaction.toggleSummary("b");
+  state = { ...state, busy: true };
+  assert.equal(interaction.toggleSummary("c"), false);
+  assert.equal(interaction.collapseSummary(), null);
+  state = { ...state, busy: false, writable: false };
+  assert.equal(interaction.toggleSummary("c"), false);
+  state = { ...state, writable: true, document: { activeDraft: { blocks: [blocks[2], blocks[0]] }, stash: [] } };
+  interaction.reconcile();
+  assert.equal(interaction.expanded(), null);
+  assert.deepEqual(interaction.selected(), ["a"]);
+  const readOnly = createSortInteraction({ head: { document } }, {}, () => {});
+  assert.equal(readOnly.toggleSummary("a"), false);
+  assert.equal(readOnly.expanded(), null);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(document, original);
+});

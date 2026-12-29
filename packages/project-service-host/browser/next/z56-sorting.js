@@ -17,6 +17,22 @@ import * as tileMore from "./z56-sort-tile-more.generated.js";
 import { instantiate as tabpanelShell } from "./z56-sort-tabpanel.generated.js";
 import { instantiate as pageShell } from "./z56-sort-page.generated.js";
 import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
+import { createZ20Block } from "./z20-row-frame.js";
+import { z20Blocks } from "./z20-model.js";
+import { insertCard } from "./z20-card-order.js";
+import { createNarrationRow } from "./narration-region.js";
+import { capTemplates as bracketTemplates, mountAnnotations } from "./z22-annotations.js";
+import { cameraTemplates, renderCamera } from "./z30-on-camera.js";
+import { fullCameraCards } from "./z30-on-camera-data.js";
+import { createFootageCard, footageTemplate, paintFootageFrame } from "./z31-footage.js";
+import { footageOccurrences } from "./z31-footage-model.js";
+import { createZ32Card, z32Template } from "./z32-card-renderer.js";
+import { z32Rows } from "./z32-card-model.js";
+import { createGraphicCard, graphicTemplate } from "./z33-graphics.js";
+import { savedGraphics } from "./z33-graphics-data.js";
+import { capTemplates as connectorTemplates, mountConnectors } from "./z34-connectors.js";
+import { createReturn, z35Templates } from "./z35-visual-chrome.js";
+import { compactReturns, projectReturnCards } from "./z35-data.js";
 import { draftGapChoices } from "../stash-actions.js";
 import { confirmSortingSources } from "./z68-research.js";
 import { extraCueRows, extraCueSelection, extraTransferOperations } from "./z68-extras-model.js";
@@ -295,7 +311,7 @@ function wordElements(document, viewport, words) {
     (marker, key) => key === "data-b" ? (word.b ? "1" : "0") : key === "text" ? word.t : undefined));
 }
 
-function rowElement(document, viewport, row, excerpt, pictures, selected = false, waiting = []) {
+function rowElement(document, viewport, row, excerpt, pictures, selected = false, waiting = [], expanded = false, supported = false) {
   const template = rowTemplate(row, excerpt);
   const name = rowName(row);
   const tiles = sortTiles(row.beats).map(tile => ({ ...tile, picture: tile.beat ? pictures(tile.beat) : null }));
@@ -308,7 +324,7 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
       case "data-ohandle": return { "data-ohandle": id, "aria-label": "Move this row",
         title: "Drag to move this row, or click for Move to…", text: "⠿" }[key];
       case "data-oslot": case "data-ovis": case "data-omusic": return id;
-      case "data-obody": return { "data-obody": id, title: "Row summary" }[key];
+      case "data-obody": return { "data-obody": id, title: supported ? (expanded ? "Click to collapse" : "Click to expand") : "Row summary" }[key];
       case "data-otext": case "data-open": case "data-close": return "1";
       case "data-oonce": return key === "text" ? "Visual only · no narration" : "1";
       case "data-oclip": return key === "text" ? "Footage" : "1";
@@ -319,7 +335,15 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
     }
   };
   const element = part(document, template, viewport, root, values);
-  element.removeAttribute("aria-expanded");
+  if (supported) {
+    element.setAttribute("aria-expanded", String(expanded));
+    element.setAttribute("aria-label", (selected ? "Selected. " : "") + name + ". Enter to " + (expanded ? "collapse" : "expand") + ".");
+    const summary = element.querySelector("[data-obody]");
+    summary.setAttribute("role", "button");
+    summary.setAttribute("tabindex", "-1");
+    summary.setAttribute("aria-label", (expanded ? "Collapse " : "Expand ") + name);
+    summary.setAttribute("aria-expanded", String(expanded));
+  } else element.removeAttribute("aria-expanded");
   element.querySelector("[data-ogutter]").setAttribute("aria-pressed", String(selected));
   if (selected) element.setAttribute("data-z56-selected", "");
   const slot = selector => element.querySelector(selector);
@@ -348,6 +372,98 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
   return element;
 }
 
+// Use the script page's actual Viewer templates, including state deltas,
+// without changing the signed-in person's role or mounting authoring actions.
+const inspectionRole = "viewer";
+const inspectionReceipt = { headerContext: { role: inspectionRole } };
+export function sortingDetailTemplates(source) {
+  return [...new Set([
+    ...bracketTemplates(inspectionRole), ...cameraTemplates(true),
+    ...footageOccurrences(source).map(card => footageTemplate(card, inspectionRole)),
+    ...z32Rows(source).flatMap(row => row.cards.map(card => z32Template(card, inspectionRole))),
+    graphicTemplate(inspectionReceipt), ...connectorTemplates(inspectionRole),
+    z35Templates(inspectionReceipt).returned,
+  // A Wall of Text draws itself from z32-cards.css and has no lifted template.
+  ])].filter(template => template?.styleFiles);
+}
+
+// r36 opens the ordinary row under its summary. Reuse the read-only
+// renderers and card insertion authority, using the current trial document
+// (including neighbouring rows for names, ordinals and timing).
+function detailElement(document, viewport, row, source, pictures) {
+  const block = source.activeDraft.blocks.find(item => item.id === row.id);
+  const frame = z20Blocks(source).find(item => item.id === row.id && item.kind === "row");
+  if (!block || !frame) return null;
+  const root = document.createElement("div");
+  root.setAttribute("data-z56-detail", row.id);
+  root.setAttribute("role", "region");
+  root.setAttribute("aria-label", "Full row: " + rowName(row));
+  const band = createZ20Block(document, frame, viewport, inspectionRole);
+  root.append(band);
+  const [left, right] = band.children;
+  if (block.type === "narration" || block.type === "direction") {
+    left.append(createNarrationRow(document, block, viewport, undefined, { name: frame.name, viewer: true }));
+  }
+  const footage = [];
+  const add = (owner, id, card, start) => insertCard(right, source, owner, id, card, start);
+  if (block.type === "narration") {
+    for (const card of fullCameraCards(block))
+      add("z30", card.slotId, renderCamera(document, viewport, card, true, row.id, frame.name));
+  }
+  for (const card of footageOccurrences(source).filter(card => card.rowId === row.id)) {
+    const element = createFootageCard(document, card, viewport, inspectionRole);
+    add("z31", card.placementId, element);
+    footage.push({ card, element });
+  }
+  for (const card of z32Rows(source).find(item => item.id === row.id)?.cards ?? [])
+    add("z32", card.occurrenceId, createZ32Card(document, card, viewport, inspectionRole));
+  for (const card of savedGraphics(source).filter(card => card.rowId === row.id))
+    add("z33", card.id, createGraphicCard(document, card, viewport, graphicTemplate(inspectionReceipt)));
+  const templates = z35Templates(inspectionReceipt);
+  for (const item of compactReturns(block, projectReturnCards(block, source.activeDraft.blocks)))
+    add("z35", item.slotId, createReturn(document, viewport, item, templates, frame.name), item.start);
+  for (const card of [...right.children].filter(node => node.hasAttribute("data-next-card-slot") &&
+      node.getAttribute("data-next-card-owner") !== "z35")) {
+    const gap = document.createElement("div");
+    gap.setAttribute("data-z35-card-gap", card.getAttribute("data-next-card-slot"));
+    card.before(gap);
+  }
+  const annotations = mountAnnotations(root, { ...inspectionReceipt, head: { document: source } }, viewport, { inspectionRowId: row.id });
+  const fillPictures = () => {
+    for (const { card, element } of footage) {
+      const url = pictures(card);
+      if (url && element.getAttribute("data-z31-media") !== "frame") paintFootageFrame(element, card, url);
+    }
+  };
+  fillPictures();
+  // The Viewer can open details on the script page, but this inspection has
+  // no such actions. Retain readable labels; do not expose controls or share
+  // DOM ids with the mounted (hidden) script page.
+  const makeReadOnly = () => {
+    // Nothing in here takes a click or focus, so show a Wall of Text's words at once.
+    for (const copy of root.querySelectorAll("details")) copy.open = true;
+    for (const node of root.querySelectorAll("[id]")) node.removeAttribute("id");
+    for (const node of root.querySelectorAll("[tabindex], [role=button], [contenteditable], button, input, select")) {
+      node.removeAttribute("tabindex");
+      if (node.getAttribute("role") === "button") {
+        node.setAttribute("role", "group");
+        const label = node.getAttribute("aria-label");
+        if (label) node.setAttribute("aria-label", label.replace(/ — activate for details$/u, ""));
+      }
+      node.removeAttribute("aria-expanded");
+      node.removeAttribute("contenteditable");
+      if (["BUTTON", "INPUT", "SELECT"].includes(node.tagName)) node.disabled = true;
+    }
+    for (const node of root.querySelectorAll("summary, textarea")) node.setAttribute("tabindex", "-1");
+  };
+  makeReadOnly();
+  let connectors;
+  return { root, fillPictures, connect() {
+    connectors = mountConnectors(root, source, viewport, inspectionRole, { inspectionRowId: row.id });
+    makeReadOnly();
+  }, dispose() { connectors?.dispose(); annotations.dispose(); root.remove(); } };
+}
+
 // Text is measured the way r36 measures it (srtMw): canvas text in Inter.
 function canvasMeasure(document) {
   const context = document.createElement("canvas").getContext("2d");
@@ -366,7 +482,8 @@ function canvasMeasure(document) {
 // collapsed sections are view state only, as in r36; nothing is saved.
 export function mountSorting(change, savedProject, viewport, pictures, collapsed = new Set(), interaction) {
   const document = change.ownerDocument;
-  const view = sortingView(interaction?.document() ?? savedProject.head.document);
+  const source = interaction?.document() ?? savedProject.head.document;
+  const view = sortingView(source);
   view.sections.forEach((section, index) => { section.key = section.id ?? "unsectioned-" + index; });
   const panel = tabpanelShell(document, viewport, { "0:id": "next-sort-panel", "0:aria-labelledby": "next-script-change" });
   const page = pageShell(document, viewport, {});
@@ -379,12 +496,15 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   const measure = canvasMeasure(document);
   let width = null, fittedAt = null;
   // Tiles drawn before their picture arrived, for this drawing of the list only.
-  let waiting = [];
+  let waiting = [], inspection;
   const render = () => {
+    inspection?.dispose();
+    inspection = undefined;
     body.replaceChildren();
     waiting = [];
     const canAct = interaction?.enabled();
     const selected = new Set(interaction?.selected());
+    const expanded = interaction?.expanded();
     view.sections.forEach((section, index) => {
       const shut = collapsed.has(section.key);
       if (section.title !== null) {
@@ -396,19 +516,26 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
       for (const row of section.rows) {
         const excerpt = width === null ? (row.words.length ? { open: [], close: [] } : { vo: true }) :
           rowExcerpt(row, { width, measure, reserve: laterReserve(row.later, measure) });
-        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id), waiting);
+        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id), waiting, expanded === row.id, interaction?.supported);
         element.dataset.z56RowIndex = String(section.rows.indexOf(row));
         element.dataset.z56SectionIndex = String(index);
         body.append(element);
+        if (expanded === row.id) {
+          inspection = detailElement(document, viewport, row, source, pictures);
+          if (inspection) {
+            body.append(inspection.root);
+            inspection.connect();
+          }
+        }
       }
     });
     for (const control of body.querySelectorAll("[data-ogutter], [data-ohandle], [data-osechandle], [data-obody]")) {
-      if (!interaction?.supported || control.hasAttribute("data-obody")) {
+      if (!interaction?.supported) {
         control.setAttribute("data-z56-unwired", "");
       }
       // Enabled native buttons already expose their enabled state. Keep the
       // lifted rest markup, and explicitly mark unavailable controls only.
-      if (control.tagName === "BUTTON") {
+      if (control.tagName === "BUTTON" || control.hasAttribute("data-obody")) {
         if (canAct) control.removeAttribute("aria-disabled");
         else control.setAttribute("aria-disabled", "true");
       }
@@ -437,9 +564,15 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
       const select = event.target.closest?.("[data-ogutter]");
       const row = event.target.closest?.("[data-ohandle]");
       const section = event.target.closest?.("[data-osechandle]");
+      const summary = event.target.closest?.("[data-obody]");
       if (select) interaction.toggle(select.getAttribute("data-ogutter"));
       else if (row) interaction.openRows(row.getAttribute("data-ohandle"));
       else if (section) interaction.openSection(section.getAttribute("data-osechandle"));
+      else if (summary) {
+        const target = summary.closest("[data-orow]");
+        target.focus({ preventScroll: true });
+        expandSummary(body, target, interaction);
+      }
       return;
     }
     if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
@@ -450,13 +583,14 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   const disposeActions = interaction ? bindSortList(body, view.sections, interaction) : () => {};
   // A late picture fills its own tile, so it never rebuilds the list under a drag or a focus.
   const fillPictures = () => {
+    inspection?.fillPictures();
     waiting = waiting.filter(({ holder, tile }) => {
       const picture = pictures(tile.beat);
       if (picture) holder.replaceChildren(tileElement(document, viewport, { ...tile, picture }));
       return !picture;
     });
   };
-  return { panel, collapsed, stale, fillPictures, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
+  return { panel, collapsed, stale, fillPictures, dispose() { inspection?.dispose(); disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
 }
 
 // A native modal keeps keyboard focus within a choice until dismissed. The
@@ -569,6 +703,7 @@ export function createSortInteraction(saved, document, changed) {
   const trial = saved.sortTrial;
   let selection = { ids: [], anchorId: null };
   let navigationAnchor = null;
+  let expanded = null;
   const current = () => trial?.read();
   const doc = () => current()?.document ?? saved.head.document;
   const sections = () => sortingView(doc()).sections;
@@ -636,11 +771,26 @@ export function createSortInteraction(saved, document, changed) {
       beginStashDrag(trial, ids, () => enabled() && Boolean(selectionRun(sections(), ids)), () => stash(ids));
     },
     endDrag() { clearStashDrag(trial); },
+    expanded: () => expanded,
+    toggleSummary(id) {
+      if (!enabled() || !selectionRun(sections(), [id])) return false;
+      expanded = expanded === id ? null : id;
+      changed();
+      return true;
+    },
+    collapseSummary() {
+      if (!enabled() || !expanded) return null;
+      const id = expanded;
+      expanded = null;
+      changed();
+      return id;
+    },
     reconcile() {
-      if (!selection.ids.length && !navigationAnchor) return;
+      if (!selection.ids.length && !navigationAnchor && !expanded) return;
       const list = sections();
       if (selection.ids.length && !selectionRun(list, selection.ids)) selection = { ids: [], anchorId: null };
       if (navigationAnchor && !selectionRun(list, [navigationAnchor])) navigationAnchor = null;
+      if (expanded && !selectionRun(list, [expanded])) expanded = null;
     },
     // Plain arrows move focus and the next range origin, not the selected run.
     navigate(to) {
@@ -669,6 +819,21 @@ export function createSortInteraction(saved, document, changed) {
   };
 }
 
+// Switching between expanded rows must not jump the clicked summary when
+// the previously expanded row above it shrinks. Keep its visual anchor.
+function expandSummary(body, row, interaction) {
+  const document = body.ownerDocument;
+  const id = row.getAttribute("data-orow");
+  const top = row.getBoundingClientRect().top;
+  if (!interaction.toggleSummary(id)) return;
+  const next = [...document.querySelectorAll("#next-sort-body [data-orow]")]
+    .find(node => node.getAttribute("data-orow") === id);
+  const scroller = document.getElementById("next-page-scroller");
+  if (!next || !scroller) return;
+  scroller.scrollTop += next.getBoundingClientRect().top - top;
+  next.focus({ preventScroll: true });
+}
+
 export function bindSortList(body, sections, interaction) {
   const controller = new AbortController();
   const on = (name, handler) => body.addEventListener(name, handler, { signal: controller.signal });
@@ -678,14 +843,17 @@ export function bindSortList(body, sections, interaction) {
     const row = event.target.closest?.("[data-orow]");
     if (!row) return;
     const id = row.getAttribute("data-orow");
-    if (event.key === " " && event.target === row) {
+    if ((event.key === "Enter" && event.target === row) ||
+      (["Enter", " "].includes(event.key) && event.target === row.querySelector("[data-obody]"))) {
+      event.preventDefault(); expandSummary(body, row, interaction);
+    } else if (event.key === " " && event.target === row) {
       event.preventDefault(); interaction.toggle(id);
     } else if (event.key.toLowerCase() === "m") {
       event.preventDefault(); interaction.openRows(id);
     } else if (event.key.toLowerCase() === "s" && !event.shiftKey && event.target === row) {
       event.preventDefault(); void interaction.stashRows(id);
     } else if (event.key === "Escape") {
-      event.preventDefault(); interaction.clear();
+      event.preventDefault(); if (!interaction.collapseSummary()) interaction.clear();
     } else if (["ArrowUp", "ArrowDown"].includes(event.key)) {
       const all = rows();
       const target = all[all.indexOf(row) + (event.key === "ArrowUp" ? -1 : 1)];

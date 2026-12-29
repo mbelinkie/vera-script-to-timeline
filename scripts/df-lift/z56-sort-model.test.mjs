@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  distinctPhrase, laterReserve, rowExcerpt, rowName, sortTiles, sortingView,
+  distinctPhrase, laterReserve, rowExcerpt, rowName, rowSummaryDetail, sortTiles, sortingView,
 } from "../../packages/project-service-host/browser/next/z56-sort-model.js";
 
 // A saved row's words as tokens, the way the product stores them.
@@ -189,4 +189,20 @@ test("excluded narration remains visible and counted in Sorting", () => {
   assert.deepEqual(view.sections[0].rows.map(row => row.id), ["a", "b", "c"]);
   assert.equal(view.sections[0].countLabel, "3 rows");
   assert.deepEqual(source, before);
+});
+
+test("expanded detail retains exact trial text and every visual beat", () => {
+  const block = narration("a", "First  middle last");
+  block.primaryVisualSequence.slots = [camera("oc"), still("cut", { kind: "cutaway", parentSlotId: "oc" }, at(block, 1)),
+    { kind: "return", id: "ret", parentSlotId: "oc", inpoint: at(block, 2).anchor }];
+  const clip = footageRow("k", "Full clip transcript");
+  const visual = { type: "visual_only", id: "v", payload: { kind: "on_camera" } };
+  const [a, k, v] = sortingView(doc([section("s", "S"), block, clip, visual])).sections[0].rows;
+  const detail = rowSummaryDetail(block, a);
+  assert.equal(detail.runs.map(r => r.text).join(""), block.text);
+  assert.deepEqual(detail.beats.map(b => b.kind), ["on-camera", "picture", "on-camera"]);
+  assert.deepEqual(rowSummaryDetail(clip, k).runs, [{ kind: "narration", text: "Full clip transcript" }]);
+  assert.deepEqual(rowSummaryDetail(visual, v).runs, []);
+  assert.equal(rowSummaryDetail(clip, a), null);
+  assert.equal(rowSummaryDetail(null, a), null);
 });

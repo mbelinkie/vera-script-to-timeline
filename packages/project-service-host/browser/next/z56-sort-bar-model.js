@@ -19,7 +19,7 @@ export const SORTING_HINT = "Space select · Shift+↑↓ extend · Enter expand
 export function trialBarDelta(state, selectedIds = []) {
   const enabled = state?.writable === true && !state.busy;
   return {
-    live: true, changedIds: state?.movedRowIds ?? [], selectedIds,
+    live: true, canExpand: Boolean(state), changedIds: state?.movedRowIds ?? [], selectedIds,
     undoDepth: state?.undoDepth ?? 0, hasOtherChanges: state?.pending === true,
     canMove: enabled && selectedIds.length > 0,
     canStash: enabled && selectedIds.length > 0,
@@ -50,7 +50,7 @@ export function sortingBarModel(delta = {}) {
     status: typeof delta.status === "string" && delta.status.length ? delta.status : INITIAL_STATUS,
     statusUndo: canUndo && delta.statusUndo === true,
     warn: delta.warn === true,
-    hint: SORTING_HINT,
+    hint: delta.live && !delta.canExpand ? SORTING_HINT.replace("Enter expand · ", "") : SORTING_HINT,
   };
 }
 
