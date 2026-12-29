@@ -395,19 +395,24 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     if (credit) credits.set(entry.id, credit);
   }
 
-  function narratedClip(payload: NarratedVisualPayloadV2): ClipFacts | null {
+  function narratedClip(payload: NarratedVisualPayloadV2, entry: Entry): ClipFacts | null {
     if (payload.pictureKind !== "clip") return null;
     const descriptor = descriptors.get(payload.payloadId);
     const range = payload.selectedSourceRange;
+    const rate = descriptor?.logicalSourceBounds.frameRate ?? receiptRate(payload.researchClip, payload.frameBinding);
+    const pinnedOut = payload.sourceUsage?.sourceOutFrame;
+    if (pinnedOut !== undefined && range && rate && entry.endFrame > entry.startFrame) {
+      const duration = seconds(entry.endFrame - entry.startFrame, frameRate);
+      return { inFrame: Math.max(range.startFrame, pinnedOut - sourceFramesForDurationV2(duration, rate)), outFrame: pinnedOut, rate };
+    }
     return { inFrame: payload.sourceUsage?.sourceInFrame ?? range?.startFrame ?? descriptor?.occurrenceSourceInFrame ?? 0,
-      outFrame: range ? range.startFrame + range.durationFrames : descriptor?.logicalSourceBounds.endFrame ?? null,
-      rate: descriptor?.logicalSourceBounds.frameRate ?? receiptRate(payload.researchClip, payload.frameBinding) };
+      outFrame: range ? range.startFrame + range.durationFrames : descriptor?.logicalSourceBounds.endFrame ?? null, rate };
   }
 
   function addSlot(entry: Entry, slot: ContentSlot): void {
     const layer = slot.relation.kind === "cutaway" ? "cutaway" : "main";
     const { payload } = slot;
-    if (payload.kind === "visual") return addPicture(entry, layer, payload, narratedClip(payload));
+    if (payload.kind === "visual") return addPicture(entry, layer, payload, narratedClip(payload, entry));
     if (payload.kind === "undefined") {
       pictures.push({ ...entry, layer, payloadId: payload.payloadId, kind: "none", name: payload.description, status: "missing",
         card: `Need to find: ${payload.description}`, source: null, mediaReferenceId: null });
@@ -646,7 +651,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         const word = table.values.highlightWord ? times.get(table.values.highlightWord.tokenId) : undefined;
         graphics.push({ ...shown(!table.values.tableData.flat().some((cell) => cell.trim()), "no rows yet"), kind: "table", table: table.values,
           highlightFrame: word ? row.startFrame + frameAt(word.start, frameRate) : null });
-      } else addPicture(entry, "overlay", overlay.payload, narratedClip(overlay.payload));
+      } else addPicture(entry, "overlay", overlay.payload, narratedClip(overlay.payload, entry));
     }
   }
 

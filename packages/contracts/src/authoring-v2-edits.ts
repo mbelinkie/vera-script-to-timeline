@@ -725,7 +725,7 @@ function setPlayoutPolicy(
   if (group.children.length > 0) return refused("COMPLETE_CLIP_CHILDREN_FORBIDDEN", "A complete-clip root cannot own cutaways.", blockId, slotId);
 
   if (policy === "complete_logged_clip") {
-    if (!isClip(slot) || slot.payload.kind !== "visual" || slot.payload.sourceUsage === null) return refused("COMPLETE_CLIP_SOURCE_REQUIRED", "Complete-clip mode needs a clip with an occurrence source inpoint.", blockId, slotId);
+    if (!isClip(slot) || slot.payload.kind !== "visual" || slot.payload.sourceUsage?.sourceInFrame === undefined) return refused("COMPLETE_CLIP_SOURCE_REQUIRED", "Complete-clip mode needs a clip with an occurrence source inpoint.", blockId, slotId);
     if (!isClip(next.root)) return refused("COMPLETE_CLIP_NEXT_CLIP_REQUIRED", "The immediate following root must also be B-roll footage.", blockId, next.root.id);
     if (prior?.root.payload.kind === "on_camera") return refused("COMPLETE_CLIP_ON_CAMERA_ADJACENT", "Complete-clip mode cannot border an On Camera root.", blockId, slotId);
     slot.playoutPolicy = "complete_logged_clip";

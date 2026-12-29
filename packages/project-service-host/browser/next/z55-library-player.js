@@ -4,8 +4,8 @@ import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
 import { APPROXIMATE_TIMES } from "./approximate-times.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
-import { libraryWords, setLibraryTrimOwner, libraryTrimMemory, selectedInRange, refreshLibraryButtons } from "./z41-library-selection.js";
-import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
+import { libraryWords, setLibraryTrimOwner, libraryTrimMemory, selectedPointRange, refreshLibraryButtons } from "./z41-library-selection.js";
+import { commitVerifiedTrim, createSelectedPointModel, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
 
 const untrimmedHint = "Plays the logged range. Opening and closing changes nothing.";
 
@@ -355,8 +355,7 @@ export function mountLibraryPlayer(ctx) {
       if (held && entry?.selected) {
         if (selectedMemory !== entry.selected) {
           selectedMemory = entry.selected;
-          selectedModel = createTrimModel(description, key, null);
-          selectedModel.begin(); selectedModel.update("start", selectedMemory.start); selectedModel.commit();
+          selectedModel = createSelectedPointModel(description, selectedMemory);
         }
         state.model = selectedModel;
       } else state.model = normalModel;
@@ -367,7 +366,7 @@ export function mountLibraryPlayer(ctx) {
       const held = libraryWords(doc, scriptModel());
       const r = state.model.range();
       if (!selectedMode() || !held) return { ...r, shortfall: 0 };
-      return selectedInRange(r.start, description.totalFrames, held.tokens.length, saved.runtimePace?.wpm, description.frameRate);
+      return selectedPointRange(selectedModel.point(), description.totalFrames, held.tokens.length, saved.runtimePace?.wpm, description.frameRate);
     }
     state.refreshWords = () => { if (alive() && normalModel && state.model && !pending && !gesture) { useSelection(); draw(); clamp(); } };
     const buttons = [play, trim, setIn, setOut, clearOut, inHandle, outHandle];
@@ -406,11 +405,13 @@ export function mountLibraryPlayer(ctx) {
       wordsLabel.textContent = held ? "Selected words: “" + held.target.range.text.slice(held.target.range.startOffset, held.target.range.endOffset) + "”" : "";
       wordsLabel.title = wordsLabel.textContent;
       tools.classList.toggle("z55-three-point", Boolean(held));
-      setIn.textContent = held ? "Set in · " + seconds(r.start) + " · ◆ You set this" : "Set in";
-      setOut.textContent = held ? "Set out · " + seconds(r.end) + " · VERA works this out" : "Set out";
+      const pinned = held && selectedModel.point().edge;
+      tools.dataset.pinnedEdge = pinned || "";
+      setIn.textContent = held ? "Set in · " + seconds(r.start) + " · " + (pinned === "start" ? "◆ You set this" : "VERA works this out") : "Set in";
+      setOut.textContent = held ? "Set out · " + seconds(r.end) + " · " + (pinned === "end" ? "◆ You set this" : "VERA works this out") : "Set out";
       clearOut.hidden = Boolean(held);
       if (held) hint.textContent = r.shortfall ? "⚠ " + seconds(r.shortfall) + " too short for selected words" :
-        "Selected words determine length. Set the in point; VERA works out the out point.";
+        "Selected words determine length. Set either point; VERA works out the other.";
       else { const retained = normalModel?.committed();
         hint.textContent = retained && (retained.start || retained.end !== total) ? "Plays your latest trim for this clip. Opening and closing changes nothing." : untrimmedHint; }
       panel.dataset.z55StartFrame = String(r.start); panel.dataset.z55EndFrame = String(r.end);
@@ -422,10 +423,8 @@ export function mountLibraryPlayer(ctx) {
       head.style.left = percent(position); bar.style.width = percent(position);
       stamp.textContent = presented === null ? "—" : seconds(presented);
       setIn.disabled = pending || !canTrim || presented === null;
-      setOut.disabled = setIn.disabled || Boolean(held);
-      if (held) setOut.title = "Pinned out-point placement is not yet available for selected words.";
-      else setOut.removeAttribute("title");
-      outHandle.disabled = Boolean(held) || pending || !canTrim;
+      setOut.disabled = setIn.disabled;
+      outHandle.disabled = pending || !canTrim;
       readout.textContent = seconds(total) + " logged · in " + seconds(r.start) + " · out " + seconds(r.end) +
         " · " + seconds(r.end - r.start) + " selected";
       rangeLabel.textContent = expanded ? "auditioning 0.0s – " + seconds(total) +
@@ -434,7 +433,7 @@ export function mountLibraryPlayer(ctx) {
       for (const [handle, edge] of [[inHandle,"start"], [outHandle,"end"]]) {
         handle.setAttribute("role", "slider");
         handle.setAttribute("aria-label", "Trim " + (edge === "start" ? "in" : "out"));
-        handle.setAttribute("aria-valuemin", String(edge === "start" ? 0 : r.start + 1));
+        handle.setAttribute("aria-valuemin", String(edge === "start" ? 0 : held ? 1 : r.start + 1));
         handle.setAttribute("aria-valuemax", String(edge === "start" ? (held ? total - 1 : r.end - 1) : total));
         handle.setAttribute("aria-valuenow", String(r[edge]));
         handle.setAttribute("aria-valuetext", seconds(r[edge]) + ", frame " + r[edge]);
@@ -479,7 +478,7 @@ export function mountLibraryPlayer(ctx) {
         const retainedEntry = entry;
         const completed = state.saving.then(ok => {
           if (ok && retainedEntry) {
-            if (selectedEdit && retainedEntry.selected === memory) memory.start = model.committed().start;
+            if (selectedEdit && retainedEntry.selected === memory) Object.assign(memory, model.committedPoint());
             if (!selectedEdit) retainedEntry.normal = model.committed();
           }
           return ok;
@@ -498,11 +497,11 @@ export function mountLibraryPlayer(ctx) {
       finally {
         pending = false;
         state.saving = null;
-        if (alive() && state.model) { available(true); draw(); if (presented === null) seek(position); }
+        if (alive() && state.model) { useSelection(); available(true); draw(); if (presented === null) seek(position); }
       }
     }
     function change(edge, frame) {
-      if (!canTrim || !state.model || pending || gesture || selectedMode() && edge === "end") return;
+      if (!canTrim || !state.model || pending || gesture) return;
       state.model.begin(); state.model.update(edge, frame); draw(); void commit();
     }
     const trackFrame = event => {
@@ -511,7 +510,7 @@ export function mountLibraryPlayer(ctx) {
     };
     for (const [handle, edge] of [[inHandle,"start"], [outHandle,"end"]]) {
       handle.addEventListener("pointerdown", event => {
-        if (!canTrim || !state.model || pending || event.button !== 0 || selectedMode() && edge === "end") return;
+        if (!canTrim || !state.model || pending || event.button !== 0) return;
         event.preventDefault(); handle.focus(); handle.setPointerCapture(event.pointerId);
         state.model.begin(); gesture = { edge, id: event.pointerId, handle };
         state.transport.clear(); presented = null; draw();
@@ -533,7 +532,7 @@ export function mountLibraryPlayer(ctx) {
       handle.addEventListener("keydown", event => {
         if (!state.model || !["ArrowLeft","ArrowRight"].includes(event.key)) return;
         event.preventDefault(); event.stopPropagation();
-        change(edge, state.model.range()[edge] + (event.key === "ArrowRight" ? 1 : -1));
+        change(edge, displayedRange()[edge] + (event.key === "ArrowRight" ? 1 : -1));
       });
     }
     track.addEventListener("pointerdown", event => {

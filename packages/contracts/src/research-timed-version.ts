@@ -63,10 +63,10 @@ export function takeUpTimedVersionV2(document: ScriptDocumentV2, occurrenceId: s
         range.durationFrames === old.loggedEndFrame - old.loggedStartFrame);
       if (binding.clipId !== latest.clipId || binding.clipVersion !== latest.clipVersion ||
           source.kind !== "media_reference" || source.mediaReferenceId !== old.mediaReferenceId ||
-          !sameFrames && !(wholeClip && untrimmed)) { fits = false; return; }
+          !sameFrames && (timing.sourceUsage?.sourceOutFrame !== undefined || !(wholeClip && untrimmed))) { fits = false; return; }
       if (range && !sameFrames) timing.selectedSourceRange = { startFrame: binding.loggedStartFrame,
         durationFrames: binding.loggedEndFrame - binding.loggedStartFrame };
-      if (!sameFrames && timing.sourceUsage) timing.sourceUsage = { ...timing.sourceUsage, sourceInFrame: binding.loggedStartFrame };
+      if (!sameFrames && timing.sourceUsage) timing.sourceUsage = { sourceInFrame: binding.loggedStartFrame };
       source.mediaReferenceId = binding.mediaReferenceId;
       owner.frameBinding = structuredClone(binding);
     } else if (timing.selectedSourceRange) { fits = false; return; }

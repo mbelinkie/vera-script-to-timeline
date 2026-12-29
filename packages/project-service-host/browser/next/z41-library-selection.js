@@ -2,6 +2,7 @@
 // The queued writer still independently resolves the current row and sequence.
 import { captureWordDrop, resolveWordDrop } from "./z53-card-drag-model.js";
 import { proseRange, readSelection } from "./z51-selection-toolbar.js";
+import { storedTrimChoice, trimKey } from "./z55-library-trim-model.js";
 
 const kept = new WeakMap();
 const trimOwners = new WeakMap();
@@ -15,7 +16,7 @@ export function setLibraryTrimOwner(document, actorId, model) {
   if (previous?.key !== key) {
     if (previous) kept.delete(document);
     refusals.delete(document);
-    trimOwners.set(document, { key, clips: new Map() });
+    trimOwners.set(document, { key, actorId, clips: new Map() });
   }
 }
 
@@ -36,14 +37,21 @@ export function libraryTrimMemory(document, model, source, description, normal, 
   entry.description = description;
   entry.normal = { ...normal };
   const words = wordsIdentity(held);
-  if (words && entry.selected?.words !== words) entry.selected = { words, start: normal.start };
+  if (words && entry.selected?.words !== words) entry.selected = { words, edge: "start", frame: normal.start };
   return entry;
 }
 
 export async function libraryTrimForIntent(document, model, intent) {
   const source = intent?.kind === "library-picker" && intent.media === "clip" ? intent.source :
     ["library-selected", "library-unattached", "library-gap"].includes(intent?.kind) ? intent.source : null;
-  const entry = trimEntry(document, model, source);
+  let entry = trimEntry(document, model, source);
+  if (!entry && source && model) {
+    const owner = trimOwners.get(document);
+    let stored = null;
+    try { stored = storedTrimChoice(trimKey(owner?.actorId, model.projectId, source), document.defaultView?.localStorage); }
+    catch { /* inaccessible local preferences are not media authority */ }
+    if (stored) entry = { description: stored, normal: stored.normal };
+  }
   if (!entry) return { ok: true };
   if (entry.pending && !await entry.pending) return { ok: false };
   const destination = intent.kind === "library-picker" ? intent.destination?.target : intent.target;
@@ -52,17 +60,28 @@ export async function libraryTrimForIntent(document, model, intent) {
   const sameWords = selected && held && destination?.range &&
     destination.range.rowId === held.target.range.rowId && destination.range.startTokenId === held.target.range.startTokenId &&
     destination.range.endTokenId === held.target.range.endTokenId;
-  const range = selected ? { start: sameWords && entry.selected?.words === wordsIdentity(held) ? entry.selected.start : entry.normal.start,
-    end: entry.description.totalFrames } : entry.normal;
-  if (!range || range.start < 0 || range.start >= range.end || range.end > entry.description.totalFrames) return { ok: false };
-  return { ok: true, trim: { mediaReferenceId: entry.description.mediaReferenceId, startFrame: range.start, endFrame: range.end } };
+  const point = sameWords && entry.selected?.words === wordsIdentity(held) ? entry.selected : { edge: "start", frame: entry.normal.start };
+  const out = selected && point.edge === "end";
+  const range = selected ? out ? { start: 0, end: point.frame } : { start: point.frame, end: entry.description.totalFrames } : entry.normal;
+  if (!range || !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) ||
+      range.start < 0 || range.start >= range.end || range.end > entry.description.totalFrames) return { ok: false };
+  return { ok: true, trim: { mediaReferenceId: entry.description.mediaReferenceId, startFrame: range.start, endFrame: range.end,
+    ...(out ? { anchor: "out" } : {}) } };
 }
 
-export function selectedInRange(start, total, wordCount, wpm, rate) {
-  const length = Number.isFinite(wpm) && wpm > 0 ? Math.ceil(wordCount * 60 / wpm * rate.numerator / rate.denominator) : null;
-  const inFrame = Math.max(0, Math.min(total - 1, Math.round(start)));
+export function selectedPointRange(point, total, wordCount, wpm, rate) {
+  const length = Number.isFinite(wpm) && wpm > 0 ? Math.max(1, Math.ceil(wordCount * 60 / wpm * rate.numerator / rate.denominator)) : null;
+  if (point.edge === "end") {
+    const end = Math.max(1, Math.min(total, Math.round(point.frame)));
+    return { start: length === null ? 0 : Math.max(0, end - length), end,
+      shortfall: length === null ? 0 : Math.max(0, length - end) };
+  }
+  const inFrame = Math.max(0, Math.min(total - 1, Math.round(point.frame)));
   return { start: inFrame, end: length === null ? total : Math.min(total, inFrame + length),
     shortfall: length === null ? 0 : Math.max(0, inFrame + length - total) };
+}
+export function selectedInRange(start, total, wordCount, wpm, rate) {
+  return selectedPointRange({ edge: "start", frame: start }, total, wordCount, wpm, rate);
 }
 const tokensIn = (row, range) => row.tokens.filter(t => t.spoken !== false &&
   t.endOffset > range.startOffset && t.startOffset < range.endOffset).map(t => [t.id, t.value, t.startOffset, t.endOffset]);
@@ -164,10 +183,10 @@ export function refreshLibraryButtons(document, model, wpm) {
     if (held && clip && Number.isFinite(wpm) && wpm > 0) {
       // Only display the precise warning once the clip geometry has been verified.
       for (const [key, entry] of trimOwners.get(document)?.clips ?? []) {
-        const [project, doc, research, id] = JSON.parse(key);
-        if (project !== model.projectId || doc !== model.id || research !== clip.getAttribute("data-z41-project") || id !== clip.getAttribute("data-z41-card") || !entry.description) continue;
+        const [project, doc, research, id, version] = JSON.parse(key);
+        if (project !== model.projectId || doc !== model.id || research !== clip.getAttribute("data-z41-project") || id !== clip.getAttribute("data-z41-card") || String(version) !== clip.getAttribute("data-z41-version") || !entry.description) continue;
         const { totalFrames, frameRate } = entry.description;
-        const { shortfall } = selectedInRange(entry.selected?.start ?? entry.normal.start, totalFrames, held.tokens.length, wpm, frameRate);
+        const { shortfall } = selectedPointRange(entry.selected?.words === wordsIdentity(held) ? entry.selected : { edge: "start", frame: entry.normal.start }, totalFrames, held.tokens.length, wpm, frameRate);
         if (shortfall) text = "⚠ Add · " + (shortfall * frameRate.denominator / frameRate.numerator).toFixed(1) + "s too short";
         break;
       }

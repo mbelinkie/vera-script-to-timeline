@@ -211,8 +211,12 @@ export function mountFootagePlacement(ctx, list, owned) {
       ui.setBusy(true);
       const focus = { selector: '[data-z41-card=' + JSON.stringify(card.clipId) + '] [data-fplace]' };
       try {
-        await edits.placeFootage(intent, { undoFocus: focus, after: focus,
+        const result = await edits.placeFootage(intent, { undoFocus: focus, after: focus,
           current: () => active === info && edits.writable && currentCard(root, card) });
+        if (!result?.ok && !result?.committed && active === info) {
+          warnLibraryPlacement(button, result?.message || "Footage could not be added. Try again.",
+            result?.trimRefused ? "⚠ Trim not saved" : "⚠ Add · try again");
+        }
       } finally {
         if (active === info) close(true);
       }

@@ -3754,6 +3754,42 @@ describe("pure v2 compiler", () => {
     }
   });
 
+  it("#2476 derives the in point from the exact narration duration without moving a verified out pin", () => {
+    const doc = document(), deps = dependencies();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected footage");
+    const candidate = researchCandidate(), descriptor = deps.occurrenceResolutions[0]!;
+    const snapshot = snapshotResearchCandidateV2(candidate);
+    slot.payload.researchClip = snapshot;
+    slot.payload.frameBinding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: descriptor.mediaReferenceId, loggedStartFrame: 0, loggedEndFrame: 240 };
+    slot.payload.sourceUsage = { sourceOutFrame: 180 };
+    slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 180 };
+    descriptor.sourceSnapshot.system = "research";
+    descriptor.sourceSnapshot.snapshotId = candidate.id;
+    descriptor.sourceSnapshot.version = candidate.version;
+    descriptor.sourceSnapshot.packageId = descriptor.mediaReferenceId;
+    descriptor.selectedSourceRange = { startFrame: 0, endFrame: 180 };
+    const needs = () => resolveMediaRequirementsV2(doc, { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
+      sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
+    const first = needs();
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    if (!first.ok) return;
+    expect(first.requirements[0]?.requiredSourceRange).toEqual({ startFrame: 60, endFrame: 180 });
+    deps.narrationTimingMaps[0]!.audio!.durationSamples = 144_000;
+    const shorter = needs();
+    expect(shorter.ok, JSON.stringify(shorter)).toBe(true);
+    if (!shorter.ok) return;
+    expect(shorter.requirements[0]?.requiredSourceRange).toEqual({ startFrame: 90, endFrame: 180 });
+    expect(shorter.requirements[0]?.requestedRange.sourceInFrame).toBe(90);
+    deps.narrationTimingMaps[0]!.audio!.durationSamples = 336_000;
+    const insufficient = needs();
+    expect(insufficient.ok).toBe(false);
+    if (!insufficient.ok) expect(insufficient.diagnostics.map(item => item.code)).toContain("SOURCE_INSUFFICIENT");
+    expect(slot.payload.sourceUsage).toEqual({ sourceOutFrame: 180 });
+  });
+
   it("keys two trims of the same media reference to their own prepared source identity", () => {
     const doc = document();
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;

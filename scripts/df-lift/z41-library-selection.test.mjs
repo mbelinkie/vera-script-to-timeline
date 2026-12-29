@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureLibraryWords, refreshLibraryWords, selectedInRange, setLibraryTrimOwner, libraryTrimMemory, libraryTrimForIntent, warnLibraryPlacement, clearLibraryPlacementWarning, refreshLibraryButtons } from "../../packages/project-service-host/browser/next/z41-library-selection.js";
+import { captureLibraryWords, refreshLibraryWords, selectedInRange, selectedPointRange, setLibraryTrimOwner, libraryTrimMemory, libraryTrimForIntent, warnLibraryPlacement, clearLibraryPlacementWarning, refreshLibraryButtons } from "../../packages/project-service-host/browser/next/z41-library-selection.js";
+import { trimKey } from "../../packages/project-service-host/browser/next/z55-library-trim-model.js";
 const id = n => "aaaaaaaa-bbbb-4ccc-8ddd-" + String(n).padStart(12, "0");
 const fixture = () => ({ id: id(20), projectId: id(21), activeDraft: { blocks: [{
   id: id(1), type: "narration", state: "active", version: 2, text: "same same",
@@ -62,4 +63,26 @@ test("refusal is button text and accessible explanation, survives a redraw, and 
   refreshLibraryButtons(document, model);
   assert.equal(button.textContent, "Place in script…");
   assert.equal(button.getAttribute("aria-label"), "Place clip in script");
+});
+
+test("out point stays fixed as the estimated duration changes, reporting the shortfall before it", () => {
+  const point = { edge: "end", frame: 48 }, rate = { numerator: 24, denominator: 1 };
+  assert.deepEqual(selectedPointRange(point, 80, 2, 120, rate), { start: 24, end: 48, shortfall: 0 });
+  assert.deepEqual(selectedPointRange(point, 80, 3, 120, rate), { start: 12, end: 48, shortfall: 0 });
+  assert.deepEqual(selectedPointRange(point, 80, 5, 120, rate), { start: 0, end: 48, shortfall: 12 });
+});
+
+test("an unopened Library card proposes its actor-scoped saved trim after reload", async () => {
+  const model = fixture(), actor = id(30), source = { projectId: id(10), clipId: id(11), clipVersion: 3 };
+  const key = trimKey(actor, model.projectId, source);
+  const document = { defaultView: { localStorage: { getItem: name => name === key ? JSON.stringify({
+    mediaReferenceId: id(40), total: 80, numerator: 24, denominator: 1, range: { start: 4, end: 60 }
+  }) : null } } };
+  setLibraryTrimOwner(document, actor, model);
+  assert.deepEqual(await libraryTrimForIntent(document, model, { kind: "library-gap", source }),
+    { ok: true, trim: { mediaReferenceId: id(40), startFrame: 4, endFrame: 60 } });
+  assert.deepEqual(await libraryTrimForIntent(document, model, { kind: "library-selected", source }),
+    { ok: true, trim: { mediaReferenceId: id(40), startFrame: 4, endFrame: 80 } });
+  setLibraryTrimOwner(document, id(31), model);
+  assert.deepEqual(await libraryTrimForIntent(document, model, { kind: "library-gap", source }), { ok: true });
 });

@@ -364,9 +364,10 @@ function researchInsertRequest(value: unknown): (ResearchClipBrowserInsertV2 & {
     !record(value.placement)) return null;
   if (Object.hasOwn(value, "trim")) {
     const trim = value.trim;
-    if (!record(trim) || !exact(trim, ["mediaReferenceId", "startFrame", "endFrame"]) ||
+    if (!record(trim) || !exact(trim, ["mediaReferenceId", "startFrame", "endFrame", ...(Object.hasOwn(trim, "anchor") ? ["anchor"] : [])]) ||
         !uuid(trim.mediaReferenceId) || !Number.isSafeInteger(trim.startFrame) || !Number.isSafeInteger(trim.endFrame) ||
-        Number(trim.startFrame) < 0 || Number(trim.endFrame) <= Number(trim.startFrame)) return null;
+        Number(trim.startFrame) < 0 || Number(trim.endFrame) <= Number(trim.startFrame) ||
+        (Object.hasOwn(trim, "anchor") && (trim.anchor !== "out" || value.placement.kind !== "selected_words"))) return null;
   }
   const placement = value.placement;
   if (placement.kind === "gap") {

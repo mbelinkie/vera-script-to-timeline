@@ -661,10 +661,15 @@ def bind_narrated_research_cut(
     selection = payload.get("selectedSourceRange")
     if binding is None or selection is None:
         raise ValueError("Narrated Research clip needs a verified binding and range")
+    usage = payload.get("sourceUsage")
+    out_pin = (
+        selection["startFrame"] == binding["loggedStartFrame"]
+        and usage == {"sourceOutFrame": selection["startFrame"] + selection["durationFrames"]}
+    )
     if payload.get("source") != {
         "kind": "media_reference",
         "mediaReferenceId": binding["mediaReferenceId"],
-    } or payload.get("sourceUsage") != {"sourceInFrame": selection["startFrame"]}:
+    } or not (usage == {"sourceInFrame": selection["startFrame"]} or out_pin):
         raise ValueError(
             "Narrated Research source differs from its saved range or binding"
         )

@@ -114,7 +114,7 @@ it("#2226 card Stash and camera commands require an Editor's current write sessi
     const slot = row.primaryVisualSequence?.slots[0];
     if (slot?.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.pictureKind !== "clip") throw new Error("missing clip");
     slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-    slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+    slot.payload.sourceUsage = { sourceInFrame: 0 };
     const revision = document.rowEditRevision ?? 0;
     const stash = { kind: "stash_visual" as const, rowId: row.id, slotId: slot.id, bundleId: randomUUID(),
       stashRowId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null };

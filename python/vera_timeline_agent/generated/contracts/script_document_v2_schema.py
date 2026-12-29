@@ -94,8 +94,17 @@ class BoundaryBefore3(TypedDict):
     controllingSlotId: EntityId
 
 
-class SourceUsage(TypedDict):
+class SourceUsage1(TypedDict):
     sourceInFrame: NonNegativeSafeInteger
+    sourceOutFrame: NotRequired[Any]
+
+
+class SourceUsage2(TypedDict):
+    sourceInFrame: NotRequired[Any]
+    sourceOutFrame: PositiveSafeInteger
+
+
+type SourceUsage = SourceUsage1 | SourceUsage2
 
 
 class MediaReferenceSource(TypedDict):

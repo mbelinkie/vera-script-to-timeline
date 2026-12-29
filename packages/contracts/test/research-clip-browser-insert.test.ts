@@ -71,6 +71,40 @@ describe("Research clip browser insertion: one atomic script edit", () => {
   });
 
 
+  it("#2476 saves exactly the verified exclusive out pin and rejects alternate bindings", () => {
+    const { doc, first } = fixture();
+    const candidate = researchCandidate();
+    const binding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: researchId(999888), loggedStartFrame: 0, loggedEndFrame: 96 };
+    const req = { ...request(words(first)), trim: { mediaReferenceId: binding.mediaReferenceId, startFrame: 0, endFrame: 72, anchor: "out" as const } };
+    const before = structuredClone(doc);
+    const result = insertResearchClipBrowserV2(doc, candidate, req, newIds(999000), binding);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const saved = JSON.parse(JSON.stringify(result.document)) as typeof doc;
+    expect(validateScriptDocumentV2(saved).valid).toBe(true);
+    const row = saved.activeDraft.blocks.find(item => item.id === first.id);
+    const slot = row?.type === "narration" && row.primaryVisualSequence?.slots.find(item =>
+      item.kind === "content" && item.payload.kind === "visual" && item.payload.researchClip?.clipId === candidate.id);
+    if (!slot || slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected inserted clip");
+    expect(slot.payload.sourceUsage).toEqual({ sourceOutFrame: 72 });
+    expect(slot.payload.selectedSourceRange).toEqual({ startFrame: 0, durationFrames: 72 });
+    Object.assign(slot.payload, { sourceUsage: { sourceInFrame: 0, sourceOutFrame: 72 } });
+    expect(validateScriptDocumentV2(saved).valid).toBe(false);
+    for (const [trim, proof] of [
+      [req.trim, undefined],
+      [req.trim, { ...binding, mediaReferenceId: researchId(999889) }],
+      [req.trim, { ...binding, clipVersion: binding.clipVersion + 1 }],
+      [{ ...req.trim, startFrame: 1 }, binding],
+      [{ ...req.trim, endFrame: 97 }, binding],
+    ] as const) {
+      const refused = insertResearchClipBrowserV2(doc, candidate, { ...req, trim }, newIds(999100), proof);
+      expect(refused.ok).toBe(false);
+      expect(refused.diagnostics[0]?.code).toBe("RESEARCH_TRIM_STALE");
+      expect(refused.document).toBe(doc);
+    }
+    expect(doc).toEqual(before);
+  });
+
   it("#2267 inserts new top notes and clips first, but appends in the named section", () => {
     const { doc, anchor, note } = researchStashFixture(false);
     const sectionId = researchId(910000);

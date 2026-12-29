@@ -1301,16 +1301,17 @@ function transitionRootClip(row: ProgramRow, dependencies: CompilerDependenciesV
   if (!payload || payload.kind !== "visual" || payload.pictureKind !== "clip" || payload.audioPolicy !== "mute") {
     throw new RangeError(`Row ${block.id} needs one full-row, muted primary-root video clip for a native picture transition`);
   }
-  const sourceUsage = "sourceUsage" in payload ? payload.sourceUsage as { sourceInFrame?: number } | undefined : undefined;
+  const narrated = "sourceUsage" in payload ? payload as NarratedVisualPayloadV2 : undefined;
   const matches = dependencies.occurrenceResolutions.filter((item) => item.payloadId === payload.payloadId);
   const descriptor = matches.length === 1 ? matches[0]! : null;
   if (!descriptor || (block.type === "visual_only" ? descriptor.owner.kind !== "visual_only_block" || descriptor.owner.blockId !== block.id : descriptor.owner.kind !== "primary_slot" || descriptor.owner.sequenceId !== block.primaryVisualSequence!.id || descriptor.owner.slotId !== slot!.id) ||
     (payload.source.kind === "media_reference" && descriptor.mediaReferenceId !== payload.source.mediaReferenceId) ||
-    (sourceUsage?.sourceInFrame !== undefined && sourceUsage.sourceInFrame !== descriptor.occurrenceSourceInFrame) ||
+    (narrated && !authoredClipPinMatches(narrated, descriptor)) ||
     sourceMappingProblem(descriptor)) throw new RangeError(`Row ${block.id} has no unique, verified source mapping for a transition`);
-  const sourceIn = descriptor.occurrenceSourceInFrame;
-  const requiredEnd = requiredSourceEnd(descriptor, row.durationFrames, rate);
-  if (requiredEnd === null || !Number.isSafeInteger(sourceIn) || sourceIn < descriptor.logicalSourceBounds.startFrame || requiredEnd > descriptor.logicalSourceBounds.endFrame || requiredEnd <= sourceIn) {
+  const pin = narrated ? structuralSourceWindow(narrated, descriptor, row.durationFrames, rate) : null;
+  const sourceIn = pin?.sourceIn ?? descriptor.occurrenceSourceInFrame;
+  const requiredEnd = pin ? pin.requiredEnd : requiredSourceEnd(descriptor, row.durationFrames, rate);
+  if (requiredEnd === null || pin?.beforeLoggedStart || !Number.isSafeInteger(sourceIn) || sourceIn < descriptor.logicalSourceBounds.startFrame || requiredEnd > descriptor.logicalSourceBounds.endFrame || requiredEnd <= sourceIn) {
     throw new RangeError(`Row ${block.id} has no verifiable complete base clip range for a transition`);
   }
   return { payloadId: payload.payloadId, sourceIn, requiredEnd, startFrame: row.startFrame, endFrame: safe(BigInt(row.startFrame) + BigInt(row.durationFrames), "row end"), descriptor };
@@ -1934,7 +1935,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           : { kind: "slate" as const, purpose: intentional ? "intentional" as const : "unresolved" as const, text: payload.source.kind === "intentional_placeholder" ? payload.source.text : payload.source.kind === "unresolved_visual" ? payload.source.description : "Visual request unresolved" };
         if (intentional || quotePlaceholder || forced) emittedEvent = { eventId, kind: "placeholder", trackId: structuralTrack, trackRole: structuralRole, recordRange: range, provenance: common, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null, pictureTreatment };
         if (!intentional && !quotePlaceholder) diagnostics.push(diagnostic("VISUAL_UNDEFINED", "A requested visual remains undefined for this build.", entity("slot", slot.id, "payload"), undefined, ["repair_document"], "blocking"));
-      } else if (!descriptor || descriptor.owner.kind !== "primary_slot" || descriptor.owner.sequenceId !== sequence.id || descriptor.owner.slotId !== slot.id || payload.source.kind === "media_reference" && descriptor.mediaReferenceId !== payload.source.mediaReferenceId || !exactPageDescriptor(payload, descriptor) || payload.pictureKind === "clip" && payload.sourceUsage?.sourceInFrame !== descriptor.occurrenceSourceInFrame ||
+      } else if (!descriptor || descriptor.owner.kind !== "primary_slot" || descriptor.owner.sequenceId !== sequence.id || descriptor.owner.slotId !== slot.id || payload.source.kind === "media_reference" && descriptor.mediaReferenceId !== payload.source.mediaReferenceId || !exactPageDescriptor(payload, descriptor) || payload.pictureKind === "clip" && !authoredClipPinMatches(payload, descriptor) ||
         payload.kind === "visual" && payload.selectedSourceRange !== undefined && (
           payload.selectedSourceRange.startFrame !== descriptor.occurrenceSourceInFrame ||
           payload.selectedSourceRange.startFrame < descriptor.logicalSourceBounds.startFrame ||
@@ -1944,7 +1945,8 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         requirementKey = descriptor.preparedMediaRequirementKey;
         if (payload.kind === "visual" && payload.audioPolicy === "quiet" && !verifiedSourceAudioStream(descriptor)) diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "Quiet narration source audio has no single verified audio stream.", entity("occurrence", descriptor.payloadId, "sourceAudioStreamMappings"), undefined, ["rebind_media"]));
         const binding = requirementKey ? prepared.get(requirementKey) : undefined;
-        const sourceIn = payload.sourceUsage?.sourceInFrame ?? descriptor.occurrenceSourceInFrame;
+        const sourceWindow = structuralSourceWindow(payload, descriptor, range.endFrame - range.startFrame, dependencies.timeline.frameRate);
+        const sourceIn = sourceWindow.sourceIn;
         const authored = payload.kind === "visual" ? payload.selectedSourceRange : undefined;
         const available = authored
           ? { startFrame: authored.startFrame, endFrame: authored.startFrame + authored.durationFrames }
@@ -1952,7 +1954,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         const isClip = payload.pictureKind === "clip";
         const complete = slot.playoutPolicy === "complete_logged_clip" && isClip;
         if (!isClip && payload.audioPolicy === "quiet") diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "A held still frame cannot carry source audio; use mute or choose a clip.", entity("slot", slot.id, "audioPolicy"), undefined, ["repair_document"]));
-        const requiredEnd = complete ? available.endFrame : isClip ? requiredSourceEnd(descriptor, range.endFrame - range.startFrame, dependencies.timeline.frameRate) : safe(BigInt(sourceIn) + 1n, "still source end");
+        const requiredEnd = complete ? available.endFrame : isClip ? sourceWindow.requiredEnd : safe(BigInt(sourceIn) + 1n, "still source end");
         const required = { startFrame: sourceIn, endFrame: requiredEnd ?? available.endFrame };
         const exactDuration = complete && requiredEnd
           ? sourceDurationInSeconds(requiredEnd - sourceIn, descriptor.logicalSourceBounds.frameRate)
@@ -1960,7 +1962,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         const deliveredSourceFrames = isClip ? range.endFrame - range.startFrame : 1;
         const p5Range = preparationRange(sourceIn, exactDuration, transitionHandles.get(payloadId!));
         const stillIntent = stillPreparationIntent(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageBackground);
-        const sufficient = !!requiredEnd && sourceIn >= available.startFrame && sourceIn < available.endFrame && sourceIn >= descriptor.logicalSourceBounds.startFrame && sourceIn < descriptor.logicalSourceBounds.endFrame && requiredEnd <= available.endFrame && requiredEnd <= descriptor.logicalSourceBounds.endFrame;
+        const sufficient = !sourceWindow.beforeLoggedStart && !!requiredEnd && sourceIn >= available.startFrame && sourceIn < available.endFrame && sourceIn >= descriptor.logicalSourceBounds.startFrame && sourceIn < descriptor.logicalSourceBounds.endFrame && requiredEnd <= available.endFrame && requiredEnd <= descriptor.logicalSourceBounds.endFrame;
         requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payloadId!, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient", ...(stillIntent ? { stillIntent } : {}), ...(descriptor.selectedPage ? { selectedPage: descriptor.selectedPage } : {}) });
         if (!requiredEnd) diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "The logical source rate or requested source range is invalid.", entity("occurrence", descriptor.payloadId, "sourceFrameMap"), undefined, ["rebind_media"]));
         else if (!sufficient) diagnostics.push(diagnostic("SOURCE_INSUFFICIENT", "The source does not cover the exact requested record duration.", entity("media_reference", descriptor.mediaReferenceId, "sourceSufficiency"), { kind: "source_sufficiency", requiredRange: required, availableRange: available }, ["prepare_media"]));
@@ -2161,26 +2163,29 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         continue;
       }
       const descriptor = descriptorByPayload.get(overlay.payload.payloadId);
-      if (!descriptor || descriptor.owner.kind !== "overlay_event" || descriptor.owner.blockId !== block.id || descriptor.owner.overlayEventId !== overlay.id || overlay.payload.source.kind === "media_reference" && descriptor.mediaReferenceId !== overlay.payload.source.mediaReferenceId || !exactPageDescriptor(overlay.payload, descriptor) || overlay.payload.pictureKind === "clip" && overlay.payload.sourceUsage?.sourceInFrame !== descriptor.occurrenceSourceInFrame) {
+      if (!descriptor || descriptor.owner.kind !== "overlay_event" || descriptor.owner.blockId !== block.id || descriptor.owner.overlayEventId !== overlay.id || overlay.payload.source.kind === "media_reference" && descriptor.mediaReferenceId !== overlay.payload.source.mediaReferenceId || !exactPageDescriptor(overlay.payload, descriptor) || overlay.payload.pictureKind === "clip" && !authoredClipPinMatches(overlay.payload, descriptor)) {
         diagnostics.push(diagnostic("MISSING_OCCURRENCE_BINDING", "The overlay has no verified source descriptor.", entity("overlay_event", overlay.id, "occurrenceResolutions"), undefined, ["rebind_media"]));
         continue;
       }
       const binding = descriptor.preparedMediaRequirementKey ? prepared.get(descriptor.preparedMediaRequirementKey) : undefined;
       if (overlay.payload.audioPolicy === "quiet" && !verifiedSourceAudioStream(descriptor)) diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "Quiet overlay source audio has no single verified audio stream.", entity("overlay_event", overlay.id, "sourceAudioStreamMappings"), undefined, ["rebind_media"]));
-      const available = { startFrame: descriptor.logicalSourceBounds.startFrame, endFrame: descriptor.logicalSourceBounds.endFrame };
-      const sourceIn = overlay.payload.sourceUsage?.sourceInFrame ?? descriptor.occurrenceSourceInFrame;
+      const selected = overlay.payload.sourceUsage?.sourceOutFrame !== undefined ? overlay.payload.selectedSourceRange : undefined;
+      const available = selected ? { startFrame: selected.startFrame, endFrame: selected.startFrame + selected.durationFrames } :
+        { startFrame: descriptor.logicalSourceBounds.startFrame, endFrame: descriptor.logicalSourceBounds.endFrame };
+      const sourceWindow = structuralSourceWindow(overlay.payload, descriptor, end - start, dependencies.timeline.frameRate);
+      const sourceIn = sourceWindow.sourceIn;
       const isClip = overlay.payload.pictureKind === "clip";
       if (!isClip && overlay.payload.audioPolicy === "quiet") {
         diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "A held still frame cannot carry source audio; use mute or choose a clip.", entity("overlay_event", overlay.id, "audioPolicy"), undefined, ["repair_document"]));
         continue;
       }
-      const requiredEnd = isClip ? requiredSourceEnd(descriptor, end - start, dependencies.timeline.frameRate) : safe(BigInt(sourceIn) + 1n, "still source end");
+      const requiredEnd = isClip ? sourceWindow.requiredEnd : safe(BigInt(sourceIn) + 1n, "still source end");
       const required = { startFrame: sourceIn, endFrame: requiredEnd ?? available.endFrame };
       const exactDuration = isClip ? recordDurationInSeconds(end - start, dependencies.timeline.frameRate) : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate);
       const deliveredSourceFrames = isClip ? end - start : 1;
       const p5Range = preparationRange(sourceIn, exactDuration);
       const stillIntent = stillPreparationIntent(overlay.payload.pictureKind, overlay.payload.framingPolicy, dependencies.authoringDefaults.imageBackground);
-      const sufficient = !!requiredEnd && sourceIn >= available.startFrame && sourceIn < available.endFrame && sourceIn >= descriptor.logicalSourceBounds.startFrame && sourceIn < descriptor.logicalSourceBounds.endFrame && requiredEnd <= available.endFrame && requiredEnd <= descriptor.logicalSourceBounds.endFrame;
+      const sufficient = !sourceWindow.beforeLoggedStart && !!requiredEnd && sourceIn >= available.startFrame && sourceIn < available.endFrame && sourceIn >= descriptor.logicalSourceBounds.startFrame && sourceIn < descriptor.logicalSourceBounds.endFrame && requiredEnd <= available.endFrame && requiredEnd <= descriptor.logicalSourceBounds.endFrame;
       requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: overlay.payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey: descriptor.preparedMediaRequirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient", ...(stillIntent ? { stillIntent } : {}), ...(descriptor.selectedPage ? { selectedPage: descriptor.selectedPage } : {}) });
       if (!requiredEnd) {
         diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "The overlay source mapping cannot resolve its exact interval.", entity("overlay_event", overlay.id, "sourceFrameMap"), undefined, ["rebind_media"]));
@@ -2937,6 +2942,32 @@ function compileProductionNotes(
   return { events, diagnostics };
 }
 
+function authoredClipPinMatches(payload: NarratedVisualPayloadV2, descriptor: OccurrenceMediaResolutionV2): boolean {
+  if (payload.sourceUsage?.sourceOutFrame !== undefined) {
+    const selected = payload.selectedSourceRange;
+    return !!selected && selected.startFrame === descriptor.logicalSourceBounds.startFrame &&
+      selected.startFrame + selected.durationFrames === payload.sourceUsage.sourceOutFrame &&
+      payload.sourceUsage.sourceOutFrame <= descriptor.logicalSourceBounds.endFrame &&
+      !authoredSelectionMismatch(selected, descriptor);
+  }
+  return payload.sourceUsage?.sourceInFrame === descriptor.occurrenceSourceInFrame;
+}
+
+/** Resolve the authored point against the exact, current structural duration.
+ * Out is exclusive. Round the source duration up so the requested interval
+ * covers the record duration, never stretching or silently crossing the pin.
+ */
+function structuralSourceWindow(payload: NarratedVisualPayloadV2, descriptor: OccurrenceMediaResolutionV2,
+  recordFrames: number, targetRate: RationalRate): { sourceIn: number; requiredEnd: number | null; beforeLoggedStart: boolean } {
+  const forwardEnd = requiredSourceEnd(descriptor, recordFrames, targetRate);
+  const out = payload.sourceUsage?.sourceOutFrame;
+  if (out === undefined) return { sourceIn: payload.sourceUsage?.sourceInFrame ?? descriptor.occurrenceSourceInFrame,
+    requiredEnd: forwardEnd, beforeLoggedStart: false };
+  if (forwardEnd === null) return { sourceIn: descriptor.occurrenceSourceInFrame, requiredEnd: null, beforeLoggedStart: false };
+  const derived = out - (forwardEnd - descriptor.occurrenceSourceInFrame);
+  return { sourceIn: Math.max(0, derived), requiredEnd: out, beforeLoggedStart: derived < descriptor.logicalSourceBounds.startFrame };
+}
+
 function requiredSourceEnd(descriptor: OccurrenceMediaResolutionV2, recordFrames: number, targetRateWire: RationalRate): number | null {
   try {
     const fs = rateFraction(descriptor.logicalSourceBounds.frameRate); const target = rateFraction(targetRateWire);
@@ -3605,7 +3636,7 @@ export function resolveAuthoringRecordGeometryV2(
     return slot?.kind === "content" && slot.payload.kind === "visual" &&
       slot.payload.payloadId === item.payloadId && slot.payload.source.kind === "media_reference" &&
       slot.payload.source.mediaReferenceId === item.mediaReferenceId &&
-      slot.payload.sourceUsage?.sourceInFrame === item.occurrenceSourceInFrame &&
+      authoredClipPinMatches(slot.payload, item) &&
       !authoredSelectionMismatch(slot.payload.selectedSourceRange, item) && !sourceMappingProblem(item);
   });
   const ranges = new Map<string, FrameRangeV2>();

@@ -22,7 +22,7 @@ export interface ResearchClipBrowserInsertV2 {
   clipId: string;
   clipVersion: number;
   placement: ResearchClipBrowserDestinationV2;
-  trim?: { mediaReferenceId: string; startFrame: number; endFrame: number };
+  trim?: { mediaReferenceId: string; startFrame: number; endFrame: number; anchor?: "out" };
 }
 
 function refused(document: ScriptDocumentV2, code: string, message: string): RowEditResultV2 {
@@ -64,7 +64,9 @@ export function insertResearchClipBrowserV2(
       verifiedBinding.clipId !== request.clipId || verifiedBinding.clipVersion !== request.clipVersion ||
       !Number.isSafeInteger(trim.startFrame) || !Number.isSafeInteger(trim.endFrame) ||
       trim.startFrame < verifiedBinding.loggedStartFrame || trim.endFrame > verifiedBinding.loggedEndFrame ||
-      trim.startFrame >= trim.endFrame)) return refused(document, "RESEARCH_TRIM_STALE", "The verified Library trim changed. Choose it again.");
+      trim.startFrame >= trim.endFrame ||
+      (trim.anchor !== undefined && (trim.anchor !== "out" || placement?.kind !== "selected_words" ||
+        trim.startFrame !== verifiedBinding.loggedStartFrame)))) return refused(document, "RESEARCH_TRIM_STALE", "The verified Library trim changed. Choose it again.");
   if (!placement || !["gap", "stash", "unattached", "selected_words"].includes(placement.kind)) {
     return refused(document, "RESEARCH_PLACEMENT_INVALID", "Choose a current script gap or narration row.");
   }
@@ -129,6 +131,7 @@ export function insertResearchClipBrowserV2(
 
     const converted = toNarratedPlacementV2(wordlessPlacementsV2(occurrence)[0]!);
     if (!("value" in converted)) return refused(document, converted.code, converted.message);
+    if (trim?.anchor === "out") converted.value.sourceUsage = { sourceOutFrame: trim.endFrame };
     const updated = structuredClone(row!);
     const slotId = nextId();
     updated.unattachedVisuals = [...(updated.unattachedVisuals ?? []), {

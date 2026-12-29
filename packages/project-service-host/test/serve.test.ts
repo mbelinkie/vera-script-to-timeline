@@ -176,7 +176,7 @@ it("#2226 card Stash transfer and return preserve the exact payload, trim and ne
   const slot = source.primaryVisualSequence!.slots[0]!;
   if (slot.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.pictureKind !== "clip") throw new Error("missing clip");
   slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-  slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+  slot.payload.sourceUsage = { sourceInFrame: 0 };
   slot.payload.displayName = "This occurrence";
   const revision = document.rowEditRevision ?? 0;
   const command = { kind: "stash_visual", rowId: source.id, slotId: slot.id, bundleId: randomUUID(),
@@ -647,7 +647,7 @@ describe("browser Sorting trial HTTP boundary", () => {
       slot.kind === "content" && slot.payload.kind === "visual");
     if (movedSlotInHead?.kind !== "content" || movedSlotInHead.payload.kind !== "visual") throw new Error("fixture has no transferable visual");
     movedSlotInHead.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-    movedSlotInHead.payload.sourceUsage = { ...movedSlotInHead.payload.sourceUsage, sourceInFrame: 0 };
+    movedSlotInHead.payload.sourceUsage = { sourceInFrame: 0 };
     const trimmed = checkedDocument(f.head.document, f.head.projectId);
     f.head.document = trimmed.document;
     f.head.digest = trimmed.digest;
@@ -693,7 +693,7 @@ describe("browser Sorting trial HTTP boundary", () => {
       slot.kind === "content" && slot.payload.kind === "visual");
     if (clip?.kind !== "content" || clip.payload.kind !== "visual") throw new Error("fixture has no clip");
     clip.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-    clip.payload.sourceUsage = { ...clip.payload.sourceUsage, sourceInFrame: 0 };
+    clip.payload.sourceUsage = { sourceInFrame: 0 };
     const trimmed = applyRowEditV2(f.head.document, f.head.document.rowEditRevision ?? 0, {
       kind: "stash_visual", rowId: source.id, slotId: clip.id, bundleId: randomUUID(),
       stashRowId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null,
