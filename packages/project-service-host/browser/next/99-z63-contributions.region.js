@@ -92,10 +92,13 @@ export default {
     const rowText = id => [...frame.querySelectorAll("#z20-script [data-prose], #z20-script [data-section]")]
       .find(node => (node.getAttribute("data-prose") ?? node.getAttribute("data-section")) === id)?.textContent ?? "";
     const locate = (kind, id, part) => locateContributionTarget(frame, kind, id, part);
+    // Most card properties have no element of their own, so go to the card, or a changed word's row. Only the tint needs the exact place.
+    const goTo = (kind, id, part) => scrollContributionTarget(locate(kind, id, part)) ||
+      kind !== "comment" && scrollContributionTarget(locate(kind, id, { ...part, part: "entity", interval: null }));
     const reveal = async (kind, id, part) => {
       if (disposed || !connection.state.projection || sorting()) return;
       pendingReveal = null;
-      if (scrollContributionTarget(locate(kind, id, part))) return;
+      if (goTo(kind, id, part)) return;
       const request = pendingReveal = { kind, id, part };
       // Open only the existing authorized surface, without changing the script
       // or a discussion. Message operations navigate by their thread identity.
@@ -107,7 +110,7 @@ export default {
         }
       } catch { if (pendingReveal === request) pendingReveal = null; return; }
       if (!disposed && connection.state.projection && !sorting() && pendingReveal === request) {
-        if (scrollContributionTarget(locate(kind, id, part))) pendingReveal = null;
+        if (goTo(kind, id, part)) pendingReveal = null;
         annotations?.refresh();
       }
     };
@@ -177,7 +180,7 @@ export default {
     const observer = new document.defaultView.MutationObserver(records => {
       if (records.some(record => !root.contains(record.target) && !onlyNotes(record))) {
         synchronizeTrigger();
-        if (pendingReveal && !sorting() && scrollContributionTarget(locate(pendingReveal.kind, pendingReveal.id, pendingReveal.part))) pendingReveal = null;
+        if (pendingReveal && !sorting() && goTo(pendingReveal.kind, pendingReveal.id, pendingReveal.part)) pendingReveal = null;
         trail?.refresh();
         placeSoon();
         annotations?.refresh();

@@ -38,6 +38,8 @@ export type ContributionEvidence =
     afterText: ContributionText | null;
     /** A removed card's kind ("on_camera", or its picture kind), so a removed row can say what it showed. Never its content. */
     beforeKind?: string;
+    /** A row that left the script: the row it stood after, or null for the first. An index alone goes stale as other rows come and go. */
+    beforePrevious?: string | null;
   }
   | {
     kind: "comment";
@@ -193,6 +195,8 @@ export function documentContributionTargets(document: ScriptDocumentV2,
   });
 }
 
+const isScriptRow = (at: ContributionLocation) => at.surface === "script" && at.collection === "row" && at.parentId === null;
+
 function sameContainer(left: ContributionLocation, right: ContributionLocation): boolean {
   return left.surface === right.surface && left.parentId === right.parentId && left.sectionId === right.sectionId;
 }
@@ -232,6 +236,9 @@ export function documentContributionFacts(before: ScriptDocumentV2, after: Scrip
   const left = entities(before);
   const right = entities(after);
   const reordered = reorderedEntities(left, right);
+  const previousRow = new Map<string, string | null>();
+  let previous: string | null = null;
+  for (const { id } of before.activeDraft.blocks) { previousRow.set(id, previous); previous = id; }
   const facts: ContributionFact[] = [];
   for (const key of [...new Set([...left.keys(), ...right.keys()])].sort()) {
     const old = left.get(key);
@@ -251,7 +258,9 @@ export function documentContributionFacts(before: ScriptDocumentV2, after: Scrip
       evidence: { kind: "entity", fields, before: old?.location ?? null, after: next?.location ?? null,
         beforeContentId: old?.contentId ?? null, afterContentId: next?.contentId ?? null,
         beforeText: old?.text ?? null, afterText: next?.text ?? null,
-        ...(old?.cardKind && !next && { beforeKind: old.cardKind }) },
+        ...(old?.cardKind && !next && { beforeKind: old.cardKind }),
+        ...(old && isScriptRow(old.location) && !(next && isScriptRow(next.location)) &&
+          { beforePrevious: previousRow.get(old.id) ?? null }) },
     });
   }
   return facts;

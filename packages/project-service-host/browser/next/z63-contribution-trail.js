@@ -82,7 +82,7 @@ export function contributionMarks(projection) {
         const { before, beforeText } = record.evidence;
         if (isRow(part) && part.part === "entity" && before?.surface === "script") {
           const card = ref.records.find(item => item.evidence.beforeKind && item.evidence.before?.parentId === part.semanticId);
-          former.push({ id: part.semanticId, index: before.index, text: beforeText?.value ?? "", kind: kinds[card?.evidence.beforeKind] ?? null,
+          former.push({ id: part.semanticId, index: before.index, place: part.former ?? null, text: beforeText?.value ?? "", kind: kinds[card?.evidence.beforeKind] ?? null,
             by: name(record.actorId) + " · " + contributionTime(record.occurredAt), who: name(record.actorId), reference: ref.referenceId });
         } else if (isRow(part) && isWord(part) && part.interval && beforeText) {
           // Half-typed words replaced as their writer went on typing were never part of the script.
@@ -111,6 +111,8 @@ export function contributionMarks(projection) {
       }
     }
   }
+  // Several can stand after one row. Draw them in the order they stood.
+  former.sort((a, b) => (a.place?.order ?? 0) - (b.place?.order ?? 0));
   return { tags: [...tags.values()], former, dropped: [...dropped].flatMap(([id, items]) => items.map(({ record, start, end, reference }) => ({
     id, reference, text: record.evidence.beforeText.value.slice(start, end), by: name(record.actorId) + " · " + contributionTime(record.occurredAt), who: name(record.actorId) }))) };
 }
@@ -174,8 +176,10 @@ export function mountContributionTrail({ frame, locateTarget, changed = () => {}
     const all = bands();
     for (const item of marks.former) {
       if (!all.length) break;
-      // It stood after the row now one place before it. The first row stood above them all.
-      const at = rows().slice(0, item.index).reverse().find(node => node.hasAttribute("data-rowband"));
+      // It stands after the row it followed. The first row stood above them all.
+      const blocks = rows(), followed = item.place?.after ? blocks.findIndex(node => node.getAttribute("data-z20-block") === item.place.after) : -1;
+      const end = item.place?.after === null ? 0 : followed < 0 ? item.index : followed + 1;
+      const at = blocks.slice(0, end).reverse().find(node => node.hasAttribute("data-rowband"));
       list.push({ key: "former:" + item.id, host: at ?? all[0], sig: JSON.stringify([item, !at]), reference: item.reference, make() {
         const node = formerNode(item);
         node.classList.toggle("contribution-former--first", !at);
@@ -250,7 +254,11 @@ export function contributionOrder(ref, rowIndex) {
   if (part.collection === "comment") return 2e6;
   const record = recordOf(ref, part), at = part.location ?? record?.evidence.before;
   if (at?.surface === "stash") return 1e6;
-  if (part.state === "removed" && isRow(part) && part.part === "entity") return (at?.index ?? 0) - 0.5;
+  if (part.state === "removed" && isRow(part) && part.part === "entity") {
+    // Between the row it followed and the next one.
+    const { after, order } = part.former ?? {}, followed = after ? rowIndex(after) : -1;
+    return after === null || followed >= 0 ? followed + 0.5 + order / 1e5 : (at?.index ?? 0) - 0.5;
+  }
   const row = rowOf(part), index = row ? rowIndex(row) : -1;
   return index < 0 ? 5e5 : index;
 }

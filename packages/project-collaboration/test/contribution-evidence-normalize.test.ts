@@ -98,7 +98,7 @@ it("adds and removes a row and its card without attributing shifted siblings", (
   ]);
   expect(documentContributionFacts(after, before)).toEqual([
     { semanticId: added.id, targetKind: "script", changeKind: "removed",
-      evidence: entity(rowLocation, null, [], snapshot(added)) },
+      evidence: { ...entity(rowLocation, null, [], snapshot(added)), beforePrevious: rowAt(before).id } },
     { semanticId: slot.id, targetKind: "script", changeKind: "removed",
       evidence: { ...entity(cardLocation, null, [], null, null, slot.payload.payloadId), beforeKind: "clip" } },
   ]);
@@ -137,7 +137,7 @@ it("retains row and card identities across Script and Stash, and tracks section 
   const stashCard = { ...stashLocation(0, null, row.id), collection: "visual" };
   expect(documentContributionFacts(before, after)).toEqual([
     { semanticId: row.id, targetKind: "stash", changeKind: "moved",
-      evidence: entity(scriptLocation(1), stashLocation(0), [], text, text) },
+      evidence: { ...entity(scriptLocation(1), stashLocation(0), [], text, text), beforePrevious: before.activeDraft.blocks[0]!.id } },
     { semanticId: slot.id, targetKind: "stash", changeKind: "moved",
       evidence: entity(scriptCard, stashCard, [], null, null, slot.payload.payloadId, slot.payload.payloadId) },
   ]);

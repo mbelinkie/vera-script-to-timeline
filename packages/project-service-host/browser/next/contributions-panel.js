@@ -92,15 +92,17 @@ export function mountContributionsPanel({
     if (previousActor && !actorId) publish();
     else render();
   }
-  function failFilter(version) {
+  function failFilter(version, quiet) {
     if (disposed || version !== filterVersion) return;
+    // Nobody asked for this read. What is shown is still true of its own boundary.
+    if (quiet && !awaitingProjection && !filterError) return;
     awaitingProjection = false;
     filterError = "Couldn’t load contributions. Try changing the filter again.";
     render();
   }
   // A caller can return a projection (including asynchronously), or publish
   // one via update(). Old asynchronous filter results cannot win a newer query.
-  function publish(needsProjection = false) {
+  function publish(needsProjection = false, quiet = false) {
     if (disposed) return;
     if (needsProjection) awaitingProjection = true;
     const version = ++filterVersion;
@@ -114,12 +116,12 @@ export function mountContributionsPanel({
         Promise.resolve(result).then(next => {
           if (disposed || version !== filterVersion || !next) return;
           applyFilterResult(next);
-        }, () => failFilter(version));
+        }, () => failFilter(version, quiet));
       } else if (result && !disposed && version === filterVersion) {
         applyFilterResult(result);
       }
     } catch {
-      failFilter(version);
+      failFilter(version, quiet);
     }
   }
   function toggle() {
@@ -337,16 +339,20 @@ export function mountContributionsPanel({
       if (next.role !== undefined) role = next.role;
       if (next.sorting !== undefined) sorting = next.sorting;
       if (next.autoOpen !== undefined) autoOpen = next.autoOpen;
+      let reread = false;
       if (next.projection) {
         latestProjection = next.projection; latestCount = next.projection.pendingCount;
         // Keep the displayed filter and boundary stable while newer work arrives.
-        if (!frozen || !wasOpen && !wasSorting || next.projection.boundaryToken === frozen && !awaitingProjection && !actorId && range === "rev") {
+        // It always covers "Since last reviewed", so a chosen timeframe is read again instead.
+        if (range !== "rev" && (!frozen || !wasOpen && !wasSorting)) reread = true;
+        else if (!frozen || !wasOpen && !wasSorting || next.projection.boundaryToken === frozen && !awaitingProjection && !actorId && range === "rev") {
           ++filterVersion; acceptProjection(next.projection);
         } else if (filterError && next.projection.boundaryToken === frozen) {
           publish(true); return;
         }
       }
       capture();
+      if (reread && open()) { publish(!wasOpen, wasOpen); return; }
       if (wasOpen !== open() || wasSorting !== sorting || previousActor !== actorId) publish();
       else render();
     },

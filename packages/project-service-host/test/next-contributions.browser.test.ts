@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -117,6 +117,49 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])("shows who
     await expect.poll(() => line.allInnerTexts()).toEqual([`Your later edit replaced 1 unreviewed change by ${name} in “Row 0 keeps holds one…”.`]);
     await chip.click();
     expect(await line.count()).toBe(0);
+  }, await fixture());
+});
+
+it("draws each of several removed rows where it stood, and Next reaches a card whose property changed", async () => {
+  const many = Array.from({ length: 14 }, (_, i) => `Row ${i} keeps a small paper notebook beside the lantern.`);
+  await studio(many, async ({ h, rows, open }) => {
+    const accepts = async (page: Page) => { page.on("dialog", dialog => { void dialog.accept(); }); await Promise.resolve(); };
+    const first = await open("editor", "", accepts);
+    await visits.ready(first);
+    await first.close();
+    const b = await open("owner", "", accepts);
+    // The later row first, then ones above it: its old position now counts too far.
+    const left = [...many];
+    for (const index of [6, 2, 3]) {
+      await rowMenu(b, rows[index]!, "delete");
+      left.splice(left.indexOf(many[index]!), 1);
+      await saved(h, left);
+    }
+    await b.close();
+    // Which presenter it is has no control of its own on the page, so only the card can be gone to.
+    const now = await h.documents.getDocument(h.projectId, h.actors.owner!), document = structuredClone(now.document);
+    const changed = document.activeDraft.blocks.find(row => row.id === rows[12]);
+    const slot = changed?.type === "narration" ? changed.primaryVisualSequence?.slots[0] : undefined;
+    if (slot?.kind !== "content" || slot.payload.kind !== "on_camera") throw new Error("Expected a card");
+    slot.payload.presenterChoiceId = randomUUID();
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: now.revision, clientMutationId: randomUUID(), document });
+
+    const a = await open("editor", "", accepts), who = h.actors.owner!.principalId;
+    await visits.ready(a);
+    await control(a, "actor:" + who).click();
+    await expect.poll(() => a.locator("[data-cxformer]").count()).toBe(3);
+    expect(await a.locator("[data-cxformer]").evaluateAll(nodes => nodes.map(node =>
+      [node.getAttribute("data-cxformer"), node.parentElement!.getAttribute("data-z20-block")])))
+      .toEqual([[rows[2], rows[1]], [rows[3], rows[1]], [rows[6], rows[5]]]);
+    const target = a.locator(`[data-z20-block="${rows[12]}"]`);
+    const inView = () => target.evaluate(node => {
+      const box = node.getBoundingClientRect(), view = node.closest("[data-scroller]")!.getBoundingClientRect();
+      return box.top < view.bottom && box.bottom > view.top;
+    });
+    expect(await inView()).toBe(false);
+    for (let i = 0; i < 3; i++) await control(a, "next").click();
+    expect(await place(a)).toBe("In script · “Row 12 keeps a small…”");
+    await expect.poll(inView).toBe(true);
   }, await fixture());
 });
 
