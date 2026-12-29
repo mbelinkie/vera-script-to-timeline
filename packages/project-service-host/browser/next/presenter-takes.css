@@ -429,12 +429,6 @@ button.takes-box {
 .takes-player button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 1px; }
 .takes-player-cancel { margin-left: auto; }
 
-  border: 1px solid #5a616b;
-  border-radius: 4px;
-  background: #232833;
-  color: inherit;
-  cursor: pointer;
-}
 .takes-cut-chip {
   margin-inline: 4px;
   padding: 1px 5px;
