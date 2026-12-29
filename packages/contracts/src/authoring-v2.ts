@@ -512,7 +512,7 @@ export {
   compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
   isStashReturnCurrentV1,
-  COMMENT_TYPES_V2, commentAnchorInDocumentV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  COMMENT_TYPES_V2, commentAnchorInDocumentV2, commentCardOccurrenceV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   MAX_COMMENT_TARGET_LABEL_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
   type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2, type CommentTypeV2,
@@ -623,7 +623,7 @@ export {
 } from "./authoring-v2-spotlight-cues.js";
 
 export {
-  adaptYouTubePresentationV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+  adaptYouTubePresentationV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
 } from "./authoring-v2-youtube-presentation.js";
 export type {
   AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,

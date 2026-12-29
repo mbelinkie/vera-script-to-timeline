@@ -279,6 +279,44 @@ describe("trusted contribution projection", () => {
     }
   });
 
+  it("places each removed row among the rows there now, whatever left or arrived since", () => {
+    const gone = (at: number, id: string, index: number, beforePrevious: string | null, actor = "Dana") =>
+      event(at, actor, id, "removed", { before: script("row", null, index), after: null, beforePrevious });
+    const places = (records: ContributionRecord[], current: CurrentContributionTarget[] = []) =>
+      Object.fromEntries(project(records, current).visibleReferences.flatMap(ref => ref.parts)
+        .filter(part => part.part === "entity").map(part => [part.semanticId, part.former]));
+    // Rows a to g. f goes, then b: f still stands after e.
+    expect(places([gone(1, "f", 5, "e"), gone(2, "b", 1, "a")])).toEqual({ f: { after: "e", order: 0 }, b: { after: "a", order: 0 } });
+    // b, c and d go in different orders, one of them by the reader. They keep the order they stood in.
+    const stood = { b: { after: "a", order: 0 }, d: { after: "a", order: 2 } };
+    expect(places([gone(1, "c", 2, "b", "me"), gone(2, "b", 1, "a"), gone(3, "d", 1, "a")])).toEqual(stood);
+    expect(places([gone(1, "d", 3, "c"), gone(2, "c", 2, "b", "me"), gone(3, "b", 1, "a")])).toEqual(stood);
+    // Two in one step, whichever is listed first, after one between them had already gone.
+    const together = [gone(2, "d", 2, "b"), { ...gone(2, "b", 1, "a"), sourceCursor: { stream: "live" as const, position: 2, ordinal: 1 } }];
+    expect(places([gone(1, "c", 2, "b", "me"), ...together])).toEqual(stood);
+    // The row before it went to Stash. The first row stood above them all.
+    const parked = event(2, "Jonah", "b", "moved", { before: script("row", null, 1), after: stash(), beforePrevious: "a" }, { targetKind: "stash" });
+    expect(places([gone(1, "c", 2, "b"), parked, gone(3, "a", 0, null)], [target("b", stash())]))
+      .toEqual({ a: { after: null, order: 0 }, c: { after: null, order: 2 } });
+    // It came back from Stash, so it is there to stand after.
+    expect(places([gone(1, "c", 2, "b"), parked], [target("b", script())])).toEqual({ c: { after: "b", order: 0 } });
+  });
+
+  it("says a change was replaced by the reader's own edit only when their edit removed that very word", () => {
+    const base = words(["a", "Hello"]), wet = words(["a", "Hello"], ["d", "wet"]), dry = words(["a", "Hello"], ["n", "dry"]);
+    const wetter = words(["a", "Hello"], ["d", "wetter"]);
+    const added = event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: base, afterText: wet });
+    const replaced = (records: ContributionRecord[], text: typeof dry) => project([added, ...records], [target("row", script(), { text })])
+      .overwrittenSummaries.map(summary => [summary.actorId, summary.replacedBySelf]);
+    const swap = (actor: string) => event(2, actor, "row", "modified", { fields: ["text"], beforeText: wet, afterText: dry });
+    expect(replaced([swap("me")], dry)).toEqual([["Dana", true]]);
+    expect(replaced([swap("Jonah")], dry)).toEqual([["Dana", false]]);
+    // Dana finished the word first. The reader then replaced the finished word, not the half-typed one.
+    const finished = event(2, "Dana", "row", "modified", { fields: ["text"], beforeText: wet, afterText: wetter });
+    const own = event(3, "me", "row", "modified", { fields: ["text"], beforeText: wetter, afterText: dry });
+    expect(replaced([finished, own], dry)).toEqual([["Dana", false], ["Dana", true]]);
+  });
+
   it("links a saved-revision token removal to a live insertion only when the save's live basis covers it", () => {
     const base = words(["a", "Hello"]);
     const wet = words(["a", "Hello"], ["d", "wet"]);

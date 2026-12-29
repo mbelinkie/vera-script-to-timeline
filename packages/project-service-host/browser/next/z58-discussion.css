@@ -481,7 +481,7 @@
   box-sizing: border-box;
   position: sticky;
   left: 50%;
-  bottom: 16px;
+  bottom: calc(16px + var(--contributions-lift, 0px));
   transform: translateX(-50%);
   z-index: 80;
   display: flex;

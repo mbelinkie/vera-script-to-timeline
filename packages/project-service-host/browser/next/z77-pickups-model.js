@@ -1,10 +1,17 @@
 import { missingCameraWarnings, passageName, prompterRequest, prompterRows, samePrompterHead } from "./z77-prompter-model.js";
-import { dayName, entryNote, KINDS, pictureName, plural } from "./z75-recording-model.js";
+import { entryNote, KINDS, pictureName, plural, recordedLabel } from "./z75-recording-model.js";
 
 // #2012: what Pickups only shows. The server chooses the words (#2011); nothing here adds or changes any.
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const isLine = line => record(line) && [line.id, line.rowId, line.endTokenId, line.text, line.readCamera].every(value => typeof value === "string") &&
   Array.isArray(line.cameraCues);
+
+// Export receipts round-trip through JSONB, which can reorder object keys.
+export function recordingStatusKey(value) {
+  return JSON.stringify(value, (_, part) => record(part)
+    ? Object.fromEntries(Object.keys(part).sort().map(key => [key, part[key]]))
+    : part);
+}
 
 export function pickupRequest(head, { includeSectionNavigation, includeNonSpokenAnnotations, includeContext }, choices) {
   return { ...prompterRequest(head, { includeSectionNavigation, includeNonSpokenAnnotations }), pickups: { includeContext, choices } };
@@ -24,13 +31,7 @@ export function checkedPickups(script, head) {
 export function passageReasons(passage, lastShotOn, now) {
   const seen = new Set();
   return passage.entries.filter(({ kind }) => !seen.has(kind) && seen.add(kind)).map(entry => {
-    let note;
-    if (entry.kind !== "pickup") note = entryNote({ ...entry, pickups: [] }, lastShotOn, now);
-    else if (entry.recordedOn) {
-      // A shoot day has no time zone of its own.
-      const [year, month, day] = entry.recordedOn.split("-").map(Number);
-      note = "Recorded " + dayName(new Date(year, month - 1, day), now);
-    } else note = "Recorded";
+    const note = entry.kind === "pickup" ? recordedLabel(entry.recordedOn, now) : entryNote(entry, lastShotOn, now);
     return { kind: entry.kind, name: KINDS[entry.kind], facts: "· " + pictureName(entry) + " · " + note };
   });
 }

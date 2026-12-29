@@ -109,6 +109,7 @@ const sessionKey = "vera.authoring.sessionProof";
 let sessionProof = "";
 let prompterGeneration = 0;
 let prompterPreparing = false;
+let prompterCreation = null;
 let preparedPrompter = null;
 let researchPanel;
 let occurrenceFootage;
@@ -844,19 +845,26 @@ async function preparePrompter() {
     prompterReady() && activeProjectId === projectId &&
     documentRevision === revision && documentDigest === digest;
   try {
-    const pair = await api(`/${projectId}/prompter-export`, "POST", {
+    const request = {
       expectedRevision: revision, expectedDigest: digest,
       settings: {
         includeSectionNavigation: element("prompter-sections").checked,
         includeBeatNumbers: element("prompter-beats").checked,
       },
-    });
+    };
+    if (!accountPanel.accountMode() || accountRole === "editor" || accountRole === "producer") {
+      const key = JSON.stringify([projectId, request]);
+      if (prompterCreation?.key !== key) prompterCreation = { key, id: crypto.randomUUID() };
+      Object.assign(request, { make: true, creationId: prompterCreation.id });
+    }
+    const pair = await api(`/${projectId}/prompter-export`, "POST", request);
     if (!current()) return;
     if (pair.projectId !== projectId || pair.revision !== revision || pair.digest !== digest ||
         typeof pair.text !== "string" || typeof pair.sidecarJson !== "string" ||
         !savedDigestPattern.test(pair.textSha256) || !savedDigestPattern.test(pair.sidecarSha256)) {
       throw new Error("Invalid saved prompter export response");
     }
+    prompterCreation = null;
     preparedPrompter = Object.freeze({ projectId, revision, digest,
       text: pair.text, sidecarJson: pair.sidecarJson,
       textSha256: pair.textSha256, sidecarSha256: pair.sidecarSha256 });
@@ -1875,7 +1883,7 @@ async function authoringVisualPost(path, body, timeoutMs) {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs ?? (path === "research-clip-audio-prepare" ? 2_300_000 : ["research-replace", "research-audio-insert"].includes(path) ? 250_000 : 12_000)),
+    signal: AbortSignal.timeout(timeoutMs ?? (path === "research-clip-audio-prepare" ? 2_300_000 : ["research-replace", "research-audio-prepare"].includes(path) ? 250_000 : 12_000)),
   });
   const result = response.status === 204 ? {} : await response.json();
   if (!response.ok || result.ok === false) {
@@ -2248,7 +2256,9 @@ function clearAudioTarget() {
 // Audio is just audio (#1194): a Library label only picks the starting level and
 // treatment. The writer is never asked for one, and an unlabelled sound needs none.
 const libraryAudioRole = (role) => ({ sound_effect: "effects", ambience: "ambience", speech: "dialogue" })[role] ?? "music";
-async function queueResearchAudioInsert(item, placement) {
+/** #2444: a saved file prepares outside the shared edit queue, like logged clip
+ * audio. Only the sealed-receipt commit for the same selected words is queued. */
+export async function queueResearchAudioInsert(item, placement) {
   const projectId = activeProjectId;
   const target = selectedNarrationTarget() ?? lastQuoteTarget;
   if (!placement && target) placement = audioPlacementFromTarget(target);
@@ -2259,14 +2269,39 @@ async function queueResearchAudioInsert(item, placement) {
   }
   const role = libraryAudioRole(item.role);
   clearAudioTarget();
-  if (activeProjectId !== projectId) return false;
-  const cueId = crypto.randomUUID();
-  return queueCommand((latest) => {
-    const selected = typeof placement === "function" ? placement(latest) : placement;
+  const generation = accountGeneration;
+  const lifetime = projectLifetime;
+  const live = liveAuthoring;
+  const current = () => activeProjectId === projectId && scriptDocument?.projectId === projectId &&
+    generation === accountGeneration && lifetime === projectLifetime && !lifetime?.signal.aborted &&
+    live === liveAuthoring && canEditAccount() && !sortingTrial && !conflicted && !editRefused;
+  const staleWords = "The selected narration changed. Select the words again.";
+  // Let queued typing commit its token IDs, without reserving a queue slot.
+  await commandQueue;
+  if (!current()) return false;
+  const basis = scriptDocument;
+  let intent, snapshot, prepared;
+  try {
+    const selected = typeof placement === "function" ? placement(basis) : placement;
     if (selected?.kind !== "selected_words") throw new Error("Select current spoken words.");
-    return { researchProjectId: item.researchProjectId, itemId: item.itemId, itemVersion: item.itemVersion,
-      role, sourceVersion: item.sourceVersion, cueId, placement: selected, acknowledgeNarrationOverlap: false };
-  }, "Place Research audio", { structural: true, research: true, researchAudio: true, expectedProjectId: projectId });
+    snapshot = captureSelectedWordsPlacement(basis, selected);
+    if (!snapshot) throw new Error(staleWords);
+    intent = { researchProjectId: item.researchProjectId, itemId: item.itemId, itemVersion: item.itemVersion,
+      role, sourceVersion: item.sourceVersion, cueId: crypto.randomUUID(), placement: selected, acknowledgeNarrationOverlap: false };
+    prepared = await authoringVisualPost("research-audio-prepare", {
+      timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0, ...intent,
+    });
+    if (typeof prepared.preparedReceipt !== "string" || !prepared.preparedReceipt) throw new Error("Research audio is unavailable.");
+  } catch (error) {
+    if (current()) setSaveStatus(error.message || "Research audio is unavailable.");
+    return false;
+  }
+  if (!current()) return false;
+  return queueCommand((latest) => {
+    if (!current() || !selectedDropPlacement(latest, snapshot)) throw new Error(staleWords);
+    return { ...intent, preparedReceipt: prepared.preparedReceipt };
+  }, "Place Research audio", { structural: true, research: true, researchAudio: true,
+    expectedProjectId: projectId, clipAudioCurrent: current });
 }
 
 /** Resolves selected words only after earlier typing has produced current IDs. */

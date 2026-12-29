@@ -1,3 +1,4 @@
+import { condition } from "./unavailable-control.js";
 import { catalogProducer, catalogUnavailable } from "./catalog-settings-client.js";
 import { button, cardTitle, note, unwired } from "./settings-dom.js";
 
@@ -130,8 +131,10 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
     placeholder: "Add a keyword, like rip current", maxlength: client ? "120" : undefined });
   const add = button(h, "Add", " ps-btn-gold ps-btn-tall", { type: client ? "submit" : "button" });
   const details = button(h, "Add with details…", " ps-btn-tall");
+  row.setAttribute("data-audit-catalog-client", String(!!client));
+  for (const control of [input, add, details]) control.setAttribute("data-catalog-control", "keywords");
   if (!client) {
-    if (canOffer) row.append(h("div", "ps-keyword-add", null, [input, add, details].map(control => unwired(control))));
+    if (canOffer) row.append(h("div", "ps-keyword-add", null, [input, add, details].map(control => unwired(control, false, condition("settings.catalog.keywords.no-client")))));
     return;
   }
 

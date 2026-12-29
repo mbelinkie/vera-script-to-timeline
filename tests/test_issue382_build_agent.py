@@ -42,6 +42,7 @@ from vera_timeline_agent.build_submission_inputs import (
     checked_compiler_dependencies,
     video_format_timeline,
 )
+from vera_timeline_agent.update_plan_job import UpdateBaselines, UpdatePlanJob
 from vera_timeline_agent.v2_package import _compiler_hash
 from vera_timeline_agent.wall_countdown import countdown_digest
 
@@ -695,7 +696,10 @@ def test_loopback_bar_results_uses_scoped_route(
 
 
 @pytest.mark.slow
-def test_loopback_retries_one_slow_large_frozen_page() -> None:
+@pytest.mark.parametrize(
+    "first_response", [503, 200], ids=["unavailable", "short-body"]
+)
+def test_loopback_retries_one_slow_large_frozen_page(first_response: int) -> None:
     lease = f"/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1"
     page_route = f"{lease}/page-inputs/{TARGET}"
     page = {
@@ -706,14 +710,16 @@ def test_loopback_retries_one_slow_large_frozen_page() -> None:
     calls: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
-        def reply(self, status: int, value: dict[str, Any]) -> None:
+        def reply(
+            self, status: int, value: dict[str, Any], *, truncate: bool = False
+        ) -> None:
             raw = json.dumps(value).encode()
             self.send_response(status)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
-            self.wfile.write(raw)
+            self.wfile.write(raw[: len(raw) // 2] if truncate else raw)
 
         def do_POST(self) -> None:
             calls.append(self.path)
@@ -725,8 +731,11 @@ def test_loopback_retries_one_slow_large_frozen_page() -> None:
             if self.path == f"{lease}/frozen":
                 self.reply(200, frozen)
             elif self.path == page_route and calls.count(page_route) == 2:
-                sleep(8.3)
+                if first_response == 503:
+                    sleep(8.3)
                 self.reply(200, page)
+            elif self.path == page_route and first_response == 200:
+                self.reply(200, page, truncate=True)
             else:
                 self.reply(503, {})
 
@@ -843,3 +852,83 @@ def test_agent_downloads_only_verified_countdown_bytes(
     assert (inputs / "countdown-manifest.json").read_bytes() == sequence
     root = f"{origin}/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1/countdown"
     assert calls == [f"{root}/0", f"{root}/1"]
+
+
+def test_update_plan_transport_fetches_a_frozen_countdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = LoopbackBuildTransport(
+        "http://127.0.0.1:4500", AgentCredentials(PROJECT, "sttag_" + "A" * 43)
+    )
+    frozen = {**manifest("studio"), "jobKind": "update_plan"}
+    payloads = {
+        "frozen": ("application/json", json.dumps(frozen).encode()),
+        "countdown/0": ("application/json", b'{"frames":[]}'),
+        "countdown/1": ("image/png", b"synthetic frame"),
+    }
+    lease = f"http://127.0.0.1:4500/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1/"
+
+    def open_response(request: Request, *, timeout: float) -> addinfourl:
+        assert timeout > 0 and request.full_url.startswith(lease)
+        media_type, body = payloads[request.full_url.removeprefix(lease)]
+        headers = Message()
+        headers["Cache-Control"] = "no-store"
+        headers["Content-Type"] = media_type
+        status = 200 if request.get_header("X-agent-update-plan") == "v1" else 409
+        return addinfourl(BytesIO(body), headers, request.full_url, status)
+
+    monkeypatch.setattr(transport._opener, "open", open_response)
+    assert transport.frozen(JOB, 1) == frozen
+    assert transport.countdown_bytes(JOB, 1, 0, 1024) == payloads["countdown/0"][1]
+    assert transport.countdown_bytes(JOB, 1, 1, 1024) == payloads["countdown/1"][1]
+
+
+def test_agent_refreshes_no_earlier_build_after_restart(tmp_path: Path) -> None:
+    class Transport(FakeTransport):
+        observation: dict[str, Any] | None = None
+        report: dict[str, Any] | None = None
+
+        def observe_update_plan_target(self, observation: dict[str, Any]) -> None:
+            self.observation = observation
+
+        def report_update_plan(
+            self, job_id: str, epoch: int, report: dict[str, Any]
+        ) -> None:
+            assert (job_id, epoch) == (JOB, 1)
+            self.report = report
+
+    transport = Transport({**manifest("studio"), "jobKind": "update_plan"})
+
+    def agent() -> LocalBuildAgentService:
+        def resolve() -> Any:
+            pytest.fail("no baseline means no Resolve read")
+
+        return LocalBuildAgentService(
+            tmp_path / "agent",
+            PROJECT,
+            transport,
+            update_plans=UpdatePlanJob(
+                UpdateBaselines(tmp_path / "baselines"), resolve_factory=resolve
+            ),
+        )
+
+    assert agent().run_one(JOB) == "refused"
+    assert transport.report == {
+        "baseline": None,
+        "timelineDigest": None,
+        "refusal": "no_earlier_build",
+        "rows": [],
+    }
+    assert transport.observation == {
+        "documentId": JOB,
+        "baseline": None,
+        "timelineDigest": None,
+    }
+
+    transport.observation = None  # The next poll must send a new observation.
+    assert agent().poll() == [JOB]
+    assert transport.observation == {
+        "documentId": JOB,
+        "baseline": None,
+        "timelineDigest": None,
+    }

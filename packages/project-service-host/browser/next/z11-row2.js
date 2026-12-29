@@ -1,9 +1,11 @@
+import { markUnavailable, controlDescriptor, debt, condition } from "./unavailable-control.js";
 import * as editor from "./z11-row2-default.generated.js";
 import * as producer from "./z11-row2-role-producer.generated.js";
 import * as viewer from "./z11-row2-role-viewer.generated.js";
 import * as stash from "./z11-row2-stash.generated.js";
 import * as comments from "./z11-row2-comments.generated.js";
 import { prompterBindings, recordingBindings, row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-data.js";
+import { createdAt, prompterChanges } from "./z77-prompter-model.js";
 
 const templates = new Map([
   ["default", editor], ["role-producer", producer], ["role-viewer", viewer],
@@ -27,13 +29,28 @@ export function renderRow2(document, viewport, state, counts) {
   addRecordingTab(root, document, viewport, selected, counts);
   addPrompterButton(root, document, viewport, selected, counts);
   const open = row2Tab(selected);
+  root.setAttribute("data-audit-current-tab", open ?? "");
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
+    if (tab) button.setAttribute("data-audit-tab-permitted", String(tab === "data-rec-btn" ||
+      selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library")));
+    if (["data-undo", "data-undomenu", "data-otosort", "data-cxbtn"].some(marker => button.hasAttribute(marker)))
+      button.setAttribute("data-audit-controller", "false");
     // Viewer Comments and closed reuse selected templates; reflect the actual panel.
     if (tab && (viewerPanels.includes(selected) || selected === "closed" || selected === "recording" || tab === "data-rec-btn")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
     if (tab && tabMarkers[tab] !== open && (tab === "data-rec-btn" || selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library"))) button.setAttribute("data-z11-tab", tabMarkers[tab]);
-    else if (!button.hasAttribute("data-r32hist-btn") && !button.hasAttribute("data-prompter-btn")) button.setAttribute("data-z11-unwired", "");
+    else if (!button.hasAttribute("data-r32hist-btn") && !button.hasAttribute("data-prompter-btn")) markUnavailable(button, "data-z11-unwired", controlDescriptor(button, {
+      "data-undo": condition("header.toolbar.undo.no-controller"),
+      "data-undomenu": condition("header.toolbar.undo-menu.no-controller"),
+      "data-otosort": condition("header.toolbar.sort.no-controller"),
+      "data-foot-btn": condition("header.toolbar.library.current-or-restricted"),
+      "data-stash-btn": condition("header.toolbar.stash.current-or-restricted"),
+      "data-cmt-view-btn": condition("header.toolbar.comments.current-or-restricted"),
+      "data-rec-btn": condition("header.toolbar.recording.current-or-restricted"),
+      "data-cxbtn": condition("header.toolbar.contributions.not-ready"),
+      "data-r32build-btn": debt("header.toolbar.build")
+    }));
   }
   if (viewerPanels.includes(selected)) root.setAttribute("data-z11-" + selected, "");
   if (selected === "closed") root.setAttribute("data-z11-sidebar-closed", "");
@@ -59,7 +76,28 @@ function addPrompterButton(root, document, viewport, state, counts) {
   button.removeAttribute("data-r32build-btn");
   button.removeAttribute("aria-controls");
   button.setAttribute("data-prompter-btn", "1");
+  button.setAttribute("aria-label", "Prompter");
+  showPrompterCount(button, counts.lastPrompter);
   root.querySelectorAll("[data-r32build-btn]")[0].before(button);
+}
+
+function showPrompterCount(button, last) {
+  const document = button.ownerDocument;
+  button.querySelectorAll("[data-prompter-count]")[0]?.remove();
+  button.querySelectorAll("[role=tooltip]")[0]?.remove();
+  button.removeAttribute("aria-describedby");
+  if (!last?.count) return;
+  const badge = document.createElement("span"), tip = document.createElement("span"), heading = document.createElement("strong");
+  badge.dataset.prompterCount = "";
+  badge.setAttribute("aria-hidden", "true");
+  badge.textContent = last.count;
+  tip.id = "prompter-changes";
+  tip.setAttribute("role", "tooltip");
+  heading.textContent = prompterChanges(last.count) + " since the last script";
+  tip.append(heading, (last.scope === "pickups" ? "Pickup script" : "Full script") +
+    " made " + createdAt(new Date(last.createdAt)) + ". Make a new one before you record.");
+  button.setAttribute("aria-describedby", tip.id);
+  button.append(badge, tip);
 }
 
 // One row per breakpoint; counts may arrive later. A tab click asks the caller
@@ -110,9 +148,11 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
       button.setAttribute("aria-label", next.getAttribute("aria-label"));
       button.replaceChildren(...next.childNodes);
     },
-    /** Only the Recording count changes, so the tab keeps its focus. */
-    updateRecording(recording) {
-      current = { ...current, recording };
+    /** Update both counts in place so the buttons keep their focus. */
+    updateRecording(recording, lastPrompter) {
+      current = { ...current, recording, lastPrompter };
+      const prompter = host.querySelectorAll("[data-prompter-btn]")[0];
+      if (prompter) showPrompterCount(prompter, lastPrompter);
       const button = host.querySelectorAll("[data-rec-btn]")[0];
       if (!button) return;
       const next = renderRow2(host.ownerDocument, renderedViewport, state, current).querySelectorAll("[data-rec-btn]")[0];

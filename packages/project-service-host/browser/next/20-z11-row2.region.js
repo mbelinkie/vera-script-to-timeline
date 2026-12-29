@@ -90,6 +90,7 @@ export default {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");
+          button?.setAttribute("data-audit-tab-permitted", "true");
         }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
         // #2046: Undo and Sort rows keep their place in the row and say why they do nothing.
@@ -129,7 +130,7 @@ export default {
     }
     const recording = recordingRead(saved);
     ctx.defer(saved.catchUp?.subscribe(({ pendingCount }) => row.updateContributions(pendingCount)) ?? (() => {}));
-    ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count)) ?? (() => {}));
+    ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count, recording.status?.lastPrompter)) ?? (() => {}));
     // Hidden Stash/Comments subscribe to the page-owned count, without returning
     // its promise to the runtime (which also awaits mounts on script redraw).
     // Keep the existing full quote catalog path only while Library is visible.

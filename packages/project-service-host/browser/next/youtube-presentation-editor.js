@@ -4,7 +4,7 @@ import { mountYoutubeTimeline, presetButton } from "./youtube-timeline.js";
 import { normalizedSupport, transitionTrimStatus } from "./youtube-trim-projection.js";
 import { overlaps, validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
-  selectionFromTimeline, viewportSelection, reconcileSelection, cropResolution } from "./youtube-presentation-model.js";
+  selectionFromTimeline, viewportSelection, reconcileSelection, cropResolution, timingPending } from "./youtube-presentation-model.js";
 
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight, highlightTiming, reviseHighlightTiming } from "./youtube-highlight-editor-model.js";
 import { fadeSeconds } from "./youtube-highlight-timing.js";
@@ -468,6 +468,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   let preferred;
   try { const stored = win.localStorage.getItem(WIDTH_KEY); preferred = stored === null ? undefined : Number(stored); } catch { /* UI only */ }
   let viewport, timeline, url, disposed = false, drag = null;
+  const waiting = !article && timingPending(projection);
   let clock = null, clockInput = null, clockState = null, raf = null;
   const haltPreview = () => {
     if (raf !== null) win.cancelAnimationFrame(raf);
@@ -696,6 +697,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     } else {
       make("h3", "yt-editor__heading", details, "Presentation");
       make("p", "", details, state.timeline ? "Choose a word to add a camera frame or highlight, or select an existing item."
+        : waiting ? "This clip’s words aren’t timed yet. Timing will be ready in about a day. Then you can add camera moves and highlights here. Until then, the page uses the default camera."
         : "Verified word timing is unavailable. Saved work is kept.");
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
     }
@@ -720,6 +722,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   timeline = mountYoutubeTimeline(timelineMount, initial.timeline, {
     ...controller.timelineCallbacks,
     ...(article ? transport : {}),
+    ...(waiting ? { unavailableText: "Timing will be ready in about a day" } : {}),
     onSelect(hit) { if (current() && !disposed) { controller.timelineCallbacks.onSelect(hit); viewport.revealSelection(); } },
   });
   render(initial);

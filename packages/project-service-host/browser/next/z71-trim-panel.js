@@ -12,6 +12,12 @@ const make = (document, tag, attrs, values, text) => {
   if (text !== undefined) el.append(document.createTextNode(text));
   return style(el, values ?? {});
 };
+// The design wraps the words it fills in inside a span of their own.
+const said = (document, tag, attrs, values, words) => {
+  const el = make(document, tag, attrs, values);
+  el.append(make(document, "span", {}, {}, words));
+  return el;
+};
 // The lift keeps the design's own inner text element; write there, not over it.
 const leaf = el => el?.children.length === 1 && el.children[0].tagName ? leaf(el.children[0]) : el;
 const text = (el, value) => { const node = leaf(el); if (node && node.textContent !== value) node.textContent = value; };
@@ -28,7 +34,7 @@ function pinSwitch(document, key, on, side) {
   node.append(track);
   return node;
 }
-const pinnedBadge = document => make(document, "span", { title: "Pinned" }, { padding: "1px 6px", borderRadius: "999px",
+const pinnedBadge = document => said(document, "span", { title: "Pinned" }, { padding: "1px 6px", borderRadius: "999px",
   background: GOLD, color: "#17120a", font: "700 10px/1.2 Inter, sans-serif" }, "◆");
 
 /** Port of r11's drawWave: one column per device pixel, the played part in violet. */
@@ -98,8 +104,8 @@ export function createTrimPanel({ document, root, body, basis, cue, geometry, ui
   const alert = (name, head, detail) => {
     const box = make(document, "div", { "data-f": name, role: "status" }, { display: "grid", gap: "4px", borderRadius: "6px",
       padding: "10px 11px", border: "1.5px solid #c98a82", background: "#2a1c1b" });
-    box.append(make(document, "span", {}, { font: "700 13px/1.35 Inter, sans-serif", color: "#f6d9d4" }, head),
-      make(document, "span", {}, { font: "400 11.5px/1.45 Inter, sans-serif", color: "#e3c7c2", textWrap: "pretty" }, detail));
+    box.append(said(document, "span", {}, { font: "700 13px/1.35 Inter, sans-serif", color: "#f6d9d4" }, head),
+      said(document, "span", {}, { font: "400 11.5px/1.45 Inter, sans-serif", color: "#e3c7c2", textWrap: "pretty" }, detail));
     heading?.before?.(box);
   };
   if (model.fadesTooLong) alert("tfadelong", "⚠ The fades are longer than this cue allows",
@@ -160,13 +166,17 @@ export function createTrimPanel({ document, root, body, basis, cue, geometry, ui
   style(at("0.1.4.2.0"), bar(model.fixed, model.pinned.sIn));
   text(at("0.1.4.2.1.0"), model.sourceLength);
 
+  // Waveform is the view on show. Transcript stays a plain disabled button, as r11 has it.
+  enable(find("view-wave"))?.removeAttribute("title");
+  find("view-trans")?.removeAttribute("aria-disabled");
+
   // Waveform, handles, bridge, ruler and zoom.
   // The lift can't carry a canvas or an auto margin; both have r11's own values.
   style(at("0.1.5.2"), { marginLeft: "auto" });
   const wave = find("wf"), canvas = style(body.querySelector("canvas"), { position: "absolute", left: "0", top: "0", width: "100%", height: "100%", display: "block" }), head = at("0.1.3.0.3"), ruler = at("0.1.3.1.0");
   const percent = frame => { const { start, span } = visibleFrames(ui.view, sourceFrames); return (frame - start) / span * 100; };
   const edges = [["In", "hIn", model.source.in, model.pinned.sIn], ["Out", "hOut", model.source.out, model.pinned.sOut]];
-  if (model.edgeNote) wave?.append(make(document, "span", { "data-f": "edgenote" }, { position: "absolute", [model.edgeNote.side]: "4px",
+  if (model.edgeNote) canvas?.after?.(said(document, "span", { "data-f": "edgenote" }, { position: "absolute", [model.edgeNote.side]: "4px",
     bottom: "3px", padding: "1px 5px", borderRadius: "3px", background: "#2a1c1b", border: "1px solid #c98a82", color: "#f6d9d4",
     font: "600 10px/1.3 Inter, sans-serif", zIndex: "1" }, model.edgeNote.text));
   const placeHandle = (handle, side, frame, pinned) => {
@@ -207,7 +217,7 @@ export function createTrimPanel({ document, root, body, basis, cue, geometry, ui
     if (ruler) {
       for (const old of [...ruler.children]) old.remove();
       for (const { left: x, text: label } of rulerTicks(visible, wave?.clientWidth || 514, fps)) {
-        ruler.append(make(document, "span", { "data-z71-tick": "" }, { position: "absolute", top: "0", left: x.toFixed(2) + "%", paddingLeft: "3px",
+        ruler.append(said(document, "span", { "data-z71-tick": "" }, { position: "absolute", top: "0", left: x.toFixed(2) + "%", paddingLeft: "3px",
           borderLeft: "1px solid #3a4048", font: "500 10px/14px ui-monospace, Menlo, monospace", color: "#8b929e", whiteSpace: "nowrap" }, label));
       }
     }
@@ -331,15 +341,15 @@ export function createTrimPanel({ document, root, body, basis, cue, geometry, ui
 
   if (ui.moved && document.defaultView) {
     const row = at("0.1.5");
-    const said = make(document, "span", { "data-f": "ptoast", role: "status" }, { marginLeft: "auto", display: "flex", alignItems: "center",
+    const toast = make(document, "span", { "data-f": "ptoast", role: "status" }, { marginLeft: "auto", display: "flex", alignItems: "center",
       gap: "6px", font: "600 11px/1 Inter, sans-serif", color: "#f4e1b9" }, ui.moved);
     const undo = make(document, "button", { type: "button", "data-f": "ptundo" }, { padding: "0", border: "0", background: "none", color: "#e2c88e",
       font: "600 11px/1 Inter, sans-serif", textDecoration: "underline", textUnderlineOffset: "2px", cursor: "pointer" }, "Undo");
     on(undo, "click", () => actions.undo());
-    said.append(undo);
-    row?.append(said);
+    toast.append(undo);
+    row?.append(toast);
     ui.moved = null;
-    document.defaultView.setTimeout(() => said.remove(), 6000);
+    document.defaultView.setTimeout(() => toast.remove(), 6000);
   }
   drawView();
   return { model, drawHead, drawView, setPeaks(next) { peaks = next; drawView(); } };
