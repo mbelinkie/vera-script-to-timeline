@@ -760,6 +760,25 @@ it("#2268 creates, renames and removes empty Stash sections with cancellation an
     await page.locator("[data-undo]").click();
     await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
     await page.locator(`[data-sechead="${renamedId}"]`).filter({ hasText: "Ideas" }).waitFor();
+
+    // A single click on the next Stash control must survive both a no-op blur
+    // and an acknowledged rename that remounts the panel.
+    await act("rename");
+    await add.click();
+    await draft.waitFor();
+    expect(await title.count()).toBe(0);
+    expect((await sections())[0]!.title).toBe("Ideas");
+    await draft.press("Escape");
+    await act("rename");
+    await title.fill("Saved on click");
+    await add.click();
+    await draft.waitFor();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Saved on click", rowIds: [] }]);
+    await draft.press("Escape");
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
+    await page.locator(`[data-sechead="${renamedId}"]`).filter({ hasText: "Ideas" }).waitFor();
+
     await act("delete");
     await expect.poll(sections).toEqual([]);
     expect(await page.locator("[data-z44-section-confirm]").count()).toBe(0);
@@ -767,8 +786,29 @@ it("#2268 creates, renames and removes empty Stash sections with cancellation an
     await page.locator("[data-undo]").click();
     await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
     await page.reload({ waitUntil: "commit" });
-    await page.locator(`[data-secmorest="${renamedId}"]`).waitFor();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await sectionMenu.waitFor();
     expect(await menu.count()).toBe(0);
+
+    // A refused blur must release the overlay and preserve the unsaved title
+    // in the existing pending-input status rather than hide the heading.
+    await page.route("**/authoring/command", async route => {
+      const body = route.request().postDataJSON() as { command?: { kind?: string } };
+      if (body.command?.kind === "rename_stash_section")
+        await route.fulfill({ status: 403, json: { error: "action_not_allowed" } });
+      else await route.continue();
+    });
+    await act("rename");
+    await title.fill("Keep this refused title");
+    await title.press("Tab");
+    await title.waitFor({ state: "detached" });
+    await expect.poll(() => page.locator("#next-status").innerText()).toContain("Keep this refused title");
+    expect((await sections())[0]!.title).toBe("Ideas");
+    await page.unroute("**/authoring/command");
+    await sectionMenu.click();
+    await page.locator("[data-secmenust]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("[data-secmenust]").waitFor({ state: "detached" });
   });
 }, 90_000);
 

@@ -4,11 +4,18 @@ import { createStashNoteCommand, documentStashSnapshot } from "../stash-actions.
 import { stashSection, stashSectionCommand } from "./z44-stash-sections.js";
 import { projectZ44 } from "./z44-stash-model.js";
 import { focusNow } from "./z20-section-controls.js";
-import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
+import { claimOverlay, overlayOpen, releaseOverlay } from "./z64-overlays.js";
 
 const addSelector = "[data-addnote], [data-addnotemenu], [data-addsec], [data-secmorest], [data-secnote], [data-secclip]";
 const menuKind = kind => ["menu", "section-menu", "section-confirm"].includes(kind);
 const attribute = (marker, value) => "[" + marker + "=" + JSON.stringify(value) + "]";
+const addTriggerSelector = trigger => {
+  for (const marker of ["data-secnote", "data-secclip", "data-secmorest"])
+    if (trigger.hasAttribute(marker)) return attribute(marker, trigger.getAttribute(marker));
+  for (const marker of ["data-addnotemenu", "data-addsec", "data-addnote"])
+    if (trigger.hasAttribute(marker)) return "[" + marker + "]";
+  return null;
+};
 const sameStash = (model, basis) => model?.id === basis?.id && model?.projectId === basis?.projectId &&
   documentStashSnapshot(model) === documentStashSnapshot(basis);
 
@@ -88,11 +95,7 @@ export function mountStashAdd({ host, edits, onResize }) {
     if (!keepHold) releaseHold(stale ? focusHere() : undefined);
   }
   const start = (trigger, kind, sectionId, ui, basis = model()) => {
-    const selector = trigger.hasAttribute("data-secnote") ? attribute("data-secnote", sectionId) :
-      trigger.hasAttribute("data-secclip") ? attribute("data-secclip", sectionId) :
-      trigger.hasAttribute("data-addnotemenu") ? "[data-addnotemenu]" :
-      trigger.hasAttribute("data-addsec") ? "[data-addsec]" :
-      trigger.hasAttribute("data-secmorest") ? attribute("data-secmorest", sectionId) : "[data-addnote]";
+    const selector = addTriggerSelector(trigger);
     if (!writable() || !projectZ44(basis)?.sections.some(section => section.id === sectionId)) return null;
     if (active?.kind === "note") supersede(active);
     else close(false, true);
@@ -309,20 +312,44 @@ export function mountStashAdd({ host, edits, onResize }) {
     input.focus();
     if (section) input.select();
   }
+  // A click that blurred the title belongs to the next control, not the old
+  // editor. Replay it once, against the current mounted Stash after the save.
+  // A new focus, overlay, document, or lost write access cancels the replay.
+  function finishTitle(state, discard = false, focus = false) {
+    const followup = state.followup;
+    const mayReplay = !active || active === state;
+    if (active === state) close(focus, !!followup, discard);
+    if (!followup) return;
+    const latest = model();
+    const trigger = document.querySelector("[data-cmt-stash]")?.querySelector(followup.selector);
+    if (mayReplay && edits.writable && !overlayOpen(document) &&
+        latest?.id === state.basis.id && latest?.projectId === state.basis.projectId &&
+        trigger && !trigger.hasAttribute("data-z44-unwired") &&
+        (document.activeElement === trigger || document.activeElement === followup.focus)) trigger.click();
+    if (!disposed && !active) releaseHold(stale ? focusHere() : undefined);
+  }
   async function saveTitle(state, stay) {
-    if (!writable() || active !== state || state.busy) return;
+    if (active !== state || state.busy) return;
+    if (!writable()) { close(false); return; }
     const intent = { kind: state.sectionId === null ? "create" : "rename", sectionId: state.sectionId, title: state.input.value };
-    let command;
-    try { command = stashSectionCommand(state.basis, intent); }
-    catch (error) { edits.refuseAction(error.message); return; }
     state.busy = true;
+    state.blurSave = !stay;
     state.input.readOnly = true;
     // Let an outside click land before replacing its target on redraw, but send
     // the save before a panel change can dispose this editor.
     const press = !stay && pressed && new Promise(done => { pressed.done.push(done); });
+    let command;
+    try { command = stashSectionCommand(state.basis, intent); }
+    catch (error) {
+      edits.refuseAction(error.message);
+      await press;
+      state.busy = false; state.input.readOnly = false;
+      if (!stay) finishTitle(state);
+      return;
+    }
     if (!command) {
       await press;
-      if (active === state) close(stay, false, true);
+      finishTitle(state, true, stay);
       return;
     }
     state.submitted = true;
@@ -339,12 +366,14 @@ export function mountStashAdd({ host, edits, onResize }) {
     try {
       const result = await edits.stashCommand(() => command, state.sectionId === null ? "Add Stash section" : "Rename Stash section",
         { selector: state.selector }, state.basis, false, after, beforeRedraw);
-      if (result?.ok || result?.committed) { if (active === state) close(false); return; }
+      if (result?.ok || result?.committed) { finishTitle(state, true); return; }
     } catch (error) { edits.refuseAction(error.message || "The section could not be saved."); }
+    await press;
     state.submitted = false;
     if (active === state) {
       state.busy = false; state.input.readOnly = false;
       if (stay) state.input.focus();
+      else finishTitle(state);
     } else edits.retain(intent.title);
   }
   async function deleteSection(state, confirmed, basis = state.basis) {
@@ -486,7 +515,12 @@ export function mountStashAdd({ host, edits, onResize }) {
   }
   function click(event) {
     const trigger = triggerFor(event.target);
-    if (!trigger || !writable() || active?.busy) return;
+    if (!trigger || !writable()) return;
+    if (active?.busy) {
+      if (active.kind === "section-title" && active.blurSave)
+        active.followup = { selector: addTriggerSelector(trigger), focus: document.activeElement };
+      return;
+    }
     if (trigger === active?.trigger && menuKind(active.kind)) { close(true); return; }
     if (trigger.hasAttribute("data-addsec")) showSectionEditor(trigger, null);
     else if (trigger.hasAttribute("data-secmorest")) showSectionMenu(trigger);
