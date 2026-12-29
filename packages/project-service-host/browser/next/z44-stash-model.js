@@ -2,6 +2,7 @@
 // prototype content is a source of Stash entries.
 import { savedStashCount } from "./z11-row2-data.js";
 import { hasApproximateTimes } from "./approximate-times.js";
+import { plainResearchCard } from "../plain-research-card.js";
 
 const validId = id => typeof id === "string" && id.length > 0;
 const clipTitleText = (...values) => values.find(value => typeof value === "string" && value.trim().length > 0);
@@ -14,6 +15,12 @@ const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.
 // certify current source or thumbnail availability.
 export function clipPresentation(row) {
   const snapshot = row?.researchClip;
+  const plain = plainResearchCard(snapshot);
+  if (plain) return {
+    title: clipTitleText(row.payload?.displayName, plain.title) ?? plain.title,
+    duration: [plain.range, plain.words].filter(Boolean).join(" · "),
+    approximateTimes: false,
+  };
   const range = snapshot?.loggedSelection;
   const start = range?.exportStartMs, end = range?.exportEndMs;
   return {
@@ -124,7 +131,8 @@ export function projectZ44(document) {
     if (attachment) attachedIds.add(attachment.id);
     const entry = { ...item, row, depth: 0, hasChildren: false, research: [],
       label: item.kind === "clip" ? clipPresentation(row).title :
-        text(row.text, row.title, row.payload?.displayName, row.researchClip?.video?.title, stillTitle(row)) ?? "Saved row",
+        text(row.text, row.title, row.payload?.displayName, plainResearchCard(row.researchClip)?.title,
+          row.researchClip?.video?.title, stillTitle(row)) ?? "Saved row",
       completed: item.kind === "note" && row.stashChecklist?.completed === true,
       attachment: attachment ? { row: attachment, ...clipPresentation(attachment) } : null };
     entries.set(item.rowId, entry);
@@ -137,7 +145,8 @@ export function projectZ44(document) {
   const rowWords = [...entries.values()].filter(entry => entry.kind === "row").map(entry => [entry, tokens(entry.row.text)]);
   for (const [entry, words] of rowWords) {
     Object.assign(entry, uniqueName(words, rowWords.filter(([other]) => other !== entry).map(([, other]) => other),
-      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title, stillTitle(entry.row)) ?? "Saved row"));
+      text(entry.row.title, entry.row.payload?.displayName, plainResearchCard(entry.row.researchClip)?.title,
+        entry.row.researchClip?.video?.title, stillTitle(entry.row)) ?? "Saved row"));
   }
   for (const entry of entries.values()) {
     const seen = new Set([entry.rowId]);

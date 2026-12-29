@@ -7,6 +7,7 @@ import { rowGaps } from "../row-model.js";
 import { captureSavedPlacement, captureStashGroupPlacement } from "../stash-actions.js";
 import { captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
 import { rowHasApproximateTimes } from "./approximate-times.js";
+import { plainResearchCard } from "../plain-research-card.js";
 
 // TL1107 r4's helpers (FMT, OPEN, Q), the same words for the same input.
 const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
@@ -85,7 +86,8 @@ const rowLabel = row => hasWords(row) ? OPEN(row.text, 5) : "Visual only";
 // A visual-only row's line: its clip's title and length (TL1107 voClip.t · FMT).
 function visualLine(row) {
   const range = row?.researchClip?.loggedSelection;
-  const { title } = clipPresentation(row);
+  const { title, duration } = clipPresentation(row);
+  if (plainResearchCard(row?.researchClip)) return { title, text: title + " · " + duration };
   const length = Number.isFinite(range?.exportStartMs) && Number.isFinite(range?.exportEndMs) && range.exportEndMs >= range.exportStartMs
     ? " · " + clock(range.exportEndMs - range.exportStartMs) : "";
   return { title, text: row?.researchClip || row?.payload?.displayName ? title + length : "Visual only" };

@@ -3,6 +3,7 @@ import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.j
 import { filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
 import { normalizeResearchStillPage } from "./research-still-panel.js";
 import { mountFootagePlayer, mountVerifiedFootagePlayer } from "./footage-player.js";
+import { plainResearchCard } from "./plain-research-card.js";
 
 const make = (doc, tag, className, content) => {
   const node = doc.createElement(tag);
@@ -1501,6 +1502,7 @@ function boundInterval(owner) {
 
 const mediaUnavailable = error => {
   switch (error?.body?.error) {
+    case "relink_required": return "Relink the original in Research before use.";
     case "research_media_missing": return "Verified media is missing. Prepare media or restore the cut, then reopen this footage.";
     case "research_media_unconfigured": return "Verified media is unavailable for this project.";
     case "research_media_changed":
@@ -1701,7 +1703,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     root.hidden = true;
     if (!restoreFocus || !prior) return;
     if (onClose) onClose(prior);
-    else cardFor(prior)?.querySelector("[data-inspect-footage]")?.focus();
+    else cardFor(prior)?.querySelector("[data-inspect-footage], [data-preview-research-source]")?.focus();
   }
 
   const whole = () => interval?.start === interval?.min && interval?.end === interval?.max;
@@ -1742,6 +1744,13 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   function renderExcerpt() {
     const pin = occurrence.snapshot;
+    const plain = plainResearchCard(pin);
+    if (plain) {
+      fullTranscript.hidden = true;
+      transcript.textContent = plain.words;
+      timingNote.textContent = "";
+      return;
+    }
     const fullText = pin.englishText || pin.loggedSelection.text || "No saved transcript";
     const timing = descriptor?.transcriptTiming;
     fullTranscript.hidden = !timing || !interval || openTrim && timing.precision === "word";
@@ -1806,7 +1815,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   function renderTransport() {
     const enabled = ready();
-    play.disabled = !enabled;
+    const plain = plainResearchCard(occurrence?.snapshot);
+    play.disabled = plain ? !basis || !owner() || !plain.hasLocalPreview : !enabled;
     replay.hidden = !enabled;
     previous.setAttribute("aria-disabled", String(!enabled || frameRequest !== null || (playhead ?? interval?.min) <= interval?.min));
     next.setAttribute("aria-disabled", String(!enabled || frameRequest !== null || (playhead ?? interval?.min) >= interval?.max - 1));
@@ -1843,17 +1853,19 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   function render() {
     const editable = trimReady();
     const currentOwner = owner();
+    const plain = plainResearchCard(occurrence.snapshot);
     renderTransport();
     renderCardExcerpt();
     renderPlayLabel();
     toggle.textContent = openTrim ? "Hide trim" : "Trim";
-    find("preview-range").textContent = openTrim ? "Full logged cut" : "Saved occurrence";
-    rangeLabel.textContent = interval ?
+    find("preview-title").textContent = plain?.title ?? occurrence.snapshot.video.title;
+    find("preview-range").textContent = plain ? "Saved clip · " + plain.range : openTrim ? "Full logged cut" : "Saved occurrence";
+    rangeLabel.textContent = plain ? "" : interval ?
       `Frames ${interval.start}–${interval.end} (end exclusive) · Logged ${interval.min}–${interval.max}` :
       "This occurrence has no saved frame range.";
     controls.hidden = !openTrim || !interval;
-    toggle.hidden = !!occurrence.playbackOnly;
-    toggle.disabled = !interval || !!occurrence.playbackOnly;
+    toggle.hidden = !!plain || !!occurrence.playbackOnly;
+    toggle.disabled = !interval || toggle.hidden;
     bindButton.hidden = !!occurrence.playbackOnly || !currentOwner || Boolean(interval) ||
       !(descriptor?.bindable || lookupError?.body?.bindable);
     bindButton.disabled = pending || !basis;
@@ -1865,7 +1877,18 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   }
 
   function renderPlayLabel() {
-    play.textContent = playing ? "Pause" : openTrim ? "Play logged cut" : "Play saved range";
+    play.textContent = playing ? "Pause" : plainResearchCard(occurrence?.snapshot) ? "Play source preview" :
+      openTrim ? "Play logged cut" : "Play saved range";
+  }
+
+  function preparePlayback() {
+    const plain = plainResearchCard(occurrence.snapshot);
+    if (plain) {
+      status.textContent = !plain.hasLocalPreview || !owner() ? "Playback unavailable here." :
+        basis ? "" : "Finish saving before opening the source preview.";
+    } else if (basis && owner()) void describe(basis);
+    else status.textContent = pending ? "" : owner() ?
+      "Finish saving before inspecting verified media." : "Verified playback is unavailable for this placement.";
   }
 
   async function describe(current) {
@@ -1896,7 +1919,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     const nextBasis = getBasis();
     if (current !== model || basis?.revision !== nextBasis?.revision || basis?.digest !== nextBasis?.digest) {
       const nextOccurrence = occurrenceFor(current, selected.rowId, selected.placementId);
-      if (!nextOccurrence?.snapshot || nextOccurrence.snapshot.transcriptEvidence === "none") { close(false); return; }
+      if (!nextOccurrence?.snapshot) { close(false); return; }
       model = current;
       occurrence = nextOccurrence;
       interval = boundInterval(occurrence.owner);
@@ -1909,9 +1932,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       basis = nextBasis;
       resetInputs();
       renderExcerpt();
-      if (basis && owner()) void describe(basis);
-      else status.textContent = pending ? "" : owner() ?
-        "Finish saving before inspecting verified media." : "Verified playback is unavailable for this placement.";
+      preparePlayback();
     }
     render();
   }
@@ -1920,19 +1941,16 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     close(false);
     const current = getDocument();
     occurrence = occurrenceFor(current, rowId, placementId);
-    if (!occurrence?.snapshot || occurrence.snapshot.transcriptEvidence === "none") return;
-    openTrim = trim && !occurrence.playbackOnly;
+    if (!occurrence?.snapshot) return;
+    openTrim = trim && !occurrence.playbackOnly && !plainResearchCard(occurrence.snapshot);
     selected = { rowId, placementId };
     root.hidden = false;
     toggle.setAttribute("aria-expanded", String(openTrim));
     feedback.textContent = "";
-    find("preview-title").textContent = occurrence.snapshot.video.title;
     model = current;
     interval = boundInterval(occurrence.owner);
     basis = getBasis();
-    status.textContent = !owner() ? "Verified playback is unavailable for this placement." :
-      "Finish saving before inspecting verified media.";
-    if (basis && owner()) void describe(basis);
+    preparePlayback();
     resetInputs();
     renderExcerpt();
     render();
@@ -1941,14 +1959,15 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   }
 
   async function playback(action, frame) {
-    if (!ready()) return;
+    const plain = plainResearchCard(occurrence?.snapshot);
+    if (plain ? action !== "saved" || !basis || !owner() || !plain.hasLocalPreview : !ready()) return;
     const target = selected;
     const savedBasis = basis;
-    const bounds = action === "saved" ? interval : { start: interval.min, end: interval.max };
+    const bounds = plain ? null : action === "saved" ? interval : { start: interval.min, end: interval.max };
     const stepping = action === "frame" ? Symbol() : null;
     frameRequest = stepping;
     try {
-      await player.load(action, bounds, descriptor.sourceFrameMap.decodedPackageFrameRate, frame);
+      await player.load(action, bounds, descriptor?.sourceFrameMap.decodedPackageFrameRate, frame);
     } catch (error) {
       if (selected === target && basis === savedBasis) status.textContent = mediaUnavailable(error);
     } finally {

@@ -5058,8 +5058,9 @@ occurrenceFootage = mountOccurrenceFootage({
 });
 element("script-rows").addEventListener("click", event => {
   const card = event.target.closest("[data-footage-placement]");
-  if (!card || (event.target.closest("button,input,a") && !event.target.closest("[data-inspect-footage]"))) return;
-  if (sortingTrial || pendingExtras || !card.querySelector("[data-inspect-footage]")) return;
+  const entry = "[data-inspect-footage], [data-preview-research-source]";
+  if (!card || (event.target.closest("button,input,a") && !event.target.closest(entry))) return;
+  if (sortingTrial || pendingExtras || !card.querySelector(entry)) return;
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);

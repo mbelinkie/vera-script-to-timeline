@@ -31,7 +31,7 @@ export function footageTrimSelector(card) {
   return null;
 }
 export function footageSelector(card) {
-  if (card?.kind === "visual_only" && card.clipId && card.transcriptEvidence !== "none" && card.placementId !== card.rowId &&
+  if (card?.kind === "visual_only" && card.clipId && card.placementId !== card.rowId &&
       card.placementId === card.payloadId) return { additionalPayloadId: card.payloadId };
   return footageTrimSelector(card);
 }
