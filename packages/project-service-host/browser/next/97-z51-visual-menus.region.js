@@ -118,6 +118,17 @@ export default {
           { rowId: basis.rowId, offset: selected.words.endOffset });
         return true;
       },
+      transformable: () => !rangePick && ctx.edits?.writable === true,
+      onTransform: intent => {
+        if (rangePick || !ctx.edits?.writable || reattach()) return false;
+        void ctx.edits.selectedRowTransform(intent);
+        return true;
+      },
+      onStash: intent => {
+        if (rangePick || !ctx.edits?.writable || reattach()) return false;
+        void ctx.edits.selectedRowTransform(intent);
+        return true;
+      },
       commentable: () => reattach() ? ctx.savedProject.commentAccount?.canStatus :
         ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
       reattaching: reattach,

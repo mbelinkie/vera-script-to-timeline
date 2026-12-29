@@ -74,6 +74,7 @@ class BuildOptions:
     # of the finished build instead, or None if it had none.
     row_audio_treatment: Mapping[str, Any] | Literal["prepared"] | None = "prepared"
     recover_assembly: Path | None = None
+    allow_unverified_2997: bool = False
 
 
 @dataclass(frozen=True)
@@ -731,15 +732,9 @@ def package_compiled(
     package_root = compiled.output / "package"
 
     def package_once() -> None:
-        detail = (
-            {
-                "stage_observer": lambda label, elapsed, passed: timings.record(
-                    f"package/{label}", elapsed, passed=passed
-                )
-            }
-            if timings.package_detail
-            else {}
-        )
+        def record_detail(label: str, elapsed: float, passed: bool) -> None:
+            timings.record(f"package/{label}", elapsed, passed=passed)
+
         built = build_v2_package(
             compiled.manifest,
             compiled.report,
@@ -758,7 +753,7 @@ def package_compiled(
                     else None
                 )
             ),
-            **detail,
+            stage_observer=record_detail if timings.package_detail else None,
         )
         verified = (
             timings.run(
@@ -799,6 +794,7 @@ def deliver_compiled(
     resolve_app: Path | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
     recover_assembly: Path | None = None,
+    allow_unverified_2997: bool = False,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
     recovery_kwargs: _AssemblyRecoveryKwargs = {}
@@ -827,6 +823,7 @@ def deliver_compiled(
                 qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
+                allow_unverified_2997=allow_unverified_2997,
                 **recovery_kwargs,
             ),
         )
@@ -844,6 +841,7 @@ def deliver_compiled(
             qualified_route=QUALIFIED_CLI_ROUTE,
             existing_project=existing_project,
             allow_fractional_native=existing_project is None,
+            allow_unverified_2997=allow_unverified_2997,
             stage_observer=lambda label, elapsed, passed: timings.record(
                 label, elapsed, passed=passed
             ),
@@ -958,4 +956,5 @@ def build_once(options: BuildOptions, *, timings: StageTimings) -> DeliveryResul
         resolve_app=options.resolve_app,
         quote_template_registry=options.quote_template_registry,
         recover_assembly=options.recover_assembly,
+        allow_unverified_2997=options.allow_unverified_2997,
     )

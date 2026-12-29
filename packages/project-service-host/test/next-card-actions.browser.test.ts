@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { createPage } from "@vera/contracts/page-revision";
 import type { VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { researchClipTitleV2, transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
@@ -202,6 +203,91 @@ it("#2343 a Research still on words is stashed and placed again with its Researc
     await undo(page);
     await expect.poll(returned, poll).toBeUndefined();
     await expect.poll(parked, poll).toMatchObject({ primaryVisualSequence: { slots: [{ payload }] } });
+  });
+}, 120_000);
+
+it("#2397 stashes and places a captured page with its pinned revision and framing", async () => {
+  await studio(["Read this page", "Place it here"], async ({ h, rows, open }) => {
+    const [rowId, destinationId] = [rows[0]!, rows[1]!];
+    const owner = h.actors.owner!, head = await saved(h);
+    const document = structuredClone(head.document), row = document.activeDraft.blocks[0];
+    const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+    if (slot?.kind !== "content") throw new Error("Missing page slot");
+    const occurrenceId = randomUUID();
+    slot.payload = { kind: "visual", pictureKind: "capture", payloadId: occurrenceId, sourceUsage: null,
+      source: { kind: "url", url: "https://example.com/harbor-archive" }, audioPolicy: "mute", framingPolicy: "contain" };
+    const prepared = await h.documents.putDocument(h.projectId, owner, {
+      expectedRevision: head.revision, clientMutationId: randomUUID(), document });
+    const revision = createPage({ pageId: randomUUID(), sourceId: randomUUID(), savedAt: "2026-12-15T01:00:00.000Z",
+      capture: { captureId: randomUUID(), width: 800, height: 1200, rasterDigest: "sha256:" + "a".repeat(64) } }).revisions[0]!;
+    const basis = { occurrenceId, expectedRevision: prepared.revision, expectedDigest: prepared.digest, clientMutationId: randomUUID() };
+    await h.documents.applyPageOperation(h.projectId, owner, { ...basis,
+      command: { kind: "insert_research", target: { researchProjectId: randomUUID(), sourceId: revision.sourceId,
+        pageId: revision.pageId, revision: revision.revision, revisionHash: revision.revisionHash },
+        framing: { startPercent: 25, endPercent: 80, target: { kind: "box", rect: { x: 30, y: 400, width: 340, height: 200 } } } },
+    }, { target: revision });
+    const pinned = await saved(h), current = clip(h, rowId), original = await current();
+    if (original?.kind !== "content" || original.payload.kind !== "visual") throw new Error("Missing pinned page");
+    const payload = original.payload;
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const denied = await h.request("/authoring/command", "viewer", {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ document: pinned.document, expectedRowEditRevision: pinned.document.rowEditRevision ?? 0,
+        command: { kind: "stash_visual", rowId, slotId: slot.id, bundleId: randomUUID(), stashRowId: randomUUID(),
+          sectionId: null, parentRowId: null, afterRowId: null } }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    expect(await saved(h)).toEqual(pinned);
+    const page = await openCard(open, "editor", "&panel=stash");
+    const card = page.locator(`[data-z32-row="${rowId}"][data-z32-kind="web-capture"]`);
+    const stashIt = async () => {
+      await card.hover();
+      await card.locator("[data-vmore]").click();
+      await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    };
+    const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
+      .find(item => item.type === "visual_only" && item.payload.payloadId === occurrenceId);
+    await stashIt();
+    await expect.poll(current, poll).toBeUndefined();
+    await expect.poll(parked, poll).toMatchObject({ payload: { source: payload.source } });
+    await undo(page);
+    await expect.poll(current, poll).toEqual(original);
+    await expect.poll(parked, poll).toBeUndefined();
+    await stashIt();
+    await expect.poll(parked, poll).toBeDefined();
+    await reload(page);
+    const stashed = await parked();
+    const placeIt = async () => {
+      await page.locator(`[data-more="${stashed!.id}"]`).click();
+      const menu = page.locator(`[data-smenu="${stashed!.id}"]`);
+      await menu.waitFor();
+      expect(await menu.locator('[data-sact="copy"]').count()).toBe(0);
+      await menu.locator('[data-sact="place"]').click();
+      await page.locator("[data-place] [data-gap=" + JSON.stringify(JSON.stringify(["visual", destinationId])) + "]").click();
+      await page.locator("[data-placego]").click();
+    };
+    const returned = async () => {
+      const to = (await saved(h)).document.activeDraft.blocks.find(block => block.id === destinationId);
+      return to?.type === "narration" ? to.unattachedVisuals?.[0]?.payload : undefined;
+    };
+    await placeIt();
+    await expect.poll(returned, poll).toEqual(payload);
+    await expect.poll(parked, poll).toBeUndefined();
+    await undo(page);
+    await expect.poll(returned, poll).toBeUndefined();
+    await expect.poll(parked, poll).toEqual(stashed);
+    await placeIt();
+    await expect.poll(returned, poll).toEqual(payload);
+    const destinationCard = page.locator(`[data-z32-row="${destinationId}"][data-z32-kind="web-capture"]`);
+    await caret(page, destinationId, 0, "Place it".length);
+    await destinationCard.getByRole("button", { name: "Attach to words", exact: true }).click();
+    const placed = clip(h, destinationId);
+    await expect.poll(placed, poll).toMatchObject({ payload });
+    await expect.poll(returned, poll).toBeUndefined();
+    await reload(page);
+    await destinationCard.waitFor();
+    await expect.poll(placed, poll).toMatchObject({ payload });
   });
 }, 120_000);
 

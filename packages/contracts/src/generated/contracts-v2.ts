@@ -3632,6 +3632,7 @@ export interface AuthoringProjectSettingsV2 {
     featherPageUnits: number;
   };
   transitions?: ProjectTransitionsV2;
+  renderPresets?: ProjectRenderPresetsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
 export interface PresenterStillReference2 {
@@ -3703,6 +3704,21 @@ export interface ProjectTransitionsV2 {
     brollToPresenter: string | null;
     brollToBroll: string | null;
   };
+}
+/**
+ * Project list of tested Resolve MP4 presets. Absent means an empty list.
+ */
+export interface ProjectRenderPresetsV2 {
+  entries: ProjectRenderPresetV2[];
+  /**
+   * ID of one of the saved entries, or null when no default is set.
+   */
+  defaultId: string | null;
+}
+export interface ProjectRenderPresetV2 {
+  id: string;
+  name: string;
+  fingerprint: string;
 }
 /**
  * Immutable project-owned PNG sequence; absent means no countdown.
@@ -3928,6 +3944,7 @@ export interface PublishedTake {
   order: number;
   span: FrameRange;
   readings: PublishedReading[];
+  said?: SaidWords1;
 }
 /**
  * Start is included, end is not.
@@ -4066,6 +4083,21 @@ export interface QuietGap {
   endMs: number;
 }
 /**
+ * Words heard across the whole take, including words outside its sentence readings. Absent in earlier analyses.
+ */
+export interface SaidWords1 {
+  /**
+   * Position of the first of these words among all the words heard in the recording.
+   */
+  firstHeard: number;
+  /**
+   * The words actually said, one entry for each heard word.
+   *
+   * @minItems 1
+   */
+  words: [string, ...string[]];
+}
+/**
  * What the take finder hands over. VERA gives out every permanent ID and take number.
  */
 export interface PresenterAnalysisSubmissionV1 {
@@ -4142,6 +4174,7 @@ export interface SubmittedTake {
    * At most one per sentence.
    */
   readings: ReadingEvidence[];
+  said?: SaidWords2;
 }
 /**
  * Start is included, end is not.
@@ -4194,6 +4227,21 @@ export interface ReadingEvidence {
    * Quiet stretches between words inside the reading where a clean cut is possible. Each holds at least one frame edge and lies outside every measured word.
    */
   quietGaps: QuietGap[];
+}
+/**
+ * Words heard across the whole take, including words outside its sentence readings. Absent in earlier analyses.
+ */
+export interface SaidWords2 {
+  /**
+   * Position of the first of these words among all the words heard in the recording.
+   */
+  firstHeard: number;
+  /**
+   * The words actually said, one entry for each heard word.
+   *
+   * @minItems 1
+   */
+  words: [string, ...string[]];
 }
 /**
  * One reading exactly as first published, with the script words it was matched to. For a saved choice whose reading is no longer in a recording's latest analysis.

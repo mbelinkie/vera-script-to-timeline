@@ -1,7 +1,7 @@
 import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
-import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
+import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 import { planDirectClipAudioV2, ROW_AUDIO_NOMINAL_GAIN_DB, type PlaceDirectClipAudioV2, type RowAudioRoleV2 } from "./row-audio-cue.js";
@@ -381,10 +381,21 @@ export type StashGroupCommandV2 = Extract<RowEditCommandV2, {
     "ungroup_stash_group" | "delete_stash_group" | "place_stash_group" | "save_stash_group";
 }>;
 
+/** Exact source and newly minted words from an executed Stash placement. */
+export interface StashWordPlacementV2 {
+  noteRowId: string;
+  sourceStamp: string;
+  tokenIds: string[];
+  /** Stash removed this exact placed copy and reused its source note. */
+  reversibleCopyId?: string;
+}
+
 export interface RowEditResultV2 {
   ok: boolean;
   document: ScriptDocumentV2;
   diagnostics: AuthoringDiagnosticV2[];
+  stashWordPlacements?: StashWordPlacementV2[];
+  reversibleStashCopyId?: string;
   placementCounts?: { copiedNotes: number; movedClips: number; movedSavedRows: number; skippedCompleted: number; attachedFootageCopies: number };
 }
 
@@ -2297,6 +2308,7 @@ export function applyRowEditV2(
   trustedTransitionSettings?: TrustedTransitionSettingsV2,
   trustedTransitionMenu?: TrustedTransitionMenuV2,
   trustedYouTubePresentation?: TrustedYouTubePresentationV2,
+  pairedPresenterTakeIds?: ReadonlyMap<string, string>,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -2514,6 +2526,8 @@ export function applyRowEditV2(
   const blocks = working.activeDraft.blocks;
   let moved: Row[] = [];
   let placementCounts: RowEditResultV2["placementCounts"];
+  const stashWordPlacements: StashWordPlacementV2[] = [];
+  let reversibleStashCopyId: string | undefined;
   let operationDiagnostics: AuthoringDiagnosticV2[] = [];
   if (command.kind === "edit_youtube_presentation") {
     const owner = findYouTubePresentationOwnerV2(working, command.rowId, command.payloadId);
@@ -2581,7 +2595,7 @@ export function applyRowEditV2(
     else row.version++;
     markStashOriginEditedV2(row);
   } else if (command.kind === "edit_presenter_choices") {
-    const problem = applyPresenterChoicesV2(working, command, documentUuids(document));
+    const problem = applyPresenterChoicesV2(working, command, documentUuids(document), pairedPresenterTakeIds);
     if (problem) return { ok: false, document, diagnostics: [problem] };
   } else if (command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") {
     const error = editResearchStashItemsV2(working, command);
@@ -2794,6 +2808,8 @@ export function applyRowEditV2(
     markStashOriginEditedV2(updated);
     blocks[index] = updated;
     const checklist = stashChecklistV2(source);
+    stashWordPlacements.push({ noteRowId: source.id, sourceStamp: stashNoteContentStampV2(source),
+      tokenIds: copy.tokens.map(({ id }) => id) });
     // Once an inline occurrence exists, no reversible whole-row copy may
     // uncheck the note on return. Preserve manual history, but retire the
     // earlier automaticCopyId (if any).
@@ -2901,6 +2917,10 @@ export function applyRowEditV2(
           return refused(document, "ROW_REFERENCE_REVIEW_REQUIRED", "Review external row or visual references before removing this copy.");
         }
         blocks.splice(from, 1);
+        reversibleStashCopyId = onlyCopy.id;
+        if (onlyCopy.tokens.length) stashWordPlacements.push({ noteRowId: source.id,
+          sourceStamp: stashNoteContentStampV2(source), tokenIds: onlyCopy.tokens.map(({ id }) => id),
+          reversibleCopyId: onlyCopy.id });
         const checklist = stashChecklistV2(source);
         if (onlyCopy.stashOrigin?.completionCaused && checklist.completed &&
           checklist.automaticCopyId === onlyCopy.id &&
@@ -3513,6 +3533,19 @@ export function applyRowEditV2(
           "Use the dedicated presentation gesture or an explicit placement operation, not a whole-row rewrite.");
       }
     }
+    // An exact title-only removal must not leave the generated quote-only
+    // missing-picture slate as a new build blocker. Stash capture has already
+    // retired that slate in its own private row. Leave broader row edits and
+    // independently authored/shared pictures alone.
+    if (current.type === "narration" && replacement.type === "narration") {
+      const removed = current.overlayEvents.filter(event => !replacement.overlayEvents.some(other => other.id === event.id));
+      const box = removed.length === 1 ? removed[0]?.quoteBox : undefined;
+      if (box && sameAuthoringJsonV2(replacement, { ...current,
+        overlayEvents: current.overlayEvents.filter(event => event.id !== removed[0]!.id) })) {
+        const problem = retireUnusedQuoteBackgroundV2(replacement, box.backgroundPayloadId);
+        if (problem) return refused(document, problem.code, problem.message);
+      }
+    }
     const currentContent = structuredClone(current);
     const replacementContent = structuredClone(replacement);
     delete currentContent.stashOrigin;
@@ -3839,7 +3872,7 @@ export function applyRowEditV2(
       return refused(document, "WORDLESS_RESEARCH_STILL_UNSUPPORTED",
         "Stash the whole row to keep this Research picture's saved-copy provenance.");
     }
-    if (visual.pagePin || visual.pageCues?.length || visual.pageFraming) {
+    if (visual.pageCues?.length || visual.pictureKind !== "capture" && (visual.pagePin || visual.pageFraming)) {
       return refused(document, "WORDLESS_PAGE_CAPTURE_UNSUPPORTED",
         "Stash the whole row to keep this page picture’s saved pin, cues and framing.");
     }
@@ -3860,6 +3893,9 @@ export function applyRowEditV2(
         ...(visual.imageMotion !== undefined ? { imageMotion: visual.imageMotion } : {}),
         ...(visual.displayName !== undefined ? { displayName: visual.displayName } : {}),
         ...(visual.youtubePresentation ? { youtubePresentation: structuredClone(visual.youtubePresentation) } : {}),
+        ...(visual.pagePin ? { pagePin: visual.pagePin } : {}),
+        ...(visual.pageCues ? { pageCues: visual.pageCues } : {}),
+        ...(visual.pageFraming ? { pageFraming: visual.pageFraming } : {}),
       },
       visualOnlyTiming: { kind: "visual_only", ...(footage ? { selectedSourceRange: visual.selectedSourceRange! } : {}) },
       ...(visual.researchClip ? { researchClip: visual.researchClip } : {}),
@@ -3981,6 +4017,8 @@ export function applyRowEditV2(
           completed: true, manualRevision: checklist.manualRevision, automaticCopyId: copied.id,
         };
         copies.set(row.id, copied);
+        if (copied.tokens.length) stashWordPlacements.push({ noteRowId: row.id,
+          sourceStamp: copied.stashOrigin.sourceContentStamp!, tokenIds: copied.tokens.map(({ id }) => id) });
       } else if (row) {
         row.stashOrigin = origins.get(entry.rowId)!;
         if (row.type === "visual_only") delete row.stashChecklist;
@@ -4061,15 +4099,19 @@ export function applyRowEditV2(
     return false;
   });
   if (errors.length) return { ok: false, document, diagnostics: errors };
+  const stashEvidence = {
+    ...(stashWordPlacements.length ? { stashWordPlacements } : {}),
+    ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
+  };
   if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
     return saved
-      ? { ok: true, document: saved, diagnostics: operationDiagnostics }
+      ? { ok: true, document: saved, diagnostics: operationDiagnostics, ...stashEvidence }
       : refused(document, "ROW_CONTENT_INVALID", "The row edit must be losslessly representable as valid saved JSON.");
   }
-  return { ok: true, document: working, diagnostics: [], ...(placementCounts ? { placementCounts } : {}) };
+  return { ok: true, document: working, diagnostics: [], ...stashEvidence, ...(placementCounts ? { placementCounts } : {}) };
 }
 
 /** Serialized authoring drafts may contain unresolved intent; schema/identity corruption is refused. */

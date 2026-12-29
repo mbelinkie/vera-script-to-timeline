@@ -46,7 +46,11 @@ def test_choosing_one_of_two_length_changes_applies_only_that_one() -> None:
         "row-2": (14, 24),
         "row-3": (24, 34),  # row 3 keeps its old length; it only moves
     }
-    assert view["timeline"] == {"startFrame": 0, "durationFrames": 34}
+    assert view["timeline"] == {
+        "frameRate": {"numerator": 24, "denominator": 1},
+        "startFrame": 0,
+        "durationFrames": 34,
+    }
     # The delivery view agrees with the manifest clip for clip.
     for event in view["events"]:
         record = manifest["events"][
