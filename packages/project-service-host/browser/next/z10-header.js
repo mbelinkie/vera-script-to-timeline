@@ -12,6 +12,7 @@ import { createReportController, reportTemplates } from "./z10-report.js";
 import { createAccountController } from "./z10-account.js";
 import { createSaveStatus } from "./z10-save-status.js";
 import { wireRowTips } from "./z10-row1-tips.js";
+import { connectResearch, researchAddress } from "./open-research.js";
 
 import { attachSettingsGear } from "./project-settings-panel.js";
 
@@ -168,7 +169,7 @@ export function headerSaveStatus(host) { return reports.get(host)?.saveStatus; }
 // Use the existing mount's row replacement, not a second mount/listener.
 export function refreshHeader(host) { reports.get(host)?.render?.(); }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151px)"), projectSettings, viewFactory, edits) {
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151px)"), projectSettings, viewFactory, edits, saved = () => receipt) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -238,6 +239,10 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151p
         home.setAttribute("href", `/?open=${encodeURIComponent(receipt.project.projectId)}`);
         home.removeAttribute("aria-disabled");
       }
+    }
+    const research = researchAddress(host.ownerDocument.defaultView?.location.href, receipt.project.projectId);
+    if (research) {
+      connectResearch(row.querySelector('[data-mode="research"]'), { address: research, edits, saved });
     }
     // A signed-in person's role can change while the header stays.
     // Someone who only reads has no save state, just the retry for drafts kept in this browser (#1193).

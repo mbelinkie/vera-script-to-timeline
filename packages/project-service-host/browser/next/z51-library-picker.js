@@ -6,6 +6,7 @@ import { matchesQuery } from "./z40-library-filter.js";
 import { loggedDate } from "./z41-library-data.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
 import { verifiedDescription } from "./z55-library-trim-model.js";
+import { connectResearch, researchAddress, researchMissing } from "./open-research.js";
 import { normalizeResearchStillPage } from "../research-still-panel.js";
 
 const pending = new WeakMap();
@@ -252,12 +253,13 @@ export function mountVisualPicker(ctx, interior, footageList) {
       document.querySelector('[data-addvisual="' + CSS.escape(rowId) + '"]')?.focus();
     });
     header.append(cancel);
-    const research = document.createElement("div");
+    const address = researchAddress(document.defaultView.location.href, ctx.savedProject?.project.projectId);
+    const research = document.createElement(address ? "a" : "div");
     research.setAttribute("data-z51-picker-research", "");
-    // The rebuilt Research mode switch is not connected. Do not invent an external URL.
     research.textContent = "Open in VERA Research";
+    if (address) connectResearch(research, { address, edits, saved: () => ctx.savedProject });
     const help = document.createElement("span");
-    help.textContent = "Not available yet in this view";
+    help.textContent = !address ? researchMissing : `if the ${pick.media === "clip" ? "clip" : "still image"} you need is not logged yet`;
     research.append(help);
     strip.append(header, search, status, list, research);
     interior.prepend(strip);
