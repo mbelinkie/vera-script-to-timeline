@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
 import { captureLiveCommentAnchor } from "@vera/project-collaboration/client";
 import { ProjectCommentService, type CommentView } from "@vera/project-documents";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
 it("lets a Viewer comment and read bounded mention targets through the verified account boundary", async () => {
@@ -45,6 +46,8 @@ it("lets a Viewer comment and read bounded mention targets through the verified 
       attachment: { status: "attached", anchor },
       messages: [{ actorId: h.actors.viewer!.principalId }, { actorId: h.actors.viewer!.principalId }],
     }] });
+    const withoutDirectory = await (await read()).json() as CommentView;
+    expect(withoutDirectory.threads[0]!.messages[0]).not.toHaveProperty("authorLabel");
     expect((await h.db.query("SELECT id FROM vera_project_write_sessions WHERE project_id=$1", [h.projectId])).rows)
       .toEqual([]);
 
@@ -80,6 +83,68 @@ it("lets a Viewer comment and read bounded mention targets through the verified 
       threadId: legacyThread, messageId: randomUUID(), anchor }, 2));
     const view = await (await read()).json() as CommentView;
     expect(view.threads.find(thread => thread.id === legacyThread)?.attachment).toMatchObject({ status: "attached", anchor });
+  } finally { await h.stop(); }
+}, 45_000);
+
+it("attributes saved messages and status changes for a Viewer through the account host", async () => {
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    { owner: "Mira Lane", editor: "Jonah Reed", viewer: "Dana Park", outsider: "Private Name" });
+  try {
+    const project = `/authoring/projects/${h.projectId}`;
+    const url = project + "/comments";
+    const threadId = randomUUID();
+    const anchor = { kind: "block", blockId: h.document.activeDraft.blocks[0]!.id };
+    const post = (who: string, operation: object, expectedCommentRevision: number, lease?: string) =>
+      h.request(url + "/operations", who, { method: "POST",
+        headers: { "content-type": "application/json", ...(lease && { "x-vera-write-session": lease }) },
+        body: JSON.stringify({ operation, expectedCommentRevision, clientMutationId: randomUUID() }) });
+    const create = { kind: "create", threadId, messageId: randomUUID(), body: "Question",
+      mentionActorIds: [h.actors.owner!.principalId], anchor,
+      anchorCapture: { projectId: h.projectId, documentRevision: 0, anchor } };
+    const forged = await post("viewer", { ...create, actorId: h.actors.owner!.principalId }, 0);
+    expect(forged.status).toBe(400);
+    expect((await post("viewer", create, 0)).status).toBe(200);
+    expect((await post("editor", { kind: "reply", threadId, messageId: randomUUID(), body: "Answer",
+      mentionActorIds: [] }, 1)).status).toBe(200);
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    for (const [index, kind] of ["resolve", "reopen", "resolve"].entries()) {
+      expect((await post("editor", { kind, threadId }, index + 2, lease)).status).toBe(200);
+    }
+    const read = async () => {
+      const response = await h.request(url, "viewer");
+      expect(response.status).toBe(200);
+      return (await response.json() as CommentView).threads[0]!;
+    };
+    const { rows } = await h.db.query<{ created_at: Date }>(
+      "SELECT created_at FROM stt_comment_events WHERE project_id=$1 ORDER BY comment_revision", [h.projectId]);
+    const times = rows.map(({ created_at }) => created_at.toISOString());
+    const nameLookups = vi.spyOn(h.mode.identity, "displayNameFor");
+    const saved = await read();
+    expect(saved).toMatchObject({ resolved: true, messages: [
+      { authorLabel: "Dana Park", postedAt: times[0] }, { authorLabel: "Jonah Reed", postedAt: times[1] },
+    ], history: [
+      { kind: "create" }, { kind: "reply" },
+      ...["resolve", "reopen", "resolve"].map((kind, index) => ({ kind, authorLabel: "Jonah Reed", actedAt: times[index + 2] })),
+    ] });
+    expect(JSON.stringify(saved)).not.toContain("Mira Lane");
+    expect(nameLookups.mock.calls.map(([, subject]) => subject).sort()).toEqual(["editor", "viewer"]);
+    nameLookups.mockClear();
+    const denied = await h.request(url, "outsider");
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+    expect(nameLookups).not.toHaveBeenCalled();
+    expect((await h.request(project + "/members", "viewer")).status).toBe(403);
+    const forgedRead = await h.request(url + "?actorId=" + h.actors.owner!.principalId, "viewer");
+    expect(forgedRead.status).toBe(400);
+    expect(await forgedRead.text()).not.toContain("Mira Lane");
+    expect(nameLookups).not.toHaveBeenCalled();
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, null);
+    const after = await read();
+    expect(after.messages[1]).toMatchObject({ body: "Answer", postedAt: times[1] });
+    expect(after.messages[1]).not.toHaveProperty("authorLabel");
+    expect(after.history.slice(2)).toMatchObject(
+      ["resolve", "reopen", "resolve"].map((kind, index) => ({ kind, actedAt: times[index + 2] })));
+    expect(JSON.stringify(after)).not.toContain("Jonah Reed");
   } finally { await h.stop(); }
 }, 45_000);
 
@@ -229,8 +294,23 @@ it("Researcher reads and comments without a lease, cannot change thread status, 
   } finally { await h.stop(); }
 }, 45_000);
 
-it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer creation without a lease", async () => {
-  const h = await accountFixture();
+it.each(["primary", "graphic overlay"] as const)("card discussion uses the acknowledged %s and allows Viewer creation without a lease", async kind => {
+  const { document: seed } = JSON.parse(readFileSync(new URL(
+    "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+  const seedRow = seed.activeDraft.blocks[0];
+  if (seedRow?.type !== "narration") throw new Error("Expected fixture narration");
+  const eventId = randomUUID(), payloadId = randomUUID();
+  if (kind === "graphic overlay") seedRow.overlayEvents.push({
+    id: eventId, version: 1,
+    payload: { kind: "visual", pictureKind: "graphic", payloadId,
+      source: { kind: "graphic_revision", graphicId: randomUUID(), revisionId: randomUUID() },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+    timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {
+      blockId: seedRow.id, tokenId: seedRow.tokens[0]!.id, affinity: "before",
+      quotedWord: seedRow.tokens[0]!.value, anchorVersion: seedRow.version } } },
+  });
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, seed);
   const client = new CollaborationClient();
   let socket: Awaited<ReturnType<typeof connectCollaborationSocket>> | undefined;
   try {
@@ -255,7 +335,7 @@ it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer 
     if (row?.type !== "narration") throw new Error("Expected a narration row");
     const slot = row.primaryVisualSequence?.slots.find(s => s.kind === "content");
     if (slot?.kind !== "content") throw new Error("Expected a content slot");
-    const anchor: CommentAnchorV2 = { kind: "card", blockId: row.id, cardId: slot.id };
+    const anchor: CommentAnchorV2 = { kind: "card", blockId: row.id, cardId: kind === "graphic overlay" ? eventId : slot.id };
     const capture = await captureLiveCommentAnchor(client.doc, client.status!, anchor);
     if (!capture) throw new Error("Missing acknowledged capture");
     expect(capture).not.toHaveProperty("liveText");
@@ -264,7 +344,7 @@ it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer 
       mentionActorIds: [], anchor, anchorCapture: capture };
     const input = { expectedCommentRevision: 0, clientMutationId: randomUUID(), operation };
     expect((await submit(input, "outsider")).status).toBe(403);
-    const missing: CommentAnchorV2 = { ...anchor, cardId: randomUUID() };
+    const missing: CommentAnchorV2 = { ...anchor, cardId: kind === "graphic overlay" ? payloadId : randomUUID() };
     expect((await submit({ ...input, operation: { ...operation, anchor: missing,
       anchorCapture: { ...capture, anchor: missing } } })).status).toBe(400);
     const stale = await submit({ ...input, operation: { ...operation,
@@ -284,7 +364,8 @@ it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer 
 }, 45_000);
 
 it("reattaches an unresolved orphan to one exact materialized card, not a payload alias or resolved thread", async () => {
-  const h = await accountFixture();
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    { editor: "Jonah Reed" });
   const client = new CollaborationClient();
   let socket: Awaited<ReturnType<typeof connectCollaborationSocket>> | undefined;
   try {
@@ -337,7 +418,8 @@ it("reattaches an unresolved orphan to one exact materialized card, not a payloa
     const after = await read(), old = before.threads.find(t=>t.id===threadId), attached = after.threads.find(t=>t.id===threadId);
     expect(attached?.attachment).toMatchObject({status:"attached",anchor:card,quotedText:null});
     expect(attached?.messages).toEqual(old?.messages);
-    expect(attached?.history.at(-1)?.kind).toBe("reattach");
+    expect(attached?.history.at(-1)).toMatchObject({kind:"reattach",actorId:h.actors.editor!.principalId,
+      authorLabel:"Jonah Reed",actedAt:expect.stringMatching(/^\d{4}-\d\d-\d\dT/u) as unknown});
     expect(after.threads.find(t=>t.id===resolvedId)).toEqual(before.threads.find(t=>t.id===resolvedId));
     const undo = {expectedCommentRevision:after.commentRevision,clientMutationId:randomUUID(),
       operation:{kind:"reattach_history",threadId,originalOperationId:body.clientMutationId,direction:"undo"}};

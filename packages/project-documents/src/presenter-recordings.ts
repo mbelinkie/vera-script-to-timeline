@@ -20,6 +20,7 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
+import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
@@ -47,12 +48,68 @@ export interface PresenterStatusView extends PresenterRecordingStatusV2 {
   entries: PresenterRecordingListEntryV2[];
   /** The day of the latest recording, where its date is known. */
   lastShotOn: string | null;
+  lastPrompter?: LastPrompterView;
+  prompterExportSequence?: string;
+}
+
+export interface PrompterSnapshot extends Omit<LastPrompterExportV2, "document"> {
+  scope: "full" | "pickups";
+  text: string;
+}
+
+export interface LastPrompterView extends PrompterStalenessV2 {
+  createdAt: string;
+  scope: PrompterSnapshot["scope"];
+}
+
+interface PrompterExportResult {
+  output: Record<string, unknown>;
+  lastPrompter?: Omit<LastPrompterView, "createdAt">;
+}
+
+export interface PrompterExportReceipt extends PrompterExportResult {
+  createdAt: string;
+}
+
+interface PrompterExportRow {
+  created_at: Date | string;
+  export_result: PrompterExportResult;
+}
+
+export interface PrompterExportStore {
+  replay(projectId: string, creationId: string): Promise<PrompterExportReceipt | undefined>;
+  save(projectId: string, creationId: string, revision: number, digest: string, snapshot: PrompterSnapshot,
+    result: PrompterExportResult): Promise<PrompterExportReceipt>;
+}
+
+function exportReceipt(row: PrompterExportRow): PrompterExportReceipt {
+  return { ...row.export_result, createdAt: new Date(row.created_at).toISOString() };
+}
+
+async function findPrompterExport(db: SqlClient, projectId: string, actor: string, creationId: string) {
+  const { rows } = await db.query<PrompterExportRow>(
+    "SELECT created_at,export_result FROM stt_prompter_exports WHERE project_id=$1 AND created_by=$2 AND creation_id=$3",
+    [projectId, actor, creationId],
+  );
+  return rows[0] && exportReceipt(rows[0]);
 }
 
 export interface PresenterAnalysisReceipt {
   /** True when this exact analysis had already been published; nothing changed. */
   duplicateDelivery: boolean;
   analysis: PresenterAnalysisV1;
+}
+
+export interface PresenterPaceSample {
+  takeId: string;
+  recordingName: string;
+  takeNumber: number;
+  shotOn: string | null;
+  startMs: number;
+  durationMs: number;
+  spokenWords: number;
+  excerpt: string;
+  wordsPerMinute: number;
 }
 
 const ajv = new Ajv2020({ strict: true, strictTypes: false });
@@ -220,6 +277,7 @@ export function checkedPresenterSubmission(input: unknown, projectId: string): P
     if (order.has(take.order)) refuse("take_order", { take: i });
     order.set(take.order, take.span.startFrame);
     const read = new Set<number>();
+    const takeSpeech = take.said;
     take.readings.forEach((reading, j) => {
       const where = { take: i, reading: j };
       const sentence = input.sentences[reading.sentenceIndex];
@@ -228,6 +286,12 @@ export function checkedPresenterSubmission(input: unknown, projectId: string): P
       }
       read.add(reading.sentenceIndex);
       checkReading(reading, sentence, facts, take.span, where);
+      if (takeSpeech) {
+        const offset = reading.said.firstHeard - takeSpeech.firstHeard;
+        if (offset < 0 || reading.said.words.some((word, index) => word !== takeSpeech.words[offset + index])) {
+          refuse("take_said_words", where);
+        }
+      }
     });
   });
   for (const order of orders.values()) {
@@ -326,6 +390,69 @@ const verified = <T>(json: string, digest: string): T => {
   return JSON.parse(json) as T;
 };
 
+function paceSample(take: PublishedTake, recording: Recording): PresenterPaceSample | undefined {
+  if (!take.said) return;
+  const words = take.said.words.join(" ").replace(/\[[^\]]*\]/gu, " ")
+    .split(/\s+/u).filter((word) => /[\p{L}\p{N}]/u.test(word));
+  if (!words.length) return;
+  const text = [...words.join(" ")];
+  const frameMs = msPerFrame(recording.frameRate);
+  const startMs = Math.round(take.span.startFrame * frameMs);
+  const durationMs = Math.round((take.span.endFrame - take.span.startFrame) * frameMs);
+  return {
+    takeId: take.takeId, recordingName: recording.file.name, takeNumber: take.number, shotOn: recording.shotOn,
+    startMs, durationMs, spokenWords: words.length, excerpt: text.length > 140 ? text.slice(0, 140).join("").trimEnd() + "…" : text.join(""),
+    wordsPerMinute: durationMs > 0 ? Math.round(words.length / (durationMs / 60_000)) : 0,
+  };
+}
+
+/** Use the first published whole-take speech and its matching frame span. */
+export async function presenterPaceSamples(db: SqlClient, projectId: string, takeId?: string): Promise<PresenterPaceSample[]> {
+  const analyses = await db.query<AnalysisRow & { take_ids: string[] }>(
+    "SELECT a.analysis_json,a.content_digest,array_agg(t.take_id::text) AS take_ids " +
+    "FROM stt_presenter_takes t JOIN stt_presenter_analyses a " +
+    "ON a.project_id=t.project_id AND a.analysis_id=t.first_analysis_id " +
+    "WHERE t.project_id=$1 AND ($2::uuid IS NULL OR t.take_id=$2) " +
+    "GROUP BY a.project_id,a.analysis_id ORDER BY a.sequence DESC",
+    [projectId, takeId ?? null],
+  );
+  const samples: PresenterPaceSample[] = [];
+  const withoutSpeech = new Map<string, string>();
+  function collect(row: AnalysisRow, selected: ReadonlySet<string> | ReadonlyMap<string, string>, firstPublication: boolean) {
+    const { recordings, takes } = verified<PresenterAnalysisV1>(row.analysis_json, row.content_digest);
+    const byId = new Map(recordings.map((recording) => [recording.recordingId, recording]));
+    for (const take of takes) {
+      if (!selected.has(take.takeId)) continue;
+      const recording = byId.get(take.recordingId);
+      if (!recording) throw unavailable();
+      if (!take.said) {
+        if (firstPublication) withoutSpeech.set(take.takeId, take.recordingId);
+        continue;
+      }
+      withoutSpeech.delete(take.takeId);
+      const sample = paceSample(take, recording);
+      if (sample) samples.push(sample);
+    }
+  }
+  for (const row of analyses.rows) collect(row, new Set(row.take_ids), true);
+  if (withoutSpeech.size) {
+    // Old analyses hold only sentence readings. A later publication can supply
+    // the full speech without changing the take's permanent ID or old records.
+    const later = await db.query<AnalysisRow>(
+      "SELECT a.analysis_json,a.content_digest FROM stt_presenter_analyses a " +
+      "WHERE a.project_id=$1 AND EXISTS (SELECT 1 FROM stt_presenter_analysis_recordings r " +
+      "WHERE r.project_id=a.project_id AND r.analysis_id=a.analysis_id AND r.recording_id=ANY($2::uuid[])) " +
+      "ORDER BY a.sequence",
+      [projectId, [...new Set(withoutSpeech.values())]],
+    );
+    for (const row of later.rows) {
+      collect(row, withoutSpeech, false);
+      if (!withoutSpeech.size) break;
+    }
+  }
+  return samples;
+}
+
 export class PresenterRecordingsService {
   constructor(
     private readonly authorization: ProjectAuthorizationService,
@@ -383,6 +510,12 @@ export class PresenterRecordingsService {
     });
   }
 
+  async paceSamples(projectIdInput: string, principal: PrincipalRef) {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db) =>
+      ({ projectId, samples: await presenterPaceSamples(db, projectId) }));
+  }
+
   private async recordings(db: SqlClient, projectId: string): Promise<CatalogueRecording[]> {
     const found = await db.query<{ recording_id: string; import_order: string; analysis_id: string; facts_json: string }>(
       "SELECT DISTINCT ON (r.import_order) r.recording_id,r.import_order::text,f.analysis_id,f.facts_json " +
@@ -396,6 +529,42 @@ export class PresenterRecordingsService {
       recordingId: row.recording_id, importOrder: Number(row.import_order),
       latestAnalysisId: row.analysis_id, ...JSON.parse(row.facts_json) as RecordingFacts,
     }));
+  }
+
+  /** The host prepares exports from a saved head. Creating a shared baseline
+   * is an authoring action beside the script, including while it is locked. */
+  prompterExports(principal: () => PrincipalRef | Promise<PrincipalRef>): PrompterExportStore {
+    return {
+      replay: async (projectId, creationId) => this.authorized(projectId, await principal(), "work_beside_script",
+        (db, actor) => findPrompterExport(db, projectId, actor, creationId)),
+      save: async (projectId, creationId, revision, digest, snapshot, result) =>
+        this.authorized(projectId, await principal(), "work_beside_script", async (db, actor) => {
+          // The original call may have committed while the retry was preparing its export.
+          const previous = await findPrompterExport(db, projectId, actor, creationId);
+          if (previous) return previous;
+          const { rows } = await db.query<PrompterExportRow>(
+            "INSERT INTO stt_prompter_exports(project_id,sequence,script_revision,snapshot,created_by,creation_id,export_result) " +
+            "SELECT h.project_id,coalesce((SELECT max(sequence) FROM stt_prompter_exports WHERE project_id=$1),0)+1," +
+            "h.revision,$4::jsonb,$5,$6,$7::jsonb FROM stt_document_heads h " +
+            "WHERE h.project_id=$1 AND h.revision=$2 AND h.content_digest=$3 RETURNING created_at,export_result",
+            [projectId, revision, digest, JSON.stringify(snapshot), actor, creationId, JSON.stringify(result)],
+          );
+          if (!rows[0]) throw new ProjectDocumentError("content_mismatch", 409);
+          return exportReceipt(rows[0]);
+        }),
+    };
+  }
+
+  /** A cheap check for a shared export made without a script edit. */
+  async prompterExportSequence(projectIdInput: string, principal: PrincipalRef): Promise<string | null> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async db => {
+      const { rows } = await db.query<{ sequence: string }>(
+        "SELECT sequence::text FROM stt_prompter_exports WHERE project_id=$1 ORDER BY stt_prompter_exports.sequence DESC LIMIT 1",
+        [projectId],
+      );
+      return rows[0]?.sequence ?? null;
+    });
   }
 
   /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */
@@ -416,7 +585,13 @@ export class PresenterRecordingsService {
       const readings = await db.query<{ record_json: string }>(
         "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 ORDER BY reading_id", [projectId],
       );
-      return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId) };
+      const last = (await db.query<{ revision: string; sequence: string; created_at: Date | string; snapshot: PrompterSnapshot } & StoredVersion>(
+        "SELECT e.sequence::text,e.created_at,e.snapshot,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_prompter_exports e " +
+        "JOIN stt_document_revisions r ON r.project_id=e.project_id AND r.revision=e.script_revision " +
+        "WHERE e.project_id=$1 ORDER BY e.sequence DESC LIMIT 1", [projectId],
+      )).rows[0];
+      const lastDocument = last && (last.revision === head.revision ? head : await new SavedVersions(db, projectId).open(last));
+      return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId), last, lastDocument };
     });
     const { head, recordings } = saved;
     const readings = saved.readings.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
@@ -433,11 +608,18 @@ export class PresenterRecordingsService {
     const status = presenterRecordingStatusV2({
       document, readings, recordings, recordedScripts, earlier, ...(availability && { availability }),
     });
+    const lastPrompter = saved.last && saved.lastDocument && {
+      ...compareLastPrompterExportV2({ ...saved.last.snapshot,
+        document: verified<ScriptDocumentV2>(saved.lastDocument.document_json, saved.lastDocument.content_digest) }, { document, recording: status }),
+      createdAt: new Date(saved.last.created_at).toISOString(), scope: saved.last.snapshot.scope,
+    };
     const words = presenterEntryWordsV2(document, status);
     const dates = await this.entryDates(projectId, principal, presenterEntryQuestionsV2(document, status, recordedScripts), Number(head.revision));
     return {
       projectId, script: { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest },
       ...status,
+      ...(lastPrompter && { lastPrompter }),
+      ...(saved.last && { prompterExportSequence: saved.last.sequence }),
       entries: status.entries.map((entry, index) => ({
         ...entry, ...words[index]!,
         changedAt: entry.kind === "changed" ? dates.get(entry) ?? null : null,
@@ -718,9 +900,9 @@ export class PresenterRecordingsService {
 
     const newReadings: object[] = [];
     let place = 0;
-    const takes = submission.takes.map(({ recordingSha256, readings, rowId, order, span }, index): PublishedTake => {
+    const takes = submission.takes.map(({ recordingSha256, readings, rowId, order, span, said }, index): PublishedTake => {
       const { recordingId } = bySource.get(recordingSha256)!, { takeId, number } = numbers.get(index)!;
-      return { takeId, rowId, number, recordingId, order, span, readings: readings.map((evidence) => {
+      return { takeId, rowId, number, recordingId, order, span, ...(said && { said }), readings: readings.map((evidence) => {
         const at = place++, old = kept.get(at);
         const reading = { readingId: old ?? this.newId(), ...evidence };
         if (old === undefined) {

@@ -5,7 +5,7 @@ import { cancelVisualPicker } from "./z51-library-picker.js";
 // Whatever cannot be shown safely in place is loaded, as every view was before.
 import { canSort } from "./z56-sort-bar-model.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
-import { addressParams, row2Markers, row2Selected, row2Tab, row2TabMarkers, showsPrompter, sidebarPanel } from "./sidebar-navigation.js";
+import { addressParams, rememberViewState, row2Markers, row2Selected, row2Tab, row2TabMarkers, showsPrompter, sidebarPanel, takeViewState } from "./sidebar-navigation.js";
 
 const viewKeys = ["panel", "stash-view", "z56-state", "float"];
 const attempts = 5, askAgainMs = 40;
@@ -34,10 +34,13 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
   // The floating panel the Prompter page took the place of, for the way back.
   let under = history.state?.under ?? null;
   const note = () => history.replaceState({ ...history.state, veraView: index, scriptTop, under }, "");
+  const arrived = takeViewState(view);
+  if (arrived) history.replaceState({ ...history.state, ...arrived }, "");
   note();
 
   const locked = () => !!edits.state()?.restoreLocked;
-  function load(destination, { replace, traverse }) {
+  function load(destination, { replace, traverse, state }) {
+    rememberViewState(view, destination, state);
     if (traverse) location.reload();
     else if (replace) location.replace(destination);
     else location.assign(destination);
@@ -121,8 +124,8 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
     for (const key of [...params.keys()]) params.delete(key);
     for (const [key, value] of next) params.append(key, value);
     if (options.traverse) index = history.state?.veraView ?? index;
-    else if (options.replace) history.replaceState(history.state, "", destination);
-    else history.pushState({ veraView: ++index }, "", destination);
+    else if (options.replace) history.replaceState({ ...history.state, ...options.state }, "", destination);
+    else history.pushState({ ...options.state, veraView: ++index }, "", destination);
     note();
     return opening;
   }

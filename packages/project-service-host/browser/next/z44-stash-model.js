@@ -24,6 +24,17 @@ export function clipPresentation(row) {
   };
 }
 
+/** A Research still set aside by Stash (stashedResearchStillV2): the one picture of an empty plain note. */
+export function stashedStill(row) {
+  const slots = row?.type === "narration" && row.plainDirection && row.text === "" ? row.primaryVisualSequence?.slots : null;
+  const payload = slots?.length === 1 ? slots[0].payload : null;
+  return payload?.kind === "visual" && payload.researchStill ? payload : null;
+}
+const stillTitle = row => {
+  const still = stashedStill(row);
+  return still ? clipTitleText(still.displayName, still.researchStill.title) : undefined;
+};
+
 // Only a saved, versioned Research pin can address the authorized picture route.
 export function stashPictureRequest(row, timelineProjectId) {
   const pin = row?.researchClip;
@@ -113,7 +124,7 @@ export function projectZ44(document) {
     if (attachment) attachedIds.add(attachment.id);
     const entry = { ...item, row, depth: 0, hasChildren: false, research: [],
       label: item.kind === "clip" ? clipPresentation(row).title :
-        text(row.text, row.title, row.payload?.displayName, row.researchClip?.video?.title) ?? "Saved row",
+        text(row.text, row.title, row.payload?.displayName, row.researchClip?.video?.title, stillTitle(row)) ?? "Saved row",
       completed: item.kind === "note" && row.stashChecklist?.completed === true,
       attachment: attachment ? { row: attachment, ...clipPresentation(attachment) } : null };
     entries.set(item.rowId, entry);
@@ -126,7 +137,7 @@ export function projectZ44(document) {
   const rowWords = [...entries.values()].filter(entry => entry.kind === "row").map(entry => [entry, tokens(entry.row.text)]);
   for (const [entry, words] of rowWords) {
     Object.assign(entry, uniqueName(words, rowWords.filter(([other]) => other !== entry).map(([, other]) => other),
-      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title) ?? "Saved row"));
+      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title, stillTitle(entry.row)) ?? "Saved row"));
   }
   for (const entry of entries.values()) {
     const seen = new Set([entry.rowId]);
@@ -185,6 +196,18 @@ export function projectZ44(document) {
       n + 1 + (entry.attachment ? 1 : 0) + entry.research.length, 0);
   }
   return { sections, counts, count };
+}
+
+// Filter a section's validated preorder, keeping the folded note itself.
+// Use true outline depth, not the capped visual indentation.
+export function visibleZ44Entries(entries, foldedNotes) {
+  let hiddenBelow = null;
+  return entries.filter(entry => {
+    if (hiddenBelow !== null && entry.depth > hiddenBelow) return false;
+    hiddenBelow = entry.kind === "note" && entry.hasChildren && foldedNotes?.has(entry.rowId)
+      ? entry.depth : null;
+    return true;
+  });
 }
 
 // r36 stBreak; VERA's saved Research items, which r36 does not draw, follow it.

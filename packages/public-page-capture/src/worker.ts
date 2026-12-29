@@ -40,7 +40,7 @@ import {
 } from "./profile.js";
 import { locatePassage, type PassageRect } from "./passage.js";
 import { observationProfileName, observationSchemaVersion, type CaptureObservationProvenance } from "./observation-provenance.js";
-import { qualifiedWatchVideoId, youTubeWatchAdapter } from "./youtube-watch.js";
+import { qualifiedWatchVideoId, youTubeWatchAdapter, type YouTubeWatchMeasurements } from "./youtube-watch.js";
 import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
 import type { CaptureService } from "./service.js";
 
@@ -350,6 +350,7 @@ interface RevisionProvenanceInput {
   readonly finishedAt: Date;
   readonly network: NetworkObservation;
   readonly observation: BrowserObservation;
+  readonly watchMeasurements?: YouTubeWatchMeasurements;
   readonly revisionId: string;
   readonly runtime: CaptureWorkerRuntime;
   readonly startedMonotonic: number;
@@ -543,6 +544,7 @@ function buildRevisionProvenance(
         height: assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor,
       },
       highlightRects: observation.highlightRects,
+      ...(input.watchMeasurements && { watchMeasurements: input.watchMeasurements }),
       decoder: "pngjs-7",
       byteIdentity: "new_raster",
       baselineRevisionId: null,
@@ -797,7 +799,10 @@ export class LocalPublicPageCaptureWorker {
       const watch = assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest;
       const videoId = watch ? qualifiedWatchVideoId(assignment.exactRequestedUrl) : null;
       if (watch && !videoId) throw new CaptureDenied("invalid_url", "The watch qualification URL is not admitted.", "url_parse");
-      const adapter = videoId ? youTubeWatchAdapter(videoId, () => undefined, qualification) : undefined;
+      let watchMeasurements: YouTubeWatchMeasurements | undefined;
+      const adapter = videoId ? youTubeWatchAdapter(videoId, ({ playerRect, topComment, topCommentTextRight }) => {
+        watchMeasurements = { playerRect, topComment, topCommentTextRight };
+      }, qualification) : undefined;
       const guard = this.dependencies.guardFactory(assignment.profile);
       // Fetch and validate every redirect before untrusted bytes reach Chromium.
       const topLevel = await guard.fetch(assignment.exactRequestedUrl);
@@ -869,6 +874,7 @@ export class LocalPublicPageCaptureWorker {
         captured.network,
         startedMonotonic,
         finishedAt,
+        watchMeasurements,
       );
       const grants = await protocol.requestStagingGrants({
         schemaVersion: "public-page-capture-worker/v1",
@@ -956,6 +962,7 @@ export class LocalPublicPageCaptureWorker {
     network: NetworkObservation,
     startedMonotonic: number,
     finishedAt: Date,
+    watchMeasurements: YouTubeWatchMeasurements | undefined,
   ): CaptureObservationProvenance {
     return buildRevisionProvenance({
       assignment,
@@ -965,6 +972,7 @@ export class LocalPublicPageCaptureWorker {
       finishedAt,
       network,
       observation,
+      ...(watchMeasurements && { watchMeasurements }),
       runtime: this.dependencies.runtime,
       startedMonotonic,
       revisionId: this.id(),

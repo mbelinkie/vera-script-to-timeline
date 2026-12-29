@@ -6,7 +6,7 @@
 // over the result. This module's own job is the screen: showing a collaborator's
 // change without disturbing what the person here is in the middle of doing.
 import { textEdit } from "./z50-script-writer.js";
-import { wallControl } from "./z50-typing.js";
+import { wallControl, wallEditing, wallFocus } from "./z32-wall-of-text.js";
 import { overlayOpen } from "./z64-overlays.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentPanelView } from "./z45-comments-model.js";
@@ -56,6 +56,19 @@ const keepEveryMs = 200;
 // Asking again cannot help with these. Sent again on every visit, such an edit would stop all later saving.
 const neverStored = new Set(["update_refused", "update_too_large", "client_identity_conflict"]);
 const editors = new Set(["editor", "producer"]);
+
+/** The receipt names the exact mutation and its next durable revision. */
+export function matchesExtrasReceipt(receipt, projectId, mutationId, revision) {
+  return receipt?.projectId === projectId && receipt.clientMutationId === mutationId &&
+    receipt.revision === revision + 1 && typeof receipt.digest === "string" &&
+    /^sha256:[0-9a-f]{64}$/u.test(receipt.digest);
+}
+
+/** A later acknowledged head includes the change; at the exact revision verify its digest. */
+export function extrasReceiptArrived(head, receipt) {
+  return !!head && (head.revision > receipt.revision ||
+    head.revision === receipt.revision && head.digest === receipt.digest);
+}
 
 // ---- what changed between two documents ---------------------------------------
 
@@ -202,7 +215,7 @@ export function paintText(prose, text) {
 // ---- the person's place in the page ------------------------------------------------
 
 /** Keep what is being read where it is while content above it changes height. */
-function holdScroll(document) {
+function holdScroll(document, preferredRow) {
   const scroller = () => document.getElementById("next-page-scroller");
   const now = scroller();
   if (!now) return () => {};
@@ -210,8 +223,9 @@ function holdScroll(document) {
   const seen = [...now.querySelectorAll("[data-z20-block]")]
     .map(block => ({ id: block.getAttribute("data-z20-block"), box: block.getBoundingClientRect() }))
     .filter(({ box }) => box.bottom > top && box.top < bottom);
-  const caretRow = proseAt(document.activeElement)?.getAttribute("data-prose");
-  seen.sort((a, b) => (b.id === caretRow) - (a.id === caretRow));
+  const active = document.activeElement;
+  const activeRow = preferredRow ?? proseAt(active)?.getAttribute("data-prose") ?? wallControl(active)?.dataset.z32Row;
+  seen.sort((a, b) => (b.id === activeRow) - (a.id === activeRow));
   return () => {
     const next = scroller();
     if (!next) return;
@@ -234,7 +248,7 @@ function holdControl(document) {
   const owner = block ? `[data-z20-block="${CSS.escape(block.getAttribute("data-z20-block"))}"]`
     : active.closest("[id]") ? "#" + CSS.escape(active.closest("[id]").id) : null;
   const at = owner ? [...document.querySelector(owner).querySelectorAll(control)].indexOf(active) : -1;
-  const own = active.id && !block ? "#" + CSS.escape(active.id) : null;
+  const own = wallFocus(active) ?? (active.id && !block ? "#" + CSS.escape(active.id) : null);
   return () => {
     if (active.isConnected) return active;
     // Never from where they have gone since: their next keys belong there.
@@ -244,6 +258,46 @@ function holdControl(document) {
       : document.querySelector(owner)?.querySelectorAll(control)[at];
     next?.focus({ preventScroll: true });
     return next;
+  };
+}
+
+/** Restore the read-only copy disclosures before handing focus back. */
+export function holdWallReaders(document) {
+  const readers = [...document.querySelectorAll('[data-wall-copy=""][open]')].map(details => {
+    const field = details.querySelector("textarea");
+    return { selector: wallFocus(field), start: field.selectionStart, end: field.selectionEnd,
+      direction: field.selectionDirection, scrollTop: field.scrollTop };
+  });
+  return () => {
+    for (const reader of readers) {
+      const field = document.querySelector(reader.selector);
+      if (!field?.readOnly) continue;
+      field.closest("details").open = true;
+      field.setSelectionRange(reader.start, reader.end, reader.direction);
+      field.scrollTop = reader.scrollTop;
+    }
+  };
+}
+
+/** Save and Cancel can include a queued peer edit in their own redraw. */
+export function holdWallActionPlace(document, target) {
+  const active = document.activeElement;
+  const returning = active === target.ifActive || active === document.body;
+  const place = returning ? null : selectionIn(document);
+  const control = returning || place?.focused ? null : holdControl(document);
+  const restoreScroll = holdScroll(document, returning ? target.rowId : undefined);
+  return () => {
+    if (document.activeElement === document.body) {
+      if (returning) document.querySelector(target.selector)?.focus(target.options);
+      else if (place?.focused) {
+        const prose = proseOf(document, place.rowId);
+        if (prose?.isContentEditable) {
+          prose.focus({ preventScroll: true });
+          select(prose, place.anchor, place.focus);
+        }
+      } else control?.();
+    }
+    restoreScroll();
   };
 }
 
@@ -380,8 +434,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     peerRows.clear();
     connected = false;
     // Held before the new connection takes over: it knows nothing of these words and reads as saved.
-    if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks)
-      if (unsentRows.has(row.id) && row.text) unproven.set(row.id, row.text);
+    if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks) {
+      const held = unsentRows.get(row.id), words = wordsOf(row);
+      if (held && words && words !== held.before) unproven.set(row.id, words);
+    }
     await connect();
     previous.close();
     await until(() => binding.readState().held || ready() && binding.readState().status, firstHeadMs);
@@ -656,8 +712,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // offered to copy unless the shared row is exactly the same: a longer row that already
   // has them still offers a copy nobody needed, which loses nothing.
   function keepUnproven() {
-    if (!unproven.size) return;
-    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, row.text]));
+    if (!unproven.size && !unprovenIds.length) return;
+    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, wordsOf(row)]));
     const held = [...unproven];
     unproven.clear();
     unprovenByLock = false;
@@ -798,27 +854,38 @@ export async function openLiveScript({ document, frame, edits, access, project, 
    * first: nothing was written then, and it is prepared again on the newer script.
    * A lost answer is asked for again with the same ID, which can never save it twice.
    */
-  async function saveExtras(operation, more = {}) {
+  async function saveExtras(operation, more = {}, verify) {
     for (const stopAt = view.performance.now() + savingMs; view.performance.now() < stopAt && !signal.aborted;) {
       const at = await settledHead();
       if (!at) return { ok: false, message: unsettled };
+      const command = operation(at.document, at);
       const body = JSON.stringify({ expectedRevision: at.revision, clientMutationId: view.crypto.randomUUID(),
-        operation: operation(at.document), ...more, liveHead: { digest: at.digest, liveSequence: at.liveSequence } });
+        operation: command, ...more, liveHead: { digest: at.digest, liveSequence: at.liveSequence } });
+      const deliveryTimeout = command.kind === "trim_stash_clip" && command.binding ? 125_000 : acknowledgeMs;
       let response;
       for (let delivery = 0; delivery < deliveries && !signal.aborted; delivery++) {
         if (delivery) await new Promise(resolve => view.setTimeout(resolve, redeliverMs * delivery));
         response = await send(`/authoring/projects/${access.projectId}/document/extras-operations`, { method: "POST",
           credentials: "same-origin", cache: "no-store", redirect: "error", headers: { ...headers, "Content-Type": "application/json" },
-          body, signal: AbortSignal.any([signal, AbortSignal.timeout(acknowledgeMs)]) }).catch(() => undefined);
+          body, signal: AbortSignal.any([signal, AbortSignal.timeout(deliveryTimeout)]) }).catch(() => undefined);
         if (response && response.status < 500) break;
       }
       if (!response || response.status >= 500) return { ok: false, message: unknownOutcome };
       const reply = await response.json().catch(() => null), sent = JSON.parse(body);
       if (response.ok) {
-        if (reply?.projectId !== access.projectId || reply.clientMutationId !== sent.clientMutationId ||
-            reply.revision !== at.revision + 1) return { ok: false, message: unknownOutcome };
-        await arrived(reply.revision);
+        if (!matchesExtrasReceipt(reply, access.projectId, sent.clientMutationId, at.revision))
+          return { ok: false, message: unknownOutcome };
+        // The durable receipt alone does not prove this editor has incorporated
+        // the edit. Never enroll an Undo step against an unobserved revision.
+        if (!await until(() => {
+          const head = savedHead();
+          return extrasReceiptArrived(head, reply) && (!verify || verify(head.document));
+        }, savedHeadMs))
+          return { ok: false, committed: true, message: "The Stash action was saved, but this editor has not caught up. Reload before editing again." };
         return { ok: true, clientMutationId: sent.clientMutationId, operation: sent.operation, warnings: reply.warnings };
+      }
+      if (response.status === 409 && sent.operation.kind === "trim_stash_clip") {
+        return { ok: false, message: "The saved clip or script changed. Reopen the clip player." };
       }
       if (response.status === 409 && reply?.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE") {
         if (reply?.error !== "version_conflict") return { ok: false, message: unknownOutcome };
@@ -836,16 +903,21 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // Hold the rows whose words this person's change altered, with the text each has now: their
   // own Undo can bring a row back with a new one.
   function holdUnsent(before, after, onlyRow) {
-    const rows = onlyRow === undefined ? before.activeDraft.blocks : [rowOf(before, onlyRow)].filter(Boolean);
-    const now = onlyRow === undefined ? new Map(after.activeDraft.blocks.map(row => [row.id, row]))
-      : new Map([[onlyRow, rowOf(after, onlyRow)]]);
+    const rows = onlyRow === undefined ? after.activeDraft.blocks : [rowOf(after, onlyRow)].filter(Boolean);
+    const was = onlyRow === undefined ? new Map(before.activeDraft.blocks.map(row => [row.id, wordsOf(row)]))
+      : new Map([[onlyRow, wordsOf(rowOf(before, onlyRow) ?? {})]]);
     const change = binding.readState().changeCount;
-    for (const { id, text } of rows) {
-      const held = unsentRows.get(id), next = now.get(id);
-      if (!next || !held && next.text === text) continue;
+    for (const row of rows) {
+      const { id } = row, text = was.get(id) ?? "", words = wordsOf(row);
+      const held = unsentRows.get(id);
+      if (!held && words === text) continue;
       held?.watch?.close();
-      unsentRows.set(id, { before: held ? held.before : text, watch: binding.watchRowText(id, next.text),
-        change: held && next.text === text ? held.change : change });
+      const section = row.type === "section";
+      unsentRows.set(id, { before: held ? held.before : text,
+        watch: binding.watchRowText(id, words, section ? "title" : "text"),
+        // Renaming a section also writes a new row version, even if only letters were deleted.
+        storedTitle: words === text ? held?.storedTitle : section ? binding.watchStoredChange() : undefined,
+        change: held && words === text ? held.change : change });
     }
   }
   /** Forget the rows the host has stored: all of them, or up to one of this person's changes. */
@@ -862,13 +934,23 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       return sum;
     }, 0);
     const lost = new Map();
-    for (const [id, { before, watch }] of unsentRows) {
-      if (!watch?.gone) continue;
+    for (const [id, { before, watch, storedTitle }] of unsentRows) {
+      if (!watch) continue;
+      const gone = watch.gone;
+      if (gone && next === known) continue;
+      // The stored live head can still confirm this title if its save receipt was lost.
+      if (!gone && !(storedTitle?.() && rowOf(next, id)?.title === watch.basis)) continue;
       watch.close();
       unsentRows.delete(id);
-      const words = allRows(known).find(row => row.id === id)?.text;
+      if (!gone) continue;
+      const row = allRows(known).find(row => row.id === id);
+      const words = row && wordsOf(row);
+      if (!words || words === before) continue;
       // The same line can stand in another row too: it arrived only if none of them went missing.
-      if (words && words !== before && times(next, words) < times(known, words)) lost.set(id, words);
+      // Section names have no join destination: only this break can retain its title.
+      const missing = row.type === "section" ? rowOf(next, id)?.title !== words :
+        times(next, words) < times(known, words);
+      if (missing) lost.set(id, words);
     }
     // In script order, as other held words are.
     if (lost.size) for (const { id } of allRows(known)) if (lost.has(id)) {
@@ -1163,8 +1245,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
         !drawn() || overlayOpen(document)) return true;
     const active = document.activeElement;
-    if (wallControl(active)) return true;
-    if (active?.matches?.("input, textarea, select") && frame.contains(active) && !active.closest(staysOpen)) return true;
+    if (wallEditing(document)) return true;
+    if (active?.matches?.("input, textarea, select") && frame.contains(active) &&
+        !wallControl(active) && !active.closest(staysOpen)) return true;
     if (document.querySelector("[data-cmt-selbar], [data-z54-dragging]")) return true;
     return [...frame.querySelectorAll('[role="dialog"], [role="menu"], dialog[open]')]
       .some(node => !node.closest(staysOpen + ', [data-f="float"]') && node.getClientRects().length > 0);
@@ -1188,6 +1271,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const basis = place && proseOf(document, place.rowId)?.textContent;
     // Followed separately: painting moves on from the current one.
     const watch = holdPlace?.basis === basis && !holdPlace.changed ? binding.watchRowText(place.rowId, basis) : null;
+    const wall = wallFocus(document.activeElement);
     const control = holdControl(document), restoreScroll = holdScroll(document);
     if (place?.focused && !movedTo) keepRemovedWords();
     const moved = movedTo;
@@ -1213,6 +1297,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         // They have since gone elsewhere on the page: only say where their keys belong.
         if (!taking) return writing ? { rowId: row.id, offset: at.end } : null;
         if (writing) { taking(prose); prose.focus({ preventScroll: true }); }
+        if (wall && !writing) { control?.(); return null; }
         // A selection left in the script must not take focus out of a field beside it.
         if (!writing && document.activeElement?.matches("input, textarea, select")) return null;
         select(prose, ...(place.anchor <= place.focus ? [at.start, at.end] : [at.end, at.start]));
@@ -1279,7 +1364,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     takeEarlier();
     if (lostAccess?.checked === false) showLostAccess();
     const next = binding.readDocument();
-    if (next !== known) keepLostWords(next);
+    keepLostWords(next);
     const { hasUnsyncedChanges, storedChangeCount } = binding.readState();
     forgetUnsent(hasUnsyncedChanges ? storedChangeCount : Infinity);
     takeSavedHead();
@@ -1356,6 +1441,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   takeEarlier();
   const page = {
     writer, reading, withComments, keepComments, shownHead,
+    clipBreakerHead() {
+      const live = binding.readState();
+      return ended || live.held || live.hasUnsyncedChanges ? null : savedHead();
+    },
     guardHandoff(on) {
       if (handoffGuarded === on) return;
       handoffGuarded = on;
@@ -1372,6 +1461,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           const { head } = mounted();
           if (head.revision === capture.documentRevision) return capture;
           if (capture.anchor.kind === "card") return await account.recaptureCard(head, capture);
+          if (capture.anchor.kind === "block") return await account.capture(head, capture.anchor);
           const row = rowOf(head.document, blockId);
           const [from, to] = [startTokenId, endTokenId].map(id => row?.tokens?.find(token => token.id === id));
           if (!from || !to || row.text.slice(from.startOffset, to.endOffset) !== capture.liveText.quote) return null;
@@ -1379,7 +1469,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           if (fresh) return fresh.liveText?.quote === capture.liveText.quote ? fresh : null;
         }
       } catch { /* Not known here: the service checks the words it was given. */ }
-      return capture.anchor.kind === "card" ? null : capture;
+      return capture.anchor.kind === "card" || capture.anchor.kind === "block" ? null : capture;
     },
     /** The page as saved, drawn and with its comments: what a new comment is captured against. */
     async current() {

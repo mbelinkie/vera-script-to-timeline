@@ -81,7 +81,12 @@ export default {
           build.setAttribute("aria-haspopup", "dialog");
         }
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
-        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && ["role-viewer", "viewer-recording", "viewer-closed"].includes(selected(ctx))) {
+        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role)) {
+          const stash = root.querySelector("[data-stash-btn]");
+          stash?.removeAttribute("data-z11-unwired");
+          if (selected(ctx) !== "viewer-stash") stash?.setAttribute("data-z11-tab", "stash");
+        }
+        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && ["role-viewer", "viewer-recording", "viewer-stash", "viewer-closed"].includes(selected(ctx))) {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");
@@ -124,7 +129,7 @@ export default {
     }
     const recording = recordingRead(saved);
     ctx.defer(saved.catchUp?.subscribe(({ pendingCount }) => row.updateContributions(pendingCount)) ?? (() => {}));
-    ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count)) ?? (() => {}));
+    ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count, recording.status?.lastPrompter)) ?? (() => {}));
     // Hidden Stash/Comments subscribe to the page-owned count, without returning
     // its promise to the runtime (which also awaits mounts on script redraw).
     // Keep the existing full quote catalog path only while Library is visible.
@@ -143,6 +148,7 @@ export default {
       ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
       return;
     }
+    if (saved.libraryPending) return;
     // The Library count needs the quote catalog too: the same authorized read
     // Z42 makes. Until it settles (or if it fails) the visible-path count is left out.
     let proof = "";

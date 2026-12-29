@@ -1,15 +1,18 @@
+import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import type { StashWordPlacementV2 } from "@vera/contracts/authoring-v2";
 import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
-import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
+import type { ProjectBuildRequestService } from "@vera/project-builds";
+import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocumentService, PrompterExportStore } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, isSettingsBrowserRead, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ScriptSpeech } from "./preview-authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -175,7 +178,10 @@ export interface AccountAuthoring {
   youtubePresentation?: YouTubePresentationHostPort;
   /** #84: put back the script from before this person's own changed-range choice. */
   readReplacementReceipt?: (request: FootageReplacementRequest) => ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>;
+  prepareStashWordPlacements?: (projectId: string, writeSessionId: string | undefined,
+    placements: StashWordPlacementV2[]) => Promise<void>;
   saveRangeUndo?: (projectId: string, input: FootageReplacementSave) => ReturnType<ProjectDocumentService["saveFootageReplacement"]>;
+  prompterExports?: PrompterExportStore;
 }
 
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
@@ -188,6 +194,7 @@ export function createAccountAuthoringHandler(
   playsMedia?: boolean,
   speech?: ScriptSpeech,
   readSavedHead?: (request: Request) => Promise<Response>,
+  unreadBuildRequests?: ProjectBuildRequestService["listUnread"],
 ) {
   const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined,
@@ -217,6 +224,7 @@ export function createAccountAuthoringHandler(
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const account = url.pathname === "/authoring/account";
+    const buildMessages = account && url.search === "?build-requests=unread";
     const signIn = url.pathname === "/authoring/account/sign-in";
     const signOut = url.pathname === "/authoring/account/sign-out";
     const ticket = TICKET_PATH.exec(url.pathname);
@@ -250,10 +258,13 @@ export function createAccountAuthoringHandler(
     const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
     const contributions = mode.contributions === true && PROJECT_CONTRIBUTIONS_PATH.test(apiPath);
-    const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+    const authoringPath = url.pathname.slice("/authoring".length);
+    const history = isHistoryBrowserRoute(authoringPath, request.method);
+    const settingsRead = isSettingsBrowserRead(authoringPath, request.method);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
-    if ((url.search && !comments && !contributions && !history && !researchRead) || !sameOriginBrowser(request)) {
+    if ((url.search && !buildMessages && !comments && !contributions && !history && !researchRead && !settingsRead) ||
+        !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -265,6 +276,9 @@ export function createAccountAuthoringHandler(
       // Sign-in is unauthenticated but still requires exact origin and a custom header.
       if (signIn) return auth.sharedCatalog ? reply(403, { error: "action_not_allowed" }) : await mode.sessions.signIn(request);
       const { session, principal } = await verifiedSession(request, origin, mode, auth);
+      if (buildMessages) return unreadBuildRequests
+        ? reply(200, { requests: await unreadBuildRequests(principal), sharedCatalog: auth.sharedCatalog })
+        : reply(404, { error: "not_found" });
       if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken,
         ...(mode.scriptPresence === false && { scriptPresence: false }),
         ...(mode.contributions === true && { contributions: true }),
@@ -294,7 +308,7 @@ export function createAccountAuthoringHandler(
         // unlike Restore they never mutate the live document or require a write lease.
         // Contributions read, or move one person's own reviewed position (#793).
         const headers = new Headers({ authorization: session.authorization });
-        for (const key of ["content-type", "x-vera-write-session"]) {
+        for (const key of ["content-type", "x-vera-write-session", ...(history ? [HISTORY_FIRST_NAMES] : [])]) {
           const value = request.headers.get(key);
           if (value) headers.set(key, value);
         }
@@ -364,7 +378,8 @@ export function createAccountAuthoringHandler(
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
             own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, readSavedHead, own?.youtubePresentation,
-            undefined, undefined, speech, undefined, own?.readReplacementReceipt) };
+            undefined, undefined, speech, undefined, own?.readReplacementReceipt, undefined,
+            own?.prepareStashWordPlacements, own?.prompterExports) };
         handlers.set(session.sessionId, cached);
       }
       const media = projectId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(projectId)

@@ -279,6 +279,8 @@ const EPSILON_MS = 1e-3;
 
 interface Reading {
   id: string;
+  /** Publication of the evidence that won, which can differ from the latest analysis of the recording. */
+  analysisId: string;
   /** What was heard, by analysis. Places among the heard words compare only within one. */
   heardIn: Map<string, PublishedReading["said"]>;
   takeId: string;
@@ -302,10 +304,43 @@ interface Take {
   readings: Reading[];
 }
 
+function readingTime(reading: Reading): { start: number; end: number } {
+  let start = Infinity, end = -Infinity;
+  for (const word of reading.evidence.words) {
+    if (word.startMs === null || word.endMs === null) continue;
+    start = Math.min(start, word.startMs);
+    end = Math.max(end, word.endMs);
+  }
+  return { start, end };
+}
+
+function isSameSoundTake(sound: Take, clip: Take, offsetMs: number): boolean {
+  const available = new Set(clip.readings);
+  return sound.readings.length > 0 && sound.readings.every((reading) => {
+    const time = readingTime(reading);
+    const ids = new Set(reading.words.map(({ wordId }) => wordId));
+    for (const other of available) {
+      // A surviving script token links the two versions of the sentence.
+      if (!other.words.some(({ wordId }) => ids.has(wordId))) continue;
+      const paired = readingTime(other);
+      const shorter = Math.min(time.end - time.start, paired.end - paired.start);
+      const overlap = Math.min(time.end, paired.end + offsetMs) - Math.max(time.start, paired.start + offsetMs);
+      if (shorter > 0 && overlap >= shorter / 2) {
+        available.delete(other);
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
 interface Catalogue {
   readings: ReadonlyMap<string, Reading>;
-  /** Takes that can be suggested, earliest first. */
   takes: Take[];
+  /** Takes that can be suggested, earliest first. */
+  candidates: Take[];
+  /** A sound-only take and the clip take that represents it in the row. */
+  pairedTakeIds: ReadonlyMap<string, string>;
   anyTakes: boolean;
   anyUnsettled: boolean;
 }
@@ -351,7 +386,7 @@ function inShootOrder(recordings: readonly CatalogueRecording[]): CatalogueRecor
   return imported.map((item) => item.shotOn === null ? item : dated.shift()!);
 }
 
-function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): Catalogue {
+function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes, pairedOnly = false): Catalogue {
   const facts = new Map(recordings.map((recording) => [recording.recordingId, recording]));
   const byId = new Map(analyses.map((analysis) => [analysis.analysisId, analysis]));
   const readings = new Map<string, Reading>();
@@ -361,7 +396,7 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
     if (!recording) throw new RangeError(`Recording ${recordingId} is not in the catalogue that was passed in.`);
     const [numerator, denominator] = recording.frameRate.split("/").map(Number) as [number, number];
     const reading: Reading = {
-      id: evidence.readingId, takeId,
+      id: evidence.readingId, takeId, analysisId,
       heardIn: new Map(readings.get(evidence.readingId)?.heardIn).set(analysisId, evidence.said),
       takeNumber: numbers.get(takeId) ?? null, recordingId,
       hasPicture: recording.hasPicture, frameMs: denominator * 1000 / numerator, evidence, ...readingWords(sentence, evidence),
@@ -381,7 +416,10 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
   let anyTakes = false;
   for (const recording of inShootOrder(recordings)) {
     const analysis = byId.get(recording.latestAnalysisId);
-    if (!analysis) throw new RangeError(`The latest analysis of recording ${recording.recordingId} was not passed in.`);
+    if (!analysis) {
+      if (pairedOnly) continue; // The shortlist command loads analyses only for recordings that can be paired.
+      throw new RangeError(`The latest analysis of recording ${recording.recordingId} was not passed in.`);
+    }
     const found = analysis.takes.filter((take) => take.recordingId === recording.recordingId).sort((left, right) => left.order - right.order);
     anyTakes ||= found.length > 0;
     // Its takes wait until someone has settled how the sound lines up.
@@ -391,7 +429,29 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
       readings: take.readings.map((reading) => readings.get(reading.readingId)!),
     })));
   }
-  return { readings, takes, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+  const paired = new Map<string, { take: Take; offsetMs: number }[]>();
+  for (const take of takes) {
+    const recording = facts.get(take.recordingId)!;
+    if (!recording.hasPicture || !recording.separateSound || recording.sync.state !== "paired" || recording.sync.offsetMs === null) continue;
+    const hash = recording.separateSound.sha256;
+    const clips = paired.get(hash) ?? [];
+    clips.push({ take, offsetMs: recording.sync.offsetMs });
+    paired.set(hash, clips);
+  }
+  const pairedTakeIds = new Map<string, string>();
+  for (const take of takes) {
+    if (take.hasPicture) continue;
+    const clip = paired.get(facts.get(take.recordingId)!.file.sha256)
+      ?.find((clip) => isSameSoundTake(take, clip.take, clip.offsetMs));
+    if (clip) pairedTakeIds.set(take.takeId, clip.take.takeId);
+  }
+  const candidates = takes.filter((take) => !pairedTakeIds.has(take.takeId));
+  return { readings, takes, candidates, pairedTakeIds, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+}
+
+/** The displayed take ID for each sound-only take represented by a paired clip. */
+export function presenterPairedTakeIds(takes: PresenterTakes): ReadonlyMap<string, string> {
+  return readCatalogue(takes, true).pairedTakeIds;
 }
 
 // ---- where a reading can be cut --------------------------------------------
@@ -405,12 +465,16 @@ const saidIn = ({ reading, from, to }: Span): number[] =>
 const saidBeyond = ({ reading, from, to }: Span, side: "start" | "end"): boolean =>
   reading.wasSaid.some((said, index) => said && (side === "start" ? index < from : index > to));
 
+function edgeWordIndex(span: Span, side: "start" | "end"): number {
+  const start = side === "start";
+  return saidIn(span).at(start ? 0 : -1) ?? (start ? span.from : span.to);
+}
+
 function edgeOf(span: Span, side: "start" | "end"): PresenterEdge {
   const { reading, from, to } = span;
   const { cut, noCutReason, words, quietGaps } = reading.evidence;
   const start = side === "start";
-  const said = saidIn(span);
-  const word = words[start ? said[0] ?? from : said.at(-1) ?? to]!;
+  const word = words[edgeWordIndex(span, side)]!;
   let uncertain: PresenterTimingReason | null;
   if (saidBeyond(span, side)) {
     const beyond = words.filter((_item, index) => reading.wasSaid[index] && (start ? index < from : index > to)).at(start ? -1 : 0)!;
@@ -479,6 +543,7 @@ interface Piece extends Span {
   startTokenId: string;
   endTokenId: string;
   choice: PresenterReadingChoiceV2;
+  wordIds: (string | null)[];
 }
 
 interface Line {
@@ -585,8 +650,8 @@ function piecesOf(
   // Words the presenter left out can't be played by themselves.
   if (found.some((piece) => saidIn(piece).length === 0)) return null;
   const starts = spanStarts(sentence, found);
-  return found.map(({ reading, from, to, choice }, index): Piece => ({
-    reading, from, to, choice, rowId: sentence.rowId, sentence: number,
+  return found.map(({ reading, from, to, choice, wordIds }, index): Piece => ({
+    reading, from, to, choice, wordIds, rowId: sentence.rowId, sentence: number,
     startTokenId: sentence.words[starts[index]!]!.wordId,
     endTokenId: sentence.words[(starts[index + 1] ?? sentence.words.length) - 1]!.wordId,
   }));
@@ -627,7 +692,7 @@ function readScript(document: ScriptDocumentV2, catalogue: Catalogue, before?: P
   const pictures = wordPictures(document);
   const notFound = new Set<string>();
   const takesOf = new Map<PresenterSentence, Set<Take>>();
-  for (const take of catalogue.takes) {
+  for (const take of catalogue.candidates) {
     for (const word of take.readings.flatMap((reading) => reading.words)) {
       const sentence = script.wordPlaces.get(word.wordId)?.sentence;
       if (sentence) takesOf.set(sentence, (takesOf.get(sentence) ?? new Set()).add(take));
@@ -838,7 +903,7 @@ function unbroken(stretches: readonly Stretch[]): Stretch[] {
   return result;
 }
 
-function playOf(stretch: Stretch): PresenterPlay {
+function playOf(stretch: Stretch, sources?: WeakMap<PresenterPiece, Piece>): PresenterPlay {
   const { pieces, line } = stretch;
   if (!pieces) return { kind: "temp_narration", rowId: line.row.id, sentence: line.number, startTokenId: firstToken(line), endTokenId: lastToken(line) };
   const { reading } = pieces[0]!;
@@ -847,11 +912,15 @@ function playOf(stretch: Stretch): PresenterPlay {
   return {
     kind: "take", takeId: reading.takeId, takeNumber: reading.takeNumber, recordingId: reading.recordingId, hasPicture: reading.hasPicture,
     start, end, durationMs: start.frame === null || end.frame === null ? null : (end.frame - start.frame) * reading.frameMs,
-    pieces: pieces.map((piece) => ({
-      rowId: piece.rowId, sentence: piece.sentence, startTokenId: piece.startTokenId, endTokenId: piece.endTokenId,
-      takeId: piece.reading.takeId, takeNumber: piece.reading.takeNumber, readingId: piece.reading.id, from: piece.from, to: piece.to,
-      choiceId: piece.choice.id, chosenBy: piece.choice.chosenBy,
-    })),
+    pieces: pieces.map((piece) => {
+      const result = {
+        rowId: piece.rowId, sentence: piece.sentence, startTokenId: piece.startTokenId, endTokenId: piece.endTokenId,
+        takeId: piece.reading.takeId, takeNumber: piece.reading.takeNumber, readingId: piece.reading.id, from: piece.from, to: piece.to,
+        choiceId: piece.choice.id, chosenBy: piece.choice.chosenBy,
+      };
+      sources?.set(result, piece);
+      return result;
+    }),
   };
 }
 
@@ -1031,14 +1100,15 @@ function stripOf(lines: readonly Line[], gaps: ReadonlyMap<Line, Gap>, cuts: rea
 
 function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Catalogue): PresenterRowResult["takes"] {
   const words = new Set(row.tokens.map((token) => token.id));
-  const shortlist = new Set((row.presenterShortlist ?? []).map((take) => take.id));
-  const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => piece.reading.takeId === takeId) ? [line.number] : []);
-  const found = catalogue.takes.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
+  const listedId = (takeId: string) => catalogue.pairedTakeIds.get(takeId) ?? takeId;
+  const shortlist = new Set((row.presenterShortlist ?? []).map((take) => listedId(take.id)));
+  const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => listedId(piece.reading.takeId) === takeId) ? [line.number] : []);
+  const found = catalogue.candidates.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
   const known = new Set(found.map((take) => take.takeId));
   // A take in use is listed even when it can't be suggested, such as one from an older analysis.
   const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [reading.takeId, reading]));
   return [
-    ...[...older].filter(([takeId]) => !known.has(takeId)).map(([takeId, reading]) => ({
+    ...[...older].filter(([takeId]) => !known.has(listedId(takeId))).map(([takeId, reading]) => ({
       takeId, number: reading.takeNumber, recordingId: reading.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
     })),
     ...found.map((take) => ({
@@ -1051,7 +1121,38 @@ function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Ca
 
 /** The current edit, what needs fixing in it, and VERA's suggested takes. */
 export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes, options: PresenterEditOptions = {}): PresenterEditResult {
+  return editFromCatalogue(document, readCatalogue(takes), options);
+}
+
+/** The same edit, with access to the exact catalogue evidence used by that edit. */
+export function presenterEditWithSource(
+  document: ScriptDocumentV2, takes: PresenterTakes,
+  onSourceClock: (recordingId: string, analysisId: string, reading: PublishedReading) => PublishedReading,
+) {
   const catalogue = readCatalogue(takes);
+  const sources = new WeakMap<PresenterPiece, Piece>();
+  return {
+    edit: editFromCatalogue(document, catalogue, {}, sources),
+    sourceFor: (piece: PresenterPiece) => {
+      const source = sources.get(piece)!;
+      const { reading } = source;
+      const evidence = onSourceClock(reading.recordingId, reading.analysisId, reading.evidence);
+      const span = { ...source, reading: { ...reading, evidence } };
+      return {
+        words: evidence.words,
+        wordIds: source.wordIds,
+        edge: (side: "start" | "end") => edgeOf(span, side),
+        edgeWordIndex: (side: "start" | "end") => edgeWordIndex(span, side),
+        startAt: (from: number) => edgeOf({ ...span, from }, "start"),
+        writtenWord: (index: number) => reading.words[index]!.text,
+      };
+    },
+  };
+}
+
+function editFromCatalogue(
+  document: ScriptDocumentV2, catalogue: Catalogue, options: PresenterEditOptions, sources?: WeakMap<PresenterPiece, Piece>,
+): PresenterEditResult {
   const { lines, pictures, rowsNotRead, notFound } = readScript(document, catalogue, options.before);
   const wanted = options.rowIds && new Set(options.rowIds);
   const include = (rowId: string) => wanted === undefined || wanted.has(rowId);
@@ -1063,7 +1164,8 @@ export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes,
   const played = unbroken(stretches);
   // Where the footage runs on, no word can be clipped, however unclean a cut there would be.
   const timing = timingOf(played, allCuts.filter((_cut, index) => !stretches[index]!.playsOn)).filter((issue) => include(issue.rowId));
-  const plays = played.filter(({ pieces, line }) => pieces ? pieces.some((piece) => include(piece.rowId)) : include(line.row.id)).map(playOf);
+  const plays = played.filter(({ pieces, line }) => pieces ? pieces.some((piece) => include(piece.rowId)) : include(line.row.id))
+    .map((stretch) => playOf(stretch, sources));
   const cannotCut = plays.flatMap((play) => play.kind === "take" ? (["start", "end"] as const).flatMap((side) => {
     const piece = play.pieces.at(side === "start" ? 0 : -1)!;
     return play[side].cannotCut && include(piece.rowId)

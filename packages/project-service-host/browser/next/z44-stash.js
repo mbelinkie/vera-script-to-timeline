@@ -2,14 +2,13 @@ import { wireStashSize } from "./view-preferences.js";
 import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
-import { row2Selected } from "./z11-row2-data.js";
+import { row2Selected, row2Tab } from "./z11-row2-data.js";
 import { approximateTimesMark, rowHasApproximateTimes } from "./approximate-times.js";
-import { projectZ44, stashBreakdown, stashName, clipPresentation } from "./z44-stash-model.js";
+import { projectZ44, stashBreakdown, stashName, clipPresentation, visibleZ44Entries } from "./z44-stash-model.js";
 
 export function z44Template(savedProject, requested) {
   if (!savedProject?.head?.document ||
-      !["producer", "editor"].includes(savedProject.headerContext?.role) ||
-      row2Selected(savedProject.headerContext?.role, requested) !== "stash") return null;
+      row2Tab(row2Selected(savedProject.headerContext?.role, requested)) !== "stash") return null;
   const projection = projectZ44(savedProject.head.document);
   if (!projection) return null;
   return projection.count === 0 ? empty : populated;
@@ -96,7 +95,13 @@ const stop = event => event.preventDefault();
 export function z44Inert(root, writable = false) {
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
     if (control.hasAttribute("data-strel")) continue;
+    if (control.hasAttribute("data-z44-readonly-content")) continue;
     control.removeAttribute("disabled");
+    if (control.hasAttribute("data-z44-group-fold") || control.hasAttribute("data-z44-section-fold") ||
+        control.hasAttribute("data-z44-note-fold")) {
+      control.setAttribute("type", "button");
+      continue;
+    }
     if (writable && control.hasAttribute("data-more")) {
       control.setAttribute("type", "button");
       control.setAttribute("aria-expanded", "false");
@@ -165,18 +170,18 @@ function part(document, viewport, path, bind, { shallow = false, skip = () => fa
 }
 
 const quoted = text => "“" + text + "”";
-function sectionPart(document, viewport, path, section, options) {
+function sectionPart(document, viewport, path, section, options, collapsed = false) {
   const id = section.id ?? "_top";
   return part(document, viewport, path, (key, marker, nodePath) => {
     if (key.startsWith("data-")) return id;
     if (key === "aria-haspopup") return "menu";
     if (key === "aria-label") {
       if (marker === "data-secmorest") return "Section actions for " + quoted(section.title) + ": Rename, Delete section";
-      if (marker === "data-sechead") return "Collapse section " + section.title + ", " + section.count + " items";
+      if (marker === "data-sechead") return (collapsed ? "Expand section " : "Collapse section ") + section.title + ", " + section.count + " items";
       return section.id === null ? "Top of Stash" : "Section " + section.title;
     }
     if (key === "text") {
-      if (marker === "data-sechead") return nodePath.endsWith(".0.0.0.0") ? "▾" : nodePath.endsWith(".0.2.0.0") ? section.count : section.title;
+      if (marker === "data-sechead") return nodePath.endsWith(".0.0.0.0") ? (collapsed ? "▸" : "▾") : nodePath.endsWith(".0.2.0.0") ? section.count : section.title;
       if (marker === "data-secmorest") return "⋯";
       if (marker === "data-secnote") return "+ Note";
       if (marker === "data-secclip") return "+ Clip";
@@ -246,19 +251,30 @@ function researchNode(document, saved) {
 const noAttribution = node => Object.hasOwn(node.attrs ?? {}, "data-by") ||
   Object.hasOwn(node.attrs ?? {}, "data-unavail");
 
-function renderEntry(document, viewport, entry, model) {
+function renderEntry(document, viewport, entry, model, fold = null) {
   const shape = String(Math.min(entry.depth, 2)) + (entry.hasChildren ? "+" : "");
   const node = entryPart(document, viewport,
     (entry.kind === "clip" && paths.clipRow[shape]) || paths.row[shape], entry, { shallow: true });
   node.setAttribute("role", "treeitem"); // r36's role; the lift does not carry role attributes.
   node.setAttribute("data-z44-parent", entry.parentRowId ?? "");
-  if (entry.hasChildren) node.setAttribute("aria-expanded", "true");
+  if (entry.hasChildren) node.setAttribute("aria-expanded", String(!(fold?.kind === "note" && fold.collapsed)));
   else node.removeAttribute("aria-expanded");
   if (entry.groupId) {
     node.setAttribute("data-z44-group-id", entry.groupId);
     node.setAttribute("data-z44-group-size", String(entry.groupSize));
   }
-  node.append(entryPart(document, viewport, entry.hasChildren ? paths.chev : paths.noChev, entry));
+  const chevron = entryPart(document, viewport, fold || entry.hasChildren ? paths.chev : paths.noChev, entry);
+  if (fold) {
+    const noteFold = fold.kind === "note";
+    const id = noteFold ? entry.rowId : entry.groupId;
+    chevron.setAttribute(noteFold ? "data-z44-note-fold" : "data-z44-group-fold", id);
+    chevron.setAttribute("aria-expanded", String(!fold.collapsed));
+    chevron.setAttribute("aria-label", (fold.collapsed ? "Expand" : "Collapse") +
+      (noteFold ? " items under " + quoted(stashName(entry, 80)) : " saved group"));
+    chevron.textContent = fold.collapsed ? "▸" : "▾";
+    chevron.addEventListener("click", () => fold.toggle(id));
+  }
+  node.append(chevron);
   const checkbox = entryPart(document, viewport, paths.done, entry);
   checkbox.checked = entry.completed;
   node.append(checkbox);
@@ -323,7 +339,7 @@ export function paintZ44Picture(document, viewport, root, rowId, picture) {
   thumb.style.backgroundImage = 'url("' + picture + '")';
 }
 
-export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), preferences) {
+export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), preferences, folding = null) {
   const projection = projectZ44(savedProject.head.document);
   if (!projection) throw Error("Invalid saved Stash projection");
   const breakdown = stashBreakdown(projection);
@@ -341,23 +357,40 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     const group = sectionPart(document, viewport, section.id === null ? paths.top :
       noItems ? paths.emptySection : paths.section, section, { shallow: true });
     group.setAttribute("data-z44-section-index", String(index));
-    if (section.id !== null) group.append(sectionPart(document, viewport, paths.header, section));
+    if (section.id !== null) {
+      const collapsed = Boolean(folding?.foldedSections?.has(section.id));
+      const header = sectionPart(document, viewport, paths.header, section, undefined, collapsed);
+      if (folding?.toggleSection) {
+        const toggle = header.querySelectorAll("[data-sechead]")[0];
+        toggle.setAttribute("data-z44-section-fold", section.id);
+        toggle.setAttribute("aria-expanded", String(!collapsed));
+        toggle.addEventListener("click", () => folding.toggleSection(section.id));
+      }
+      group.append(header);
+      if (collapsed) { tree.append(group); continue; }
+    }
     if (noItems && section.id !== null) group.append(sectionPart(document, viewport, paths.emptyMessage, section));
     let groupNode, previousGroup;
-    for (const entry of section.entries) {
+    for (const entry of visibleZ44Entries(section.entries, folding?.toggleNote ? folding.foldedNotes : null)) {
       if (!entry.groupId) {
-        group.append(renderEntry(document, viewport, entry, savedProject.head.document));
+        const noteFold = entry.kind === "note" && entry.hasChildren && folding?.toggleNote
+          ? { kind: "note", collapsed: Boolean(folding.foldedNotes?.has(entry.rowId)), toggle: folding.toggleNote }
+          : null;
+        group.append(renderEntry(document, viewport, entry, savedProject.head.document, noteFold));
         previousGroup = null;
         continue;
       }
-      if (entry.groupId !== previousGroup) {
+      const first = entry.groupId !== previousGroup;
+      if (first) {
         groupNode = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
         groupNode.setAttribute("role", "group");
         groupNode.setAttribute("data-z44-group", entry.groupId);
         groupNode.setAttribute("aria-label", "Saved group · " + entry.groupSize + " rows");
         group.append(groupNode);
       }
-      groupNode.append(renderEntry(document, viewport, entry, savedProject.head.document));
+      const collapsed = Boolean(folding?.folded.has(entry.groupId));
+      if (first || !collapsed) groupNode.append(renderEntry(document, viewport, entry, savedProject.head.document,
+        first && folding ? { collapsed, toggle: folding.toggle } : null));
       previousGroup = entry.groupId;
     }
     for (const saved of section.research) group.append(researchNode(document, saved));
@@ -365,6 +398,22 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     tree.append(group);
   }
   for (const [rowId, picture] of pictures) paintZ44Picture(document, viewport, root, rowId, picture);
+  if (["viewer", "researcher"].includes(savedProject.headerContext?.role)) {
+    writable = false;
+    for (const marker of ["data-addsplit", "data-addsec", "data-secmorest", "data-secnote", "data-secclip", "data-more", "data-done"]) {
+      for (const control of root.querySelectorAll("[" + marker + "]")) control.remove();
+    }
+    // Preserve the content and the design's typography, but make the edit label static.
+    for (const marker of ["data-open", "data-clipopen", "data-footopen"]) {
+      for (const control of root.querySelectorAll("[" + marker + "]")) {
+        control.removeAttribute(marker);
+        control.removeAttribute("aria-label");
+        control.setAttribute("data-z44-readonly-content", "");
+        control.setAttribute("disabled", "");
+        control.setAttribute("tabindex", "-1");
+      }
+    }
+  }
   z44Inert(root, writable);
   wireStashSize(root, preferences);
   return root;

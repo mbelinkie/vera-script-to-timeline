@@ -7,6 +7,7 @@ import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { trackTypedDrafts } from "./typed-drafts.js";
 import { mountScriptLock } from "./next/z59-script-lock.js";
+import { mountBuildMessages } from "./next/build-messages.js";
 import { readRuntimePace } from "./next/footer.js";
 import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
@@ -108,6 +109,7 @@ const sessionKey = "vera.authoring.sessionProof";
 let sessionProof = "";
 let prompterGeneration = 0;
 let prompterPreparing = false;
+let prompterCreation = null;
 let preparedPrompter = null;
 let researchPanel;
 let occurrenceFootage;
@@ -843,19 +845,26 @@ async function preparePrompter() {
     prompterReady() && activeProjectId === projectId &&
     documentRevision === revision && documentDigest === digest;
   try {
-    const pair = await api(`/${projectId}/prompter-export`, "POST", {
+    const request = {
       expectedRevision: revision, expectedDigest: digest,
       settings: {
         includeSectionNavigation: element("prompter-sections").checked,
         includeBeatNumbers: element("prompter-beats").checked,
       },
-    });
+    };
+    if (!accountPanel.accountMode() || accountRole === "editor" || accountRole === "producer") {
+      const key = JSON.stringify([projectId, request]);
+      if (prompterCreation?.key !== key) prompterCreation = { key, id: crypto.randomUUID() };
+      Object.assign(request, { make: true, creationId: prompterCreation.id });
+    }
+    const pair = await api(`/${projectId}/prompter-export`, "POST", request);
     if (!current()) return;
     if (pair.projectId !== projectId || pair.revision !== revision || pair.digest !== digest ||
         typeof pair.text !== "string" || typeof pair.sidecarJson !== "string" ||
         !savedDigestPattern.test(pair.textSha256) || !savedDigestPattern.test(pair.sidecarSha256)) {
       throw new Error("Invalid saved prompter export response");
     }
+    prompterCreation = null;
     preparedPrompter = Object.freeze({ projectId, revision, digest,
       text: pair.text, sidecarJson: pair.sidecarJson,
       textSha256: pair.textSha256, sidecarSha256: pair.sidecarSha256 });
@@ -4972,7 +4981,10 @@ function protectDraft(event) {
 window.addEventListener("beforeunload", protectDraft);
 async function connectBrowser() {
   await accountPanel.connect();
-  if (accountPanel.accountMode()) return;
+  if (accountPanel.accountMode()) {
+    mountBuildMessages(document.body);
+    return;
+  }
   try { sessionProof = localStorage.getItem(sessionKey) ?? ""; } catch { /* The current page can still connect. */ }
   const launchCode = new URLSearchParams(location.hash.slice(1)).get("launch");
   if (!launchCode) return;

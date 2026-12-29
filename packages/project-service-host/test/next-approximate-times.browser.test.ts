@@ -172,7 +172,11 @@ async function saysItself(page: Page, mark: Locator, name: string) {
   expect(await mark.evaluate(node => node === document.activeElement)).toBe(true);
   await whole();
   await page.keyboard.press("Tab");
-  expect(await tip.count()).toBe(0);
+  // This mark's tip goes. Only when the next stop is another clip's mark is there one on the page: its own.
+  expect(await mark.locator("[data-approximate-times-tip]").count()).toBe(0);
+  const onMark = await page.evaluate(selector => document.activeElement!.matches(selector), MARK);
+  expect(await tip.count()).toBe(onMark ? 1 : 0);
+  if (onMark) expect(await page.locator(MARK + ":focus > [data-approximate-times-tip]").count()).toBe(1);
   // Back to it from out of sight: the page scrolls it into view after it takes focus, and the tip comes along.
   const away = await mark.evaluate(node => {
     for (let box = node.parentElement; box; box = box.parentElement) {
@@ -268,12 +272,14 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
     await close();
   }, 60_000);
 
-  it(role === "viewer" ? "has no Stash to mark" : "marks only Stash's approximate clips, and says why", async () => {
+  it(role === "viewer" ? "marks the same clips in a Stash they can only read" : "marks only Stash's approximate clips, and says why", async () => {
     const { page, close } = await open(role, width, height, "&panel=stash");
     if (role === "viewer") {
-      // A Viewer never sees Stash items (sidebar-navigation.js); the address opens the Library.
-      expect(await page.locator("[data-sitem]").count()).toBe(0);
-      expect(await page.locator("#next-side-panel " + MARK).count()).toBe(0);
+      // #2229: a Viewer reads Stash, with the marks an editor sees and nothing to act on.
+      const stash = page.locator('[data-df-family="z44-stash"][data-cmt-stash]');
+      await expect.poll(() => stash.locator("[data-sitem]").count()).toBe(12);
+      expect(await stash.locator("[data-sitem] " + MARK).count()).toBe(6);
+      expect(await stash.locator("[data-more], [data-done]").count()).toBe(0);
       await close();
       return;
     }

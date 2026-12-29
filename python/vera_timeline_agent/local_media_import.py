@@ -7,7 +7,6 @@ access. Only regular files below descriptor-pinned, no-symlink roots are read.
 
 from __future__ import annotations
 
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -22,8 +21,9 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol, cast
+from typing import BinaryIO, Protocol, cast
 
+from .atomic_rename import rename_no_replace
 from .local_media_import_model import (
     CompletedMode,
     DecodedMediaFacts,
@@ -406,35 +406,14 @@ def _platform_clone(source: int, target: int) -> bool:
 
 
 def _rename_exclusive(directory: int, source: str, target: str) -> None:
-    """Atomic no-replace rename; NEVER fall back to overwriting os.rename."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    src, dst = os.fsencode(source), os.fsencode(target)
-    if sys.platform == "linux":
-        function = getattr(libc, "renameat2", None)
-        flag = 1  # RENAME_NOREPLACE
-    elif sys.platform == "darwin":
-        function = getattr(libc, "renameatx_np", None)
-        flag = 4  # RENAME_EXCL
-    else:
-        function = None
-        flag = 0
-    if function is None:
-        raise ImportModelError("unsafe_filesystem")
-    function.argtypes = [
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_uint,
-    ]
-    function.restype = ctypes.c_int
-    if function(directory, src, directory, dst, flag) != 0:
-        code = ctypes.get_errno()
-        if code in (errno.EEXIST, errno.ENOTEMPTY):
-            raise ImportModelError("publication_conflict")
-        if code in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
-            raise ImportModelError("unsafe_filesystem")
-        raise OSError(code, "exclusive publication failed")
+    try:
+        rename_no_replace(directory, source, target)
+    except OSError as error:
+        if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+            raise ImportModelError("publication_conflict") from error
+        if error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+            raise ImportModelError("unsafe_filesystem") from error
+        raise
     os.fsync(directory)
 
 
@@ -571,7 +550,7 @@ def _read_and_validate_receipt(
     decoder: Decoder,
     stack: ExitStack,
     private_fd: int,
-) -> PortableImportResult:
+) -> tuple[PortableImportResult, int]:
     record = _read_record(receipt_fd, approval.import_id + ".json")
     if record is None:
         raise ImportModelError("incomplete_attempt")
@@ -612,8 +591,11 @@ def _read_and_validate_receipt(
         raise ImportModelError("needs_inspection")
     try:
         verified_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        return PortableImportResult.from_verified(
-            approval, completed_mode, decoded, verified_at
+        return (
+            PortableImportResult.from_verified(
+                approval, completed_mode, decoded, verified_at
+            ),
+            fd,
         )
     except (ValueError, TypeError, ImportModelError) as error:
         raise ImportModelError("needs_inspection") from error
@@ -786,7 +768,7 @@ def _run(
                 if attempt is None:
                     raise ImportModelError("needs_inspection")
                 asset_fd = _asset_directory(project, approval, stack, create=False)
-                result = _read_and_validate_receipt(
+                result, _ = _read_and_validate_receipt(
                     approval, receipts, asset_fd, decoder, stack, private
                 )
                 return ImportExecution("duplicate", result)
@@ -1218,6 +1200,37 @@ def reverify_materialized_source(
     The downstream frozen build still must bind its own exact source/probe and
     prepared artifacts at consumption time. No source original is needed.
     """
+    with ExitStack() as stack:
+        result, _ = _open_verified_materialized_source(
+            approval, state_root, authorize, decoder, stack
+        )
+        return result
+
+
+def copy_verified_materialized_source(
+    approval: LocalImportApproval,
+    destination: BinaryIO,
+    *,
+    state_root: Path,
+    authorize: Authorize,
+    decoder: Decoder,
+) -> None:
+    """Copy into a new, caller-owned staging file opened for reading and writing."""
+    with ExitStack() as stack:
+        result, source = _open_verified_materialized_source(
+            approval, state_root, authorize, decoder, stack
+        )
+        _copy(source, destination.fileno(), result.size_bytes)
+        _verified_source(destination.fileno(), approval)
+
+
+def _open_verified_materialized_source(
+    approval: LocalImportApproval | None,
+    state_root: Path,
+    authorize: Authorize,
+    decoder: Decoder,
+    stack: ExitStack,
+) -> tuple[PortableImportResult, int]:
     if (
         not isinstance(approval, LocalImportApproval)
         or not callable(authorize)
@@ -1231,32 +1244,31 @@ def reverify_materialized_source(
     if permitted is not True:
         raise ImportModelError("permission_denied")
     try:
-        with ExitStack() as stack:
-            project, project_ids = _open_root(approval.project_root, stack)
-            private, private_ids = _open_root(state_root, stack)
-            if (
-                _identity(project)[:2] in private_ids
-                or _identity(private)[:2] in project_ids
-            ):
-                raise ImportModelError("root_overlap")
-            state_info = os.fstat(private)
-            if state_info.st_uid != os.getuid() or state_info.st_mode & 0o077:
+        project, project_ids = _open_root(approval.project_root, stack)
+        private, private_ids = _open_root(state_root, stack)
+        if (
+            _identity(project)[:2] in private_ids
+            or _identity(private)[:2] in project_ids
+        ):
+            raise ImportModelError("root_overlap")
+        state_info = os.fstat(private)
+        if state_info.st_uid != os.getuid() or state_info.st_mode & 0o077:
+            raise ImportModelError("permission_denied")
+        attempts = _child_dir(private, "attempts", stack, create=False)
+        receipts = _child_dir(private, "receipts", stack, create=False)
+        for directory in (attempts, receipts):
+            info = os.fstat(directory)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise ImportModelError("permission_denied")
-            attempts = _child_dir(private, "attempts", stack, create=False)
-            receipts = _child_dir(private, "receipts", stack, create=False)
-            for directory in (attempts, receipts):
-                info = os.fstat(directory)
-                if info.st_uid != os.getuid() or info.st_mode & 0o077:
-                    raise ImportModelError("permission_denied")
-            attempt = _read_record(attempts, approval.import_id + ".json")
-            if attempt is None:
-                raise ImportModelError("incomplete_attempt")
-            if attempt.get("fingerprint") != approval.request_fingerprint():
-                raise ImportModelError("import_conflict")
-            asset = _asset_directory(project, approval, stack, create=False)
-            return _read_and_validate_receipt(
-                approval, receipts, asset, decoder, stack, private
-            )
+        attempt = _read_record(attempts, approval.import_id + ".json")
+        if attempt is None:
+            raise ImportModelError("incomplete_attempt")
+        if attempt.get("fingerprint") != approval.request_fingerprint():
+            raise ImportModelError("import_conflict")
+        asset = _asset_directory(project, approval, stack, create=False)
+        return _read_and_validate_receipt(
+            approval, receipts, asset, decoder, stack, private
+        )
     except ImportModelError:
         raise
     except (OSError, ValueError, TypeError) as error:

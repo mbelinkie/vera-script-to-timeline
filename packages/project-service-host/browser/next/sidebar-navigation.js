@@ -5,7 +5,7 @@ import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 // Never use this state as an authorization role.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
-  return value === "viewer-closed" || value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
+  return value === "viewer-closed" || value === "viewer-stash" || value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
 }
 
 /** What an address asks for. VERA's own address names the project in its path (Research #287); /next/ keeps the query. */
@@ -28,12 +28,11 @@ export function sidebarPanel(params) {
   return params?.get("z56-state") === "sorting" ? "stash" : "library";
 }
 
-// Verified read-only members may read Comments and Recording but never Stash. Unknown
+// Verified read-only members may read Stash, Comments and Recording. Unknown
 // receipts render the conservative Library chrome, without granting a tab.
 export function row2Selected(role, requested) {
   if (isAuthoringReadOnly(role)) {
-    if (isAuthoringRole(role) && requested === "closed") return "viewer-closed";
-    return isAuthoringRole(role) && (requested === "comments" || requested === "recording") ? "viewer-" + requested : "role-viewer";
+    return isAuthoringRole(role) && (["stash", "comments", "recording", "closed"].includes(requested)) ? "viewer-" + requested : "role-viewer";
   }
   if (["stash", "comments", "recording", "closed"].includes(requested)) return requested;
   return role === "producer" ? "role-producer" : "default";
@@ -52,10 +51,17 @@ export function prompterAddress(href) {
   return url.href;
 }
 
+// Keep each shortcut with its own tab history entry, including through reload.
+export function openRecordingPrompter(saved, view, selection) {
+  const { filters } = selection;
+  view.history.replaceState({ ...view.history.state, recordingFilters: filters }, "");
+  openAddress(saved, view, prompterAddress(view.location.href), { recordingPrompter: selection });
+}
+
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
   if (state === "closed" || state === "viewer-closed") return null;
-  if (state === "viewer-comments" || state === "viewer-recording") return state.slice("viewer-".length);
+  if (["viewer-stash", "viewer-comments", "viewer-recording"].includes(state)) return state.slice("viewer-".length);
   return state === "stash" || state === "comments" || state === "recording" ? state : "library";
 }
 
@@ -118,10 +124,27 @@ export function shouldMountLibrary(ctx) {
 }
 
 /** Show another view of this project: in place (#1982) when the page can, else by loading it. */
-export function openAddress(saved, view, destination) {
-  if (saved?.openView) return saved.openView(destination);
+export function openAddress(saved, view, destination, state) {
+  if (saved?.openView) return saved.openView(destination, { state });
+  rememberViewState(view, destination, state);
   view.location.assign(destination);
   return undefined;
+}
+
+// The full-navigation fallback transfers state once to the exact arriving view.
+const viewStateKey = "vera.next.view-state";
+export function rememberViewState(view, destination, state) {
+  if (!state) return;
+  try { view.sessionStorage.setItem(viewStateKey, JSON.stringify({ destination, state })); } catch { /* Navigation still works. */ }
+}
+export function takeViewState(view) {
+  try {
+    const raw = view.sessionStorage.getItem(viewStateKey);
+    if (!raw) return;
+    view.sessionStorage.removeItem(viewStateKey);
+    const { destination, state } = JSON.parse(raw);
+    if (destination === view.location.href) return state;
+  } catch { /* Missing or inaccessible tab state. */ }
 }
 
 // Opening a tab or History from the keyboard changes the address. The arriving

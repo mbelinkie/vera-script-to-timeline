@@ -11,6 +11,21 @@
   #next-frame[data-z75-open]:not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) { margin-right: 345px; }
 }
 #next-side-panel[data-z75-panel] > :not([data-z75-recording]) { flex: none; }
+#next-side-panel[data-z75-panel] > [data-df-lift="z40-library-header"] { position: relative; }
+.z75-prompter {
+  position: absolute;
+  inset: -1px 32px auto auto;
+  padding: 0 10px;
+  height: 26px;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  background: #fff;
+  color: #16181c;
+  font: 600 12px Inter, sans-serif;
+  cursor: pointer;
+}
+.z75-prompter:hover { background: #f1f2f4; }
+.z75-prompter:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 .z75-recording {
   display: flex;
   flex: 1 1 auto;

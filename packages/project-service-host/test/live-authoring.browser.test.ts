@@ -1407,6 +1407,8 @@ it.each([false, true])("#957 grows and caps reconnect delay (upgrades open: %s),
     await page.route("https://reconnect.test/**", async (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/live-authoring.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comment-model.js") await route.fulfill({ contentType: "text/javascript",
+        body: readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8") });
       else if (path === "/collaboration-client.js") await route.fulfill({ contentType: "text/javascript", body: `
         export function browserRestoreDraftStore() {}
         export class CollaborationClient {

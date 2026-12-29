@@ -1,3 +1,4 @@
+import type { DictionarySettings } from "./spellcheck-settings-model.js";
 import type { ProjectClosure } from "./project-closure.js";
 import type { SettingController, SettingKind, SettingOptions } from "./setting-controller.js";
 export type NarrationPace = { source: "manual" | "measured"; manualWordsPerMinute: number;
@@ -9,6 +10,8 @@ export const motionKind: SettingKind<ImageMotion>;
 export const barsKind: SettingKind<boolean>;
 export const jumpCutsKind: SettingKind<boolean>;
 export const lowAudioKind: SettingKind<number>;
+export const defaultQuoteTemplate: string;
+export const unavailableQuoteTemplate: string;
 export function lowAudioLabel(value: number | null): string;
 export const titleKind: SettingKind<string, { expectedProjectVersion: number; clientMutationId: string; title: string }>;
 export const catalogNameLimit: number;
@@ -18,10 +21,15 @@ export function paceInUse(value: NarrationPace | null): { source: "manual" | "me
 export function createProjectSettings(options: SettingOptions & {
   script?: () => unknown; onTitle?: (title: string) => void; onPace?: (pace: NarrationPace) => void; sharedCatalog?: boolean;
   onCountdown?: () => void; signedIn?: boolean; actorId?: string; archived?: boolean;
+  onDictionaryChanged?: (projectId: string) => void;
   onClosed?: (left: { kind: "archived" | "deleted"; name: string }) => void;
 }): {
+  dictionary: DictionarySettings;
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>; lowAudio: SettingController<number>;
+  quoteTemplate: SettingController<string>;
+  quoteTemplateLabel(id: string | null): string;
+  readonly quoteChoices: ReadonlyMap<string, string>;
   readonly role: string | null; readonly writable: boolean; readonly archived: boolean; readonly canManageMembers: boolean;
   sharedCatalog: boolean; closure: ProjectClosure | null;
   readonly nameDraft: string | undefined;
