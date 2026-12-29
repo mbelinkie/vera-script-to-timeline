@@ -98,7 +98,7 @@ export async function readAuthorizedClipAudioPin(
 /** The client supplies only a logged clip identity, never media or source pins. */
 export async function resolveResearchClipAudioSource(
   research: AuthoringResearchAccess, config: ResearchMediaConfig,
-  projectId: string, researchProjectId: string, clipId: string, clipVersion: number,
+  projectId: string, researchProjectId: string, clipId: string, clipVersion: number, signal?: AbortSignal,
 ): Promise<{ source: RowAudioSourceV2; durationSamples: number }> {
   if (config.projectId !== projectId || !config.exportRoot) {
     throw new ResearchReadError(503, "Verified logged clip audio is unavailable for this project.");
@@ -110,8 +110,9 @@ export async function resolveResearchClipAudioSource(
   try {
     prepared = JSON.parse((await runResearchMediaWorker(config, {
       action: "prepare_clip_audio", projectId, pin, ...(credentials && { privateResearchOrigin: credentials.origin }),
-    }, undefined, undefined, credentials?.currentBearer)).toString()) as typeof prepared;
+    }, undefined, signal, credentials?.currentBearer)).toString()) as typeof prepared;
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof Error && "code" in error) {
       if (error.code === 5) throw new ResearchReadError(403, "Research cut authorization was refused.");
       if (error.code === 7) throw new ResearchReadError(503, "Research is busy. Try again shortly.");

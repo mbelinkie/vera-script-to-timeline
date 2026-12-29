@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 
 import { runResearchMediaWorker } from "../src/research-media-authoring.js";
 
-it.each(["resolve", "library_segment"])("terminates the spawned %s worker on abort without changing ordinary calls", async action => {
+it.each(["resolve", "library_segment", "prepare_clip_audio"])("terminates the spawned %s worker on abort without changing ordinary calls", async action => {
   const directory = await mkdtemp(join(tmpdir(), "vera-worker-abort-"));
   const marker = join(directory, "started");
   const worker = join(directory, "worker");
