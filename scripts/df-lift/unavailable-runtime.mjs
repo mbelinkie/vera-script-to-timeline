@@ -127,6 +127,8 @@ export function collectUnavailable(root = document) {
       case "extras.menu.not-editing": return proof(button && has("data-more") && extras, fact("stash-writable", extras) === "false");
       case "library.quote.uses.none": return proof(button && has("data-q30used") && quote,
         noController || quote?.getAttribute("data-z42-use-count") === "0");
+      // Works once this page has its catch-up answer; Sorting pauses it, and a host can have it off.
+      case "header.toolbar.contributions.not-ready": return ctrl("data-cxbtn");
       case "comments.status.no-controller": return ctrl("data-cmt-resolve");
       case "history.close.restore-pending": return proof(button && has("data-r32hist-close") && history, fact("restore-pending", history) === "true");
       case "history.cancel.restore-busy": return proof(button && has("data-z62-restore-cancel") && history, fact("restore-busy", history) === "true");

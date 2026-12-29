@@ -194,3 +194,12 @@ test("a script control may be inert only where the page cannot be edited", () =>
       assert.throws(() => matchUnavailable([invalid], declared, "script"), /unproved unavailable condition/);
   }
 });
+
+test("Show contributions is excused only while its page has no catch-up to show", () => {
+  const id = "header.toolbar.contributions.not-ready", declared = { ...manifest, unavailableConditions: { [id]: ["z11-row2.js#renderRow2"] } };
+  const item = (controller, marker = "data-cxbtn") => collected({ "data-z11-unwired": "", "data-unavailable-condition": id, [marker]: "", "data-audit-controller": controller });
+  assert.equal(matchUnavailable([item("false")], declared, "script")[0].owner, null);
+  for (const invalid of [item("true"), item(undefined), item("false", "data-r32build-btn")]) {
+    assert.throws(() => matchUnavailable([invalid], declared, "script"), /unproved unavailable condition/u);
+  }
+});

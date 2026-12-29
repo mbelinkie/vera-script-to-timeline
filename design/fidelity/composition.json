@@ -406,15 +406,6 @@
       ]
     },
     {
-      "id": "header.toolbar.contributions",
-      "area": "script-toolbar",
-      "control": "Show contributions",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1186",
-      "sites": [
-        "z11-row2.js#renderRow2"
-      ]
-    },
-    {
       "id": "header.toolbar.build",
       "area": "script-toolbar",
       "control": "Build",
@@ -954,6 +945,10 @@
     ],
     "stash.note-fold.no-controller": [
       "z44-stash.js#z44Inert"
+    ],
+    "header.toolbar.contributions.not-ready": [
+      "z11-row2.js#renderRow2",
+      "99-z63-contributions.region.js#synchronizeTrigger"
     ]
   }
 }
