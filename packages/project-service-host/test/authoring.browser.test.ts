@@ -5342,7 +5342,7 @@ describe("browser authoring over the local project service", () => {
         // The stale request must reach the host and be refused there; a Place
         // that exits before enqueueing cannot satisfy this.
         const staleResponse = page.waitForResponse(response =>
-          response.url().includes("research-audio-insert") && response.request().method() === "POST");
+          response.url().includes("research-audio-prepare") && response.request().method() === "POST");
         await stale.click();
         const staleReply = await staleResponse;
         expect(staleReply.status()).toBe(409);

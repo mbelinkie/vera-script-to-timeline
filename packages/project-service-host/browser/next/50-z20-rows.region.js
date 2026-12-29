@@ -39,6 +39,7 @@ export default {
       ctx.slots.delete("z20Root");
       dispose();
     });
+    root.setAttribute("data-audit-editing", String(!!ctx.edits?.writable));
     ctx.slots.set("z20Root", root);
     if (ctx.viewPreferences) ctx.defer(mountThumbnailPreview(root, ctx.viewPreferences, () => ctx.compact.matches));
     // Its ▾ joins the divider controls mounted above, so it also closes before them.

@@ -31,6 +31,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_P
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import { resolveResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
+import { createPresenterMediaHandler } from "./presenter-media.js";
 import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
@@ -53,6 +54,7 @@ import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
+import { frozenWatchPagePreparer } from "./youtube-page-build.js";
 import { createYouTubePresentationCapturePorts } from "./youtube-presentation-capture.js";
 
 export class QaStartupRefusal extends Error {
@@ -461,6 +463,21 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     } : undefined);
     const pageInfrastructure = accountResearch
       ? { ...pageAuthoring, researchFor: accountResearch.researchFor } : pageAuthoring;
+    const personalResearch = infrastructure.researchReaders && researchClientFor(infrastructure.researchReaders, pool);
+    const watchPages = frozenWatchPagePreparer({
+      ...(pageInfrastructure?.capture && { capture: pageInfrastructure.capture }),
+      ...(infrastructure.youtubePresentationCapture && { readCapture: infrastructure.youtubePresentationCapture }),
+      mediaFor: projectId => infrastructure.accountResearchMedia?.(projectId) ?? infrastructure.researchMedia,
+      researchFor: async principal => {
+        const catalog = await accountResearchCatalog?.(principal) ?? await personalResearch?.(principal) ??
+          (authorization && infrastructure.researchCatalog &&
+            (await auth.authenticateRequest(new Request(origin, { headers: { authorization } }), identity)).principalId ===
+              principal.principalId ? infrastructure.researchCatalog : undefined);
+        return catalog && { catalog, authorizeTimelineProject: async (projectId, action = "view_document") => {
+          await auth.authorizeRequest(projectId, principal, action);
+        } };
+      },
+    });
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
@@ -484,7 +501,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector,
         frozenPageInputPreparer(pageInfrastructure ?? {}, () =>
-          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))))),
+          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))), watchPages),
+        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
     const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
@@ -504,6 +522,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
     }
     const presenterImport = createPresenterImportHandler(auth, identity, imports);
+    const presenterMedia = createPresenterMediaHandler(auth, identity, recordings, imports);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
@@ -529,6 +548,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       if (imageResponse) return imageResponse;
       const presenterImportResponse = await presenterImport(request);
       if (presenterImportResponse) return presenterImportResponse;
+      const presenterMediaResponse = await presenterMedia(request);
+      if (presenterMediaResponse) return presenterMediaResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||

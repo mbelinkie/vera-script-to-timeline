@@ -119,7 +119,7 @@ def _media(digest: str) -> SimpleNamespace:
         content_hash="sha256:" + digest,
         probe_hash="sha256:" + "b" * 64,
         video_frames=[None] * 8,
-        video={},
+        video={"width": 640, "height": 480},
         audio={"index": 1, "sample_rate": 48000},
         audio_origin=Fraction(0),
         audio_hash="sha256:" + "c" * 64,
@@ -225,6 +225,11 @@ def test_describe_returns_only_committed_offset_without_changing_plain_resolve(
         offset if case in {"positive", "negative"} else None
     )
     assert result == plain
+    code, out = _run(
+        monkeypatch, capsys, root, request={**request, "includeDisplaySize": True}
+    )
+    assert code == 0
+    assert json.loads(out) == {**plain, "displaySize": {"width": 640, "height": 480}}
     assert _tree(root) == before
 
 

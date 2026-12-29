@@ -10,7 +10,7 @@ import {
   snapshotResearchCandidateV2,
   type ResearchLoggedCandidateInputV2,
 } from "./authoring-v2-research-snapshot.js";
-import { readResearchLibraryItem, readResearchLibrarySource, type ResearchLibraryItemKind } from "./research-library-records.js";
+import { readResearchImportProvenance, readResearchLibraryItem, readResearchLibrarySource, type ResearchImportProvenance, type ResearchLibraryItemKind } from "./research-library-records.js";
 import {
   MAX_RESEARCH_AUDIO_BYTES, readAudioAsset, readAudioSelection, readMusicAsset, readMusicSelection,
   type AudioSelection, type ResearchAudioChoice,
@@ -28,6 +28,7 @@ import { PDF_PAGE_MAX_BYTES, readResearchPdfPagePin, verifyResearchPdfPageManife
   verifyResearchPdfPageBytes, type ResearchPdfPagePinV1 } from "./pdf-page-representation.js";
 import { SAVED_PAGE_LIMITS, savedPagePath, verifySavedPage, verifySavedPageStrip, verifySavedPageWords,
   type SavedPagePinV1 } from "./saved-page.js";
+export { readResearchImportProvenance, type ResearchImportProvenance } from "./research-library-records.js";
 export { pageSource, type ResearchPageKey } from "./research-page-records.js";
 
 export type { ResearchAudioChoice, ResearchAudioRole, AudioSelection, VerifiedAudioSelection } from "./research-music-records.js";
@@ -349,7 +350,7 @@ export function createResearchClient(options: {
     if (!response.ok) {
       throw new Error(clipEdit ? "Research could not confirm the label edit. Reload the clip to check its current version."
         : update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
-        : "Research could not complete this read-only request.");
+        : "Research could not complete this read-only request.", { cause: response.status });
     }
     return response;
   }
@@ -547,7 +548,7 @@ export function createResearchClient(options: {
       { status: "candidate", selection: { ...asset.selection, role: selection.role } };
   }
 
-  function validatedCandidate(input: unknown): ResearchLoggedCandidateInputV2 {
+  function validatedCandidate(input: unknown): ResearchCatalogCandidate {
     try {
       // Snapshot validation is shape-based; an explicit incompatible discriminator
       // must never masquerade as a transcript candidate, including on detail reads.
@@ -556,7 +557,10 @@ export function createResearchClient(options: {
         throw new Error("Invalid transcript selection");
       }
       snapshotResearchCandidateV2(input as unknown as ResearchLoggedCandidateInputV2);
-      return input as unknown as ResearchLoggedCandidateInputV2;
+      const { importProvenance: rawProvenance, ...candidate } = input;
+      const clip = candidate as unknown as ResearchLoggedCandidateInputV2;
+      const importProvenance = readResearchImportProvenance(rawProvenance, clip.projectId, clip.id);
+      return { ...clip, ...(importProvenance === undefined ? {} : { importProvenance }) };
     } catch {
       // Never forward upstream data or validation errors to CLI stderr.
       throw new Error("Research returned an invalid logged clip.");
@@ -636,16 +640,29 @@ export function createResearchClient(options: {
     return readResearchLibraryItem(await get(path), projectId, itemId, kind);
   }
 
-  // Active published workspace only; no acquisition, historical read, or
-  // guessed word timing. Keep the response bounded before parsing JSON.
-  async function readClipTranscript(pin: ResearchClipSnapshotV2, signal?: AbortSignal): Promise<unknown> {
+  // The video's current workspace, or the exact version a cut was made from; no
+  // acquisition or guessed word timing. Bound the response before parsing JSON.
+  async function readClipTranscript(pin: ResearchClipSnapshotV2, signal?: AbortSignal,
+    transcriptVersionId?: string): Promise<unknown> {
     if (!UUID.test(pin.researchProjectId) || !UUID.test(pin.catalogVideoId)) return null;
     const timeout = AbortSignal.timeout(10_000);
     const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const response = await send(
-      `/api/projects/${pin.researchProjectId}/videos/${pin.catalogVideoId}/transcript?preferredLanguage=en`,
+    const read = (query: string) => send(
+      `/api/projects/${pin.researchProjectId}/videos/${pin.catalogVideoId}/transcript?preferredLanguage=en${query}`,
       "application/json", undefined, 10_000, stop,
     );
+    let response: Response;
+    if (transcriptVersionId === undefined || !UUID.test(transcriptVersionId)) response = await read("");
+    else {
+      try { response = await read(`&transcriptVersionId=${transcriptVersionId}`); }
+      catch (error) {
+        // An older Research refuses the parameter, and a version can be gone. The current
+        // transcript may still be the cut's own; the caller matches its version and track.
+        const status = error instanceof ResearchReadError ? error.status : error instanceof Error ? error.cause : undefined;
+        if (status !== 400 && status !== 404) throw error;
+        response = await read("");
+      }
+    }
     const reader = response.body?.getReader();
     if (!reader) return null;
     const chunks: Uint8Array[] = [];
@@ -677,7 +694,7 @@ export function createResearchClient(options: {
   }
 
   async function matchedCutTranscript(pin: ResearchClipSnapshotV2, clock: ResearchCutTranscriptClock, signal?: AbortSignal) {
-    return matchingResearchCutTranscript(await readClipTranscript(pin, signal), pin, clock);
+    return matchingResearchCutTranscript(await readClipTranscript(pin, signal, clock.transcriptVersionId), pin, clock);
   }
 
   async function source(projectId: string, sourceId: string, signal?: AbortSignal) {
@@ -887,7 +904,7 @@ export function createResearchClient(options: {
       return readResearchMemberNames(body, projectId);
     },
 
-    async clips(projectId: string, signal?: AbortSignal): Promise<ResearchLoggedCandidateInputV2[]> {
+    async clips(projectId: string, signal?: AbortSignal): Promise<ResearchCatalogCandidate[]> {
       const entries = await readClipCandidates(projectId, signal);
       return entries.flatMap(entry => entry.kind === "transcript" ? [entry.candidate] : []);
     },
@@ -895,7 +912,7 @@ export function createResearchClient(options: {
     /** Preserve explicit unsupported identities for read-only overlap counts. */
     countCandidates: readClipCandidates,
 
-    async clip(projectId: string, clipId: string): Promise<ResearchLoggedCandidateInputV2> {
+    async clip(projectId: string, clipId: string): Promise<ResearchCatalogCandidate> {
       if (!UUID.test(projectId) || !UUID.test(clipId)) {
         throw new Error("Research project and clip IDs must be UUIDs.");
       }
@@ -955,11 +972,14 @@ export function createResearchClient(options: {
 
     async audioSelection(projectId: string, itemId: string, expectedVersion?: number,
       { verifyUnassignedPlayback = false } = {}): Promise<ResearchAudioChoice> {
-      const selection = readAudioSelection(await get(libraryPath(projectId, "items", itemId)), projectId, itemId);
+      const raw = await get(libraryPath(projectId, "items", itemId));
+      const selection = readAudioSelection(raw, projectId, itemId);
       if (!selection || expectedVersion !== undefined && selection.itemVersion !== expectedVersion) {
         throw new ResearchReadError(409, "The saved Audio selection changed.");
       }
-      return verifiedAudioChoice(selection, verifyUnassignedPlayback);
+      const importProvenance = record(raw) ? readResearchImportProvenance(raw.importProvenance, projectId, itemId) : undefined;
+      return { ...await verifiedAudioChoice(selection, verifyUnassignedPlayback),
+        ...(importProvenance === undefined ? {} : { importProvenance }) };
     },
 
     // Host-only preparation read. The occurrence role is chosen separately;
@@ -996,11 +1016,13 @@ export function createResearchClient(options: {
           continue;
         }
         if (!selection) continue;
+        const importProvenance = readResearchImportProvenance(entry.importProvenance, projectId, entry.id);
+        const display = importProvenance === undefined ? {} : { importProvenance };
         try {
-          audio.push(await verifiedAudioChoice(selection));
+          audio.push({ ...await verifiedAudioChoice(selection), ...display });
         } catch (error) {
           if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
-          audio.push({ status: "unavailable", selection });
+          audio.push({ status: "unavailable", selection, ...display });
         }
       }
       const more = offset + MUSIC_PAGE_SIZE;
@@ -1159,9 +1181,12 @@ export function matchingResearchClipCues(value: unknown, pin: ResearchClipSnapsh
   return cues.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
 }
 
+/** Optional catalog metadata, outside the generated immutable clip snapshot. */
+export type ResearchCatalogCandidate = ResearchLoggedCandidateInputV2 & { importProvenance?: ResearchImportProvenance };
+
 /** One catalog clip as a usage count sees it: a transcript clip, or one this reader cannot count. */
 export type ResearchCountCandidate =
-  | { kind: "transcript"; candidate: ResearchLoggedCandidateInputV2 }
+  | { kind: "transcript"; candidate: ResearchCatalogCandidate }
   | { kind: "unsupported"; clipId: string; clipVersion: number };
 
 export interface ResearchCutTranscriptClock {

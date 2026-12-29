@@ -1,5 +1,5 @@
 import { canEditAuthoring, isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
-import { mountRow2, row2StyleStates } from "./z11-row2.js";
+import { mountRow2, row2StyleStates, syncPresenterTakesToolbar } from "./z11-row2.js";
 import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { recordingRead } from "./recording-read.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
@@ -90,6 +90,7 @@ export default {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");
+          button?.setAttribute("data-audit-tab-permitted", "true");
         }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
         // #2046: Undo and Sort rows keep their place in the row and say why they do nothing.
@@ -100,6 +101,7 @@ export default {
           button?.setAttribute("aria-disabled", "true");
           button?.setAttribute("title", "The script is locked");
         }
+        syncPresenterTakesToolbar(ctx.frame);
         const marker = restoreMarker ?? (sorting ? "data-oback" : "data-otosort");
         const button = marker && root.children[0]?.querySelectorAll("[" + marker + "]")[0];
         if (restoreMarker) button?.focus({ preventScroll: true });
