@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { browserRss, observe } from "./measure.js";
+import { browserRss, observe, within } from "./measure.js";
 import { HeavyUseReport } from "./report.js";
 
 it("includes a deliberately lost word, an error and a slow action in the summary", () => {
@@ -41,4 +41,8 @@ it("retains the last value on a measurement timeout and recognizes a successful 
 
 it("sums only Chromium descendant RSS, including grandchildren listed before the browser", () => {
   expect(browserRss("22 21 5120 chrome\n21 10 10240 headless_shell\n75 1 2048 chrome\n10 1 4096 node", 10)).toBe(15);
+});
+
+it("bounds an unresponsive measurement", async () => {
+  await expect(within(new Promise<never>(() => {}), 10)).rejects.toThrow("Observation did not respond in 10 ms");
 });

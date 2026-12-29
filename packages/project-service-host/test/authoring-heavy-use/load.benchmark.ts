@@ -7,7 +7,7 @@ import { it } from "vitest";
 import { caret, prose } from "../next-live-studio.js";
 import { moveRow, prepareTyping, readStatus, ready, rowMenu, useStash, visibleScript, watch } from "./actors.js";
 import { heavyUseFixture, scriptOf } from "./fixture.js";
-import { observe, sampleResources } from "./measure.js";
+import { observe, sampleResources, within } from "./measure.js";
 import { differences, people, ScriptModel, seeded, type Intent, type Person, type Script } from "./model.js";
 import { HeavyUseReport, type Action } from "./report.js";
 
@@ -21,7 +21,7 @@ if ((mode !== "memory" && mode !== "postgres") || !Number.isInteger(minutes) || 
 
 const output = resolve(process.env.VERA_HEAVY_USE_OUTPUT ?? "../../out/authoring-heavy-use");
 type Fixture = Awaited<ReturnType<typeof heavyUseFixture>>;
-type Trial = { action: Action; intent?: Intent };
+type Trial = { action: Action; intent?: Intent; began: number; reconnected?: true };
 const initialWait = 4000;
 const matches = (want: Script, got: Script) => {
   const equal = (a: Script["draft"], b: Script["draft"], order: boolean) => {
@@ -36,7 +36,8 @@ class Run {
   readonly current: Partial<Record<Person, Action>> = {};
   readonly typed = new Map<string, Action>();
   readonly persisted = new Set<Person>();
-  readonly sent = new Set<Person>();
+  readonly sent = new Map<Person, number>();
+  readonly disconnected = new Set<Person>();
   latestRevision = 0;
   readonly lastStatus: Partial<Record<Person, string>> = {};
   private readonly pick = seeded(seed);
@@ -54,9 +55,10 @@ class Run {
   private async attempt(kind: string, actor: Person, row: string | undefined,
     run: (action: Action, dispatch: (intent: Intent) => void) => Promise<void>): Promise<Trial> {
     const action = this.action(kind, actor, row);
-    let intent: Intent | undefined, modelRejected = false;
+    let intent: Intent | undefined, modelRejected = false, began = action.ms;
     try {
       await run(action, input => {
+        began = this.report.now();
         try { this.model.apply({ actor, action: action.id, ms: this.report.now(), intent: input }); }
         catch (error) { modelRejected = true; throw error; }
         intent = input;
@@ -67,7 +69,7 @@ class Run {
       this.report.error("browser action", error, action);
       await this.pages[actor].keyboard.press("Escape").catch((problem: unknown) => this.report.error("Escape", problem, action));
     }
-    return { action, ...(intent && { intent }) };
+    return { action, began, ...(intent && { intent }) };
   }
 
   private audit(surface: string, actual: Script, recent: readonly Action[]) {
@@ -100,14 +102,14 @@ class Run {
         const observed = await observe(read, value => matches(expected, scoped(value)), timeout);
         const { value, matched } = observed;
         this.audit(surface, value, actions);
-        for (const { action, intent } of trials) {
+        for (const { action, began, intent, reconnected } of trials) {
           if (!intent) continue;
           if (surface === "database") {
-            this.report.timing("save", action, action.ms, matched);
+            this.report.timing("save", action, began, matched);
             if (intent.kind === "type" && value.draft.some(row => row.id === intent.row &&
                 row.text.split(/\s+/u).includes(intent.text.trim()))) this.persisted.add(action.actor);
           } else if (surface !== action.actor) {
-            this.report.timing(action.kind, action, action.ms, matched);
+            this.report.timing(reconnected ? "reconnect" : action.kind, action, began, matched);
           }
         }
         return value;
@@ -129,8 +131,8 @@ class Run {
     return complete;
   }
 
-  private type(actor: Person, row: string, edge: "start" | "end", suffix = "", keyDelay = 0) {
-    return this.attempt("typing", actor, row, async (action, dispatch) => {
+  private async type(actor: Person, row: string, edge: "start" | "end", suffix = "", keyDelay = 0) {
+    const trial = await this.attempt("typing", actor, row, async (action, dispatch) => {
       const page = this.pages[actor];
       await prepareTyping(page, row, edge);
       const word = "draftword" + action.id.toString(36) + suffix;
@@ -138,8 +140,9 @@ class Run {
       dispatch({ kind: "type", row, edge, text });
       if (keyDelay) await page.keyboard.type(text, { delay: keyDelay });
       else await page.keyboard.insertText(text);
-      this.sent.add(actor);
+      this.sent.set(actor, this.report.now());
     });
+    return { ...trial, began: this.report.now() };
   }
 
   private async typeTogether(rows: string[], same: boolean) {
@@ -157,22 +160,25 @@ class Run {
     // Same test socket shim as the existing collaboration spec. Also make the
     // browser context genuinely offline so HTTP and the socket can't reconnect.
     try {
+      this.disconnected.add(actor);
       await page.context().setOffline(true);
       await page.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
       const [offline, online] = await Promise.all([
         this.type(actor, row, "end", "offline", 25),
         this.type(peer, rows[1]!, "end"),
       ]);
-      const local = await visibleScript(page);
+      const local = await within(visibleScript(page), initialWait);
       const text = this.model.draft.filter(item => item.id === row);
       this.report.audit(actor + " offline local", text, local.draft.filter(item => item.id === row), [offline.action], false, this.typed);
+      const reconnect = this.action("reconnect", actor, row);
       await page.context().setOffline(false);
-      this.action("reconnect", actor, row);
-      await this.check([offline, online], 15_000);
+      this.disconnected.delete(actor);
+      await this.check([{ ...offline, began: reconnect.ms, reconnected: true }, online], 15_000);
     } catch (error) {
       this.report.error("offline exercise", error, disconnect);
     } finally {
-      await page.context().setOffline(false);
+      this.disconnected.delete(actor);
+      await page.context().setOffline(false).catch((error: unknown) => this.report.error("restoring connectivity", error, disconnect));
     }
   }
 
@@ -301,7 +307,7 @@ it("measures two signed-in authors working on the same long script", async () =>
     const current: Partial<Record<Person, Action>> = {};
     const open = async (who: Person) => {
       const action = current[who] = report.action("open", who);
-      const page = await host!.open(who, browser => watch(browser, who, report, () => run?.current[who] ?? current[who]));
+      const page = await host!.open(who, browser => watch(browser, who, report, () => run?.current[who] ?? current[who], () => run?.disconnected.has(who) ?? false));
       page.setDefaultTimeout(3500);
       report.timing("open", action, action.ms, true);
       return page;
@@ -309,7 +315,7 @@ it("measures two signed-in authors working on the same long script", async () =>
     const [owner, editor] = await Promise.all([open("owner"), open("editor")]);
     run = new Run(host, { owner, editor }, report);
     const resources = () => {
-      inFlight ??= sampleResources(report.now(), host?.pgStats).then(sample => { report.resources.push(sample); })
+      inFlight ??= within(sampleResources(report.now(), host?.pgStats), initialWait).then(sample => { report.resources.push(sample); })
         .catch((error: unknown) => report.error("resource sampler", error)).finally(() => { inFlight = undefined; });
     };
     if ((await run.check([])).some(snapshot => !snapshot)) throw new Error("Could not observe the starting script on all three surfaces");
@@ -338,8 +344,8 @@ it("measures two signed-in authors working on the same long script", async () =>
     };
     report.convergence = convergence;
     final = { before, after, expected: { draft: run.model.draft, stash: run.model.stash } };
-    if (run.sent.size !== people.length || run.latestRevision <= initialRevision) {
-      throw new Error("No real two-person load: both actors must send text and the database must record edits");
+    if (people.some(who => (run!.sent.get(who) ?? -1) < Math.max(load.first, load.last - 600_000)) || run.latestRevision <= initialRevision) {
+      throw new Error("No real two-person load: both actors must send text near the end of load and the database must record edits");
     }
   } catch (error) {
     report.error("harness", error);

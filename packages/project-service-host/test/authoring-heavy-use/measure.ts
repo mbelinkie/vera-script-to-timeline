@@ -2,11 +2,20 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Resource } from "./report.js";
 
+export async function within<T>(task: Promise<T>, timeout: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { reject(new Error(`Observation did not respond in ${timeout} ms`)); }, timeout);
+  });
+  try { return await Promise.race([task, expired]); }
+  finally { clearTimeout(timer); }
+}
+
 /** Keep the last observation for a useful failure report when the deadline expires. */
 export async function observe<T>(read: () => Promise<T>, matches: (value: T) => boolean, timeout: number, interval = 150) {
   const deadline = performance.now() + timeout;
   for (;;) {
-    const value = await read();
+    const value = await within(read(), Math.max(1000, deadline - performance.now()));
     const matched = matches(value);
     const at = performance.now();
     if (matched || at >= deadline) return { value, matched, at };

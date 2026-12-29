@@ -17,6 +17,7 @@ export class HeavyUseReport {
   readonly startedAt = new Date().toISOString();
   readonly actions: Action[] = [];
   readonly findings: Finding[] = [];
+  readonly expectedOfflineErrors: { actor: Person; where: string; ms: number; detail: string }[] = [];
   readonly timings: Timing[] = [];
   readonly resources: Resource[] = [];
   convergence?: Record<string, boolean | null>;
@@ -121,7 +122,7 @@ export class HeavyUseReport {
       }
     }
     for (const item of slow.slice(0, 10)) lines.push(`| slow | ${item.elapsed} | #${item.action.id} ${item.kind} / ${item.action.actor} | ${item.action.row ?? "—"} | ${item.ms} ms (${item.outcome}) |`);
-    lines.push("", "The JSON artifact contains all timings, errors, discrepancies, input intents and resource samples.",
+    lines.push("", "The JSON artifact contains all timings, errors (including planned disconnections), discrepancies, input intents and resource samples.",
       "Timing uses elapsed wall time. Early and late windows overlap on short runs. PostgreSQL sessions and locks are sampled for the server pool. Client-side pool queue depth is unavailable.", "");
     return lines.join("\n");
   }
