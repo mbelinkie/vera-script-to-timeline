@@ -86,8 +86,10 @@ from .timeline_update_baseline import (
 )
 from .transition_delivery_v2 import is_edge_wipe
 from .workflow_v2 import (
+    _UNVERIFIED_2997_RATE,
     VerifiedPackageV2,
     _current_readback_target,
+    _frame_rate,
     _marker_stamp,
     _package_path,
     _stamp,
@@ -231,6 +233,11 @@ def update_once(
     saved, baseline_document = baseline.saved, baseline.document
     current_document = _read_json(options.script)
     current = prepare(options, StageTimings(emit=lambda _: None))
+    if any(
+        _frame_rate(view["timeline"]) == _UNVERIFIED_2997_RATE
+        for view in (baseline.view, current.view)
+    ):
+        raise NeedsAction("29.97 fps in-place Update has not been checked in Resolve.")
     if any(
         is_edge_wipe(plan) and plan["disposition"] == "apply"
         for manifest in (baseline.manifest, current.manifest)

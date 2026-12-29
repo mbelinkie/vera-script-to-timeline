@@ -46,6 +46,10 @@ export const lowAudioLabel = value => (value ?? -15) + " dB";
 export const lowAudioKind = settingKind({ key: "rowAudioLowAttenuationDb", effective: true, defaultValue: -15,
   valid: value => Number.isFinite(value) && value >= -60 && value <= 0, label: lowAudioLabel, note: nextBuild });
 
+export const defaultQuoteTemplate = "EV24 Quote Box (default)";
+export const unavailableQuoteTemplate = "Saved template unavailable — choose a replacement";
+const quoteRevision = value => typeof value === "string" && /^revision_[a-f0-9]{24}$/u.test(value);
+
 const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
 /** The project's own name has its own address and version, not a key in the settings document. */
@@ -116,6 +120,27 @@ export function catalogRename(actorId, request = fetch) {
 export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, signedIn = false, actorId, onClosed, onDictionaryChanged, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
+  let quoteChoices = new Map();
+  const quoteTemplateLabel = id => id ? quoteChoices.get(id) ?? unavailableQuoteTemplate : defaultQuoteTemplate;
+  const quoteKind = settingKind({ key: "quoteTemplateProjectRevisionId", defaultValue: "", label: quoteTemplateLabel,
+    valid: value => value === "" || quoteRevision(value), readFailure: "Could not load project quote templates." });
+  const quoteRequest = async (path, init) => {
+    const send = access.request ?? fetch;
+    if (init.method !== "GET") return send(path, init);
+    // Options and their settings revision come from the same authorized read.
+    const response = await send(path.replace(/\/settings(?:\?.*)?$/u, "/quote-template-options"), init);
+    if (!response.ok) return response;
+    const { projectId, settings, choices } = await response.json();
+    if (projectId !== access.projectId || !Array.isArray(choices) || !choices.every(choice =>
+      record(choice) && choice.projectId === projectId && quoteRevision(choice.projectRevisionId) &&
+      typeof choice.displayName === "string" && typeof choice.revisionLabel === "string" &&
+      ["separate", "combined"].includes(choice.attribution))) throw new Error("Invalid quote template options");
+    const view = settings === null ? { projectId, settingsRevision: 0, digest: null, settings: null } : settings;
+    quoteKind.read(view, projectId);
+    quoteChoices = new Map(choices.map(choice => [choice.projectRevisionId,
+      choice.displayName + " · " + choice.revisionLabel + " (" + choice.attribution + " attribution)"]));
+    return Response.json(view);
+  };
   const settings = {
     dictionary: createSpellcheckSettings(access, onDictionaryChanged),
     appearance: createAppearanceSettings(access),
@@ -129,6 +154,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     bars: createSettingController(barsKind, access),
     jumpCuts: createSettingController(jumpCutsKind, access),
     lowAudio: createSettingController(lowAudioKind, access),
+    quoteTemplate: createSettingController(quoteKind, access, { request: quoteRequest }),
   };
   const lifetime = new AbortController();
   const follow = (controller, hear) => {
@@ -163,6 +189,12 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   const canManageMembers = () => signedIn && !sharedCatalog && access.role === "producer" && !access.archived;
   const denied = error => error?.status === 401 || error?.status === 403;
   const rosterListeners = new Set();
+  const memberFeedbackListeners = new Set();
+  let memberAddFeedback = "";
+  let memberAddPending = false;
+  const emitMemberAdd = () => {
+    for (const listener of memberFeedbackListeners) listener(memberAddFeedback, memberAddPending);
+  };
   async function members() {
     const roster = await get("/members");
     if (roster?.projectId !== access.projectId || !Array.isArray(roster.members)) throw new Error("Invalid roster");
@@ -182,6 +214,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   function setAccess({ role, headers, archived = false }) {
     const moved = role !== access.role || archived !== !!access.archived;
     Object.assign(access, { role, headers, archived });
+    if (!canManageMembers()) memberAddFeedback = "";
     void settings.dictionary.setAccess({ role, headers, archived });
     if (moved) emit({});
   }
@@ -200,6 +233,8 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   }
   return {
     ...settings,
+    quoteTemplateLabel,
+    get quoteChoices() { return quoteChoices; },
     presenterImage: createPresenterImageAccess(access),
     get role() { return access.role; },
     get writable() { return access.role === "producer"; },
@@ -218,7 +253,36 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     script,
     /** The roster, for Producers only: the server refuses it to everyone else. */
     members,
+    async paceSamples() {
+      const { projectId, samples } = await get("/presenter-recordings/pace-samples");
+      if (projectId !== access.projectId || !Array.isArray(samples) || !samples.every(sample =>
+        record(sample) && uuid(sample.takeId) && typeof sample.recordingName === "string" &&
+        typeof sample.excerpt === "string" && (sample.shotOn === null || typeof sample.shotOn === "string") &&
+        [sample.takeNumber, sample.startMs, sample.durationMs, sample.spokenWords, sample.wordsPerMinute]
+          .every(value => Number.isSafeInteger(value) && value >= 0))) throw new Error("Invalid speech samples");
+      return samples;
+    },
     onRosterChange(listener) { rosterListeners.add(listener); return () => rosterListeners.delete(listener); },
+    onMemberAddFeedback(listener) {
+      memberFeedbackListeners.add(listener);
+      listener(memberAddFeedback, memberAddPending);
+      return () => memberFeedbackListeners.delete(listener);
+    },
+    async runMemberAdd(submit) {
+      if (memberAddPending || lifetime.signal.aborted || !canManageMembers()) return;
+      memberAddPending = true;
+      emitMemberAdd();
+      try { await submit(); }
+      finally {
+        memberAddPending = false;
+        emitMemberAdd();
+      }
+    },
+    reportMemberAdd(message) {
+      if (lifetime.signal.aborted || !canManageMembers()) return;
+      memberAddFeedback = message;
+      emitMemberAdd();
+    },
     async changeMember(id, role) {
       if (!canManageMembers()) throw new Error("Member management unavailable");
       let ambiguous = false;
@@ -245,17 +309,16 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     },
     /** What builds use now, for cards that can only show it. */
     async inUse() {
-      const { projectId, settings: saved, effective } = await get("/settings");
+      const { projectId, effective } = await get("/settings");
       if (projectId !== access.projectId || !record(effective?.videoFormat) || !record(effective?.narratorVoice)) throw new Error("Invalid settings receipt");
-      return { videoFormat: effective.videoFormat, narratorVoice: effective.narratorVoice,
-        quoteTemplate: !!saved?.quoteTemplateProjectRevisionId };
+      return { videoFormat: effective.videoFormat, narratorVoice: effective.narratorVoice };
     },
     view: () => view,
     subscribe(listener) { listeners.add(listener); listener(view); return () => listeners.delete(listener); },
     show(section = view.section, sub = null) { emit({ open: true, section, sub }); },
     close() { emit({ open: false, sub: null }); },
     dispose() {
-      lifetime.abort(); listeners.clear(); rosterListeners.clear();
+      lifetime.abort(); listeners.clear(); rosterListeners.clear(); memberFeedbackListeners.clear();
       for (const setting of Object.values(settings)) setting.dispose();
     },
   };
