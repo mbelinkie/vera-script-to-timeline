@@ -199,7 +199,8 @@ it.each([
     const verifyAndClose = async (start: number, end: number, opener: typeof standalone, attachment = false, closeButton = false) => {
       await expect.poll(() => panel.locator("[data-footage-preview-range]").innerText()).toBe(savedRange(start.toFixed(3), end.toFixed(3)));
       expect(await panel.count()).toBe(1);
-      expect(await panel.locator("[data-footage-preview-title]").innerText()).toBe(loggedRange.video.title);
+      // The shared player has always prefixed its heading after loading the clip.
+      expect(await panel.locator("[data-footage-preview-title]").innerText()).toBe(`Preview: ${loggedRange.video.title}`);
       if (attachment) {
         expect(await panel.getByRole("button", { name: "Save trim", exact: true }).isVisible()).toBe(false);
         expect(await panel.getByRole("button", { name: "Set in", exact: true }).isVisible()).toBe(false);
