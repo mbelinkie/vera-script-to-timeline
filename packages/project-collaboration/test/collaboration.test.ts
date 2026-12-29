@@ -412,6 +412,41 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#2501 joins the same rows concurrently just once, including after reopening", async () => {
+    // Identical paragraphs are intentional. Only the second move of the same words is redundant.
+    const h = await harness(["again here", "again here"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    await settle(la, lb);
+    const moved = narrationOf(a, source).tokens.map(token => token.id);
+    for (const writer of [a, b]) {
+      const doc = documentOf(writer);
+      const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+        { kind: "join_rows", rowId: source, direction: "previous", words: null });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      writer.change(root => { root.document = result.document as unknown as JsonObject; });
+    }
+    await settle(la, lb);
+    const check = (doc: ScriptDocumentV2) => {
+      const rows = doc.activeDraft.blocks.filter(row => row.type === "narration");
+      expect(rows.map(row => row.text)).toEqual(["again here\nagain here"]);
+      expect(rows[0]!.id).toBe(target);
+      expect(rows[0]!.tokens.slice(2).map(token => token.id)).toEqual(moved);
+    };
+    check(documentOf(a));
+    check(documentOf(b));
+    expect([a.state, b.state]).toEqual(["synced", "synced"]);
+    check((await h.documents.getDocument(h.projectId, h.viewer)).document);
+    await h.hub.close();
+    const restarted = server(h.db), reader = client();
+    try {
+      await settle(await link(restarted.hub, h.projectId, h.viewer, reader));
+      check(documentOf(reader));
+    } finally { await restarted.hub.close(); }
+  });
+
   it("merges edits made while disconnected, including deletions, when the client returns", async () => {
     const h = await harness(["one two three"]);
     const [row] = h.rowIds as [string];

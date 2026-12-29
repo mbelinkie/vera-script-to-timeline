@@ -28,7 +28,7 @@ import * as Y from "yjs";
 import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
 
 import {
-  applyRootChange, characterKey, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
+  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -581,14 +581,20 @@ export class ProjectCollaborationService {
     }, commentDocument(room.doc));
   }
 
-  /** Accept one client's Yjs update. Returns false when it changed nothing. */
+  /** Accept one client's Yjs update. Return the exact bytes to broadcast, including any join correction. */
   private async accept(
     db: SqlClient, projectId: string, room: Room, actor: string, update: Uint8Array, producer: boolean,
-  ): Promise<boolean> {
+  ): Promise<Uint8Array | undefined> {
     if (update.byteLength > this.maxUpdateBytes) throw new CollaborationError("update_too_large");
     let clients: number[];
+    const inserted: Y.ID[] = [];
     try {
-      clients = [...new Set(Y.decodeUpdate(update).structs.map((struct) => struct.id.client))];
+      const { structs, ds } = Y.decodeUpdate(update);
+      clients = [...new Set(structs.map((struct) => struct.id.client))];
+      if (ds.clients.size) for (const struct of structs) {
+        if (struct instanceof Y.Item && struct.content instanceof Y.ContentString &&
+            struct.id.clock >= Y.getState(room.doc.store, struct.id.client)) inserted.push(struct.id);
+      }
     } catch {
       throw new CollaborationError("update_refused");
     }
@@ -602,16 +608,22 @@ export class ProjectCollaborationService {
     }
     const previousDocument = readRoot(room.doc).document;
     let changed = false;
-    const onUpdate = (): void => { changed = true; };
+    const onUpdate = (bytes: Uint8Array, origin: unknown): void => {
+      changed = true;
+      if (origin === "join_correction") update = Y.mergeUpdates([update, bytes]);
+    };
     room.doc.on("update", onUpdate);
     try {
       Y.applyUpdate(room.doc, update, "client");
+      if (changed && inserted.length) room.doc.transact(() => {
+        for (const id of inserted) discardRepeatedJoin(room.doc, previousDocument, id);
+      }, "join_correction");
     } catch {
       throw new CollaborationError("update_refused");
     } finally {
       room.doc.off("update", onUpdate);
     }
-    if (!changed) return false;
+    if (!changed) return undefined;
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
     let cueChange: boolean;
@@ -634,7 +646,7 @@ export class ProjectCollaborationService {
       await this.materialize(db, projectId, room);
       if (cueChange && this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
     }
-    return true;
+    return update;
   }
 
   /** Write the merged text as the next saved script/Ideas revision, if it can be saved. */
@@ -891,7 +903,8 @@ export class ProjectCollaborationService {
           let stashChanged = false;
           const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; }, () => { stashChanged = true; });
           try {
-            if (await this.accept(db, projectId, room, actor, update, role === "producer")) updates.push(update);
+            const accepted = await this.accept(db, projectId, room, actor, update, role === "producer");
+            if (accepted) updates.push(accepted);
           } finally { stopObserving(); }
           // Save a Stash transfer before save() replaces the locked pre-cut
           // Yjs head. Subsequent typing can still use the ordinary debounce.

@@ -516,6 +516,42 @@ export function findDraftRowText(doc: Y.Doc, rowId: string, field: "text" | "tit
   return text instanceof Y.Text ? text : undefined;
 }
 
+/**
+ * Concurrent whole-row joins insert the same paragraph twice under different
+ * character IDs. Only discard a fresh insertion if its words already occupied
+ * that row with the very same token IDs. Equal prose alone proves nothing.
+ */
+export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: Y.ID): void {
+  if (Y.getState(doc.store, id.client) <= id.clock) return;
+  const item = Y.getItem(doc.store, id);
+  if (!(item instanceof Y.Item) || item.deleted || item.id.clock !== id.clock ||
+      !(item.content instanceof Y.ContentString) || !(item.parent instanceof Y.Text)) return;
+  const text = item.parent, row = text.parent;
+  if (!(row instanceof Y.Map) || row.get("type") !== "narration" || row.get("text") !== text) return;
+  const seeds: unknown = row.get(TOKEN_SEEDS);
+  if (!(seeds instanceof Y.Map)) return;
+  const insert = item.content.str;
+  const first = insert.search(/[^\s[\]]/u);
+  if (first < 0) return;
+  const seed = (offset: number): unknown => seeds.get(`${id.client}:${id.clock + offset}`);
+  const tokenId = seed(first);
+  if (typeof tokenId !== "string" || !isObject(previous) || !isObject(previous.activeDraft) ||
+      !keyable(previous.activeDraft.blocks)) return;
+  const before = previous.activeDraft.blocks.find(block => block.id === row.get("id"));
+  if (!before || typeof before.text !== "string" || !consistentTokens(before.text, before.tokens)) return;
+  const moved = before.tokens.find(token => token.id === tokenId);
+  if (!moved) return;
+  const start = moved.startOffset - first, end = start + insert.length;
+  if (start < 0 || before.text.slice(start, end) !== insert ||
+      before.tokens.some(token => token.startOffset >= start && token.startOffset < end &&
+        seed(token.startOffset - start) !== token.id)) return;
+  const at = Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, id), doc);
+  if (at?.type !== text) return;
+  const live = text.toString();
+  if (live.slice(0, at.index) + live.slice(at.index + insert.length) === before.text)
+    text.delete(at.index, insert.length);
+}
+
 /** Observe the visible Draft row affected by the current Yjs transaction. */
 export function observeDraftRowEdit(doc: Y.Doc, edited: (rowId: string) => void, stashChanged: () => void): () => void {
   const root = doc.getMap(ROOT_KEY);
