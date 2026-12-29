@@ -1,4 +1,5 @@
 import { chosenCount, contextParts, firstWords, passageReasons, readBlocks } from "./z77-pickups-model.js";
+import { dayName } from "./z75-recording-model.js";
 
 // #2012: the passages of Pickups only (r3 pictures 4 to 6), drawn again on every answer.
 // `held` is what is on the page now. `act` is what the page does: choose(id, on), add(passage, side) and drop(passage, lineId).
@@ -77,9 +78,12 @@ export function drawPickups(el, script, held, { showContext, act }) {
   }
 
   const drawn = new Map([...held].map(node => [node.z77Drawn, node]));
+  const last = script.lastPrompter, missing = new Set(last?.passageIdsNotInLastExport);
+  const date = last && dayName(last.createdAt);
   return script.passages.map(passage => {
     // One that says the same keeps its place in the page, so a quick second click or the keyboard's focus is not lost.
-    const now = JSON.stringify([passage, showContext, script.lastShotOn]);
+    const label = missing.has(passage.id) ? "Not in the " + date + " script" : null;
+    const now = JSON.stringify([passage, showContext, script.lastShotOn, label]);
     if (drawn.has(now)) return drawn.get(now);
     const node = el("div", "z77-passage"), name = firstWords(passage), reasons = passageReasons(passage, script.lastShotOn);
     node.setAttribute("role", "group");
@@ -96,6 +100,7 @@ export function drawPickups(el, script, held, { showContext, act }) {
       kind.dataset.z77Kind = reason.kind;
       head.append(kind, el("span", "z77-passage-facts", reason.facts));
     }
+    if (label) head.append(el("span", "z77-last-label", label));
     body.append(head);
     if (!passage.included) body.append(el("p", "z77-first-words", name));
     else {

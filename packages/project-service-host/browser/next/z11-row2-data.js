@@ -52,7 +52,7 @@ export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = un
     stash: savedStashCount(savedProject?.head?.document),
     comments: activeCommentCount(savedProject?.commentPanelView),
     contributions: savedProject?.catchUp?.state.pendingCount ?? null,
-    ...(recording && { recording: recording.count }),
+    ...(recording && { recording: recording.count, lastPrompter: recording.status?.lastPrompter }),
   };
 }
 
