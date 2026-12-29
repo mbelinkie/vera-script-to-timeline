@@ -165,7 +165,7 @@ async function checkRunningCuts(page: Page) {
       // The analyser sees samples before the device plays them. Read back to
       // the output timestamp so picture and sound refer to the same instant.
       const stamp = context.getOutputTimestamp();
-      const heardAt = stamp.performanceTime ? Math.min(context.currentTime,
+      const heardAt = stamp.performanceTime && stamp.contextTime !== undefined ? Math.min(context.currentTime,
         stamp.contextTime + (performance.now() - stamp.performanceTime) / 1000) : context.currentTime - context.outputLatency;
       const heard = probe.sample(context, heardAt);
       if (zero === undefined && heard >= first && heard < first + 0.25) zero = heardAt - (heard - first);
