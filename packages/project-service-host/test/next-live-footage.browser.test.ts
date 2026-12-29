@@ -1258,6 +1258,73 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
   });
 }, 120_000);
 
+async function openPlacedQuote({ h, rows, open }: Studio) {
+  const page = await open("editor", "&panel=library");
+  const read = async () => {
+    const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = head.document.activeDraft.blocks.find(block => block.id === rows[0]);
+    if (row?.type !== "narration") throw new Error("Missing narration");
+    return { text: row.text, box: row.overlayEvents.find(event => event.quoteBox)?.quoteBox };
+  };
+  const { text } = await read();
+  await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
+  await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+  await page.locator("[data-q30go]").click();
+  const card = page.locator("#z20-script [data-z33-quote]");
+  await card.click({ position: { x: 12, y: 12 } });
+  return { page, card, read };
+}
+
+it("#2461 warns on reload with unsaved Display text still in the focused field", async () => {
+  await footage(true, async studio => {
+    const { page, card, read } = await openPlacedQuote(studio);
+    const display = card.locator('[data-q30ed-f="text"]');
+    const edited = "An unfinished edit.";
+    await display.click();
+    await display.fill(edited);
+    expect(await display.evaluate(input => input === document.activeElement)).toBe(true);
+
+    let warning: string | undefined;
+    page.once("dialog", async dialog => { warning = dialog.type(); await dialog.dismiss(); });
+    await page.reload().catch((error: unknown) => { if (warning !== "beforeunload") throw error; });
+    expect(warning).toBe("beforeunload");
+    expect(await display.inputValue()).toBe(edited);
+    expect((await read()).box?.displayText).toBe(quoteText);
+
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await read()).box?.displayText).toBe(edited);
+    await page.reload();
+    await card.click({ position: { x: 12, y: 12 } });
+    expect(await display.inputValue()).toBe(edited);
+  });
+}, 120_000);
+
+it("#2461 closing the card after Undo keeps the original citation when the edit ended in a space", async () => {
+  await footage(true, async studio => {
+    const { page, card, read } = await openPlacedQuote(studio);
+    const citation = card.locator('[data-q30ed-f="cite"]');
+    const original = await read();
+    const edited = "The Harbor Ledger, 1932.";
+    await citation.fill(edited + " ");
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await read()).box).toMatchObject({ citationText: edited, citationOverridden: true });
+    await page.locator('#next-frame[data-save="saved"]').waitFor();
+
+    const previous = await card.elementHandle();
+    await page.locator("[data-undo]").click();
+    await expect.poll(read).toEqual(original);
+    await page.waitForFunction(node => !node.isConnected, previous);
+    const shown = await citation.inputValue();
+    await citation.press("Escape");
+    await citation.waitFor({ state: "detached" });
+    expect(shown).toBe(original.box?.citationText);
+    await page.reload();
+    await card.click({ position: { x: 12, y: 12 } });
+    expect(await citation.inputValue()).toBe(original.box?.citationText);
+    expect(await read()).toEqual(original);
+  });
+}, 120_000);
+
 it("navigates every Library quote use with keyboard and read-only access (#2245)", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const page = await open("owner", "&panel=library");
