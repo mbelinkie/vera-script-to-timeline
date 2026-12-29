@@ -24,10 +24,15 @@ export function syncPresenterTakesToolbar(frame) {
   opener?.setAttribute("aria-pressed", String(!!bar));
   if (bar) opener?.setAttribute("aria-controls", bar.id);
   else opener?.removeAttribute("aria-controls");
+  const history = frame.hasAttribute("data-takes-editable") ? ", [data-undo], [data-undomenu]" : "";
   if (frame.hasAttribute("data-takes-rows")) {
-    for (const button of toolbar?.querySelectorAll("button:not([data-takesbtn], [inert])") ?? []) {
+    for (const button of toolbar?.querySelectorAll(`button:not([data-takesbtn], [inert]${history})`) ?? []) {
       button.inert = true;
       button.dataset.takesInert = "";
+    }
+    if (history) for (const button of toolbar?.querySelectorAll(":is([data-undo], [data-undomenu])[data-takes-inert]") ?? []) {
+      button.inert = false;
+      delete button.dataset.takesInert;
     }
   } else {
     for (const button of toolbar?.querySelectorAll("[data-takes-inert]") ?? []) {

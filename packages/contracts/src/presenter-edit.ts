@@ -5,7 +5,10 @@ import type {
   CatalogueRecording, NarrationBlockV2, PresenterAnalysisV1, PresenterCutV2, PresenterReadingChoiceV2,
   PresenterReadingRecordV1, PublishedReading, ScriptDocumentV2, ScriptSentence,
 } from "./generated/contracts-v2.js";
-import { presenterCutAppliesV2, presenterRunTokenIdsV2, presenterWordChoicesV2 } from "./presenter-choices.js";
+import {
+  applyPresenterChoicesV2, presenterCutAppliesV2, presenterRunTokenIdsV2, presenterWordChoicesV2,
+  type PresenterChoicesCommandV2,
+} from "./presenter-choices.js";
 import {
   matchPresenterSentence, presenterScript, sameSpokenWords, spokenWords,
   type PresenterReadingUse, type PresenterReadingWord, type PresenterScript, type PresenterSentence,
@@ -242,6 +245,20 @@ export interface PresenterSuggestion {
   wholeRow: { takeId: string; takeNumber: number } | null;
   /** For undecided sentences only. */
   uses: PresenterSuggestedUse[];
+}
+
+export type PresenterChoiceScope = { rowId: string } & (
+  { takeId: string; from: number; to: number } | { takeId?: undefined });
+
+export type PresenterChoiceOption =
+  | { command: PresenterChoicesCommandV2 }
+  | { reason: "no_measured_time" };
+
+export interface PresenterChoiceOptions {
+  use?: PresenterChoiceOption | undefined;
+  whole?: PresenterChoiceOption | undefined;
+  clear?: PresenterChoiceOption | undefined;
+  suggested?: PresenterChoiceOption | undefined;
 }
 
 export interface PresenterEditResult {
@@ -855,7 +872,7 @@ function suggestSentences(
   return result;
 }
 
-function suggestedUses(line: Line, { read }: Suggested): PresenterSuggestedUse[] {
+function usesOf(line: Line, read: Read): PresenterSuggestedUse[] {
   const { words } = line.sentence;
   const here = new Set(words.map((word) => word.wordId));
   const spans = read.spans.map((span) => ({ ...span, tokenAt: span.reading.words.map((word) => here.has(word.wordId) ? word.wordId : null) }));
@@ -865,6 +882,18 @@ function suggestedUses(line: Line, { read }: Suggested): PresenterSuggestedUse[]
     startTokenId: words[starts[index]!]!.wordId, endTokenId: words[(starts[index + 1] ?? words.length) - 1]!.wordId,
     wordIds: tokenAt.slice(from, to + 1),
   }));
+}
+
+function presenterUseCommand(
+  rowId: string, uses: readonly PresenterSuggestedUse[], chosenBy: "editor" | "suggestion", newId: () => string,
+): PresenterChoicesCommandV2 {
+  const readings = uses.map(({ startTokenId, endTokenId, readingId, from, to, wordIds }) => ({
+    kind: "use_reading" as const, rowId, id: newId(), words: { startTokenId, endTokenId }, readingId, from, to, wordIds, chosenBy,
+  }));
+  const shortlist = [...new Set(uses.map(use => use.takeId))].map(takeId => ({
+    kind: "set_shortlist" as const, rowId, takeId, shortlisted: true,
+  }));
+  return { kind: "edit_presenter_choices", changes: [...readings, ...shortlist] };
 }
 
 // ---- what plays ------------------------------------------------------------
@@ -1124,6 +1153,69 @@ export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes,
   return editFromCatalogue(document, readCatalogue(takes), options);
 }
 
+/** Evaluate the cuts of the proposed edit, including the far side of a join.
+ * Sentence timing on its own cannot tell whether a range runs straight through. */
+export function presenterChoiceOptions(
+  document: ScriptDocumentV2, takes: PresenterTakes, scope: PresenterChoiceScope, newId: () => string,
+): PresenterChoiceOptions {
+  const { rowId, takeId } = scope;
+  const catalogue = readCatalogue(takes);
+  const before = readScript(document, catalogue);
+  const mine = before.lines.filter(line => line.row.id === rowId);
+  const existing = unmeasuredEdges(document, before);
+  const listed = new Set(mine[0]?.row.presenterShortlist?.map(take => take.id));
+  const inUseIds = new Set(mine.flatMap(line => line.pieces?.map(piece => piece.reading.takeId) ?? []));
+  const option = (command: PresenterChoicesCommandV2): PresenterChoiceOption | undefined => {
+    // Older choices may be in use without an explicit tick. Keep their place in the Shortlist.
+    const includes = new Set(command.changes.flatMap(change => change.kind === "set_shortlist" ? [change.takeId] : []));
+    for (const takeId of inUseIds) if (!listed.has(takeId) && !includes.has(takeId)) {
+      command.changes.push({ kind: "set_shortlist", rowId, takeId, shortlisted: true });
+    }
+    const candidate = structuredClone(document);
+    if (applyPresenterChoicesV2(candidate, command, new Set())) return undefined;
+    return [...unmeasuredEdges(candidate, readScript(candidate, catalogue))].some(edge => !existing.has(edge))
+      ? { reason: "no_measured_time" } : { command };
+  };
+  if (takeId === undefined) {
+    const suggested = suggestRow(mine, before.pictures);
+    const uses = mine.flatMap((line, index) => suggested[index] ? usesOf(line, suggested[index].read) : []);
+    return uses.length ? { suggested: option(presenterUseCommand(rowId, uses, "suggestion", newId)) } : {};
+  }
+  const { from, to } = scope;
+  const picked = mine.slice(from - 1, to);
+  if (from < 1 || to < from || picked.length !== to - from + 1) return {};
+  const read = (line: Line) => line.reads.find(item => item.take.takeId === takeId);
+  const uses = (lines: Line[]) => lines.flatMap(line => {
+    const reading = read(line);
+    return reading ? usesOf(line, reading) : [];
+  });
+  const selected = uses(picked);
+  const inUse = picked.every(line => line.pieces?.some(piece => piece.reading.takeId === takeId));
+  const result: PresenterChoiceOptions = {};
+  const use = (uses: PresenterSuggestedUse[]) => option(presenterUseCommand(rowId, uses, "editor", newId));
+  if (inUse) {
+    result.clear = option({ kind: "edit_presenter_choices", changes: [{
+      kind: "clear_readings", rowId, words: { startTokenId: firstToken(picked[0]!), endTokenId: lastToken(picked.at(-1)!) },
+    }] });
+  }
+  const entirelyInUse = inUse && picked.every(line => line.pieces?.every(piece => piece.reading.takeId === takeId));
+  if (!entirelyInUse && picked.every(line => read(line))) result.use = use(selected);
+  const whole = uses(mine);
+  if (whole.length > selected.length && mine.some(line => read(line) &&
+      !line.pieces?.every(piece => piece.reading.takeId === takeId))) result.whole = use(whole);
+  return result;
+}
+
+function unmeasuredEdges(document: ScriptDocumentV2, { lines, rowsNotRead }: ReadScript): Set<string> {
+  return new Set(unbroken(stretchesOf(lines, betweenRowsOf(document, rowsNotRead))).flatMap(({ pieces }) =>
+    pieces ? (["start", "end"] as const).flatMap(side => {
+      const piece = pieces.at(side === "start" ? 0 : -1)!;
+      return edgeOf(piece, side).cannotCut
+        ? [JSON.stringify([side, piece.rowId, piece.reading.id, side === "start" ? piece.from : piece.to,
+          side === "start" ? piece.startTokenId : piece.endTokenId])] : [];
+    }) : []));
+}
+
 /** The same edit, with access to the exact catalogue evidence used by that edit. */
 export function presenterEditWithSource(
   document: ScriptDocumentV2, takes: PresenterTakes,
@@ -1182,7 +1274,7 @@ function editFromCatalogue(
     const mine = lines.filter((line) => line.row === row);
     if (!include(row.id) || mine.length === 0) continue;
     const suggested = suggestRow(mine, pictures);
-    const uses = mine.flatMap((line, index) => suggested[index] ? suggestedUses(line, suggested[index]) : []);
+    const uses = mine.flatMap((line, index) => suggested[index] ? usesOf(line, suggested[index].read) : []);
     if (uses.length > 0) {
       const whole = suggested.find((item) => item?.whole)?.read.take;
       suggestions.push({ rowId: row.id, wholeRow: whole ? { takeId: whole.takeId, takeNumber: whole.number } : null, uses });

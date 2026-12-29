@@ -20,7 +20,7 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
-import { presenterEdit, type PresenterEditResult } from "@vera/contracts/presenter-edit";
+import { presenterChoiceOptions, presenterEdit, type PresenterChoiceScope, type PresenterEditResult } from "@vera/contracts/presenter-edit";
 import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
@@ -540,10 +540,8 @@ export class PresenterRecordingsService {
     }));
   }
 
-  /** The saved edit and its evidence are read under one authorized snapshot. */
-  async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
-    const projectId = requireUuid(projectIdInput);
-    const snapshot = await this.authorized(projectId, principal, "view_document", async (db) => {
+  private async takesSnapshot(projectId: string, principal: PrincipalRef, expectedRevision?: number) {
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
       const head = await this.scriptHead(db, projectId);
       const revision = Number(head.revision);
       if (expectedRevision !== undefined && expectedRevision !== revision) {
@@ -566,6 +564,17 @@ export class PresenterRecordingsService {
       )).rows;
       return { document, script: { documentId: head.document_id, revision, digest: head.content_digest }, recordings, analyses, records, retainedTakes };
     });
+  }
+
+  async takeChoiceOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, scope: PresenterChoiceScope) {
+    const snapshot = await this.takesSnapshot(requireUuid(projectIdInput), principal, expectedRevision);
+    return { script: snapshot.script, options: presenterChoiceOptions(snapshot.document, snapshot, scope, randomUUID) };
+  }
+
+  /** The saved edit and its evidence are read under one authorized snapshot. */
+  async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
+    const projectId = requireUuid(projectIdInput);
+    const snapshot = await this.takesSnapshot(projectId, principal, expectedRevision);
     const { document, script, recordings, analyses } = snapshot;
     const latest = new Map(recordings.map((recording) => [recording.recordingId, recording]));
     const takeLengthsMs = Object.fromEntries(analyses.flatMap((analysis) => analysis.takes.flatMap((take) => {

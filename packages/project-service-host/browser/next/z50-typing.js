@@ -373,6 +373,21 @@ export function createEdits({ document, status, remount }) {
     get live() { return !!writer?.live; },
     get request() { return writer?.request; },
     settledHead: () => writer?.settledHead?.(),
+    async refreshPresenterHead() {
+      const owner = writer;
+      const head = await owner?.refreshPresenterHead();
+      if (head && owner === writer && !owner.live) await redraw();
+      return owner === writer ? head : null;
+    },
+    async presenterChoice(basis, command, label) {
+      const owner = writer;
+      if (!owner?.read().writable) return { ok: false };
+      const sequence = ++receiptSequence;
+      const result = await owner.presenterChoice(basis, command, label);
+      if (result.ok && owner === writer) await redraw();
+      await actionReceipt(owner, sequence, result, label + " saved.");
+      return result;
+    },
     setScriptLock: on => writer?.setScriptLock?.(on) ?? Promise.resolve(false),
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
