@@ -12,7 +12,7 @@ import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { presentationTimeBase, type PresentationTime, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type {
-  OccurrenceMediaResolutionV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, RowAudioSourceV2, ScriptDocumentV2, SourceFrameMapV1,
+  OccurrenceMediaResolutionV2, PixelSizeV1, ResearchClipSnapshotV2, ResearchFrameBindingV2, RowAudioSourceV2, ScriptDocumentV2, SourceFrameMapV1,
 } from "@vera/contracts/v2";
 
 import { ProjectAuthError } from "@vera/project-authorization";
@@ -131,14 +131,17 @@ export async function resolveResearchClipAudioSource(
 export async function resolveResearchMedia(
   config: ResearchMediaConfig, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
   materialize: boolean, includeTranscriptClock = false, signal?: AbortSignal, reuse?: { receipt?: unknown },
+  includeDisplaySize = false,
 ) {
   return JSON.parse((await runResearchMediaWorker(config, {
     action: "resolve", pin, rowId, payloadId, materialize, includeTranscriptClock,
     ...(reuse ? { includeReceipt: true, ...(reuse.receipt ? { receipt: reuse.receipt } : {}) } : {}),
+    ...(includeDisplaySize && { includeDisplaySize: true }),
   }, undefined, signal)).toString()) as {
     binding: ResearchFrameBindingV2;
     sourceFrameMap: SourceFrameMapV1;
     descriptor: OccurrenceMediaResolutionV2;
+    displaySize?: PixelSizeV1;
     transcriptClock?: ResearchCutTranscriptClock | null;
     audioStartOffset?: PresentationTime | null;
     /** Opaque worker evidence, returned only when reuse is requested. */
@@ -503,10 +506,11 @@ async function authorizePresentationPin(research: AuthoringResearchAccess,
 
 /** Resolve source-clock evidence from the exact saved owner; never accept
  * browser-supplied timing, materialize media, or select another spoken track. */
-async function readYouTubePresentationEvidence(
+export async function readYouTubePresentationEvidence(
   research: AuthoringResearchAccess, config: ResearchMediaConfig,
   document: ScriptDocumentV2, rowId: string, payloadId: string, signal: AbortSignal,
-): Promise<PresentationEvidence> {
+  build?: { includeTiming: boolean },
+): Promise<PresentationEvidence & { clip?: { size: PixelSizeV1; frameRate: SourceFrameMapV1["decodedPackageFrameRate"] } }> {
   const owner = findYouTubePresentationOwnerV2(document, rowId, payloadId);
   if (!owner?.frameBinding || !owner.selectedSourceRange || config.projectId !== document.projectId) {
     return { timing: { status: "unavailable", reason: "unbound_range" }, footage: null };
@@ -514,12 +518,16 @@ async function readYouTubePresentationEvidence(
   const { researchClip: pin, frameBinding: binding, selectedSourceRange: range } = owner;
   const authorize = () => authorizePresentationPin(research, document.projectId, pin);
   await authorize();
-  const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, true, signal);
+  const includeTiming = build?.includeTiming ?? true;
+  const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, includeTiming, signal, undefined, !!build);
   if (!isDeepStrictEqual(binding, verified.binding)) throw new ResearchReadError(409, "The verified binding changed.");
   const transcript = verified.transcriptClock ?
     await research.catalog.matchedCutTranscript?.(pin, verified.transcriptClock, signal) : null;
   await authorize();
   signal.throwIfAborted();
+  const rate = verified.sourceFrameMap.decodedPackageFrameRate;
+  const clip = verified.displaySize && { size: verified.displaySize, frameRate: rate };
+  if (!includeTiming) return { ...(clip && { clip }), timing: { status: "unavailable", reason: "unbound_range" }, footage: null };
   const wordless = owner.row.type === "visual_only" ?
     [owner.row, ...(owner.row.additionalVisuals ?? [])].find(visual => visual.payload.payloadId === payloadId) : undefined;
   const timing = describePresentationTiming({
@@ -543,10 +551,9 @@ async function readYouTubePresentationEvidence(
       // the selected range alone is representable. Preserve the old edit API.
     }
   }
-  const rate = verified.sourceFrameMap.decodedPackageFrameRate;
   const durationSeconds = rate && rate.numerator > 0 && rate.denominator > 0 ?
     range.durationFrames * rate.denominator / rate.numerator : NaN;
-  return { timing, footage, ...(Number.isFinite(durationSeconds) && durationSeconds > 0 ? { durationSeconds } : {}) };
+  return { ...(clip && { clip }), timing, footage, ...(Number.isFinite(durationSeconds) && durationSeconds > 0 ? { durationSeconds } : {}) };
 }
 
 export async function readYouTubePresentationTiming(
