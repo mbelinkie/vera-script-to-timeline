@@ -106,6 +106,38 @@ export function moveRowsCommand(sections, ids, gap) {
   return destination ? { kind: "move_rows", rowIds: [...ids], destination } : null;
 }
 
+// Outgoing rows are always a complete run, not a loose collection of IDs.
+// Capture the pre-removal ordering for a later targeted Put back.
+export function stashRunOrigin(sections, ids) {
+  const run = selectionRun(sections, ids);
+  if (!run) return null;
+  return { sectionId: run.section.id, rowIds: [...run.ids],
+    before: run.section.rows.slice(0, run.start).map(row => row.id),
+    after: run.section.rows.slice(run.start + run.ids.length).map(row => row.id) };
+}
+
+// Generic Stash drops append at the current unsectioned root gap. Explicit
+// placement prevents the row engine's implicit compact-note/attachment return.
+export function stashRowsCommand(sections, ids, bundleId, destination) {
+  const run = selectionRun(sections, ids);
+  const keys = ["sectionId", "parentRowId", "afterRowId", "beforeRowId"];
+  if (!run || !validId(bundleId) || !destination || typeof destination !== "object" ||
+      Array.isArray(destination) || Object.keys(destination).length !== keys.length ||
+      !keys.every(key => Object.hasOwn(destination, key) &&
+        (destination[key] === null || validId(destination[key]))) ||
+      destination.sectionId !== null || destination.parentRowId !== null) return null;
+  return { kind: "stash_rows", rowIds: [...run.ids], bundleId,
+    destination: Object.fromEntries(keys.map(key => [key, destination[key]])) };
+}
+
+export function rootStashGap(document) {
+  const sectioned = new Set((document.stashSections ?? []).flatMap(section => section.rowIds));
+  const roots = document.stashOutline !== undefined
+    ? document.stashOutline.filter(entry => entry.sectionId === null && entry.parentRowId === null).map(entry => entry.rowId)
+    : (document.stash ?? []).flatMap(bundle => bundle.rows).map(row => row.id).filter(id => !sectioned.has(id));
+  return { sectionId: null, parentRowId: null, afterRowId: roots.at(-1) ?? null, beforeRowId: null };
+}
+
 // Section moves use the contract's heading-only gaps. The unsectioned prefix
 // is not a heading and cannot itself move. Empty named sections can move.
 export function moveSectionGaps(sections, sectionId) {

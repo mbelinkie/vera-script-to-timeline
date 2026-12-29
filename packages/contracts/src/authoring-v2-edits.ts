@@ -231,7 +231,7 @@ function applyCommand(
       });
     }
     case "attach_visual_to_words":
-      return lifecycleInRow(document, command.blockId, command.slotId, (row) => attachVisualToWordsV2(row, command.slotId, command.startTokenId, command.endTokenId));
+      return lifecycleInRow(document, command.blockId, command.slotId, (row) => attachVisualToWordsV2(row, command.slotId, command.startTokenId, command.endTokenId, command.restoreCutaways));
     case "add_waiting_visual":
       return lifecycleInRow(document, command.blockId, command.slotId, (row) => addWaitingVisualV2(row, command.slotId, command.payloadId, command.visualType));
     case "add_visual_on_selection":
