@@ -1,6 +1,7 @@
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
+import { isPresenterImportRoute } from "./presenter-import.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -343,7 +344,9 @@ export function createAccountAuthoringHandler(
       // The dictionary service checks the current role in its own transaction;
       // it does not acquire or require a script write session.
       const dictionaryRoute = isDictionaryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && url.pathname !== "/authoring/projects" &&
+      // Import edits the recording catalogue under its own role checks, without editing the script.
+      const presenterImportRoute = isPresenterImportRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {

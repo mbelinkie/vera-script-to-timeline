@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +56,7 @@ async function host(withChooser = true, missingEngine = false) {
     setSelection: (...selection: string[]) => { picked = selection.map(name => join(media, name)); },
     hang: () => writeFile(join(dir, "hang"), ""),
     unhang: () => rm(join(dir, "hang")),
+    engineWaiting: () => existsSync(join(dir, "engine.pid")),
     runs: () => readFile(join(dir, "runs"), "utf8"),
     status: async () => {
       const response = await fetch(h.origin + "/v1" + path, { headers: { authorization: h.bearers.editor! } });
@@ -86,7 +88,10 @@ async function addRecordings(page: Page) {
   await opener(page).click();
   await recordMenu(page).click();
   await page.getByRole("menuitem", { name: "Add recordings…" }).click();
+  const chosen = page.waitForResponse(response => response.url().endsWith("/presenter-import/choose") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Choose files", exact: true }).click();
+  const response = await chosen;
+  expect(response.status(), await response.text()).toBe(200);
 }
 function assertFits(page: Page) {
   return page.evaluate(() => {
@@ -107,6 +112,7 @@ it("shows import and ready in the toolbar, resumes the list on reload, and stops
     const chosen = page.waitForRequest(request => request.url().endsWith(h.path + "/choose") && request.method() === "POST");
     await addRecordings(page);
     expect((await chosen).postData()).toBeNull();
+    await expect.poll(h.engineWaiting).toBe(true);
     await entry(page, names.paired).getByText("Finding takes", { exact: true }).waitFor();
     expect(await assertFits(page)).toBe(true);
     await page.route("**" + h.path, route => route.fulfill({ status: 503, json: { error: "presenter_import_failed" } }), { times: 1 });
@@ -257,7 +263,7 @@ it("filters rows across two shoot days and keeps both days' takes in a matching 
     await page.getByRole("button", { name: "Show all shoot days" }).click();
     expect(await page.getByRole("button", { name: "Show takes for row 1" }).isVisible()).toBe(true);
     await recordMenu(page).click();
-    await page.getByRole("menuitem", { name: "Import availability…" }).click();
+    await page.getByRole("menuitem", { name: "Add recordings…" }).click();
     await page.getByText("This computer can’t import recordings.", { exact: true }).waitFor();
     expect(await page.getByRole("button", { name: "Choose files" }).count()).toBe(0);
     await page.getByRole("button", { name: "Review available takes" }).click();
@@ -279,5 +285,6 @@ it("lets a Viewer see the takes without fetching the import list", async () => {
     expect(await recordMenu(page).count()).toBe(0);
     expect(calls).toEqual([]);
     expect((await h.request("/authoring" + h.path, "viewer")).status).toBe(403);
+    expect((await h.request("/authoring" + h.path + "/choose", "viewer", { method: "POST" })).status).toBe(403);
   } finally { await page.context().close(); await h.stop(); }
 });

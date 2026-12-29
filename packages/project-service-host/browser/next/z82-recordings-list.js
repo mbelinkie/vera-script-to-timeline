@@ -29,6 +29,7 @@ const running = file => file.working;
 export const stopped = file => Object.hasOwn(STOPPED, file.status);
 export const fileCount = count => count + (count === 1 ? " recording" : " recordings");
 export const rowCount = count => count + (count === 1 ? " row" : " rows");
+export const attentionCount = count => count + (count === 1 ? " needs attention" : " need attention");
 export const unavailable = "This computer can’t import recordings.";
 export function timeLeft(ms) {
   return ms === 0 ? "Less than a minute left" : "About " + Math.ceil(ms / 60_000) + " min left";
@@ -43,7 +44,7 @@ export function importSummary(files, estimates) {
   const result = [];
   if (active.length) result.push("Bringing in " + fileCount(active.length), eta);
   if (ready) result.push(fileCount(ready) + " ready");
-  if (warnings) result.push(warnings + " need attention");
+  if (warnings) result.push(attentionCount(warnings));
   return { active, ready, warnings, eta, text: result.filter(Boolean).join(" · ") };
 }
 

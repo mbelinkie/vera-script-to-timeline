@@ -1,7 +1,7 @@
 import { canEditAuthoring } from "./authoring-role.js";
 import { takesElement } from "./presenter-takes-grid.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
-import { importSummary, renderRecordingsList, rowCount, unavailable } from "./z82-recordings-list.js";
+import { attentionCount, importSummary, renderRecordingsList, rowCount, unavailable } from "./z82-recordings-list.js";
 
 const POLL_MS = 1000;
 const READ_ERROR = "Couldn’t read the import status.";
@@ -67,7 +67,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
     announcement.textContent = showing ? "" : readyLabel;
     attention.hidden = showing || warnings === 0;
     attention.textContent = warnings ? "⚠ " + warnings : "";
-    attention.setAttribute("aria-label", "Recordings, " + warnings + " need attention");
+    attention.setAttribute("aria-label", "Recordings, " + attentionCount(warnings));
     toolbar.hidden = showing;
     done.textContent = showing ? "← Back to script" : "Done";
     const label = selectedDay ? "Recordings · " + dayName(selectedDay) : "Recordings";
@@ -103,7 +103,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
       menu.append(add("p", "", "A matching row shows all its takes, from every day."));
     }
     if (snapshot?.files.length) menu.append(menuItem("Review recordings and sync…", openList));
-    menu.append(menuItem(snapshot?.canChooseFiles ? "Add recordings…" : "Import availability…", openList));
+    menu.append(menuItem("Add recordings…", openList));
     menu.hidden = false;
     toggle.setAttribute("aria-expanded", "true");
     const items = menu.querySelectorAll("button");
@@ -299,7 +299,8 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
       accept(answer);
     }).catch(error => {
       if (life.signal.aborted) return;
-      if (error.status === 403 || error.message === "presenter_import_unavailable" || error.message === "import_list_unreadable") {
+      if ([401, 403, 404].includes(error.status) ||
+          error.message === "presenter_import_unavailable" || error.message === "import_list_unreadable") {
         snapshot = undefined;
         statusError = unavailable;
       } else {
