@@ -41,7 +41,7 @@ test("target selection still validates all regions; --check is appended without 
   assert.throws(() => planCommands(manifests, files, { region: "unknown" }), /Unknown region/);
 });
 
-test("argv is data only, no arbitrary output, audit, embedded check or malformed setup", () => {
+test("argv is data only, no arbitrary output, audit, embedded check or malformed setup", async () => {
   for (const bad of [[...args("one"), "--check"], [...args("one"), "--all-rows"],
     [...args("one"), "--report", "out/anything"], args("../escape"),
     [...args("one"), "--name", "other"], [...args("one"), "--setup", "[]"],
@@ -52,15 +52,11 @@ test("argv is data only, no arbitrary output, audit, embedded check or malformed
   const vector = [...args("one"), "--setup", setup, "--stop-at", "[data-x]", "--stop-at", "[data-y]"];
   assert.deepEqual(outputsFor(vector), ["one.generated.css", "one.generated.js"]);
   const calls = [];
-  executePlan([{ region: "a", args: [...vector, "--check"] }], (binary, argv, options) => {
-    calls.push({ binary, argv, options }); return { status: 0 };
-  });
-  assert.equal(calls[0].binary, process.execPath);
-  assert.deepEqual(calls[0].argv.slice(1), [...vector, "--check"]);
-  assert.equal(calls[0].options.shell, false);
+  await executePlan([{ region: "a", args: [...vector, "--check"] }], (script, argv) => calls.push({ script, argv }));
+  assert.deepEqual(calls, [{ script: "cli.mjs", argv: [...vector, "--check"] }]);
   let count = 0;
-  assert.throws(() => executePlan(planCommands(manifests, files), () => {
-    count++; return { status: 2 };
+  await assert.rejects(executePlan(planCommands(manifests, files), () => {
+    count++; throw Error("Recipe rejected");
   }), /Lift failed/);
   assert.equal(count, 1);
 });
@@ -94,7 +90,7 @@ const family = {
 };
 const familyFiles = ["fam-base.generated.css", "fam-a.generated.js", "fam-b.generated.js"];
 
-test("a family owns a base, a module per state and an optional delta per state", () => {
+test("a family owns a base, a module per state and an optional delta per state", async () => {
   assert.deepEqual(familyOutputs(family), { required: familyFiles, optional: ["fam-a.generated.css", "fam-b.generated.css"] });
   assert.deepEqual(familyMembers(family).map(member => member.args), [
     ["--design", "s03-r36", "--selector", "[data-x]", "--state", "s03.a", "--name", "fam-a"],
@@ -109,7 +105,12 @@ test("a family owns a base, a module per state and an optional delta per state",
   assert.throws(() => planCommands(manifest, familyFiles.slice(1)), /command names missing file: fam-base.generated.css/);
   assert.throws(() => planCommands(manifest, [...familyFiles, "fam-c.generated.css"]), /missing command for: fam-c.generated.css/);
   assert.throws(() => planCommands([...manifest, { region: "g", commands: [args("fam-a")] }], [...familyFiles, "fam-a.generated.css"]), /Duplicate lift ownership/);
-  assert.deepEqual(planCommands([...manifests, ...manifest], [...files, ...familyFiles]).map(item => item.region), ["a", "b", "f"]);
+  const plan = planCommands([...manifests, ...manifest], [...files, ...familyFiles], { check: true });
+  assert.deepEqual(plan.map(item => item.region), ["a", "b", "f"]);
+  const calls = [];
+  await executePlan(plan, (script, argv, capture) => calls.push({ script, argv, capture }));
+  assert.deepEqual(calls.map(({ script, argv }) => [script, argv]), plan.map(({ script = "cli.mjs", args }) => [script, args]));
+  assert.equal(new Set(calls.map(({ capture }) => capture)).size, 1);
 });
 
 test("invalid family entries are refused before any browser starts", () => {

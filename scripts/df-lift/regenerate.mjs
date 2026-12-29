@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { withCapture } from "./capture.mjs";
 import { parseShard, shardKeys } from "./shard.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -96,7 +96,7 @@ export function familyOutputs(spec) {
 }
 
 // manifests: array of {region, commands}; actual: relative artifact paths.
-// Validate complete inventory before starting subprocesses.
+// Validate complete inventory before starting capture.
 // skip: regions left out of this run (the CI drift check, see ci-skip.json);
 // their outputs still count for ownership and the inventory.
 // shard: { index, total } runs only that shard's regions (whole regions, never split);
@@ -183,15 +183,22 @@ export async function generatedFiles(dir, prefix = "") {
   return files.sort();
 }
 
-export function executePlan(plan, run = spawnSync) {
-  for (const { region, args, script = "cli.mjs" } of plan) {
-    console.log("df-lift", region, JSON.stringify(args));
-    const result = run(process.execPath, [path.join(here, script), ...args],
-      { cwd: root, stdio: "inherit", shell: false });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw Error("Lift failed: " + region +
-      " (" + (result.signal ?? result.status) + ")");
-  }
+async function runRecipe(script, args, capture) {
+  const { main } = script === "family.mjs" ? await import("./family.mjs") : await import("./cli.mjs");
+  await main(args, capture);
+}
+
+export function executePlan(plan, run = runRecipe) {
+  return withCapture(async (capture) => {
+    for (const { region, args, script = "cli.mjs" } of plan) {
+      console.log("df-lift", region, JSON.stringify(args));
+      try {
+        await run(script, args, capture);
+      } catch (error) {
+        throw Error("Lift failed: " + region, { cause: error });
+      }
+    }
+  });
 }
 
 export async function main(args = process.argv.slice(2)) {
@@ -209,7 +216,7 @@ export async function main(args = process.argv.slice(2)) {
   const files = await generatedFiles(next);
   const plan = planCommands(manifests, files, { region: values.region, check: values.check, skip,
     shard: parseShard(values.shard) });
-  executePlan(plan);
+  await executePlan(plan);
   console.log("df-lift " + (values.check ? "checked " : "regenerated ") + plan.length +
     " commands across " + new Set(plan.map(item => item.region)).size +
     " regions; complete inventory: " + files.length + " generated files" +

@@ -431,6 +431,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           chromium: "true"
+          python-and-ffmpeg: "false"
       - name: Install the bundled Inter
         run: |
           mkdir -p ~/.local/share/fonts

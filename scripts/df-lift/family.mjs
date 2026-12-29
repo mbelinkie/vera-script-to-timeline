@@ -7,7 +7,7 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { capture } from "./capture.mjs";
+import { withCapture } from "./capture.mjs";
 import { emitFamily } from "./emit.mjs";
 import { familyMembers } from "./regenerate.mjs";
 import { driftError } from "./drift-detail.mjs";
@@ -22,7 +22,7 @@ async function read(file) {
   }
 }
 
-export async function emitFromSpec(spec) {
+export async function emitFromSpec(spec, capture) {
   const snapshots = [];
   let rules;
   for (const member of familyMembers(spec)) {
@@ -59,9 +59,13 @@ export async function writeFamily(family, { check = false } = {}) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const { values } = parseArgs({ options: { family: { type: "string" }, check: { type: "boolean" } }, strict: true });
+export async function main(args, capture) {
+  const { values } = parseArgs({ args, options: { family: { type: "string" }, check: { type: "boolean" } }, strict: true });
   if (values.family === undefined) throw Error("Supply --family JSON [--check]");
   const spec = JSON.parse(values.family);
-  await writeFamily(await emitFromSpec(spec), { check: values.check ?? false });
+  await writeFamily(await emitFromSpec(spec, capture), { check: values.check ?? false });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  await withCapture(capture => main(process.argv.slice(2), capture));
 }
