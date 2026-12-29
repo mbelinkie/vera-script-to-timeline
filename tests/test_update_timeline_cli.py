@@ -649,7 +649,11 @@ def _build(
             }
         ]
     view = {
-        "timeline": {"startFrame": 0, "durationFrames": start},
+        "timeline": {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "startFrame": 0,
+            "durationFrames": start,
+        },
         "tracks": [
             {"id": "v", "kind": "video", "index": 1, "name": "Video"},
             *(
@@ -853,6 +857,28 @@ def _attach_music_warning_marker(
 
 
 SWAP = {"row-2": ("new-picture", 10)}
+
+
+@pytest.mark.parametrize("side", ["baseline", "current", "both"])
+def test_update_refuses_unverified_2997_before_connecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    rate = {"numerator": 30000, "denominator": 1001}
+    if side in {"baseline", "both"}:
+        case.package.view["timeline"]["frameRate"] = rate
+    if side in {"current", "both"}:
+        case.view["timeline"]["frameRate"] = rate
+
+    with pytest.raises(
+        NeedsAction, match=r"29\.97 fps in-place Update has not been checked in Resolve"
+    ):
+        cli.update_once(
+            cli.UpdateOptions(case.baseline, case.script, case.output),
+            lambda _: pytest.fail("Update must refuse before asking about edits"),
+            resolve_factory=lambda: pytest.fail("Update must refuse before connecting"),
+            prepare=case.prepare,
+        )
 
 
 @pytest.mark.parametrize("side", ["baseline", "current"])

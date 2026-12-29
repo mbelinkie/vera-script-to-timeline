@@ -5,7 +5,8 @@ import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
 import { mountSpellcheckSettings } from "./spellcheck-settings.js";
-import { catalogNameLimit, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { catalogNameLimit, defaultQuoteTemplate, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits,
+  stillLabel, titleLabel, unavailableQuoteTemplate } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { mountCatalogOwnership } from "./catalog-ownership.js";
@@ -165,6 +166,7 @@ const silhouettes = {
 };
 
 function script({ h, add, settings, readOnly, drafts, parent }) {
+  let live = true;
   add(heading(h, "Research & script", "What people see while they research and write. Each setting says when a change shows up."));
   const keywords = add(card(h, "keywords", cardHead(h, "Keywords"),
     note(h, "VERA marks these words in transcripts in Research, so the team can focus on what matters. They aren’t Labels: Labels are what people put on Library items. Matching ignores capitals and finds whole words and phrases; a phrase set to one language only matches transcripts in that language."),
@@ -200,8 +202,20 @@ function script({ h, add, settings, readOnly, drafts, parent }) {
   const manual = h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "manual" });
   const wpm = number(h, { "data-r34pace-wpm": "1", min: String(paceLimits.low), max: String(paceLimits.high), step: "1",
     "aria-label": "Manual narration pace, words per minute", placeholder: "e.g. 150" });
-  // Nothing lists or measures speech samples yet, so footage is only ever shown, never chosen.
-  const footage = unwired(h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "footage" }), readOnly);
+  const footage = h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "footage" });
+  const sampleChoice = select(h, [], { "data-r34pace-sample": "1" });
+  const sampleField = field(h, "Timed speech sample", sampleChoice);
+  const excerpt = h("span", "ps-sample-excerpt");
+  const facts = note(h, "");
+  const sampleDetails = h("div", "ps-sample-details", { "data-r34sample": "1" }, excerpt, facts);
+  const measure = button(h, "Measure pace from this sample", "", { "data-r34pace-measure": "1" });
+  const use = button(h, "", " ps-btn-use", { "data-r34pace-use": "1" });
+  const measured = h("strong"), sum = note(h, ""), applied = h("span", "ps-check", null, "In use");
+  const result = h("div", "ps-actions ps-wrap", { "data-r34pace-result": "1", role: "status" }, measured, sum, use, applied);
+  const sampleStatus = h("span", "ps-note", { role: "status" });
+  const samplesPanel = h("div", "ps-pace-samples", { "data-r34pace-foot": "1", hidden: true },
+    sampleStatus, sampleField, sampleDetails, measure, result,
+    note(h, "Until a measured pace is in use, the manual pace applies. Samples are timed transcripts of the narrator’s own speech; bracketed directions are not counted."));
   const now = h("span", "ps-now-text", { "data-r34pace-now": "1" });
   const row = card(h, "pace",
     h("div", "ps-tight", null, cardTitle(h, "Narration pace"), note(h, "Used to estimate runtime from spoken words. The estimate shows in the Authoring footer."),
@@ -210,27 +224,131 @@ function script({ h, add, settings, readOnly, drafts, parent }) {
     h("fieldset", "ps-fieldset", null, h("legend", "ps-caps ps-legend", null, "Pace source"),
       h("label", "ps-choice ps-wrap", null, manual, "Manual pace", wpm, h("span", "ps-unit", null, "words per minute")),
       h("label", "ps-choice", null, footage, "Calculate from footage")),
+    samplesPanel,
     h("div", "ps-now", null, h("span", "ps-caps", null, "This project now"), now));
   add(row);
-  const save = value => {
-    const current = settings.pace.state().current?.value;
-    settings.pace.edit({ source: "manual", manualWordsPerMinute: value,
-      ...(current?.measured ? { measured: current.measured } : {}) });
+  const saveManual = (value, source = current?.source) => {
+    if (!current) return;
+    settings.pace.edit({ ...current, source, manualWordsPerMinute: value });
     void settings.pace.save();
   };
-  const typed = typedField(wpm, { drafts, key: "pace", save, invalid: (...args) => setting.invalid(...args),
+  const typed = typedField(wpm, { drafts, key: "pace", save: saveManual, invalid: (...args) => setting.invalid(...args),
     parse: input => /^\d+$/u.test(input.value) && Number(input.value) >= paceLimits.low && Number(input.value) <= paceLimits.high
       ? { value: Number(input.value) } : { error: "Enter a whole number from 60 to 260 words per minute." } });
-  manual.addEventListener("change", () => { if (manual.checked) save(settings.pace.state().current.value.manualWordsPerMinute); });
+  let browsing, samples, loading = false, unread = false, previewId, current, canUse, conflicted = false;
+  const sampleName = sample => sample.recordingName + " · Take " + sample.takeNumber;
+  const sampleNames = new Map();
+  function selectSavedSample() {
+    const id = current?.measured?.sampleMediaReferenceId;
+    if (sampleNames.has(id)) sampleChoice.value = id;
+  }
+  const selectedSample = () => samples?.find(sample => sample.takeId === sampleChoice.value);
+  function drawSample() {
+    const sample = selectedSample(), activeId = current?.source === "measured" && current.measured.sampleMediaReferenceId;
+    const isActive = !!sample && activeId === sample.takeId;
+    const showResult = sample && (isActive || previewId === sample.takeId);
+    const usable = sample && sample.wordsPerMinute >= paceLimits.low && sample.wordsPerMinute <= paceLimits.high;
+    sampleStatus.textContent = loading ? "Loading timed speech samples…" : unread ? "Could not load timed speech samples." :
+      !samples?.length ? "No timed speech samples are available for this project." :
+      activeId && !samples.some(item => item.takeId === activeId) ? "The saved speech sample is unavailable." : "";
+    sampleStatus.hidden = !sampleStatus.textContent;
+    sampleField.hidden = !samples?.length;
+    sampleChoice.disabled = !canUse;
+    sampleDetails.hidden = !sample;
+    measure.hidden = !sample || !!showResult || readOnly;
+    measure.disabled = !canUse;
+    result.hidden = !showResult;
+    if (!sample) return;
+    excerpt.textContent = sample.excerpt ? "“" + sample.excerpt + "”" : "";
+    const length = sample.durationMs < 1000 ? sample.durationMs / 1000 + " s" : minutes(sample.durationMs / 1000);
+    facts.textContent = [sampleNames.get(sample.takeId), sample.shotOn, length + " long",
+      sample.spokenWords + (sample.spokenWords === 1 ? " spoken word" : " spoken words")].filter(Boolean).join(" · ");
+    const measurement = isActive ? current.measured : sample;
+    measured.textContent = "Measured: " + measurement.wordsPerMinute + " wpm";
+    sum.textContent = measurement.spokenWords + (measurement.spokenWords === 1 ? " word ÷ " : " words ÷ ") +
+      (measurement.durationMs / 60_000).toFixed(measurement.durationMs < 6000 ? 4 : 2) + " min" +
+      (!isActive && !usable ? " · Enter a pace from 60 to 260 words per minute." : "");
+    use.textContent = "Use " + measurement.wordsPerMinute + " wpm";
+    use.hidden = readOnly || isActive || !usable;
+    use.disabled = !canUse;
+    applied.hidden = !isActive;
+  }
+  function loadSamples() {
+    if (samples || loading) return;
+    loading = true;
+    unread = false;
+    settings.paceSamples().then(list => {
+      if (!live) return;
+      samples = list;
+      const counts = new Map();
+      for (const sample of list) {
+        const name = sampleName(sample);
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+      sampleChoice.replaceChildren(...list.map(sample => {
+        const name = sampleName(sample);
+        const label = counts.get(name) > 1 ? name + " · " + sample.startMs / 1000 + " s" : name;
+        sampleNames.set(sample.takeId, label);
+        return h("option", "", { value: sample.takeId }, label);
+      }));
+      selectSavedSample();
+    }).catch(() => { unread = true; }).finally(() => {
+      loading = false;
+      if (live) drawSample();
+    });
+  }
+  function drawPaceSource() {
+    const fromFootage = browsing ?? (current?.source === "measured");
+    footage.checked = fromFootage;
+    manual.checked = !!current && !fromFootage;
+    samplesPanel.hidden = !fromFootage;
+    if (fromFootage && !unread) loadSamples();
+    drawSample();
+  }
+  manual.addEventListener("change", () => {
+    if (!manual.checked || !current) return;
+    browsing = false;
+    saveManual(current.manualWordsPerMinute, "manual");
+    drawPaceSource();
+  });
+  footage.addEventListener("change", () => {
+    browsing = true;
+    unread = false;
+    drawPaceSource();
+  });
+  sampleChoice.addEventListener("change", () => { previewId = undefined; drawSample(); });
+  measure.addEventListener("click", () => {
+    previewId = selectedSample()?.takeId;
+    drawSample();
+    (use.hidden ? sampleChoice : use).focus();
+  });
+  use.addEventListener("click", () => {
+    const sample = selectedSample();
+    if (!canUse || !sample || sample.takeId !== previewId) return;
+    const { takeId, spokenWords, durationMs, wordsPerMinute } = sample;
+    settings.pace.edit({ source: "measured", manualWordsPerMinute: current.manualWordsPerMinute,
+      measured: { sampleMediaReferenceId: takeId, spokenWords, durationMs, wordsPerMinute } });
+    void settings.pace.save();
+  });
   const setting = mountSetting(row, settings.pace, { key: "pace", label: paceLabel,
     draw(s, enabled, value) {
-      const pace = paceInUse(s.current?.value ?? null);
+      current = s.current?.value;
+      canUse = enabled;
+      if (s.phase === "conflict" || (conflicted && s.phase === "ready")) {
+        browsing = undefined;
+        previewId = undefined;
+        selectSavedSample();
+      } else if (current && browsing === (current.source === "measured")) {
+        browsing = undefined;
+      }
+      if (s.phase === "conflict" || s.phase === "ready") conflicted = s.phase === "conflict";
+      const pace = paceInUse(current ?? null);
       inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
       inUse.hidden = !pace;
       now.textContent = paceNow(settings.script?.(), pace, settings.localFiles?.());
-      manual.checked = value?.source === "manual"; footage.checked = value?.source === "measured";
       typed.draw(value ? String(value.manualWordsPerMinute) : "", s.writable);
-      manual.disabled = wpm.disabled = !enabled;
+      manual.disabled = wpm.disabled = footage.disabled = !enabled;
+      drawPaceSource();
     } });
   void settings.pace.open();
 
@@ -242,7 +360,13 @@ function script({ h, add, settings, readOnly, drafts, parent }) {
       "Slide the range automatically when it’s within", frames("3"), "frames")));
   const releaseSpellcheck = mountSpellcheckSettings(parent, settings.dictionary);
   return keep => {
-    releaseKeywords?.(); releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); releaseSpellcheck();
+    live = false;
+    releaseKeywords?.();
+    releasePresenter();
+    typed.release(keep);
+    setting.release();
+    jumpCutsSetting.release();
+    releaseSpellcheck();
   };
 }
 
@@ -260,7 +384,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     h("span", "ps-about ps-bright", null, "The next build and later use these settings. Earlier builds keep the settings they were built with.")));
   const fps = select(h, Object.values(rates)), size = select(h, Object.values(resolutions)), sound = select(h, ["48 kHz"]);
   const voice = select(h, Object.values(voices), { "aria-label": "Narrator voice", class: "ps-select ps-voice" });
-  const quoteChoice = select(h, [""], { class: "ps-select ps-start" });
+  const quoteChoice = select(h, [], { class: "ps-select ps-start", disabled: true });
   for (const control of [fps, size, sound, voice]) { unwired(control, readOnly); control.selectedIndex = -1; }
   add(card(h, "fmt", cardHead(h, "Video format"),
     h("div", "ps-formats", null, field(h, "Frame rate", fps), field(h, "Resolution", size), field(h, "Audio sample rate", sound)),
@@ -268,12 +392,11 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   add(card(h, "voice", cardHead(h, "Narrator voice"),
     note(h, "A temporary voice reads the narration until the real voice-over is recorded. Choosing a voice costs nothing: narration is voiced when someone builds, Build shows the estimate first, and rows already voiced are reused while their text is unchanged."),
     h("div", "ps-actions ps-wrap", null, voice, unwired(button(h, "▶ Play sample")))));
-  settings.inUse().then(({ videoFormat, narratorVoice, quoteTemplate }) => {
+  settings.inUse().then(({ videoFormat, narratorVoice }) => {
     if (!live) return;
     fps.selectedIndex = Object.keys(rates).indexOf(videoFormat.frameRate);
     size.selectedIndex = Object.keys(resolutions).indexOf(videoFormat.resolution);
     sound.selectedIndex = videoFormat.audioSampleRateHz === 48000 ? 0 : -1;
-    quoteChoice.replaceChildren(h("option", "", null, quoteTemplate ? "Project template" : "EV24 Quote Box (default)"));
     voice.selectedIndex = Object.keys(voices).indexOf(narratorVoice.profileId);
   }).catch(() => { /* The choices stay blank; an unread value is never shown as the default. */ });
 
@@ -292,12 +415,34 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const template = (title, choice, needs) => h("div", "ps-template", null,
     h("div", "ps-preview", { "aria-hidden": "true" }, h("span", "ps-preview-text", null, "preview")),
     h("div", "ps-template-choice", null, h("label", "ps-field", null, h("span", "ps-label", null, title),
-      unwired(choice, readOnly), note(h, needs))));
+      choice, note(h, needs))));
+  const quote = template("Quote box", quoteChoice, "Needs fields for quote, speaker name, speaker title and citation.");
+  const unavailable = h("span", "ps-note", { role: "status" }, "The saved template is unavailable. New quotes cannot use it.");
   add(card(h, "tpl", cardHead(h, "Graphics templates"),
     note(h, "Read from DaVinci Resolve. To add a template, save it as a Fusion title template. Save in Resolve, then Check Resolve again. Each quote box or lower third in the script can still use its own."),
     resolveRow(h, readOnly),
-    template("Quote box", quoteChoice, "Needs fields for quote, speaker name, speaker title and citation."),
-    template("Lower third", select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), "Needs fields for name and title.")));
+    quote, template("Lower third", unwired(select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), readOnly),
+      "Needs fields for name and title.")));
+  const quoteFields = quote.querySelector(".ps-template-choice");
+  quoteFields.append(unavailable);
+  const quoteSetting = mountSetting(quoteFields, settings.quoteTemplate, { key: "tplQ", label: settings.quoteTemplateLabel,
+    draw(_s, enabled, value) {
+      const choices = settings.quoteChoices;
+      const missing = !!value && !choices.has(value);
+      quoteChoice.replaceChildren(h("option", "", { value: "" }, defaultQuoteTemplate),
+        ...[...choices].map(([id, label]) => h("option", "", { value: id }, label)),
+        missing && h("option", "", { value, disabled: true }, unavailableQuoteTemplate));
+      if (value === null) quoteChoice.selectedIndex = -1;
+      else quoteChoice.value = value;
+      quoteChoice.disabled = !enabled;
+      unavailable.hidden = !missing;
+    } });
+  quoteChoice.addEventListener("change", () => {
+    const value = quoteChoice.value;
+    settings.quoteTemplate.edit(value);
+    void settings.quoteTemplate.save(value === "");
+  });
+  void settings.quoteTemplate.open();
   add(card(h, "tplfile", h("div", "ps-head", null, cardTitle(h, "Add a template from a file"), later(h)),
     note(h, "Will install a template file (.setting or .drfx) into Resolve, so it appears in the lists above."),
     button(h, "Add from file…", " ps-start", { disabled: true })));
@@ -368,7 +513,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   void settings.lowAudio.open();
   return keep => {
     live = false; typed.release(keep); lowTyped.release(keep);
-    for (const setting of [stillSetting, motion, barsSetting, lowSetting]) setting.release();
+    for (const setting of [quoteSetting, stillSetting, motion, barsSetting, lowSetting]) setting.release();
     for (const release of releases) release();
   };
 }
@@ -402,7 +547,7 @@ function members({ h, add, settings, actorId, readOnly }) {
   const list = h("div", "ps-roster");
   const feedback = h("span", "ps-note", { role: "status" });
   const management = settings.canManageMembers ? createMemberControls({
-    feedback, changeMember: settings.changeMember,
+    feedback, changeMember: settings.changeMember, reportAdd: settings.reportMemberAdd, runAdd: settings.runMemberAdd,
     classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
   }) : null;
   if (management) {
@@ -447,12 +592,16 @@ function members({ h, add, settings, actorId, readOnly }) {
     }
   }
   const stop = management && settings.onRosterChange(loadRoster);
+  const stopFeedback = management && settings.onMemberAddFeedback((message, pending) => {
+    if (feedback.textContent !== message) feedback.textContent = message;
+    management.setAddPending(pending);
+  });
   if (!readOnly) void loadRoster();
   add(list);
   const releaseOwnership = management ? undefined :
     mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
   const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; stop?.(); releaseOwnership?.(); join?.release(); };
+  return () => { live = false; stop?.(); stopFeedback?.(); releaseOwnership?.(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

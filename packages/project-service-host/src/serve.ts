@@ -417,7 +417,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         const { role } = await auth.authorizeInTransaction(db, projectId,
           { principalKind: "user", principalId: actor }, "view_document");
         if (role === "producer") await takeBackForProducerEdit(db, projectId, actor);
-      }, (db, projectId) => readRenderPresetInventory(db, projectId, auth));
+      }, (db, projectId) => readRenderPresetInventory(db, projectId, auth), liveCommentAnchorResolver);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const presenterImage = createPresenterImageHandler(auth, identity, documents, countdownStore.projectMediaRoot);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
@@ -606,7 +606,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       };
       const catalog = await accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        prepareStashWordPlacements: (projectId, writeSessionId, placements) =>
+          documents.prepareStashWordPlacements(projectId, principal, writeSessionId, placements),
         readReplacementReceipt: request => documents.readFootageReplacementReceipt(principal, request),
+        prompterExports: recordings.prompterExports(() => principal),
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
@@ -624,7 +627,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
           researchProjects: () => research.catalog.projects() }), speech, undefined,
         async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request),
-        async () => (await enrolledPrincipal()).principalId);
+        async () => (await enrolledPrincipal()).principalId,
+        async (projectId, writeSessionId, placements) =>
+          documents.prepareStashWordPlacements(projectId, await enrolledPrincipal(), writeSessionId, placements),
+        recordings.prompterExports(enrolledPrincipal));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
