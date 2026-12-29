@@ -10,21 +10,13 @@ import { accountFixture } from "../account-fixture.js";
 import { THREADS } from "../comment-design.js";
 import { narration, watchSockets } from "../next-live-studio.js";
 import { sharedNextHost } from "../shared-next-host.js";
-import { type Person, type Script } from "./model.js";
+import type { Person } from "./model.js";
+import { scriptOf } from "./projection.js";
 import type { Mode, Resource } from "./report.js";
 
 const compilerFixture = async (name: string) => (JSON.parse(await readFile(new URL(
   `../../../../tests/data/authoring_v2/issue_173/compiler/${name}.input.golden.json`, import.meta.url,
 ), "utf8")) as { document: ScriptDocumentV2 }).document;
-
-export function scriptOf(document: ScriptDocumentV2): Script {
-  const spoken = (rows: ScriptDocumentV2["activeDraft"]["blocks"]) =>
-    rows.flatMap(row => row.type === "narration" ? [{ id: row.id, text: row.text }] : []);
-  return {
-    draft: spoken(document.activeDraft.blocks),
-    stash: spoken(document.stash?.flatMap(bundle => bundle.rows) ?? []),
-  };
-}
 
 async function seed(projectId: string, documentId: string) {
   const full = longScript(300, 17);
@@ -139,9 +131,9 @@ export async function heavyUseFixture(mode: Mode) {
         commentRevision = receipt.commentRevision;
       }
     }
-    const open = async (who: Person, prepare: (page: Page) => void) => {
-      const query = "&panel=stash";
-      if (pg) return await pg.open(who, query, undefined, async page => { prepare(page); await watchSockets(page); });
+    const open = async (who: Person, prepare: (page: Page) => Promise<void>) => {
+      const query = "&panel=stash" + (who === "owner" ? "&stash-view=script" : "");
+      if (pg) return await pg.open(who, query, undefined, async page => { await prepare(page); await watchSockets(page); });
       const browser = await chromium.launch();
       browsers.push(browser);
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -149,13 +141,21 @@ export async function heavyUseFixture(mode: Mode) {
         url: memory!.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
-      prepare(page);
+      await prepare(page);
       await watchSockets(page);
       await page.goto(`${memory!.origin}/next/?project=${projectId}${query}`);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       return page;
     };
-    return { saved, readComments, open, stop, clipRow, initial: scriptOf(document), pgStats: pg && catalogStats(pg) };
+    const liveStateLength = async () => {
+      const sql = "SELECT length(state_base64) AS length FROM " +
+        (pg ? "stt_authoring." : "") + "stt_live_heads WHERE project_id=$1";
+      if (pg) return (await pg.admin.query<{ length: number }>(sql, [projectId])).rows[0]?.length ?? null;
+      const client = await memory!.pool.connect();
+      try { return (await client.query<{ length: number }>(sql, [projectId])).rows[0]?.length ?? null; }
+      finally { client.release?.(); }
+    };
+    return { saved, readComments, open, stop, clipRow, initial: scriptOf(document), liveStateLength, pgStats: pg && catalogStats(pg) };
   } catch (error) {
     await stop();
     throw error;
