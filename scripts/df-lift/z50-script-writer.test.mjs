@@ -926,7 +926,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, measuredComment, primary = false, onChange, onPresentation, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, measuredComment, primary = false, onChange, onPresentation, onAcquisition, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -997,6 +997,10 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, meas
     assert.equal(command.payloadId, payload(r).payloadId);
     assert.equal(command.expectedSlotVersion, r.primaryVisualSequence?.slots[0].version ?? null);
     assert.equal(command.expectedSequenceVersion, r.primaryVisualSequence?.version ?? null);
+    if (body.acquisition && onAcquisition) {
+      const observation = await onAcquisition(body, init.signal);
+      if (observation) return response(observation);
+    }
     const previous = state(saved, r.id) ?? { capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
     payload(r).youtubePresentation = command.edit.kind === "set_authored"
       ? { ...previous, frames: command.edit.frames, groups: command.edit.groups }
@@ -1137,6 +1141,168 @@ test("unavailable projection is not retried on the same head and a removed owner
     assert.equal(s.paints.at(-1).card, undefined);
     assert.equal(s.paints.at(-1).settled, true);
     assert.equal(s.calls.filter(c => c.body.action === "presentation").length, 1);
+  } finally { s.dispose(); }
+});
+
+const acquisitionProjection = value => value.saved ? value : { ...value, canEnable: false, canAcquireCapture: true,
+  captureStatus: "selection_unavailable" };
+const captureJob = "capture-job";
+const captureCalls = calls => calls.filter(call => call.path === "/authoring/youtube-presentation");
+
+test("explicit watch capture is pending outside the writer queue, saves once when ready and has ordinary Undo/Redo", async () => {
+  const stages = [];
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return { status: "pending", jobId: captureJob };
+      if (body.acquisition.kind === "status") return { status: "ready", jobId: captureJob, warningCodes: [] };
+      assert.deepEqual(body.acquisition, { kind: "finalize", jobId: captureJob, acknowledgeWarnings: false });
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal(captureCalls(calls).length, 0);
+  const initial = structuredClone(w.read().document);
+  const result = w.togglePresentation(c, projection, true, null, { onProgress: stage => stages.push(stage) });
+  await flushPresentation();
+  // A pending capture must not even enter the writer queue.
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.deepEqual(w.read().document, initial);
+  assert.deepEqual(w.read().undo, []);
+  assert.deepEqual(stages, ["pending"]);
+  assert.equal((await result).ok, true);
+  assert.deepEqual(stages, ["pending", "saving"]);
+  const writes = captureCalls(calls);
+  assert.deepEqual(writes.map(call => call.body.acquisition.kind), ["begin", "status", "finalize"]);
+  for (const { body } of writes) {
+    const { acquisition: _step, ...basis } = body;
+    const { acquisition: _first, ...original } = writes[0].body;
+    assert.deepEqual(basis, original);
+  }
+  assert.equal(state("v1").enabled, true);
+  assert.equal(state("v2"), undefined);
+  assert.equal(w.read().undo.length, 1);
+  assert.deepEqual(w.read().document.activeDraft.blocks[2], initial.activeDraft.blocks[2]);
+  assert.equal((await w.undo()).ok, true);
+  assert.equal(state("v1").enabled, false);
+  assert.equal((await w.redo()).ok, true);
+  assert.equal(state("v1").enabled, true);
+  assert.equal(captureCalls(calls).filter(c => c.body.acquisition).length, 3);
+  assert.equal(calls.filter(c => c.method === "PUT").length, 0);
+});
+
+test("named refusal leaves plain footage and a new explicit retry gets a fresh gesture", async () => {
+  let failed = true;
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return failed
+        ? { status: "failed", jobId: captureJob, reason: "youtube_consent_required" }
+        : { status: "ready", jobId: "retry-job", warningCodes: [] };
+    } });
+  const c = card("v1"), projection = await w.presentation(c), initial = structuredClone(w.read().document);
+  const refused = await w.togglePresentation(c, projection, true);
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /consent.*Footage is unchanged.*try again/);
+  assert.deepEqual(w.read().document, initial);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(captureCalls(calls).length, 1);
+  failed = false;
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, true);
+  const writes = captureCalls(calls);
+  assert.notEqual(writes[0].body.clientMutationId, writes[1].body.clientMutationId);
+  assert.equal(writes[1].body.clientMutationId, writes[2].body.clientMutationId);
+  assert.equal(state("v1").enabled, true);
+});
+
+test("a disposed, edited or superseded capture cannot finalize a late ready response", async () => {
+  for (const cause of ["disposed", "edited", "superseded"]) {
+    let finish, current = true;
+    const controller = new AbortController();
+    const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+      onAcquisition: () => new Promise(resolve => { finish = resolve; }) });
+    const c = card("v1"), projection = await w.presentation(c);
+    const result = w.togglePresentation(c, projection, true, null, { signal: controller.signal, current: () => current });
+    await flushPresentation();
+    assert.equal(typeof finish, "function");
+    if (cause === "disposed") controller.abort();
+    else if (cause === "superseded") current = false;
+    else {
+      await w.edit("r1", "before", "after");
+      await w.settled();
+      assert.equal(w.read().document.activeDraft.blocks[0].text, "after");
+    }
+    finish({ status: "ready", jobId: captureJob, warningCodes: [] });
+    assert.equal((await result).ok, false);
+    assert.equal(captureCalls(calls).length, 1);
+    assert.equal(state("v1"), undefined);
+    assert.equal(state("v2"), undefined);
+    assert.equal(w.read().undo.length, cause === "edited" ? 1 : 0);
+  }
+});
+
+test("closing the footage through edits invalidates a pending acquisition", async () => {
+  let finish;
+  const s = await livePresentation({ onPresentation: acquisitionProjection,
+    onAcquisition: () => new Promise(resolve => { finish = resolve; }) });
+  try {
+    await flushPresentation();
+    const c = s.card("v1");
+    const result = s.edits.togglePresentation(c, await s.w.presentation(c), true);
+    await flushPresentation();
+    assert.equal(typeof finish, "function");
+    s.edits.closeFootage();
+    finish({ status: "ready", jobId: captureJob, warningCodes: [] });
+    assert.equal((await result).ok, false);
+    assert.equal(captureCalls(s.calls).length, 1);
+    assert.equal(s.state("v1"), undefined);
+    assert.deepEqual(s.w.read().undo, []);
+  } finally { s.dispose(); }
+});
+
+test("capture save refuses a corrupt sibling receipt and creates no undo step", async () => {
+  const { w, card, state } = presentationFixture({ onPresentation: acquisitionProjection, corruptReceipt: "sibling",
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return { status: "ready", jobId: captureJob };
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, false);
+  assert.equal(state("v1"), undefined);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(w.read().writable, false);
+});
+
+test("review-required capture requires explicit acknowledgement; reusable capture uses ordinary save", async () => {
+  let mode = "review_required";
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return mode === "reusable" ? { status: mode } :
+        { status: mode, jobId: captureJob, warningCodes: ["blocked_requests"], preview: { mimeType: "image/png", base64: "AA==" } };
+      assert.equal(body.acquisition.acknowledgeWarnings, true);
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, false);
+  assert.equal(state("v1"), undefined);
+  assert.equal(captureCalls(calls).length, 1);
+  assert.equal((await w.togglePresentation(c, projection, true, null, { review: async value => {
+    assert.deepEqual(value.warningCodes, ["blocked_requests"]);
+    return true;
+  } })).ok, true);
+  assert.equal(state("v1").enabled, true);
+  assert.equal((await w.undo()).ok, true);
+  mode = "reusable";
+  const second = card("v2");
+  assert.equal((await w.togglePresentation(second, await w.presentation(second), true)).ok, true);
+  assert.equal(state("v2").enabled, true);
+  assert.equal(captureCalls(calls).at(-1).body.acquisition, undefined);
+});
+
+test("projection enables the explicit checkbox without initiating acquisition", async () => {
+  const s = await livePresentation({ onPresentation: acquisitionProjection });
+  try {
+    await flushPresentation();
+    assert.equal(s.controls.toggle.disabled, false);
+    assert.equal(s.controls.toggle.checked, false);
+    assert.equal(s.controls.edit.disabled, true);
+    assert.match(s.controls.summary.textContent, /Check to capture page/);
+    assert.equal(captureCalls(s.calls).length, 0);
   } finally { s.dispose(); }
 });
 

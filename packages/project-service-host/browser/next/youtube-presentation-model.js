@@ -127,6 +127,28 @@ export function toggleBody(projectId, head, card, projection, enabled, clientMut
       expectedSlotVersion: i.slotVersion, edit: { kind: "set_enabled", enabled } } };
 }
 
+// Acquisition is a separate explicit gesture, never an ordinary toggle or read.
+export function acquisitionBody(projectId, head, card, projection, clientMutationId) {
+  if (!projection?.canAcquireCapture || projection.saved || projection.canEnable) return null;
+  const body = toggleBody(projectId, head, card, { ...projection, canEnable: true }, true, clientMutationId);
+  return body && { ...body, acquisition: { kind: "begin" } };
+}
+
+export function captureFailureMessage(reason) {
+  const messages = {
+    youtube_consent_required: "YouTube requires consent.",
+    youtube_sign_in_required: "YouTube requires sign-in.",
+    youtube_required_content_unavailable: "The required YouTube page content is missing.",
+    youtube_description_unavailable: "The YouTube description could not be captured.",
+    youtube_top_comment_unavailable: "The top YouTube comment could not be captured.",
+    youtube_profile_violation: "The page did not meet the capture requirements.",
+    origin_capture_refused: "YouTube refused the capture request.",
+    youtube_capture_disabled: "YouTube page capture is turned off.",
+  };
+  return (Object.hasOwn(messages, reason) ? messages[reason] : "YouTube page capture was not available.") +
+    " Footage is unchanged. Check the box to try again.";
+}
+
 // Exact acknowledged basis; do not submit pins, timing or other client evidence.
 export function setAuthoredBody(projectId, head, card, projection, frames, groups, clientMutationId) {
   if (!matchesPresentationProjection(head, card, projection) || head.document.projectId !== projectId ||

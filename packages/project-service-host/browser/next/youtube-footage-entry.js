@@ -121,12 +121,12 @@ export function subscribePresentation({ edits, selection, signal, paint }) {
 
 export function paintPresentationControls({ entry, toggle, edit, summary }, projection, settled) {
   toggle.checked = !!projection?.saved?.enabled;
-  toggle.disabled = !projection || !(toggle.checked ? projection.canDisable : projection.canEnable);
+  toggle.disabled = !projection || !(toggle.checked ? projection.canDisable : projection.canEnable || projection.canAcquireCapture);
   edit.disabled = !projection || !toggle.checked;
   if (projection) {
     entry.hidden = false;
     summary.textContent = summaryText(projection) +
-      (projection.captureStatus === "ready" ? "" : " · Capture unavailable");
+      (projection.captureStatus === "ready" ? "" : projection.canAcquireCapture ? " · Check to capture page" : " · Capture unavailable");
   } else {
     summary.textContent = settled ? "Presentation unavailable" : "Checking presentation…";
   }
@@ -258,7 +258,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     if (disposed || basis !== getBasis()) throw new Error("The saved script changed. Reopen this footage.");
     return result;
   };
-  let projection, projectionCard, settledBasis, toggling;
+  let projection, projectionCard, settledBasis, toggling, captureFeedback;
   // The descriptor and presentation are independent authorized reads. Do not
   // allow a new trim against a remounted (e.g. undone) range before its exact
   // presentation read has settled. A terminal unavailable read still permits
@@ -270,7 +270,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     // The replacement panel also mounts before the page's asynchronous
     // redraw (including focus restoration) finishes. Don't start a gesture
     // that can be cancelled by that late focus change.
-    if (toggling || edits.redrawing) return false;
+    if ((toggling && (!toggling.acquiring || toggling.stage === "saving")) || edits.redrawing) return false;
     const row = basis.document.activeDraft.blocks.find(item => item.id === card.rowId);
     const payload = card.kind === "visual_only" && card.placementId === card.rowId ? row?.payload
       : card.kind === "primary" ? row?.primaryVisualSequence?.slots.find(slot =>
@@ -324,7 +324,8 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   };
   const undo = button("Undo trim"), openFromNotice = button("Open editor"), dismiss = button("Dismiss");
   notice.append(headline, explanation, details, actions);
-  entry.append(label, summary, edit, notice);
+  const warningReview = document.createElement("section"); warningReview.hidden = true;
+  entry.append(label, summary, warningReview, edit, notice);
   let renderedReceipt = null, renderedProjection;
   function renderReceipt() {
     const receipt = selection.trimReceipt;
@@ -409,22 +410,80 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     // While a toggle saves, keep showing the user's choice; the save's own
     // state changes must not flip the box back to the old saved value.
     renderReceipt();
-    if (toggling) { toggle.checked = toggling.enabled; toggle.disabled = edit.disabled = true; return; }
+    if (toggling) {
+      const attempt = toggling;
+      if (attempt.acquiring && attempt.stage !== "saving" && attempt.basis !== getBasis()) attempt.controller.abort();
+      toggle.checked = attempt.enabled && !attempt.controller.signal.aborted;
+      toggle.disabled = !attempt.acquiring || attempt.stage === "saving" || attempt.controller.signal.aborted;
+      edit.disabled = true;
+      if (attempt.acquiring) summary.textContent = attempt.controller.signal.aborted ? "Capture cancelled · footage unchanged" :
+        attempt.stage === "review" ? "Review the capture warnings before using this page" :
+          attempt.stage === "saving" ? "Saving YouTube presentation…" : "Capturing YouTube page…";
+      return;
+    }
     paintPresentationControls(controls, current() ? projection : null, checked);
+    if (captureFeedback && captureFeedback.basis === getBasis()) summary.textContent = captureFeedback.message;
   };
+  // Only an explicit acknowledgement of the verified preview authorizes a
+  // review-required candidate. Closing, unchecking or changing the head declines it.
+  const reviewCapture = (attempt, observation, signal) => new Promise(resolve => {
+    if (signal.aborted || toggling !== attempt || observation.preview?.mimeType !== "image/png" ||
+        typeof observation.preview.base64 !== "string" || !Array.isArray(observation.warningCodes)) {
+      resolve(false); return;
+    }
+    let url;
+    try {
+      const bytes = Uint8Array.from(atob(observation.preview.base64), ch => ch.charCodeAt(0));
+      url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+    } catch { resolve(false); return; }
+    const text = document.createElement("p");
+    text.textContent = "Capture warnings: " + observation.warningCodes.map(code => String(code).replaceAll("_", " ")).join(", ");
+    const image = document.createElement("img"); image.alt = "Captured YouTube page for review";
+    image.style.maxWidth = "100%"; image.src = url;
+    const accept = document.createElement("button"); accept.type = "button"; accept.textContent = "Use page with these warnings";
+    const cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "Keep plain footage";
+    const finish = accepted => {
+      signal.removeEventListener("abort", abort);
+      URL.revokeObjectURL(url);
+      warningReview.replaceChildren(); warningReview.hidden = true;
+      resolve(accepted);
+    };
+    const abort = () => finish(false);
+    signal.addEventListener("abort", abort, { once: true });
+    accept.addEventListener("click", () => finish(true), { once: true });
+    cancel.addEventListener("click", abort, { once: true });
+    warningReview.replaceChildren(text, image, accept, cancel); warningReview.hidden = false;
+    attempt.stage = "review"; refresh();
+  });
   toggle.addEventListener("change", async () => {
-    if (toggling || owned || disposeEditor || !current()) { refresh(); return; }
+    if (toggling) {
+      if (toggling.acquiring && toggling.stage !== "saving" && !toggle.checked) toggling.controller.abort();
+      refresh(); return;
+    }
+    if (owned || disposeEditor || !current()) { refresh(); return; }
     const enabled = toggle.checked;
-    const attempt = toggling = { enabled };
+    captureFeedback = undefined;
+    const acquiring = enabled && projection.canAcquireCapture && !projection.canEnable;
+    const attempt = toggling = { enabled, acquiring, basis: getBasis(), controller: new AbortController(), stage: "pending" };
+    const signal = AbortSignal.any([controller.signal, attempt.controller.signal]);
     refresh();
     trim.update();
     let result;
-    try { result = await edits.togglePresentation(projectionCard, projection, enabled, focus); }
-    finally { if (toggling === attempt) toggling = undefined; }
+    try {
+      result = await edits.togglePresentation(projectionCard, projection, enabled, focus, acquiring ? {
+        signal,
+        onProgress(stage) { if (toggling === attempt) { attempt.stage = stage; refresh(); trim.update(); } },
+        review: observation => reviewCapture(attempt, observation, signal),
+      } : undefined);
+    } catch {
+      result = { ok: false, message: "Presentation was not confirmed. Reopen this footage." };
+    } finally { if (toggling === attempt) toggling = undefined; }
     if (disposed || controller.signal.aborted) return;
+    if (!result.ok && result.message && attempt.basis === getBasis())
+      captureFeedback = { basis: attempt.basis, message: attempt.controller.signal.aborted ? "Capture cancelled · footage unchanged" : result.message };
     refresh();
     trim.update();
-    if (!result.ok) summary.textContent = result.message;
+    if (!result.ok && !captureFeedback && result.message) summary.textContent = result.message;
   });
   const closeEditor = () => {
     owned = undefined;

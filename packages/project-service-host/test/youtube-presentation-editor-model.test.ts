@@ -12,7 +12,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
   viewportSelection, selectionFromTimeline, reconcileSelection, remeasured, presentationReadBody,
-  matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
+  matchesPresentationProjection, toggleBody, setAuthoredBody, acquisitionBody, captureFailureMessage } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
   highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
@@ -83,6 +83,27 @@ describe("YouTube presentation editor placement projection", () => {
     expect(project(undefined, true)).toMatchObject({ canEnable: false, canAcquireCapture: true, timeline: null });
     expect(project(pins())).toMatchObject({ canEnable: true, canAcquireCapture: false, timeline: null,
       staticPreview: { crop: { x: 0, y: 0, width: 1280 } } });
+  });
+  it("builds acquisition only on the exact eligible saved head, without enabling ordinary save or changing footage", () => {
+    const { head, row, card } = fixture();
+    const before = structuredClone(row);
+    const id = researchId(990500);
+    const available = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, undefined, true)!;
+    expect(toggleBody(head.document.projectId, head, card, available, true, id)).toBeNull();
+    expect(acquisitionBody(head.document.projectId, head, card, available, id)).toMatchObject({
+      expectedRevision: head.revision, expectedDigest: head.digest, clientMutationId: id,
+      command: { rowId: card.rowId, payloadId: card.payloadId, edit: { kind: "set_enabled", enabled: true } },
+      acquisition: { kind: "begin" },
+    });
+    expect(acquisitionBody(head.document.projectId, { ...head, revision: 5 }, card, available, id)).toBeNull();
+    expect(acquisitionBody(head.document.projectId, head, { ...card, payloadId: researchId(111) }, available, id)).toBeNull();
+    expect(acquisitionBody(head.document.projectId, head, card, { ...available, canAcquireCapture: false }, id)).toBeNull();
+    expect(acquisitionBody(head.document.projectId, head, card, { ...available, canEnable: true }, id)).toBeNull();
+    expect(row).toEqual(before);
+    expect(captureFailureMessage("youtube_consent_required")).toContain("requires consent");
+    expect(captureFailureMessage("origin_capture_refused")).toContain("refused");
+    expect(captureFailureMessage("youtube_top_comment_unavailable")).toContain("top YouTube comment");
+    expect(captureFailureMessage("untrusted provider diagnostic")).not.toContain("untrusted provider diagnostic");
   });
   it("distinguishes legacy, selected pins without bytes, empty, kept and review", () => {
     const { head, row, card } = fixture();
