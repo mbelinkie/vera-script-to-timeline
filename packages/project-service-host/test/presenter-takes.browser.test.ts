@@ -4,11 +4,13 @@ import { presenterEdit } from "@vera/contracts/presenter-edit";
 import { ProjectCommentService } from "@vera/project-documents";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { caret, narration, prose, savedTexts } from "./next-live-studio.js";
 import { choose, narrationRow, takesFixture } from "./presenter-takes-fixture.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 let browser: Browser, h: Awaited<ReturnType<typeof takesFixture>>;
 let recorded: Promise<void> | undefined;
+let editable: ReturnType<typeof addEditableRow> | undefined;
 beforeAll(async () => { [browser, h] = await Promise.all([chromium.launch(), takesFixture(true)]); });
 afterAll(async () => { await browser?.close(); await h?.stop(); });
 
@@ -97,6 +99,17 @@ async function recordScript() {
   });
   expect(framed.ok, JSON.stringify(framed.diagnostics)).toBe(true);
   await h.save(framed.document);
+}
+
+async function addEditableRow() {
+  await (recorded ??= recordScript());
+  const { document } = await h.saved();
+  // The recorded fixture's original token boundaries differ from Authoring's
+  // tokenizer. Add a row to edit while keeping the analyzed words intact.
+  const row = narration("A separate line to edit");
+  document.activeDraft.blocks.push(row);
+  await h.save(document);
+  return row.id;
 }
 
 it.each([[1024, 768], [1280, 800]])("reads the real script and resizes by keyboard at %i × %i", async (width, height) => {
@@ -226,4 +239,54 @@ it("resizes the panel from its left edge", async () => {
     expect((await panel(page).boundingBox())!.width).toBe(388);
     expect(await pageHasNoSideScroll(page)).toBe(true);
   } finally { await page.context().close(); }
+});
+
+it("opens on the first press after typing and stays open through the script redraw", async () => {
+  const rowId = await (editable ??= addEditableRow());
+  const page = await open(1280, 800, "editor");
+  try {
+    const scroller = await page.locator("#next-page-scroller").elementHandle();
+    const text = await prose(page, rowId).innerText();
+    await caret(page, rowId, 0);
+    await page.keyboard.insertText("Again ");
+    expect(await prose(page, rowId).textContent()).toBe("Again " + text);
+    const box = (await opener(page).boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect.poll(() => savedTexts(h)).toContain("Again " + text);
+    // As in the Prompter check, hold the press long enough for an unprotected blur redraw.
+    await page.waitForTimeout(500);
+    await page.mouse.up();
+    await page.waitForFunction(node => !node.isConnected, scroller);
+    await panel(page).getByText("Current edit").waitFor();
+    expect(await prose(page, rowId).textContent()).toContain("Again " + text);
+    expect(await opener(page).getAttribute("aria-pressed")).toBe("true");
+    await page.keyboard.press("Enter");
+    await panel(page).waitFor({ state: "detached" });
+    expect(await opener(page).evaluate(node => node === document.activeElement)).toBe(true);
+  } finally { await page.context().close(); }
+});
+
+it("keeps the stale notice and Done focused after another member's script redraw", async () => {
+  const rowId = await (editable ??= addEditableRow());
+  const [viewer, editor] = await Promise.all([open(1280, 800), open(1280, 800, "editor")]);
+  try {
+    await opener(viewer).click();
+    const divider = panel(viewer).getByRole("separator");
+    await divider.focus();
+    const scroller = await viewer.locator("#next-page-scroller").elementHandle();
+    await caret(editor, rowId, 0);
+    await editor.keyboard.insertText("Changed ");
+    await expect.poll(() => prose(viewer, rowId).textContent()).toContain("Changed ");
+    await viewer.waitForFunction(node => !node.isConnected, scroller);
+    const bar = viewer.getByRole("region", { name: "Presenter takes" });
+    expect(await bar.getByRole("status").textContent({ timeout: 3000 })).toMatch(/^The script has changed\./u);
+    expect(await prose(viewer, rowId).textContent()).toContain("Changed ");
+    expect(await panel(viewer).count()).toBe(0);
+    expect(await opener(viewer).getAttribute("aria-pressed")).toBe("true");
+    expect(await bar.getByRole("button", { name: "Done" }).evaluate(node => node === document.activeElement)).toBe(true);
+    await viewer.keyboard.press("Enter");
+    await bar.waitFor({ state: "detached" });
+    expect(await opener(viewer).evaluate(node => node === document.activeElement)).toBe(true);
+  } finally { await Promise.all([viewer.context().close(), editor.context().close()]); }
 });

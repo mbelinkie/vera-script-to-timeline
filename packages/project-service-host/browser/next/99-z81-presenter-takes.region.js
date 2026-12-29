@@ -10,6 +10,7 @@ const STALE = "The script has changed. Return to the script and reopen Presenter
 
 export default {
   id: "z81-presenter-takes",
+  persistOnScriptRemount: true,
   styleOrder: 181,
   styles: ["presenter-takes.css"],
   mount(ctx) {
@@ -49,7 +50,7 @@ export default {
     const script = () => {
       const state = ctx.edits?.state();
       return state ? { ...state, ready: state.settled === true && state.save === "saved" && !state.restoreLocked }
-        : { ...saved.head, ready: true };
+        : { ...(ctx.savedProject?.head ?? saved.head), ready: true };
     };
     const stillCurrent = () => {
       const current = script();
@@ -233,7 +234,7 @@ export default {
         }
         result = answer;
         status.textContent = answer.edit.readingsNotFound.length ? "Some chosen readings are missing." : "";
-        showRows();
+        if (!ctx.scriptRemountToken) showRows();
       } catch {
         if (!pending.signal.aborted) notice("Presenter takes couldn’t be loaded.");
       }
@@ -249,9 +250,9 @@ export default {
       event.preventDefault();
       close();
     }, { signal: listeners.signal });
-    ctx.onResize(() => {
-      if (!openedAt) return;
+    function refreshRows() {
       if (!result) return;
+      if (!stillCurrent()) { notice(STALE); return; }
       const focus = document.activeElement;
       const focusedRow = [...controls].find(([, control]) => control === focus)?.[0];
       const at = content.querySelector(".takes-grid-scroll");
@@ -263,6 +264,16 @@ export default {
       if (focus === divider) divider.focus({ preventScroll: true });
       else if (focus === at) grid?.focus({ preventScroll: true });
       else if (focusedRow) controls.get(focusedRow)?.focus({ preventScroll: true });
+    }
+    ctx.onResize(refreshRows);
+    ctx.onRedrawSettled(() => {
+      if (!openedAt) return;
+      if (!button() || ctx.opensView("panel") || ctx.opensView("float") || ctx.opensView("sorting")) {
+        close(false);
+        return;
+      }
+      // A script redraw replaces the rows, but the view's status and Done keep their place.
+      refreshRows();
     });
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(() => {
       if (result && !stillCurrent()) notice(STALE);
