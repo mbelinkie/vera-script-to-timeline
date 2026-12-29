@@ -3,6 +3,8 @@ import type { RowAudioSourceV2 } from "@vera/contracts/v2";
 
 const RECEIPT_LIMIT = 64 * 1024;
 const RECEIPT_TTL_MS = 10 * 60_000;
+const RECEIPT_DOMAINS = { clip: "vera-clip-audio-prepared-v1\0", stash: "vera-stash-audio-prepared-v1\0",
+  file: "vera-file-audio-prepared-v1\0" };
 
 interface PreparedClipAudio {
   identity: string;
@@ -13,10 +15,10 @@ interface PreparedClipAudio {
 
 /** Only the issuing authoring handler can authenticate a receipt. It is not
  * authorization to place: the handler must still recheck identity, selection,
- * access and the exact live clip pin before accepting the prepared source. */
-export function clipAudioReceiptCodec(key: Buffer, origin: string, purpose: "clip" | "stash" = "clip") {
+ * access and the exact live source pin before accepting the prepared source. */
+export function clipAudioReceiptCodec(key: Buffer, origin: string, purpose: keyof typeof RECEIPT_DOMAINS = "clip") {
   const mac = (encoded: string) => createHmac("sha256", key)
-    .update(purpose === "clip" ? "vera-clip-audio-prepared-v1\0" : "vera-stash-audio-prepared-v1\0").update(origin).update("\0").update(encoded).digest();
+    .update(RECEIPT_DOMAINS[purpose]).update(origin).update("\0").update(encoded).digest();
   return {
     seal(payload: PreparedClipAudio): string {
       const encoded = Buffer.from(JSON.stringify({ payload, expiresAt: Date.now() + RECEIPT_TTL_MS }))
@@ -36,7 +38,8 @@ export function clipAudioReceiptCodec(key: Buffer, origin: string, purpose: "cli
         if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() ||
             !payload || !/^[a-f0-9]{64}$/u.test(payload.identity) || !/^[a-f0-9]{64}$/u.test(payload.selection) ||
             !Number.isSafeInteger(payload.durationSamples) || payload.durationSamples <= 0 ||
-            !(purpose === "clip" ? payload.source?.researchClipAudio : payload.source?.researchClipAudio || payload.source?.researchSelection)) return null;
+            !(purpose !== "file" && payload.source?.researchClipAudio ||
+              purpose !== "clip" && payload.source?.researchSelection)) return null;
         return payload;
       } catch {
         return null;

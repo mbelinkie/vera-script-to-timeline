@@ -1,16 +1,21 @@
-import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName, prompterRequest,
+import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName, prompterChanges, prompterRequest,
   prompterRows, samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
 import { entryRange } from "./z75-recording.js";
-import { plural } from "./z75-recording-model.js";
+import { plural, recordingRangeKey } from "./z75-recording-model.js";
 import { recordingRead } from "./recording-read.js";
+import { openAddress } from "./sidebar-navigation.js";
+import { canEditAuthoring } from "./authoring-role.js";
 import { drawNothingLeft, drawPickups, nothingChosen, placeNodes } from "./z77-pickups.js";
-import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest, readNoMore, readToo, unlabeledPassages } from "./z77-pickups-model.js";
+import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest, readNoMore, readToo, recordingStatusKey,
+  unlabeledPassages } from "./z77-pickups-model.js";
 
 // The toolbar's Prompter button (#2010) opens the project's own address with
 // float=prompter; this region owns the page itself.
 const preferences = new WeakMap();
 export function mountPrompter(ctx) {
   const { document, frame } = ctx, view = document.defaultView;
+  const shortcut = view.history.state?.recordingPrompter;
+  let initialEntries = shortcut?.entries && new Set(shortcut.entries);
   let saved = ctx.savedProject;
   const projectId = saved.project.projectId;
   const remembered = preferences.get(frame);
@@ -69,9 +74,10 @@ export function mountPrompter(ctx) {
   const create = button("Create prompter script", () => {
     if (create.getAttribute("aria-disabled") !== "true") void prepare(true);
   }, "z77-create");
+  const retryPreview = button("Retry preview", () => { create.focus(); void prepare(false); }, "z77-quiet");
   create.setAttribute("aria-describedby", "s04-create-note");
   const noteText = span("", "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
-  const note = span("z77-note-line", noteText);
+  const lastMade = span(""), note = span("z77-note-line", noteText);
   note.id = "s04-create-note";
   const createdText = span(""), createdScope = span("z77-created-scope"),
     created = span("z77-created", span("z77-created-when", hidden(span("", "✓")), " ", createdText), createdScope);
@@ -107,6 +113,7 @@ export function mountPrompter(ctx) {
   }
 
   let waiting = 0, pending, generation = 0, disposed = false, prepared = null, basis = null;
+  let creation = null;
   const head = () => savedPrompterHead(saved, ctx.edits);
   const currentPair = () => samePrompterHead(prepared, head()) ? prepared : null;
   const setStatus = (message, failed = false) => {
@@ -116,6 +123,7 @@ export function mountPrompter(ctx) {
   };
   const clearReady = () => {
     prepared = null;
+    retryPreview.remove();
     for (const node of ready) node.remove();
     create.after(note);
     facts.replaceChildren();
@@ -204,7 +212,7 @@ export function mountPrompter(ctx) {
 
   function showCount() {
     // Two reasons to record one sentence are one passage, which only the list itself can tell.
-    const list = needs().list;
+    const list = recordingStatusKey(recording()?.status?.entries);
     if (shownPickups) counted = { head: basis, list, count: shownPickups.passages.length };
     const count = counted && counted.list === list && samePrompterHead(counted.head, head()) ? counted.count : recording()?.count ?? null;
     modeCount.textContent = count === null ? "" : String(count);
@@ -233,9 +241,18 @@ export function mountPrompter(ctx) {
     const empty = shownPickups?.passages.length === 0;
     about.textContent = !pickupsMode() ? "Spoken wording in document order; anything not meant to be spoken appears in square brackets on export." :
       "Only what still needs recording, in script order." + (empty || !options.includeContext ? "" : " Grey lines are for context and aren’t read.");
-    noteText.textContent = empty ? "Nothing to record." : pickupsMode() && shownPickups && nothingChosen(shownPickups) ?
+    const last = pickupsMode() ? shownPickups?.lastPrompter : null;
+    note.toggleAttribute("data-last-prompter", !!last);
+    const actionNote = empty ? "Nothing to record." : pickupsMode() && shownPickups && nothingChosen(shownPickups) ?
       "Choose at least one passage to read." :
       "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.";
+    noteText.textContent = !last || empty || nothingChosen(shownPickups) ? actionNote : "";
+    if (last) {
+      lastMade.textContent = (noteText.textContent ? " " : "") +
+        "The last one was made " + createdAt(new Date(last.createdAt)) + "." +
+        (last.count ? " " + prompterChanges(last.count) + " since then." : "");
+      note.append(lastMade);
+    } else lastMade.remove();
   }
 
   /** The control to focus once a choice has been drawn: its own successor, or the next best. */
@@ -354,18 +371,39 @@ export function mountPrompter(ctx) {
     answered = false;
     pending = controller;
     if (make) live.textContent = pickups ? "Creating pickup script…" : "Creating prompter script…";
+    const shared = make && canEditAuthoring(saved.headerContext?.role) && !saved.headerContext?.archived;
+    const request = pickups ? pickupRequest(at, options, choices) : prompterRequest(at, options);
+    if (shared) {
+      const key = JSON.stringify(request);
+      if (creation?.key !== key) creation = { key, id: view.crypto.randomUUID() };
+      Object.assign(request, { make: true, creationId: creation.id });
+    }
     const isCurrent = () => !disposed && own === generation && samePrompterHead(at, head());
     try {
       const response = await view.fetch("/authoring/projects/" + encodeURIComponent(projectId) + "/prompter-export", {
         method: "POST", headers: { ...saved.requestHeaders, "Content-Type": "application/json" },
         credentials: "same-origin", redirect: "error", cache: "no-store",
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
-        body: JSON.stringify(pickups ? pickupRequest(at, options, choices) : prompterRequest(at, options)),
+        body: JSON.stringify(request),
       });
       if (!isCurrent()) return;
       if (!response.ok) throw Object.assign(Error("Prompter unavailable"), { status: response.status });
       const answer = await response.json(), pair = pickups ? checkedPickups(answer, at) : checkedPrompterPair(answer, at);
       if (!isCurrent()) return;
+      if (pickups && initialEntries) {
+        const visible = initialEntries;
+        initialEntries = null;
+        choices = Object.fromEntries(pair.passages
+          .filter(passage => !passage.entries.some(entry => visible.has(recordingRangeKey(entry))))
+          .map(({ id }) => [id, { excluded: true }]));
+        // Preview the choices before offering Create, so excluded passages never flash selected.
+        if (Object.keys(choices).length) return await prepare(false);
+      }
+      const made = make && (!pickups || pair.canCreate);
+      if (made && shared && (typeof pair.createdAt !== "string" || !Number.isFinite(Date.parse(pair.createdAt)))) {
+        throw Error("Prompter export has no saved date");
+      }
+      if (make) creation = null;
       setStatus("");
       if (pickups) showPickups(pair);
       else {
@@ -374,10 +412,11 @@ export function mountPrompter(ctx) {
       }
       setCreate(!pickups || pair.canCreate);
       create.toggleAttribute("data-off", pickups && !pair.canCreate);
-      if (make && (!pickups || pair.canCreate)) {
+      if (made) {
         prepared = pair;
         note.replaceWith(...ready);
-        createdText.textContent = "Created " + createdAt(new Date());
+        createdText.textContent = shared ? "Created " + createdAt(new Date(pair.createdAt)) : "Ready to copy or download";
+        if (shared) void recording()?.refresh();
         const fact = (name, value) => span("z77-fact", span("", name), span("", value));
         createdScope.textContent = pickups ? "Pickups · " + plural(chosenCount(pair), "passage") : "Current script";
         const pickupFacts = () => [fact("Passages", passageCount(pair)), fact("Text identity", pair.textSha256)];
@@ -395,10 +434,13 @@ export function mountPrompter(ctx) {
       if (!isCurrent()) return;
       root.dataset.z77Prompter = "unavailable";
       // The script has only moved on: the page stays where it is until the newer one is read. Nothing older can be copied.
-      if (error.status !== 409) clearText();
-      if (pickups) shownPickups = null;
-      create.removeAttribute("data-off");
-      setCreate(true); // Retry the real saved read, not a cached or partial response.
+      if (make && error.status !== 409) setCreate(true);
+      else {
+        if (error.status !== 409) clearText();
+        if (pickups) shownPickups = null;
+        create.removeAttribute("data-off");
+        create.after(retryPreview);
+      }
       note.remove();
       setStatus(error.status === 409 ? "The saved script changed. Finish saving and try again." :
         "Could not read the saved script. Check your access and try again.", true);
@@ -447,8 +489,10 @@ export function mountPrompter(ctx) {
     // History, open over the script before, opens again. Going to a passage is going to the script.
     if (!item && view.history.state?.under) url.searchParams.set("float", view.history.state.under);
     const at = head();
-    if (!saved.openView) { view.location.assign(url.href); return; }
-    const shown = await saved.openView(url.href);
+    const state = !item && shortcut ? { recordingFilters: shortcut.filters } : undefined;
+    if (!saved.openView) { openAddress(saved, view, url.href, state); return; }
+    const shown = await saved.openView(url.href, { state });
+    if (shown && !item && shortcut) frame.querySelector(".z75-prompter")?.focus({ preventScroll: true });
     if (!shown || !item || !samePrompterHead(at, head())) return;
     const entry = item.passage && entryRange(document, ctx.edits?.state?.()?.document ?? saved.head.document, {
       rowId: item.blockId, startTokenId: item.passage.startTokenId, endTokenId: item.passage.endTokenId,
@@ -470,18 +514,24 @@ export function mountPrompter(ctx) {
   // It opens on Pickups only once anything has been recorded, and on the full script before that, or when nothing can say.
   const recording = () => recordingRead(saved);
   const opensOn = () => { const read = recording(); return read?.status ? read.status.nothingRecorded ? "full" : "pickups" : !read || read.failed ? "full" : null; };
-  const needs = () => { const status = recording()?.status; return { at: status?.script.revision, list: JSON.stringify(status?.entries) }; };
   let opened = () => {};
   const initial = new Promise(resolve => { opened = resolve; });
-  const start = () => { if (!mode && opensOn()) setMode(opensOn()); };
+  const start = () => {
+    const first = shortcut?.mode ?? opensOn();
+    if (!mode && first) setMode(first);
+  };
   let stopReading = () => {};
   // A new shoot changes what is left to record without changing the script. What is shown is compared with the answer
   // itself: a shoot can follow a colleague's edit so closely that one answer brings both, after the edit was drawn alone.
   function catchUp() {
     // A read that failed is no answer: it still holds the one before.
     if (disposed || !pickupsMode() || !shownPickups || recording()?.failed) return;
-    const now = needs();
-    if (shownPickups.revision === now.at && JSON.stringify(shownPickups.needed) !== now.list) void prepare(false);
+    const current = recording()?.status;
+    if (shownPickups.revision !== current?.script.revision) return;
+    if (recordingStatusKey(shownPickups.needed) !== recordingStatusKey(current.entries)) void prepare(false);
+    else if (recordingStatusKey(shownPickups.lastPrompter) !== recordingStatusKey(current.lastPrompter)) {
+      showPickups({ ...shownPickups, lastPrompter: current.lastPrompter });
+    }
   }
   const follow = () => {
     stopReading();

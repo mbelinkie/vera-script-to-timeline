@@ -9,6 +9,7 @@ import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from ".
 import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
 import { mountLibraryQuotes, renderQuoteCard } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
+import { audioMarks } from "../../packages/project-service-host/browser/next/library-import-mark.js";
 import { discoverStateHooks, resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const walk = node => node.children ? [node, ...node.children.flatMap(walk)] : [];
@@ -913,4 +914,180 @@ test("Z40 redraw aborts stale recovery and the new nonblocking owner publishes i
   assert.deepEqual(old.list.querySelectorAll("[data-z42-card]"), []);
   assert.equal(f.calls.length, 8);
   f.dispose();
+});
+
+// TL1258 r3. A Library in a fake panel, with apply() standing in for the observer.
+function importLibrary({ role = "editor", viewport = "1280x800", port, status, cards = [] } = {}) {
+  const panel = document.createElementNS("", "aside"), slots = new Map([["sidePanel", panel]]);
+  const cleanup = [], resizes = [], view = { viewport };
+  if (port) slots.set("libraryImportDialog", port);
+  let apply;
+  const ctx = { document: { ...document, defaultView: { MutationObserver: class {
+    constructor(callback) { apply = callback; }
+    observe() {}
+    disconnect() {}
+  } } }, slots, savedProject: { headerContext: { role }, libraryStatus: status,
+    libraryFootage: { status: "available", cards } }, viewport: () => view.viewport,
+    requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) };
+  mountLibrary(ctx);
+  slots.get("libraryQuotes").setAttribute("data-z42-state", "available");
+  apply();
+  const owner = () => walk(panel).find(node => node.listeners?.has("change") && node.listeners?.has("keydown"));
+  return { ctx, panel, slots, apply: () => apply(), owner, dispose: () => cleanup.reverse().forEach(fn => fn()),
+    resize(next) { view.viewport = next; resizes.forEach(fn => fn()); } };
+}
+const r3Controls = ["data-imp-entry", "data-fp-from", "data-fp-filters-btn", "data-fp-filters", "data-fp-showall"];
+
+test("without an import dialog or an imported item, the Library keeps the r36 controls at both sizes", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const library = importLibrary({ viewport });
+    for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, viewport + " " + marker);
+    assert.equal(content(library.panel.querySelector("[data-fp-logger]").children[0]), "Any logger");
+    assert.equal(library.panel.querySelector("[data-imp-entry-carry]").hasAttribute("data-z40-hidden"), true);
+    library.dispose();
+  }
+});
+
+test("r3 import entry opens the shared dialog, also for a Viewer and an empty Library, and cleans up", () => {
+  const opened = [];
+  let closed = 0;
+  const library = importLibrary({ role: "viewer", status: "empty",
+    port: { open: input => { opened.push(input); return () => closed++; } } });
+  const entry = library.panel.querySelector("[data-imp-entry]");
+  assert.ok(entry.parentElement.querySelector("[data-cmt-side-close]"));
+  assert.equal(entry.parentElement.hasAttribute("data-z40-hidden"), false);
+  entry.listeners.get("click")();
+  assert.equal(opened[0].opener, entry);
+  assert.equal(opened[0].query, "");
+  assert.equal(opened[0].current(), true);
+  library.resize("1024x768");
+  assert.equal(library.panel.querySelector("[data-imp-entry]"), entry);
+  library.dispose();
+  assert.equal(closed, 1);
+  assert.equal(opened[0].current(), false);
+});
+
+test("r3 controls appear when the dialog arrives after the Library, and leave with it", () => {
+  const library = importLibrary();
+  library.slots.set("libraryImportDialog", { open: () => () => {} });
+  library.apply();
+  assert.ok(library.panel.querySelector("[data-imp-entry]"));
+  assert.ok(library.panel.querySelector("[data-fp-from]"));
+  assert.equal(library.panel.querySelector("[data-fp-logger]").children[0].textContent, "Logged by: anyone");
+  library.slots.delete("libraryImportDialog");
+  library.apply();
+  for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, marker);
+  assert.equal(library.panel.querySelector("[data-imp-entry-carry]").hasAttribute("data-z40-hidden"), true);
+  library.dispose();
+});
+
+test("r3 controls stay the same nodes, with nothing lost, while a redraw reloads the lists", () => {
+  const library = importLibrary(), sound = document.createElementNS("", "div"), list = library.slots.get("libraryFootage");
+  sound.setAttribute("data-z71-audio-item", "Ferry horn");
+  audioMarks.set(sound, { originProjectId: "ferry", originProjectName: "Ferry" });
+  list.parentElement.insertBefore(sound, list);
+  library.apply();
+  const search = library.panel.querySelector("[data-fp-q]"), quotes = library.slots.get("libraryQuotes");
+  assert.ok(library.panel.querySelector("[data-fp-from]"));
+  sound.remove();
+  for (const state of ["loading", "unavailable", "available"]) {
+    quotes.setAttribute("data-z42-state", state);
+    library.apply();
+    assert.equal(library.panel.querySelector("[data-fp-q]"), search, state);
+  }
+  library.dispose();
+});
+
+test("a Library with only an imported sound is not shown as empty", () => {
+  const library = importLibrary({ role: "viewer", status: "empty" }), { panel, slots } = library;
+  const list = slots.get("libraryFootage"), card = document.createElementNS("", "div"), item = document.createElementNS("", "div");
+  const hidden = () => [card, walk(panel).find(node => node.listeners?.has("keydown"))].map(node => node.hasAttribute("data-z40-hidden"));
+  card.setAttribute("data-z43-status", "empty");
+  list.parentElement.insertBefore(card, list);
+  library.apply();
+  assert.deepEqual(hidden(), [false, true]);
+  item.setAttribute("data-z71-audio-item", "Ferry horn");
+  audioMarks.set(item, null);
+  list.parentElement.insertBefore(item, list);
+  library.apply();
+  assert.deepEqual(hidden(), [false, true], "this project's own sound keeps the approved empty card");
+  audioMarks.set(item, { originProjectId: "ferry", originProjectName: "Ferry" });
+  library.apply();
+  assert.deepEqual(hidden(), [true, false]);
+  assert.ok(panel.querySelector("[data-fp-from]"));
+  library.dispose();
+});
+
+test("an imported sound brings the From filter, which then hides sounds from elsewhere", () => {
+  const library = importLibrary(), { panel, slots, owner } = library;
+  const section = document.createElementNS("", "section"), sounds = [null, { originProjectId: "ferry", originProjectName: "Ferry" }].map(mark => {
+    const item = document.createElementNS("", "div");
+    item.setAttribute("data-z71-audio-item", mark ? "Ferry horn" : "Harbor bell");
+    audioMarks.set(item, mark);
+    section.append(item);
+    return item;
+  });
+  slots.get("libraryFootage").parentElement.insertBefore(section, slots.get("libraryFootage"));
+  library.apply();
+  const from = panel.querySelector("[data-fp-from]");
+  const hidden = () => [...sounds, section].map(node => node.hasAttribute("data-z40-hidden"));
+  const choose = value => { from.value = value; owner().listeners.get("change")({ target: from }); };
+  assert.deepEqual(hidden(), [false, false, false]);
+  choose("ferry");
+  assert.deepEqual(hidden(), [true, false, false]);
+  assert.equal(panel.querySelector("[data-fp-none]").hasAttribute("data-z40-hidden"), true);
+  const none = () => !panel.querySelector("[data-fp-none]").hasAttribute("data-z40-hidden");
+  owner().listeners.get("click")({ target: panel.querySelectorAll("[data-q30kind]").find(node => node.attrs["data-q30kind"] === "quotes") });
+  assert.deepEqual(hidden(), [true, true, true], "Show Quotes lists no sound");
+  owner().listeners.get("click")({ target: panel.querySelector("[data-fp-showall]") });
+  const type = value => { const search = panel.querySelector("[data-fp-q]"); search.value = value; owner().listeners.get("input")({ target: search }); };
+  type("horn");
+  assert.deepEqual([...hidden(), none()], [true, false, false, false]);
+  type("");
+  const again = panel.querySelector("[data-fp-from]");
+  again.value = "this";
+  owner().listeners.get("change")({ target: again });
+  assert.deepEqual(hidden(), [false, true, false]);
+  section.remove();
+  library.apply();
+  assert.equal(again.value, "this");
+  library.dispose();
+});
+
+test("a dialog that fails to open says so beside the entry", () => {
+  const library = importLibrary({ port: { open() { throw new Error("no"); } } });
+  library.panel.querySelector("[data-imp-entry]").listeners.get("click")();
+  assert.match(library.panel.querySelector("[data-imp-entry-status]").textContent, /didn’t open/);
+  library.dispose();
+});
+
+test("r3 narrow disclosure hides and reveals the same facet controls, counts them and Escape closes it", () => {
+  const library = importLibrary({ viewport: "1024x768", port: { open: () => () => {} } });
+  const { panel, owner } = library;
+  const button = panel.querySelector("[data-fp-filters-btn]");
+  const group = panel.querySelector("[data-fp-filters]");
+  const logger = panel.querySelector("[data-fp-logger]");
+  const from = panel.querySelector("[data-fp-from]");
+  assert.equal(logger.parentElement, group);
+  assert.equal(group.hasAttribute("data-z40-hidden"), true);
+  owner().listeners.get("click")({ target: button });
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  assert.equal(group.hasAttribute("data-z40-hidden"), false);
+  from.value = "this";
+  owner().listeners.get("change")({ target: from });
+  assert.equal(from.value, "this");
+  assert.equal(button.textContent, "Filters (1)");
+  const showAll = panel.querySelector("[data-fp-showall]");
+  assert.equal(showAll.hasAttribute("data-z40-hidden"), false);
+  owner().listeners.get("click")({ target: showAll });
+  assert.equal(from.value, "");
+  assert.equal(button.textContent, "Filters");
+  assert.equal(showAll.hasAttribute("data-z40-hidden"), true);
+  let prevented = false;
+  owner().listeners.get("keydown")({ target: logger, key: "Escape", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  assert.equal(group.hasAttribute("data-z40-hidden"), true);
+  assert.equal(panel.querySelector("[data-fp-logger]"), logger);
+  library.dispose();
 });

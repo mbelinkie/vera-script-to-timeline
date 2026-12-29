@@ -53,6 +53,7 @@ import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
+import { frozenWatchPagePreparer } from "./youtube-page-build.js";
 import { createYouTubePresentationCapturePorts } from "./youtube-presentation-capture.js";
 
 export class QaStartupRefusal extends Error {
@@ -461,6 +462,21 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     } : undefined);
     const pageInfrastructure = accountResearch
       ? { ...pageAuthoring, researchFor: accountResearch.researchFor } : pageAuthoring;
+    const personalResearch = infrastructure.researchReaders && researchClientFor(infrastructure.researchReaders, pool);
+    const watchPages = frozenWatchPagePreparer({
+      ...(pageInfrastructure?.capture && { capture: pageInfrastructure.capture }),
+      ...(infrastructure.youtubePresentationCapture && { readCapture: infrastructure.youtubePresentationCapture }),
+      mediaFor: projectId => infrastructure.accountResearchMedia?.(projectId) ?? infrastructure.researchMedia,
+      researchFor: async principal => {
+        const catalog = await accountResearchCatalog?.(principal) ?? await personalResearch?.(principal) ??
+          (authorization && infrastructure.researchCatalog &&
+            (await auth.authenticateRequest(new Request(origin, { headers: { authorization } }), identity)).principalId ===
+              principal.principalId ? infrastructure.researchCatalog : undefined);
+        return catalog && { catalog, authorizeTimelineProject: async (projectId, action = "view_document") => {
+          await auth.authorizeRequest(projectId, principal, action);
+        } };
+      },
+    });
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
@@ -484,7 +500,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector,
         frozenPageInputPreparer(pageInfrastructure ?? {}, () =>
-          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))))),
+          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))), watchPages)),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
     const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
@@ -609,6 +625,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         prepareStashWordPlacements: (projectId, writeSessionId, placements) =>
           documents.prepareStashWordPlacements(projectId, principal, writeSessionId, placements),
         readReplacementReceipt: request => documents.readFootageReplacementReceipt(principal, request),
+        prompterExports: recordings.prompterExports(() => principal),
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
@@ -628,7 +645,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request),
         async () => (await enrolledPrincipal()).principalId,
         async (projectId, writeSessionId, placements) =>
-          documents.prepareStashWordPlacements(projectId, await enrolledPrincipal(), writeSessionId, placements));
+          documents.prepareStashWordPlacements(projectId, await enrolledPrincipal(), writeSessionId, placements),
+        recordings.prompterExports(enrolledPrincipal));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },

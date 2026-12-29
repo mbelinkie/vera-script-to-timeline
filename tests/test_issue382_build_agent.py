@@ -696,7 +696,10 @@ def test_loopback_bar_results_uses_scoped_route(
 
 
 @pytest.mark.slow
-def test_loopback_retries_one_slow_large_frozen_page() -> None:
+@pytest.mark.parametrize(
+    "first_response", [503, 200], ids=["unavailable", "short-body"]
+)
+def test_loopback_retries_one_slow_large_frozen_page(first_response: int) -> None:
     lease = f"/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1"
     page_route = f"{lease}/page-inputs/{TARGET}"
     page = {
@@ -707,14 +710,16 @@ def test_loopback_retries_one_slow_large_frozen_page() -> None:
     calls: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
-        def reply(self, status: int, value: dict[str, Any]) -> None:
+        def reply(
+            self, status: int, value: dict[str, Any], *, truncate: bool = False
+        ) -> None:
             raw = json.dumps(value).encode()
             self.send_response(status)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
-            self.wfile.write(raw)
+            self.wfile.write(raw[: len(raw) // 2] if truncate else raw)
 
         def do_POST(self) -> None:
             calls.append(self.path)
@@ -726,8 +731,11 @@ def test_loopback_retries_one_slow_large_frozen_page() -> None:
             if self.path == f"{lease}/frozen":
                 self.reply(200, frozen)
             elif self.path == page_route and calls.count(page_route) == 2:
-                sleep(8.3)
+                if first_response == 503:
+                    sleep(8.3)
                 self.reply(200, page)
+            elif self.path == page_route and first_response == 200:
+                self.reply(200, page, truncate=True)
             else:
                 self.reply(503, {})
 

@@ -27,6 +27,28 @@ describe("Research quote record readers", () => {
     });
   });
 
+  it("carries only validated target-side provenance, independently of quote identity and citation", () => {
+    const provenance = { originProjectId: researchId(720001), originItemId: researchId(720002),
+      originVersion: 4, originProjectName: "Stored <project>", importedBy: researchId(720003),
+      importedAt: "2026-08-09T23:30:00Z", operationId: researchId(720004) };
+    const baseline = describeResearchQuote(readResearchQuote(item, projectId), source);
+    const raw = { ...item, importProvenance: { ...provenance, originProjectId: provenance.originProjectId.toUpperCase(),
+      privateField: "not public" } };
+    const actual = describeResearchQuote(readResearchQuote(raw, projectId), source);
+    expect(actual).toEqual({ ...baseline, importProvenance: provenance });
+    expect(publicResearchQuote(actual)).toEqual({ ...publicResearchQuote(baseline), importProvenance: provenance });
+    for (const bad of [null, {}, { ...provenance, originProjectId: projectId }, { ...provenance, originItemId: itemId },
+      { ...provenance, originVersion: 0 }, { ...provenance, originVersion: 2147483648 },
+      { ...provenance, originProjectName: "bad\u202ename" }, { ...provenance, originProjectName: " ".repeat(3) },
+      { ...provenance, importedAt: "2026-02-30T00:00:00Z" }, { ...provenance, importedAt: "2026-08-09" },
+      { ...provenance, importedAt: "2026-08-09T24:00:00Z" }, { ...provenance, importedBy: "nope" },
+      { ...provenance, operationId: "nope" }]) {
+      const described = describeResearchQuote(readResearchQuote({ ...item, importProvenance: bad }, projectId), source);
+      expect(described).toEqual(baseline);
+    }
+    expect(() => readResearchQuote({ ...raw, projectId: provenance.originProjectId }, projectId)).toThrow("different Library item");
+  });
+
   it("refuses wrong identities, missing quote text and invalid metadata", () => {
     for (const invalid of [{ ...item, projectId: sourceId }, { ...item, id: sourceId }, { ...item, id: "bad" },
       { ...item, sourceId: undefined }, { ...item, version: 0 }, { ...item, kind: "still" },

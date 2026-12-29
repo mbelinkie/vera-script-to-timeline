@@ -39,6 +39,10 @@ import {
   PROJECT_IDEAS_MIGRATION_DIGEST,
   PROJECT_PRESENTER_RECORDINGS_MIGRATION,
   PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST,
+  PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION,
+  PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION_DIGEST,
+  PROJECT_PROMPTER_EXPORTS_MIGRATION,
+  PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
   PROJECT_VERSION_STORAGE_MIGRATION,
@@ -110,6 +114,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_presenter_analysis_recordings",
   "stt_presenter_takes",
   "stt_presenter_readings",
+  "stt_prompter_exports",
   "stt_project_dictionary_words",
   "stt_build_pairing_offers",
   "stt_project_build_agents",
@@ -147,6 +152,8 @@ export const EXPECTED_MIGRATIONS = [
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
   { name: PROJECT_CONTRIBUTION_REVIEW_MIGRATION, version: 6, checksum: PROJECT_CONTRIBUTION_REVIEW_MIGRATION_DIGEST },
   { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
+  { name: PROJECT_PROMPTER_EXPORTS_MIGRATION, version: 11, checksum: PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST },
+  { name: PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION, version: 12, checksum: PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION_DIGEST },
   { name: PROJECT_DICTIONARY_MIGRATION, version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
@@ -293,6 +300,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_presenter_analysis_recordings: APPEND,
   stt_presenter_takes: APPEND,
   stt_presenter_readings: APPEND,
+  stt_prompter_exports: APPEND,
   stt_project_dictionary_words: ["SELECT", "INSERT", "DELETE"],
   stt_build_pairing_offers: HEAD,
   stt_project_build_agents: HEAD,
@@ -467,6 +475,13 @@ export async function applySharedAuthoringMigrations(db: SqlClient): Promise<rea
 async function applySharedRuntimeGrants(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
+    // Shared catalog 003 predates this table. Install its guards on upgrades too.
+    await db.query("CREATE OR REPLACE TRIGGER vera_shared_project_archive_guard BEFORE INSERT OR UPDATE OR DELETE " +
+      "ON stt_authoring.stt_prompter_exports FOR EACH ROW " +
+      "EXECUTE FUNCTION stt_authoring.vera_shared_project_archive_guard('project_id')");
+    await db.query("CREATE OR REPLACE TRIGGER vera_shared_no_truncate BEFORE TRUNCATE " +
+      "ON stt_authoring.stt_prompter_exports FOR EACH STATEMENT " +
+      "EXECUTE FUNCTION stt_authoring.vera_shared_archive_immutable()");
     await db.query("REVOKE ALL ON SCHEMA stt_authoring FROM PUBLIC");
     await db.query("REVOKE ALL ON ALL TABLES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
     await db.query("REVOKE ALL ON ALL SEQUENCES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
