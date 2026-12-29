@@ -98,7 +98,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     return true;
   }
 
-  async function showMenu(noteFocus) {
+  async function showMenu(restoreFocus) {
     if (!activeBox()) return;
     pending?.abort();
     const request = pending = new AbortController();
@@ -115,7 +115,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     if (pickup) menu.append(pickup);
     menu.hidden = false;
     placeMenu();
-    if (noteFocus && pickup) noteFocus(pickup);
+    restoreFocus?.(menu);
     const options = await actions.options({ rowId: row.rowId, takeId, from, to }, request.signal);
     if (request.signal.aborted || !menu.isConnected) return;
     if (!options) {
@@ -150,6 +150,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     offer(options.whole, "Use whole take", (wholePrevious ? "Replaces " + wholePrevious : "Uses " + scopeName(take.reads)), false);
     if (!menu.childElementCount) menu.append(add("div", "takes-choice-note", "This reading is unavailable."));
     placeMenu();
+    if (document.activeElement === document.body) restoreFocus?.(menu);
   }
 
   scroll.addEventListener("pointerdown", event => {
@@ -222,5 +223,14 @@ export function wireTakesSelection(panel, scroll, row, actions) {
       heading?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }
   }
-  return { dispose: () => pending?.abort(), selectSentence };
+  return {
+    dispose: () => pending?.abort(),
+    selectSentence,
+    snapshot: () => selected && { ...selected, menuOpen: !menu.hidden },
+    restore(snapshot, focus) {
+      selected = snapshot;
+      paint();
+      if (snapshot.menuOpen) void showMenu(focus);
+    },
+  };
 }

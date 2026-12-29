@@ -318,7 +318,7 @@ button.takes-box {
 .takes-row-button[aria-pressed="true"] { background: #f4e1b9; border-color: #c49b50; color: #17120a; }
 .takes-row-button:focus-visible, .takes-done:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 
-.takes-bar-status { flex: 1; min-width: 0; }
+.takes-bar-status { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .takes-bar > :is(strong, .takes-done) { flex: none; }
 .takes-review { display: flex; flex: none; gap: 8px; }
 .takes-review[hidden], .takes-stepper[hidden], .takes-fix-menu[hidden] { display: none; }

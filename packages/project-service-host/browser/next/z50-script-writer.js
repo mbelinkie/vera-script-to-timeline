@@ -91,7 +91,7 @@ const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 function mergePresenterHistory(current, expected, desired) {
   if (current.id !== expected.id || current.activeDraft.id !== expected.activeDraft.id) return null;
   const next = structuredClone(current);
-  const fields = ["presenterReadings", "presenterShortlist", "presenterCuts"];
+  const fields = ["presenterReadings", "presenterShortlist", "presenterCuts", "presenterPickups"];
   const wantedRows = new Map(desired.activeDraft.blocks.map(row => [row.id, row]));
   const nextRows = new Map(next.activeDraft.blocks.map(row => [row.id, row]));
   for (const before of expected.activeDraft.blocks) {
@@ -110,7 +110,7 @@ function mergePresenterHistory(current, expected, desired) {
       // A replacement on any of the same words can have a brand-new ID.
       const peerChanges = [...old, ...items].filter(item => !same(oldById.get(item.id), currentById.get(item.id)));
       const affected = [...old, ...replacement].filter(item => changedIds.has(item.id));
-      if (field === "presenterReadings" && peerChanges.length) {
+      if ((field === "presenterReadings" || field === "presenterPickups") && peerChanges.length) {
         const positions = new Map(row.tokens.map((token, index) => [token.id, index]));
         const span = item => [positions.get(item.words.startTokenId), positions.get(item.words.endTokenId)];
         const touched = affected.map(span);

@@ -460,12 +460,14 @@ export class PresenterImport {
     this.start();
   }
 
-  /** Pending files are absent from the published catalogue. Their failures still qualify its coverage. */
-  recordingsNeedingAttention(projectId: string): number {
-    if (this.damaged.has(projectId)) return 1;
-    return (this.lists.get(projectId)?.files ?? []).filter(file => !file.published &&
-      (file.hold?.state === "cant_read" || file.hold?.state === "failed" ||
-        file.hold?.state === "not_matched" || file.hold?.state === "check_sync")).length;
+  /** Pending files provide no evidence of which sentences were recorded. */
+  coverage(projectId: string): { attention: number; pending: boolean } {
+    if (this.damaged.has(projectId)) return { attention: 1, pending: true };
+    const files = (this.lists.get(projectId)?.files ?? []).filter(file => !file.published &&
+      file.stage !== "done" && file.hold?.state !== "unused_sound");
+    return { pending: files.length > 0, attention: files.filter(file =>
+      file.hold?.state === "cant_read" || file.hold?.state === "failed" ||
+        file.hold?.state === "not_matched" || file.hold?.state === "check_sync").length };
   }
 
   /** What the page may know: names and progress, never where a file is. */

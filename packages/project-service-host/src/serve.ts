@@ -488,7 +488,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
     const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability,
-      projectId => imports?.recordingsNeedingAttention(projectId) ?? 0);
+      projectId => imports?.coverage(projectId));
     // It publishes from its own background job, which holds no maintenance lease.
     if (infrastructure.presenterImport && config.deploymentMode === "development-qa") {
       try {

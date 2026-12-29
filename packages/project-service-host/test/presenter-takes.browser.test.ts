@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { applyRowEditV2, applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
+import { applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
 import { presenterEdit } from "@vera/contracts/presenter-edit";
 import { ProjectCommentService } from "@vera/project-documents";
 import { chromium, type Browser, type Page } from "playwright";
@@ -597,9 +597,11 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       await untilSaved(page);
       expect(await fixCount().getAttribute("aria-label")).toBe("Missing 2");
       expect(await panel(page).locator(".takes-segment.undecided").count()).toBe(1);
+      await clickKey("Next issue");
+      await panel(page).getByRole("region", { name: "Sentence 4 needs a take" }).waitFor();
+      expect(await fixCount().getAttribute("aria-label")).toBe("Missing 2");
       await clickKey("Show takes for row 2");
       expect(await fixCount().getAttribute("aria-label")).toBe("Missing 3");
-      await clickKey("Previous issue");
       await clickKey("Previous issue");
       await panel(page).getByRole("region", { name: "Sentence 3 has no take chosen" }).waitFor();
       await panel(page).getByRole("checkbox", { name: "Mark for pickup" }).click();
@@ -621,6 +623,7 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       await expect.poll(() => note().evaluate(field => field === document.activeElement)).toBe(true);
       await note().fill(long.slice(0, -1));
       await page.keyboard.press("P"); // P is ordinary input in the note.
+      await page.keyboard.press("Control+Home");
       await page.keyboard.press("x"); // One past the 500-code-point limit.
       await expect.poll(async () => (await savedPickups()).find(item => item.words.startTokenId === analysis.sentences[1]!.words[0].id)?.note)
         .toBe(long);
@@ -644,15 +647,10 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       await expect.poll(async () => (await savedPickups()).some(item => item.note === long)).toBe(true);
 
       await clickKey("Done");
-      const current = (await fixture.saved()).document;
-      const rewrite = narrationRow(current, 0).text.indexOf("slowly");
-      const changed = applyRowEditV2(current, current.rowEditRevision ?? 0, {
-        kind: "edit_narration_text", rowId: row.id, startOffset: rewrite, endOffset: rewrite + "slowly".length,
-        insertedText: "quickly", editId: randomUUID(),
-      });
-      expect(changed.ok).toBe(true);
-      await fixture.save(changed.document);
-      await expect.poll(() => prose(page, row.id).textContent()).toContain("We crossed quickly.");
+      const rewrite = row.text.indexOf("slowly");
+      await caret(page, row.id, rewrite, rewrite + "slowly".length);
+      await page.keyboard.insertText("quickly");
+      await expect.poll(() => savedTexts(fixture)).toContain(row.text.replace("slowly", "quickly"));
       await clickKey("Presenter takes");
       await clickKey("Next pickup");
       expect(await note().inputValue()).toBe(long);
@@ -676,5 +674,32 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       expect((await fixture.saved()).revision).toBe(before);
       expect(await viewer.getByRole("group", { name: "Issues to fix" }).isVisible()).toBe(true);
     } finally { await viewer.context().close(); }
+  } finally { await fixture.stop(); }
+});
+
+it("undoes a pickup across a peer's separate mark and keeps the peer's pickup", async () => {
+  const fixture = await takesFixture(false, true);
+  try {
+    const analysis = await fixture.publish(0);
+    const [owner, editor] = await Promise.all([open(1024, 768, "owner", "", fixture), open(1024, 768, "editor", "", fixture)]);
+    const mark = async (page: Page, sentence: number) => {
+      await opener(page).click();
+      await tabTo(page, "Select sentence " + sentence);
+      await page.keyboard.press("p");
+      await panel(page).getByRole("textbox", { name: "Pickup note · optional" }).waitFor();
+    };
+    const words = async () => (narrationRow((await fixture.saved()).document, 0).presenterPickups ?? [])
+      .map(pickup => pickup.words.startTokenId);
+    try {
+      await mark(owner, 1);
+      await mark(editor, 2);
+      const first = analysis.sentences[0]!.words[0].id, second = analysis.sentences[1]!.words[0].id;
+      await expect.poll(words).toEqual([first, second]);
+      await owner.getByRole("group", { name: "Pickups" }).getByText("Pickups 2").waitFor();
+      await owner.locator("[data-undo]").click();
+      await expect.poll(words).toEqual([second]);
+      await owner.keyboard.press("Control+Shift+z");
+      await expect.poll(words).toEqual([second, first]);
+    } finally { await Promise.all([owner.context().close(), editor.context().close()]); }
   } finally { await fixture.stop(); }
 });

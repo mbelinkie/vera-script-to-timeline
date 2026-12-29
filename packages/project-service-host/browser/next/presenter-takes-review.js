@@ -30,7 +30,7 @@ export function rowWhileEditing(row, rowInHand) {
     strip: row.strip.map(part => part.kind === "no_take_chosen" ? { ...part, kind: "undecided" } : part) };
 }
 
-export function takesReview(document, { go, numberOf, moveOn, signal }) {
+export function takesReview(document, { go, numberOf, signal }) {
   const add = (tag, classes, label) => takesElement(document, tag, classes, label);
   const button = (classes, text, label, action) => {
     const node = add("button", classes, text);
@@ -45,7 +45,6 @@ export function takesReview(document, { go, numberOf, moveOn, signal }) {
   const root = add("div", "takes-review");
   root.hidden = true;
   const step = (isPickup, direction) => {
-    moveOn();
     const items = isPickup ? pickups : scoped();
     if (!items.length) return;
     const at = items.findIndex(item => same(item, isPickup ? currentPickup : currentIssue));
@@ -53,7 +52,10 @@ export function takesReview(document, { go, numberOf, moveOn, signal }) {
     const target = items[index];
     if (isPickup) currentPickup = target;
     else currentIssue = target;
-    go(target, (isPickup ? "Pickup " : "Issue ") + (index + 1) + " of " + items.length);
+    go(target, () => {
+      const list = isPickup ? pickups : scoped();
+      return (isPickup ? "Pickup " : "Issue ") + (list.findIndex(item => same(item, target)) + 1) + " of " + list.length;
+    });
   };
   function stepper(name, label, isPickup) {
     const group = add("div", "takes-stepper");
@@ -173,7 +175,7 @@ export function takesReview(document, { go, numberOf, moveOn, signal }) {
   };
 }
 
-export function pickupControls(document, pickup, { editable, toggle, draft, change, dock }) {
+export function pickupControls(document, pickup, { editable, toggle, draft, change, dock, composed }) {
   const add = (tag, classes, label) => takesElement(document, tag, classes, label);
   const controls = add("div", "takes-pickup-controls");
   if (editable) {
@@ -201,14 +203,31 @@ export function pickupControls(document, pickup, { editable, toggle, draft, chan
   field.placeholder = "What went wrong, or how to read it";
   field.value = draft ?? pickup.note;
   field.dataset.takesPickupNote = pickup.id;
-  field.addEventListener("input", () => {
-    const letters = Array.from(field.value);
-    if (letters.length > 500) {
-      const caret = field.selectionStart;
-      field.value = letters.slice(0, 500).join("");
-      field.setSelectionRange(caret, caret);
+  let accepted = field.value;
+  let selection = [0, 0];
+  field.addEventListener("beforeinput", () => {
+    if (!field.hasAttribute("data-takes-composing")) selection = [field.selectionStart, field.selectionEnd];
+  });
+  function readNote() {
+    if (Array.from(field.value).length > 500) {
+      field.value = accepted;
+      field.setSelectionRange(...selection);
+    } else if (field.value !== accepted) {
+      accepted = field.value;
+      change(accepted);
     }
-    change(field.value);
+  }
+  field.addEventListener("input", event => {
+    if (!event.isComposing && !field.hasAttribute("data-takes-composing")) readNote();
+  });
+  field.addEventListener("compositionstart", () => {
+    selection = [field.selectionStart, field.selectionEnd];
+    field.dataset.takesComposing = "";
+  });
+  field.addEventListener("compositionend", () => {
+    delete field.dataset.takesComposing;
+    readNote();
+    composed();
   });
   label.append(field);
   controls.append(label);

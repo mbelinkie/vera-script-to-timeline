@@ -14,6 +14,7 @@ const HIGHLIGHT = "presenter-takes-selection";
 const WARNING = "presenter-takes-warning";
 const PICKUP = "presenter-takes-pickup";
 const PICKED_PICKUP = "presenter-takes-picked-pickup";
+const KEEP_GRID = Symbol("preserve take selection");
 
 export default {
   id: "z81-presenter-takes",
@@ -41,7 +42,6 @@ export default {
     const listeners = new AbortController();
     const review = takesReview(document, {
       go: goToSentence, numberOf: rowId => rowViews.get(rowId)?.number,
-      moveOn() { if (rowInHand) { clearSelection(); rowInHand = null; paintReview(); } },
       signal: listeners.signal,
     });
     bar.append(add("strong", "", "Presenter takes"), status, review.root, attention, done);
@@ -58,10 +58,12 @@ export default {
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
     let rowLifetime, selection, writing = false, refreshing = false;
-    let rowInHand, passage, activeSentence, noteTimer, closing = false;
+    let rowInHand, passage, activeSentence, noteTimer, pendingNote, deferredRefresh, closing = false;
     const controls = new Map();
     const rowViews = new Map();
     const noteDrafts = new Map();
+    const composingNote = () => content.querySelector("[data-takes-composing]");
+    const hasDraftNotes = () => [...noteDrafts.values()].some(draft => !draft.conflicted);
     const inert = new Set();
     const restoreProse = [];
     const framingLabels = [];
@@ -154,6 +156,7 @@ export default {
       openedAt = result = selected = null;
       passage = rowInHand = null;
       closing = false;
+      deferredRefresh = null;
       view.clearTimeout(noteTimer);
       noteDrafts.clear();
       review.render(null);
@@ -166,6 +169,10 @@ export default {
       if (restoreFocus) button()?.focus({ preventScroll: true });
     }
     function notice(message) {
+      if (controlledNote()) {
+        status.textContent = message;
+        return;
+      }
       const restore = controls.size && (panel.contains(document.activeElement) ||
         [...controls.values()].includes(document.activeElement));
       const hadRows = controls.size > 0;
@@ -176,6 +183,7 @@ export default {
       status.textContent = message;
       if (restore) done.focus({ preventScroll: true });
     }
+    const controlledNote = () => result && (noteDrafts.size || composingNote());
     function maxWidth() {
       return Math.max(MIN_WIDTH, Math.min(600, (body()?.clientWidth ?? 1024) - 380));
     }
@@ -244,11 +252,11 @@ export default {
       const prose = entry.node.querySelector("[data-prose]");
       const word = wordElement(prose, sentence.startTokenId, framingSplits);
       (word ?? entry.node).scrollIntoView({ block: "nearest" });
-      if (announcement) status.textContent = announcement + " · Row " + entry.number + " · " +
+      if (announcement) status.textContent = announcement() + " · Row " + entry.number + " · " +
         (target.kind ? issueName(target) : "Sentence " + target.sentence);
     }
 
-    function showRow({ node, row: savedRow, number }, focusNote) {
+    function showRow({ node, row: savedRow, number }, restoreFocus, gridSelection) {
       clearSelection();
       const row = rowWhileEditing(savedRow, rowInHand);
       selected = row.rowId;
@@ -266,6 +274,14 @@ export default {
           editable: writable(), dock: !takeId, draft: noteDrafts.get(pickup?.id)?.text,
           toggle: source => void togglePickup(row.rowId, sentence, takeId, source),
           change: text => draftNote(pickup, text),
+          composed() {
+            if (deferredRefresh) {
+              const refresh = deferredRefresh;
+              deferredRefresh = null;
+              queueMicrotask(refresh);
+            }
+            if (noteDrafts.size) scheduleNotes();
+          },
         });
       };
       selection = renderTakesGrid(content, result, row, number, {
@@ -297,14 +313,27 @@ export default {
           try {
             const response = await read(basis, scope, AbortSignal.any([signal, lifetime.signal]));
             if (signal.aborted || lifetime.signal.aborted) return;
-            if (response.status === 409) { void reload(UPDATED, true); return; }
+            if (response.status === 409) {
+              if (!writing) void reload(UPDATED, true);
+              return;
+            }
             if (!response.ok) return;
             const answer = await response.json();
             if (matches(basis, answer.script) && stillCurrent() && !lifetime.signal.aborted) return answer.options;
           } catch { /* The menu explains when the cuts couldn't be checked. */ }
         },
-        save: (command, label, focus) => saveChoice(basis, command, label, focus),
+        async save(command, label, focus) {
+          const at = pendingNote ? await afterNote(basis) : basis;
+          if (at) return saveChoice(at, command, label, focus);
+        },
       });
+      if (gridSelection) {
+        restoring = true;
+        selection.restore(gridSelection, restoreFocus);
+        restoring = false;
+        if (!gridSelection.menuOpen) restoreFocus?.(content);
+        return;
+      }
       if (passage?.rowId !== row.rowId) return;
       const pickup = passage.id && result.edit.pickups.find(item => item.id === passage.id && item.rowId === row.rowId);
       const line = row.sentences.find(line => line.startTokenId === passage.startTokenId) ??
@@ -312,9 +341,9 @@ export default {
       if (!line) { passage = null; return; }
       restoring = true;
       const chosenTake = row.takes.find(take => take.takeId === passage.takeId && take.inUse.includes(line.sentence));
-      selection.selectSentence(line.sentence, chosenTake?.takeId, focusNote);
+      selection.selectSentence(line.sentence, chosenTake?.takeId, restoreFocus);
       restoring = false;
-      if (dock && focusNote) focusNote(dock);
+      if (dock) restoreFocus?.(dock);
     }
 
     function showFraming(prose, row) {
@@ -335,7 +364,7 @@ export default {
       }
     }
 
-    function showRows(focusNote) {
+    function showRows(restoreFocus, gridSelection) {
       const rowsById = new Map(result.edit.rows.map(row => [row.rowId, row]));
       const rows = [...frame.querySelectorAll("[data-rowband]")];
       frame.dataset.takesRows = "";
@@ -395,7 +424,7 @@ export default {
       body().append(panel);
       fit(!picked && initial.row.sentences.length >= 9 ? MIN_WIDTH : width);
       paintReview();
-      showRow(initial, focusNote);
+      showRow(initial, restoreFocus, gridSelection);
       if (!picked && !inSight) initial.node.scrollIntoView({ block: "nearest" });
     }
 
@@ -425,6 +454,7 @@ export default {
         result = answer;
         status.textContent = [message, answer.edit.readingsNotFound.length && "Some chosen readings are missing."].filter(Boolean).join(" ");
         if (!ctx.scriptRemountToken) refreshRows(keepFocus);
+        if (hasDraftNotes() && !writing) scheduleNotes();
       } catch {
         if (!pending.signal.aborted) notice("Presenter takes couldn’t be loaded.");
       }
@@ -461,7 +491,10 @@ export default {
     }
 
     async function saveChoice(basis, command, label, source, { receipt, afterSave } = {}) {
-      if (writing || refreshing || !writable() || basis !== openedAt) return false;
+      if (writing || refreshing || !writable() || basis !== openedAt) {
+        if (source) status.textContent = "The edit is updating. Try the choice again when it is ready.";
+        return false;
+      }
       if (!stillCurrent()) { void reload(UPDATED, true); return false; }
       writing = true;
       const startRow = selected;
@@ -485,7 +518,8 @@ export default {
             afterSave?.();
           }
           await reload(answer.stale ? UPDATED : "Presenter choice saved.",
-            answer.stale || answer.arrived === false || !script().ready, receipt || label === "Edit pickup note" ? undefined : restoreFocus);
+            answer.stale || answer.arrived === false || !script().ready, label === "Edit pickup note" ? KEEP_GRID :
+              receipt ? undefined : restoreFocus);
         } else {
           status.textContent = answer.message || "The reading change could not be saved.";
           if (source?.isConnected) source.focus({ preventScroll: true });
@@ -506,11 +540,21 @@ export default {
       const pickup = result?.edit.pickups.find(item => item.rowId === rowId && item.id === id);
       if (pickup) goToSentence({ ...pickup, sentence: pickup.sentences[0] }, null, focusNote);
     }
+    async function afterNote(basis) {
+      const note = pendingNote;
+      if (await note.saved && basis === note.basis && openedAt?.revision === basis.revision + 1 && stillCurrent()) return openedAt;
+      status.textContent = "The saved edit changed. Choose the reading or pickup again.";
+    }
     async function togglePickup(rowId, sentence, takeId, source, markOnly = false) {
+      if (pendingNote && !await afterNote(openedAt)) return;
       const entry = rowViews.get(rowId);
       const line = entry?.row.sentences.find(line => line.sentence === sentence);
       const pickup = pickupAt(rowId, sentence);
-      if (!line || !writable() || writing || refreshing) return;
+      if (!line || !writable()) return;
+      if (writing || refreshing) {
+        status.textContent = "The edit is updating. Try the pickup again when it is ready.";
+        return;
+      }
       if (pickup && markOnly) {
         if (activeSentence?.sentence === sentence && content.querySelector(".takes-pickup-note textarea")) focusNote(content);
         else openPickupNote(rowId, pickup.id);
@@ -546,22 +590,25 @@ export default {
     }
     function draftNote(pickup, text) {
       const draft = noteDrafts.get(pickup.id);
-      noteDrafts.set(pickup.id, { ...pickup, text, note: draft?.note ?? pickup.note });
+      noteDrafts.set(pickup.id, { ...pickup, text, note: draft?.conflicted ? pickup.note : draft?.note ?? pickup.note });
       scheduleNotes();
     }
     async function flushNotes() {
       view.clearTimeout(noteTimer);
+      if (composingNote()) return false;
       if (writing || refreshing) {
-        if (noteDrafts.size) scheduleNotes();
+        if (hasDraftNotes()) scheduleNotes();
         return false;
       }
+      if (!result) { closing = false; return false; }
       for (const [id, draft] of noteDrafts) {
+        if (draft.conflicted) continue;
         const pickup = result?.edit.pickups.find(item => item.id === id && item.rowId === draft.rowId);
         const row = openedAt?.document?.activeDraft.blocks.find(row => row.id === draft.rowId);
         const mark = row?.presenterPickups?.find(item => item.id === id);
         if (!pickup || !mark || pickup.note !== draft.note) {
-          status.textContent = "The pickup changed elsewhere. Review the saved pickup before editing the note again.";
-          noteDrafts.delete(id);
+          status.textContent = "The pickup changed elsewhere. Unsaved note: " + draft.text;
+          draft.conflicted = true;
           closing = false;
           return false;
         }
@@ -571,23 +618,31 @@ export default {
         const words = tokens.has(mark.words.startTokenId) && tokens.has(mark.words.endTokenId) ? wordsOf(mark.words) :
           sentences?.length ? { startTokenId: sentences[0].startTokenId, endTokenId: sentences.at(-1).endTokenId } : null;
         if (!words) { closing = false; return false; }
-        const saved = await saveChoice(openedAt, editPickup({ kind: "set_pickup", rowId: draft.rowId, id, words, note: draft.text }),
+        const basis = openedAt;
+        const save = saveChoice(basis, editPickup({ kind: "set_pickup", rowId: draft.rowId, id, words, note: draft.text }),
           "Edit pickup note", null, {
             afterSave() {
               const latest = noteDrafts.get(id);
               if (latest) latest.note = draft.text;
             },
           });
-        if (!saved) { closing = false; return false; }
+        pendingNote = { basis, saved: save };
+        const saved = await save;
+        pendingNote = null;
+        if (!saved) {
+          if (result && openedAt !== basis && stillCurrent()) scheduleNotes();
+          closing = false;
+          return false;
+        }
         if (noteDrafts.get(id)?.text === draft.text) noteDrafts.delete(id);
       }
-      if (noteDrafts.size) scheduleNotes();
+      if (hasDraftNotes()) scheduleNotes();
       else if (closing) close();
       return true;
     }
     async function finish() {
       if (closing) return;
-      if (!noteDrafts.size) { close(); return; }
+      if (!hasDraftNotes()) { close(); return; }
       closing = true;
       await flushNotes();
     }
@@ -640,27 +695,44 @@ export default {
     }, { signal: listeners.signal });
     function refreshRows(keepFocus) {
       if (!result) return;
+      if (composingNote()) {
+        deferredRefresh = () => refreshRows(keepFocus);
+        return;
+      }
       if (!stillCurrent()) {
         if (!editor()) notice(STALE);
         return;
       }
       const focus = document.activeElement;
+      const gridSelection = keepFocus === KEEP_GRID ? selection?.snapshot() : null;
       const noteId = focus?.dataset.takesPickupNote;
       const noteSelection = noteId ? [focus.selectionStart, focus.selectionEnd, focus.selectionDirection] : null;
+      const gridControl = keepFocus === KEEP_GRID && content.contains(focus) && focus.matches("button, input") ? focus : null;
+      const focusCell = gridControl?.closest("[data-takes-take]");
+      const restoreControl = container => {
+        if (noteId) {
+          const field = container.querySelector(`[data-takes-pickup-note="${CSS.escape(noteId)}"]`);
+          field?.focus({ preventScroll: true });
+          field?.setSelectionRange(...noteSelection);
+        } else if (gridControl) {
+          const target = focusCell ? content.querySelector(`[data-takes-take="${focusCell.dataset.takesTake}"][data-takes-sentence="${focusCell.dataset.takesSentence}"] button`) :
+            [...container.querySelectorAll("button, input")].find(node =>
+              node.getAttribute("aria-label") === gridControl.getAttribute("aria-label") &&
+              node.textContent === gridControl.textContent && node.getClientRects().length > 0);
+          target?.focus({ preventScroll: true });
+        }
+      };
       const focusedRow = [...controls].find(([, control]) => control === focus)?.[0];
       const at = content.querySelector(".takes-grid-scroll");
       const position = [at?.scrollLeft ?? 0, at?.scrollTop ?? 0];
       clearRows();
-      showRows(noteId ? container => {
-        const field = container.querySelector(`[data-takes-pickup-note="${CSS.escape(noteId)}"]`);
-        field?.focus({ preventScroll: true });
-        field?.setSelectionRange(...noteSelection);
-      } : null);
+      showRows(noteId || gridControl ? restoreControl : null, gridSelection);
       const grid = content.querySelector(".takes-grid-scroll");
       if (grid) [grid.scrollLeft, grid.scrollTop] = position;
       if (focus === divider) divider.focus({ preventScroll: true });
       else if (focus === at) grid?.focus({ preventScroll: true });
       else if (focusedRow) controls.get(focusedRow)?.focus({ preventScroll: true });
+      else if (gridControl && document.activeElement === document.body) restoreControl(content);
       if (typeof keepFocus === "function") keepFocus();
     }
     ctx.onResize(refreshRows);
