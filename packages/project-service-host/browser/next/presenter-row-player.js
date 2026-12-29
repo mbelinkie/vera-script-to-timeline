@@ -264,7 +264,12 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       }
       player = createPreviewPlayer({ host: stage, createContext: () => audio ??= new view.AudioContext({ sampleRate: 48000 }),
         media: {
-          picture: ({ picture }) => ready.files.get(picture.id)?.picture,
+          async picture({ picture, attempt, signal: preparing }) {
+            const file = ready.files.get(picture.id)?.picture;
+            // A parked clip can need another byte range after its video permit expires.
+            if (file && attempt) await read(file.url.replace(/\/video$/u, ""), preparing);
+            return file;
+          },
           sound: ({ picture }) => ready.files.get(picture?.id)?.audio,
         }, fetchSound: request, onChange: draw, onFrame: frame => frameChanged(frame, signal) });
       player.load(ready.plan);

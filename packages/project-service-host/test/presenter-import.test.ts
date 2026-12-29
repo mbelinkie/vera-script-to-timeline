@@ -69,7 +69,7 @@ beforeAll(async () => {
 });
 afterAll(async () => { await rm(media, { recursive: true, force: true }); });
 
-async function importHost(edit: (document: ScriptDocumentV2) => void = twoRows) {
+async function importHost(edit: (document: ScriptDocumentV2) => void = twoRows, localIdentity = true) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "vera-1966-")));
   const root = join(directory, "imports"), originals = join(directory, "shoot");
   await mkdir(root, { mode: 0o700 });
@@ -77,7 +77,7 @@ async function importHost(edit: (document: ScriptDocumentV2) => void = twoRows) 
   vi.stubEnv("VERA_TEST_ENGINES", directory);
   vi.stubEnv("OPENROUTER_API_KEY", "stand-in"); // The worker refuses to run if it is passed on.
   let picked: string[] = [];
-  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, undefined, undefined, {
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, localIdentity, undefined, undefined, undefined, undefined, undefined, undefined, {
     imports: { root, python, cwd: repository, worker: [worker], chooseFiles: () => Promise.resolve(picked) }, edit });
   const base = `${h.origin}/v1/projects/${h.projectId}`;
   const call = (path: string, who = "editor", body?: object | "POST") => fetch(base + path, {
@@ -628,6 +628,20 @@ it("serves the exact 29.97 frame range and synced sound through the private prev
     expect(partial.status).toBe(206);
     expect(partial.headers.get("content-range")).toBe(`bytes 4-19/${video.length}`);
     expect(Buffer.from(await partial.arrayBuffer())).toEqual(video.subarray(4, 20));
+    const permit = metadata.headers.get("set-cookie");
+    expect(permit).toContain(`Path=/authoring/projects/${t.h.projectId}${path}/video; HttpOnly; SameSite=Strict;`);
+    const native = (cookie = "", site = "same-origin", suffix = path + "/video") =>
+      fetch(`${t.h.origin}/authoring/projects/${t.h.projectId}${suffix}`, {
+        headers: { cookie, "sec-fetch-site": site, "sec-fetch-dest": "video", range: "bytes=4-19" },
+      });
+    const mediaCookie = permit!.split(";")[0]!;
+    expect((await native()).status).toBe(401);
+    expect((await native(mediaCookie, "cross-site")).status).toBe(403);
+    expect((await native(mediaCookie, "same-origin", path + "/audio")).status).toBe(403);
+    expect((await native(mediaCookie, "same-origin", `/presenter-recordings/${randomUUID()}/preview/video`)).status).toBe(401);
+    const nativeBytes = await native(mediaCookie);
+    expect(nativeBytes.status).toBe(206);
+    expect(Buffer.from(await nativeBytes.arrayBuffer())).toEqual(video.subarray(4, 20));
     const invalid = await browser("/video", { range: "bytes=10-1" });
     expect(invalid.status).toBe(416);
     expect(invalid.headers.get("content-range")).toBe(`bytes */${video.length}`);
@@ -695,7 +709,7 @@ it("maps nudged separate sound when the picture starts after the camera audio", 
 });
 
 it("keeps the verified preview when a second editor publishes compatible analysis", async () => {
-  const t = await importHost();
+  const t = await importHost(twoRows, false);
   try {
     const name = "A001.mov", sound = "ZOOM0001.wav";
     await t.pick(name, sound);
@@ -713,6 +727,19 @@ it("keeps the verified preview when a second editor publishes compatible analysi
     const before = await t.call(path + "/audio", "viewer");
     expect(before.status, await before.clone().text()).toBe(200);
     const audio = await before.arrayBuffer();
+    const browserPath = "/authoring/projects/" + t.h.projectId + path;
+    const browser = await t.h.request(browserPath, "viewer");
+    expect(browser.status).toBe(200);
+    const mediaCookie = browser.headers.get("set-cookie")!.split(";")[0]!;
+    const native = (cookie: string) => fetch(t.h.origin + browserPath + "/video", {
+      headers: { cookie, "sec-fetch-site": "same-origin", "sec-fetch-dest": "video", range: "bytes=4-7" },
+    });
+    expect((await native(mediaCookie)).status).toBe(401);
+    expect((await native(t.h.cookies.viewer!)).status).toBe(401);
+    const pair = t.h.cookies.viewer! + "; " + mediaCookie;
+    const nativeBytes = await native(pair);
+    expect(nativeBytes.status).toBe(206);
+    expect(await nativeBytes.text()).toBe("ftyp");
 
     facts.durationMs += 0.001; // Distinct analysis with the same source and alignment.
     const latest = await publish();
@@ -722,6 +749,9 @@ it("keeps the verified preview when a second editor publishes compatible analysi
     expect(after.status).toBe(200);
     expect(await after.arrayBuffer()).toEqual(audio);
     expect(await (await t.call(path, "viewer")).json()).toMatchObject({ analysisId: latest.analysisId });
+    await t.h.auth.changeMembership(t.h.projectId, t.h.actors.owner!, t.h.actors.viewer!.principalId, null);
+    expect((await native(pair)).status).toBe(403);
+    await t.h.auth.changeMembership(t.h.projectId, t.h.actors.owner!, t.h.actors.viewer!.principalId, "viewer");
 
     facts.sync.offsetMs = 540;
     await publish();

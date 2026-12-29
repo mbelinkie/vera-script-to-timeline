@@ -2,7 +2,7 @@ import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
-import { isPresenterMediaRoute } from "./presenter-media.js";
+import { isNativePresenterVideo, isPresenterMediaRoute, permitsPresenterVideo, presenterVideoCookie } from "./presenter-media.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -1236,6 +1236,7 @@ export function createAuthoringHandler(
     const route = PROJECT.exec(path);
     const imageRoute = presenterImageRoute(path, request.method);
     const presenterMedia = isPresenterMediaRoute(path, request.method);
+    const presenterVideo = isNativePresenterVideo(request, path, origin);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1308,14 +1309,15 @@ export function createAuthoringHandler(
 
     // Cross-origin browser code cannot set this header without a successful
     // CORS preflight. Fetch Metadata also excludes other sites and local ports.
-    if (!sameOriginBrowser(request)) {
+    if (!presenterVideo && !sameOriginBrowser(request)) {
       return isPrompterExport ? prompterReply({ error: "same_origin_required" }, 403) :
         Response.json({ error: "same_origin_required" }, { status: 403 });
     }
     if (startsSession && matchesProof(request.headers.get("x-vera-launch"), launchProof)) {
       return Response.json({ sessionProof: browserProof.toString("hex") });
     }
-    if (!trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
+    if (presenterVideo ? !permitsPresenterVideo(request, authorization, origin) :
+      !trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
     }
@@ -3214,12 +3216,16 @@ export function createAuthoringHandler(
       if (lease) headers.set("x-vera-write-session", lease);
     }
     const query = historyRoute || isPageAuthoring || isSettingsBrowserRead(path, request.method) || presenterTakes || presenterMedia ? url.search : "";
-    return await projects(new Request(`${origin}/v1${path}${query}`, {
+    const response = await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
       ...(presenterMedia && { signal: request.signal }),
       body: request.body ? await request.arrayBuffer() : null,
     }));
+    if (presenterMedia && path.endsWith("/preview") && response.ok) {
+      response.headers.append("Set-Cookie", presenterVideoCookie(authorization, origin, url.pathname + "/video"));
+    }
+    return response;
   };
   return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody, closePreview: () => preview?.close() };
 }

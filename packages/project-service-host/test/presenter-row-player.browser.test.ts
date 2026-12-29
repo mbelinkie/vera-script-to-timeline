@@ -55,7 +55,7 @@ async function open(h: Awaited<ReturnType<typeof takesFixture>>, recordings: Pic
       return (data.at(-1) ?? 0) * 32768 / 1000;
     } };
     Object.assign(window, { presenterProbe: probe });
-    const connect = AudioNode.prototype.connect;
+    const connect = Object.getOwnPropertyDescriptor(AudioNode.prototype, "connect")?.value as typeof AudioNode.prototype.connect;
     Object.defineProperty(AudioNode.prototype, "connect", { value(this: AudioNode, target: AudioNode | AudioParam, ...args: number[]) {
       if (target instanceof AudioDestinationNode && this.context instanceof AudioContext && !analysers.has(this.context)) {
         const analyser = this.context.createAnalyser();
@@ -66,7 +66,7 @@ async function open(h: Awaited<ReturnType<typeof takesFixture>>, recordings: Pic
       }
       return Reflect.apply(connect, this, [target, ...args]) as unknown;
     } });
-    const resume = AudioContext.prototype.resume;
+    const resume = Object.getOwnPropertyDescriptor(AudioContext.prototype, "resume")?.value as typeof AudioContext.prototype.resume;
     AudioContext.prototype.resume = function () {
       if (!probe.contexts.includes(this)) probe.contexts.push(this);
       return probe.block ? Promise.reject(new Error("Synthetic browser sound block")) : resume.call(this);
@@ -82,12 +82,20 @@ async function open(h: Awaited<ReturnType<typeof takesFixture>>, recordings: Pic
     const recording = recordings.find(recording => recording.recordingId === id);
     if (!recording || offline.has(id!)) { await route.fulfill({ status: 409, json: { error: "offline" } }); return; }
     if (!file) {
-      await route.fulfill({ json: { frameRate: { numerator: 24000, denominator: 1001 }, frameCount: 479,
-        atFrameZero: { video: recording.hasPicture ? time(0) : null, audio: time(0) }, audioDuration: time(20) } });
+      const videoPath = new URL(route.request().url()).pathname + "/video";
+      await route.fulfill({ headers: { "set-cookie": "synthetic_video=ready; Path=" + videoPath + "; HttpOnly; SameSite=Strict" },
+        json: { frameRate: { numerator: 24000, denominator: 1001 }, frameCount: 479,
+          atFrameZero: { video: recording.hasPicture ? time(0) : null, audio: time(0) }, audioDuration: time(20) } });
       return;
     }
     if (file === "waveform") {
       await route.fulfill({ json: { windowMs: 20, peaks: Array.from({ length: 1000 }, () => [10000]) } });
+      return;
+    }
+    const headers = await route.request().allHeaders();
+    if (file === "video" && (!headers.cookie?.includes("synthetic_video=ready") ||
+      headers["sec-fetch-dest"] !== "video" || headers["sec-fetch-site"] !== "same-origin")) {
+      await route.fulfill({ status: 403 });
       return;
     }
     const bytes = file === "video" ? video : audio;
