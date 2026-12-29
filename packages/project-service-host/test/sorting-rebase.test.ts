@@ -85,3 +85,29 @@ describe("#829 Sorting trial rebase", () => {
     expect(sortingConflict(script(["a"]), script([]), [])).toBeNull();
   });
 });
+
+describe("#2241 outgoing Sorting sources", () => {
+  const stash = (rowIds: string[]) => [{ kind: "command", command: { kind: "stash_rows", rowIds, bundleId: "pending" } }];
+  it("treats outgoing rows as both moved and edited, preserving unrelated peer words", () => {
+    const baseline = script(["a", "b", "c", "d"]);
+    expect(sortingTouchedIds(baseline, stash(["b", "c"]))).toEqual({ moved: new Set(["b", "c"]), edited: new Set(["b", "c"]) });
+    expect(sortingConflict(baseline, { activeDraft: { blocks: [row("a", "new"), row("b"), row("c"), row("d")] } }, stash(["b", "c"]))).toBeNull();
+    expect(sortingConflict(baseline, { activeDraft: { blocks: [row("a"), row("b", "new"), row("c"), row("d")] } }, stash(["b", "c"]))).toEqual({ rowIds: ["b"] });
+    expect(sortingConflict(baseline, script(["b", "a", "c", "d"]), stash(["b", "c"]))).toEqual({ rowIds: ["b"] });
+    expect(sortingConflict(baseline, script(["a", "c", "d"], [row("b")]), stash(["b", "c"]))).toEqual({ rowIds: ["b"] });
+    expect(sortingConflict(baseline, script(["a", "c", "d"]), stash(["b", "c"]))).toEqual({ rowIds: ["b"] });
+  });
+  it("detects crossing a section boundary even when a heading, not the row, moved", () => {
+    const baseline = script(["S1", "a", "b", "S2", "c", "d"]);
+    const head = script(["S1", "S2", "a", "b", "c", "d"]);
+    expect(sortingConflict(baseline, head, stash(["b"]))).toEqual({ rowIds: ["b"] });
+  });
+  it("lets a plain move follow a heading a peer adds or deletes above its row", () => {
+    const plain = script(["S1", "a", "b"]), headed = script(["S1", "a", "S2", "b"]);
+    for (const [baseline, head] of [[plain, headed], [headed, plain]] as const) {
+      expect(sortingConflict(baseline, head, [move(["b"], null, "a")])).toBeNull();
+      expect(sortingConflict(baseline, head, [move(["b"], null, "a"), ...stash(["b"])])).toEqual({ rowIds: ["b"] });
+      expect(sortingConflict(baseline, head, [move(["b"], null, "a"), ...stash(["a"])])).toBeNull();
+    }
+  });
+});
