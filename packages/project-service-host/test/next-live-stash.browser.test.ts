@@ -690,9 +690,46 @@ it("#2429 folds only a note's descendants with click, Enter and Space, independe
   });
 }, 120_000);
 
+// Keep the same commit-to-ready bound on both the ordinary reload control and
+// the action journey. If it expires, distinguish an error page from an app still loading.
+async function reloadStashSection(page: Page, sectionId: string, errors: string[]) {
+  const began = Date.now();
+  await page.reload({ waitUntil: "commit" });
+  try {
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      frame: document.querySelector("#next-frame")?.getAttribute("data-state"),
+      status: document.querySelector("#next-status")?.textContent,
+      readyState: document.readyState,
+    })).catch(() => null);
+    throw new Error(`Stash reload after ${Date.now() - began}ms: ${JSON.stringify({ state, errors })}`, { cause: error });
+  }
+  await page.locator(`[data-sechead="${sectionId}"]`).filter({ hasText: "Ideas" }).waitFor();
+}
+
+// #2268: a saved named section must also reload on the unwired baseline.
+// This control uses the same persisted section shape without depending on the new UI.
+it("#2268 reloads a previously saved named Stash section", async () => {
+  await studio(["Script stays"], async ({ h, open, errors }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const before = await saved(), sectionId = randomUUID();
+    const result = applyRowEditV2(before.document, before.document.rowEditRevision ?? 0,
+      { kind: "create_stash_section", sectionId, title: "Ideas" });
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document: result.document });
+    const persisted = await saved();
+    const page = await open("owner", "&panel=stash");
+    await page.locator(`[data-sechead="${sectionId}"]`).filter({ hasText: "Ideas" }).waitFor();
+    await reloadStashSection(page, sectionId, errors);
+    expect(await saved()).toEqual(persisted);
+  });
+}, 90_000);
+
 // #2268: named Stash sections use the real saved writer, not a local-only heading.
 it("#2268 creates, renames and removes empty Stash sections with cancellation and one Undo each", async () => {
-  await studio(["Script stays"], async ({ h, open }) => {
+  await studio(["Script stays"], async ({ h, open, errors }) => {
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
     const sections = async () => (await saved()).document.stashSections ?? [];
     const page = await open("owner", "&panel=stash");
@@ -785,10 +822,15 @@ it("#2268 creates, renames and removes empty Stash sections with cancellation an
     await undoFocused(page);
     await page.locator("[data-undo]").click();
     await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
-    await page.reload({ waitUntil: "commit" });
-    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    // A server-side revision can become visible before the Undo redraw finishes.
+    // Reload the acknowledged, rendered heading, not a page still doing Undo work.
+    await page.locator(`[data-sechead="${renamedId}"]`).filter({ hasText: "Ideas" }).waitFor();
+    await page.locator('#next-frame[data-save="saved"]').waitFor();
+    const beforeReload = await saved();
+    await reloadStashSection(page, renamedId, errors);
     await sectionMenu.waitFor();
     expect(await menu.count()).toBe(0);
+    expect(await saved()).toEqual(beforeReload);
 
     // A refused blur must release the overlay and preserve the unsaved title
     // in the existing pending-input status rather than hide the heading.
