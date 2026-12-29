@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, type RowEditCommandV2 } from "@vera/contracts/authoring-v2-rows";
@@ -21,7 +20,7 @@ function checkWords(document: ScriptDocumentV2, expected: string[][], action: st
     assert.ok(row.type === "narration");
     return row.text.split(/\s+/u);
   }));
-  assert.deepEqual(stash, parked, "Stash words differ");
+  assert.deepEqual(stash, parked, `${action} Stash: expected ${JSON.stringify(parked)}, got ${JSON.stringify(stash)}`);
   assert.deepEqual(actual, expected, `${action}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 }
 
@@ -69,6 +68,15 @@ type Step = {
   id: number;
 };
 
+function available(rowCount: number, count: number, hasStash: boolean) {
+  const choices: Step["kind"][] = ["type", "same", "undo", "redo", "offline", "reload", "duplicate", "restart", "checkpoint"];
+  if (rowCount > 1) choices.push("different", "join", "move");
+  if (rowCount > 1 && !hasStash) choices.push("stash");
+  if (hasStash) choices.push("unstash");
+  if (count > 1) choices.push("delete", "split");
+  return choices;
+}
+
 function generator(seed: number) {
   let state = seed;
   function pick(bound: number) {
@@ -80,11 +88,7 @@ function generator(seed: number) {
   return (draft: string[][], parked: string[][], id: number): Step => {
     const row = pick(draft.length);
     const count = draft[row]!.length;
-    const choices: Step["kind"][] = ["type", "same", "undo", "redo", "offline", "reload", "duplicate", "restart", "checkpoint"];
-    if (draft.length > 1) choices.push("different", "join", "move");
-    if (draft.length > 1 && !parked.length) choices.push("stash");
-    if (parked.length) choices.push("unstash");
-    if (count > 1) choices.push("delete", "split");
+    const choices = available(draft.length, count, parked.length > 0);
     const kind = choices[pick(choices.length)]!;
     const at = kind === "split" ? 1 + pick(count - 1) : kind === "delete" ? pick(count) : pick(count + 1);
     return { kind, by: pick(2) === 0 ? 0 : 1, row, at, id };
@@ -156,7 +160,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
     });
     const verify = (action: string) => {
       for (const client of clients) {
-        assert.equal(client.state, "synced", client.failure);
+        assert.equal(client.state, "synced", `${action}: ${client.failure ?? client.state}`);
         assert.equal(client.updateRefusals, 0);
         checkWords(documentOf(client), draft, action, parked);
       }
@@ -170,7 +174,14 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
       const other = by === 0 ? 1 : 0;
       const client = clients[by], peer = clients[other];
       const word = (who: number) => (who === 0 ? "alice" : "bob") + id;
-      const words = draft[row]!;
+      // Removing a step can also remove a later gesture's target. Never
+      // report an invalid replay (e.g. appending past the end) as a witness.
+      const words = draft[row];
+      assert.ok(words && available(draft.length, words.length, parked.length > 0).includes(kind), "invalid replay target");
+      if (kind === "delete" || kind === "split") assert.ok(at < words.length, "invalid replay range");
+      else if (!["move", "join", "stash", "unstash", "checkpoint", "restart"].includes(kind)) {
+        assert.ok(at <= words.length, "invalid replay gap");
+      }
       const blocks = rows(client);
       const rowId = blocks[row]!.id;
       const sectionId = h.document.activeDraft.blocks[0]!.id;
@@ -332,7 +343,7 @@ it("finds the shortest replay even when dropping one step at a time gets stuck",
 
 function signature(error: unknown) {
   if (!(error instanceof Error)) return String(error);
-  return error.message.split(/: expected |\n/u)[0];
+  return error.message.split(/: expected |\n/u)[0]?.replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/giu, "id");
 }
 
 // From packages/project-collaboration, e.g.
@@ -359,4 +370,4 @@ it("preserves both writers' words through seeded live editing", async () => {
     for (const { kind } of trace) counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
   console.log(`Seeds ${first}..${first + runs - 1}`, Object.fromEntries(counts));
-}, process.env.VERA_EDIT_RUNS ? 2_000_000_000 : 55_000);
+}, process.env.VERA_EDIT_RUNS || process.env.VERA_EDIT_SEED ? 2_000_000_000 : 55_000);
