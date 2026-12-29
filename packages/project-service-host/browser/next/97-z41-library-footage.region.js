@@ -5,6 +5,7 @@ import { shouldMountLibrary } from "./z40-library.js";
 export default {
   id: "z41-library-footage",
   styleOrder: 141,
+  backgroundRead: true,
   shouldLoadStyles: ctx => shouldMountLibrary(ctx) && ctx.savedProject?.libraryFootage?.status === "available",
   styles: ["z41-footage-base.generated.css", "z41-library.css"],
   async read(ctx, get) {

@@ -176,7 +176,7 @@ const mounted = new WeakSet();
 export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   const list = ctx.slots.get("libraryQuotes");
   const saved = ctx.savedProject;
-  if (!list || !saved) return;
+  if (!list || !saved || saved.libraryPending) return;
   if (owners.has(list) || list.querySelector("[data-z42-card]")) throw new Error("Duplicate Z42 card owner");
   owners.add(list);
   let disposed = false, nodes = [], drawn = null, handedOver = false;

@@ -436,7 +436,7 @@
       "id": "stash.attachment-preview-thumb",
       "area": "library",
       "control": "Open a note's attached footage from its picture",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
       "sites": [
         "z44-stash.js#z44Inert"
       ]
@@ -445,7 +445,7 @@
       "id": "stash.attachment-preview-title",
       "area": "library",
       "control": "Open a note's attached footage from its title",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
       "sites": [
         "z44-stash.js#z44Inert"
       ]
@@ -454,7 +454,7 @@
       "id": "stash.clip-open",
       "area": "library",
       "control": "Open a Stash clip from its picture or title",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
       "sites": [
         "z44-stash.js#z44Inert"
       ]
@@ -490,7 +490,7 @@
       "id": "settings.resolve.check",
       "area": "header-settings",
       "control": "Check Resolve again",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2431",
       "sites": [
         "project-settings-sections.js#resolveRow"
       ]
@@ -553,7 +553,7 @@
       "id": "settings.members.invite-email",
       "area": "header-settings",
       "control": "Invite email input (projects kept in the VERA catalog)",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
       "sites": [
         "project-settings-sections.js#members"
       ]
@@ -562,7 +562,7 @@
       "id": "settings.members.invite-role",
       "area": "header-settings",
       "control": "Invitation role choice",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
       "sites": [
         "project-settings-sections.js#members"
       ]
@@ -571,7 +571,7 @@
       "id": "settings.members.invite",
       "area": "header-settings",
       "control": "Send invitation",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
       "sites": [
         "project-settings-sections.js#members"
       ]
@@ -580,7 +580,7 @@
       "id": "settings.members.change-role",
       "area": "header-settings",
       "control": "Change member role",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
       "sites": [
         "project-settings-sections.js#loadRoster"
       ]
@@ -604,15 +604,6 @@
       ]
     },
     {
-      "id": "settings.pace.measured",
-      "area": "header-settings",
-      "control": "Measured narration pace from footage",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2257",
-      "sites": [
-        "project-settings-sections.js#script"
-      ]
-    },
-    {
       "id": "settings.paid.prefer-captions",
       "area": "header-settings",
       "control": "Prefer source captions",
@@ -627,16 +618,7 @@
       "control": "Lower third template",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2264",
       "sites": [
-        "project-settings-sections.js#template"
-      ]
-    },
-    {
-      "id": "settings.templates.quote",
-      "area": "header-settings",
-      "control": "Quote box template",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2264",
-      "sites": [
-        "project-settings-sections.js#template"
+        "project-settings-sections.js#video"
       ]
     },
     {
@@ -778,7 +760,7 @@
       "id": "stash.note-fold",
       "area": "library",
       "control": "Fold a Stash note and the items under it",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2429",
       "sites": [
         "z44-stash.js#z44Inert"
       ]
@@ -790,15 +772,6 @@
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1257",
       "sites": [
         "z51-library-picker.js#refresh"
-      ]
-    },
-    {
-      "id": "script.card.graphic.menu",
-      "area": "cards-clips",
-      "control": "Actions menu (⋯) on a Lower third or other graphic card",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2225",
-      "sites": [
-        "z33-graphics.js#createGraphicCard"
       ]
     }
   ],
@@ -948,7 +921,8 @@
     "script.card.menu.not-editing": [
       "z30-on-camera.js#renderCamera",
       "z31-footage.js#createFootageCard",
-      "z32-card-renderer.js#createZ32Card"
+      "z32-card-renderer.js#createZ32Card",
+      "z33-graphics.js#createGraphicCard"
     ],
     "script.card.camera.not-editing": [
       "z30-on-camera.js#renderCamera",

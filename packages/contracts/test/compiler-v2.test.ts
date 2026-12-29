@@ -6143,3 +6143,25 @@ describe("#943 compiler encodedBars intent", () => {
     ]);
   });
 });
+
+it("places a production note at the exact graphic overlay, not the picture underneath or payload alias", () => {
+  const { doc, deps, overlay } = lowerThirdFixture({
+    country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+  });
+  const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+  deps.narrationTimingMaps[0]!.tokens[0].startTime = { numerator: 1, denominator: 4 };
+  if (overlay.payload.kind !== "visual") throw new Error("Expected graphic");
+  const result = compileTimelineV2(doc, { ...deps, productionNotes: [
+    { threadId: id(900), note: "Review lower third", status: "attached",
+      anchor: { kind: "card", blockId: row.id, cardId: overlay.id } },
+    { threadId: id(901), note: "Wrong alias", status: "attached",
+      anchor: { kind: "card", blockId: row.id, cardId: overlay.payload.payloadId } },
+  ] });
+  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+  const graphic = result.manifest.events.find(event => event.provenance.overlayEventId === overlay.id)!;
+  const marker = result.manifest.events.find(event => event.marker?.supportingItemId === id(900));
+  expect(graphic.recordRange.startFrame).toBe(6);
+  expect(marker?.recordRange.startFrame).toBe(graphic.recordRange.startFrame);
+  expect(result.manifest.events.some(event => event.marker?.supportingItemId === id(901))).toBe(false);
+  expect(result.report.diagnostics.some(item => item.code === "PRODUCTION_NOTE_OMITTED" && item.entity.id === id(901))).toBe(true);
+});

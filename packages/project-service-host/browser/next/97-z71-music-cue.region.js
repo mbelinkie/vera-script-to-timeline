@@ -62,7 +62,7 @@ function composeLive(ctx, root, basis, saved, model) {
   const find = name => root.querySelector('[data-f="' + name + '"]');
   let body = root.children[1];
   const say = message => {
-    const note = body.querySelector('[id="z71-fade-note"]');
+    const note = body.querySelector('[id="s17-fdn"]');
     if (note) (note.children[0]?.tagName ? note.children[0] : note).textContent = message;
   };
   const waves = new AbortController(), editable = [];

@@ -73,6 +73,7 @@ import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp } f
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
 import { assertRenderPresetChanges, viewRenderPresets, type ProjectRenderPresetsView, type ReadRenderPresetInventory } from "./render-presets.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
+import { presenterPaceSamples } from "./presenter-recordings.js";
 import {
   checkedIdeas, checkedPromotionPositionV1, emptyIdeasV1, promoteIdeaToNoteV1,
   type IdeaOutlineV1, type IdeaItemV1,
@@ -908,6 +909,22 @@ export class ProjectDocumentService {
     catch { throw new ProjectDocumentInputError("Selected quote template is unavailable for this project."); }
   }
 
+  private async assertMeasuredPace(db: SqlClient, projectId: string, next: ProjectSettings | undefined,
+    previous?: ProjectSettings | null): Promise<void> {
+    const pace = next?.schemaVersion === "authoring-project-settings/v2" ? next.narrationPace : undefined;
+    if (!pace?.measured) return;
+    const prior = previous?.schemaVersion === "authoring-project-settings/v2" ? previous.narrationPace : undefined;
+    // Existing settings can still be edited or switched back to manual without their old sample.
+    const measured = pace.measured;
+    if (prior?.measured && fingerprint(prior.measured) === fingerprint(measured) &&
+        (pace.source === "manual" || prior.source === "measured")) return;
+    const [sample] = await presenterPaceSamples(db, projectId, measured.sampleMediaReferenceId);
+    if (!sample || measured.durationMs !== sample.durationMs || measured.spokenWords !== sample.spokenWords ||
+        measured.wordsPerMinute !== sample.wordsPerMinute || sample.wordsPerMinute < 60 || sample.wordsPerMinute > 260) {
+      throw new ProjectDocumentInputError("Measured pace does not match a usable presenter take in this project.");
+    }
+  }
+
   private async transaction<T>(operation: (db: SqlClient) => Promise<T>,
     isolation: "SERIALIZABLE" | "READ COMMITTED" = "SERIALIZABLE"): Promise<T> {
     return await retryTransaction(async () => {
@@ -1738,6 +1755,7 @@ export class ProjectDocumentService {
       assertPageWrites(undefined, document.document);
       await this.assertQuoteDefault(projectId, creator, settings?.settings);
       await this.assertCountdown(projectId, creator, settings?.settings);
+      await this.assertMeasuredPace(db, projectId, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",
@@ -3163,6 +3181,7 @@ export class ProjectDocumentService {
       }
       const previous = current ? verifiedSettingsRow(projectId, current) : null;
       assertTransitionDefaultsRetained(previous, settings.settings);
+      await this.assertMeasuredPace(db, projectId, settings.settings, previous);
       await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, settings.settings, previous);
       await this.assertQuoteDefault(projectId, actor, settings.settings);
       await this.assertCountdown(projectId, actor, settings.settings, previous);
@@ -3217,10 +3236,12 @@ export class ProjectDocumentService {
       }
       const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, nextValue);
       assertTransitionDefaultsRetained(headDoc, next.settings);
+      await this.assertMeasuredPace(db, projectId, next.settings, headDoc);
       if (key === "renderPresets") {
         await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, next.settings, headDoc);
       }
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
+      if (key === "quoteTemplateProjectRevisionId") await this.assertQuoteDefault(projectId, actor, next.settings);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,
         digest: next.digest, setting: key, value: settingValue(next.settings, key), duplicateDelivery: false };

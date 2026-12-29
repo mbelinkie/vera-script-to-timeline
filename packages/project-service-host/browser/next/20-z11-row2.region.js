@@ -149,6 +149,7 @@ export default {
       ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
       return;
     }
+    if (saved.libraryPending) return;
     // The Library count needs the quote catalog too: the same authorized read
     // Z42 makes. Until it settles (or if it fails) the visible-path count is left out.
     let proof = "";
