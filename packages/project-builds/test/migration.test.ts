@@ -21,6 +21,7 @@ import {
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
   PROJECT_BUILDS_MIGRATION_DIGEST,
+  UPDATE_APPLY_MIGRATION, UPDATE_APPLY_MIGRATION_DIGEST,
 } from "../src/migration.js";
 
 // PGlite cold initialization on the mounted test filesystem is slower than RAM.
@@ -158,7 +159,12 @@ describe("forward-only checksum-pinned build schema", () => {
       [BUILD_REQUEST_EMAIL_MIGRATION],
     );
     expect(emailReceipt.rows[0]?.checksum).toBe(BUILD_REQUEST_EMAIL_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 12);
+    const updateReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations " +
+        "WHERE migration_name=$1", [UPDATE_APPLY_MIGRATION],
+    );
+    expect(updateReceipt.rows[0]?.checksum).toBe(UPDATE_APPLY_MIGRATION_DIGEST);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 13);
   });
 
   it("adds production notes to an existing database without touching old builds", async () => {
