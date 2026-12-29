@@ -156,6 +156,8 @@ export function mountPageCapture(root, payload, edits, card = {}, frame) {
       if (play) session.dispose = mountArticlePlayer(frame, projection, () => closeArticle());
       else session.dispose = mountYouTubePresentationEditor({ frame, card: { ...card, title: card.detail ?? card.rowName ?? "Saved article" },
         projection, current, onDone: () => { void finishEditor(); },
+        // Escape only looks: the offered zoom is saved by Done alone.
+        onLeave: () => closeArticle(),
         articlePreview: { createClock: createArticlePreviewClock, paint: paintArticleFrame },
         commit: (before, frames, groups, label) => transact(before, () => edits.setArticlePresentation(card, before, frames, groups, label, null)),
         history: (before, direction) => transact(before, () => edits.articleHistory(card, before, direction)),

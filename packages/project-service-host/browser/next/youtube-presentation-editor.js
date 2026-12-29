@@ -22,7 +22,7 @@ const DIVIDER = 8;
 
 // One session owns the acknowledged projection, transient drafts and both surfaces.
 // The shared writer owns persistence and history; no second document or clock.
-export function createPresentationEditorController({ projection, current, publish, intent, close, preferred, commit, history, historyAvailable = () => false, newId = () => crypto.randomUUID() }) {
+export function createPresentationEditorController({ projection, current, publish, intent, close, leave = close, preferred, commit, history, historyAvailable = () => false, newId = () => crypto.randomUUID() }) {
   let saved, timeline, ready, edgeTimeline;
   const adopt = value => {
     projection = value; saved = value.saved;
@@ -396,13 +396,15 @@ export function createPresentationEditorController({ projection, current, publis
     resize(available) { return appliedInspectorWidth(width, available, MIN_CANVAS, DIVIDER); },
     setWidth(value) { if (active()) width = preferredInspectorWidth(value); return width; },
     done() { if (!active() || transaction) return; cancel(); disposed = true; close(); },
+    /** Escape: close without finishing. Edits already made stay saved. */
+    leave() { if (!active() || transaction) return; cancel(); disposed = true; leave(); },
     dispose() { disposed = true; transaction = pending = gesture = draft = edgeGesture = cameraDraft = cameraGuides = null; },
   };
 }
 
 // Position within the script workspace, not over or in the existing Library.
 // The article card passes its own estimated preview, so this editor never loads article code for YouTube.
-export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, commit, history, historyAvailable, articlePreview }) {
+export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, onLeave = onDone, commit, history, historyAvailable, articlePreview }) {
   const doc = frame.ownerDocument, win = doc.defaultView;
   const abort = new win.AbortController();
   const listen = (node, type, fn) => node.addEventListener(type, fn, { signal: abort.signal });
@@ -507,7 +509,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     onPause() { haltPreview(); if (clockAvailable()) paintTransport(); },
   };
   const controller = createPresentationEditorController({ projection, current: () => !disposed && current(),
-    preferred, close: onDone, publish: render, commit, history, historyAvailable,
+    preferred, close: onDone, leave: onLeave, publish: render, commit, history, historyAvailable,
     intent: detail => {
       // Camera editing retains the exact versioned intent boundary.
       shell.dispatchEvent(new win.CustomEvent("vera:youtube-presentation-intent", { bubbles: true, detail }));
@@ -776,7 +778,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   listen(shell, "keydown", event => {
     if (event.key === "Escape") {
       if (controller.hasDraft()) { event.preventDefault(); controller.cancel(); }
-      else if (!event.defaultPrevented) { event.preventDefault(); controller.done(); }
+      else if (!event.defaultPrevented) { event.preventDefault(); controller.leave(); }
     }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[zZ]$/.test(event.key)) {
       event.preventDefault(); controller.history(event.shiftKey ? "redo" : "undo");

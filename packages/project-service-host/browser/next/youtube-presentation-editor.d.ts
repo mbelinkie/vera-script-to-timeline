@@ -52,6 +52,7 @@ export function createPresentationEditorController(args: {
   publish: (snapshot: Snapshot) => void;
   intent: (intent: PresentationEditorIntent) => void;
   close: () => void;
+  leave?: () => void;
   preferred?: number;
   newId?: () => string;
 } & Editing): {
@@ -72,6 +73,7 @@ export function createPresentationEditorController(args: {
   resize(available: number): number | null;
   setWidth(value: unknown): number;
   done(): void;
+  leave(): void;
   dispose(): void;
 };
 export function mountYouTubePresentationEditor(args: {
@@ -80,6 +82,8 @@ export function mountYouTubePresentationEditor(args: {
   projection: YouTubePresentationProjection;
   current: () => boolean;
   onDone: () => void;
+  /** Escape. Leaves without finishing; the same as onDone when absent. */
+  onLeave?: () => void;
   /** Supplied only by the article card: its estimated, silent preview. */
   articlePreview?: {
     createClock: (use: { startSeconds: number; endSeconds: number } | undefined) => {

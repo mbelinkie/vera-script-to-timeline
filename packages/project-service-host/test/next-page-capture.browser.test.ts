@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it, vi } from "vitest";
 import type { LocalPageCaptureIdentityV2 } from "@vera/contracts/v2";
+import { PageAuthoringService, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import { accountFixture } from "./account-fixture.js";
 import { caret, prose, savedTexts, studio, type Studio } from "./next-live-studio.js";
@@ -57,6 +58,29 @@ async function addCard(page: Page, row: string, end = 17) {
   await page.locator('[data-cmt-selbtn="visual"]').click();
   await page.locator('[data-z51-selection-menu] [data-z51-action="select:capture"]').click();
   await page$(page, "toggle").waitFor();
+}
+
+/** Draws a highlight box on the page picture for one word, each further right and down than the last. */
+async function drawHighlight(page: Page, word: string, i: number) {
+  const editor = page.getByRole("dialog", { name: "Page presentation editor" });
+  const canvas = editor.getByLabel("YouTube source page", { exact: true });
+  await editor.getByLabel("Words", { exact: true }).getByRole("button", { name: word, exact: true }).click();
+  await editor.getByRole("group", { name: "Word actions" }).getByRole("button", { name: "Add highlight" }).click();
+  await expect.poll(() => canvas.getAttribute("data-mode"), patient).toBe("draw");
+  await editor.getByText("Text selection is unavailable for this saved picture. You can still draw a highlight box.").waitFor();
+  const image = canvas.locator(".yt-viewport__image");
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth), patient).toBeGreaterThan(0);
+  const pageBox = (await image.boundingBox())!, viewBox = (await canvas.boundingBox())!;
+  const left = Math.max(pageBox.x, viewBox.x), top = Math.max(pageBox.y, viewBox.y);
+  const width = Math.min(pageBox.x + pageBox.width, viewBox.x + viewBox.width) - left;
+  const height = Math.min(pageBox.y + pageBox.height, viewBox.y + viewBox.height) - top;
+  expect(width).toBeGreaterThan(100);
+  expect(height).toBeGreaterThan(60);
+  const x = left + width * (.2 + .25 * i), y = top + height * (.25 + .2 * i);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + width * .16, y + height * .12, { steps: 6 });
+  await page.mouse.up();
 }
 
 it("a page is captured, previewed, placed, reloaded, refreshed, compared, switched and undone", async () => {
@@ -252,9 +276,17 @@ it("article presentation opens from a saved card, preserves presets and highligh
     await player.getByText(/Estimated timing/).waitFor();
     await player.getByRole("button", { name: "Close", exact: true }).click();
     await player.waitFor({ state: "detached" });
-    // Done keeps the zoom that was offered, as one step.
+    // Escape only looks: the editor closes and the offered zoom is not saved.
+    const contents = async () => (await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!)).document.liveContentHash;
+    const before = await contents();
+    await open();
+    await page.keyboard.press("Escape");
+    await editor.waitFor({ state: "detached" });
+    // Opening again waits for any save the close had started.
     await open();
     expect(await saved()).toBeUndefined();
+    expect(await contents()).toBe(before);
+    // Done keeps the zoom that was offered, as one step.
     await action("Done").click();
     await editor.waitFor({ state: "detached" });
     await expect.poll(async () => (await saved())?.frames.map(frame => frame.preset), patient).toEqual(["wide", "top_center"]);
@@ -275,25 +307,8 @@ it("article presentation opens from a saved card, preserves presets and highligh
     await settled();
     await expect.poll(async () => (await saved())?.frames[0]?.preset, patient).toBe("wide");
 
-    const canvas = editor.getByLabel("YouTube source page", { exact: true });
     for (const [i, word] of ["jury", "public"].entries()) {
-      await editor.getByLabel("Words", { exact: true }).getByRole("button", { name: word, exact: true }).click();
-      await editor.getByRole("group", { name: "Word actions" }).getByRole("button", { name: "Add highlight" }).click();
-      await expect.poll(() => canvas.getAttribute("data-mode"), patient).toBe("draw");
-      await editor.getByText("Text selection is unavailable for this saved picture. You can still draw a highlight box.").waitFor();
-      const image = canvas.locator(".yt-viewport__image");
-      await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth), patient).toBeGreaterThan(0);
-      const pageBox = (await image.boundingBox())!, viewBox = (await canvas.boundingBox())!;
-      const left = Math.max(pageBox.x, viewBox.x), top = Math.max(pageBox.y, viewBox.y);
-      const width = Math.min(pageBox.x + pageBox.width, viewBox.x + viewBox.width) - left;
-      const height = Math.min(pageBox.y + pageBox.height, viewBox.y + viewBox.height) - top;
-      expect(width).toBeGreaterThan(100);
-      expect(height).toBeGreaterThan(60);
-      const x = left + width * (.2 + .25 * i), y = top + height * (.25 + .2 * i);
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-      await page.mouse.move(x + width * .16, y + height * .12, { steps: 6 });
-      await page.mouse.up();
+      await drawHighlight(page, word, i);
       await settled();
       await expect.poll(async () => (await saved())?.groups.length, patient).toBe(i + 1);
     }
@@ -347,3 +362,62 @@ it("article presentation opens from a saved card, preserves presets and highligh
     await expect.poll(() => saved(), patient).toEqual(all);
   });
 }, 180_000);
+
+it("a newer capture too short for a saved highlight is refused on the card, and the article keeps its capture", async () => {
+  const text = "The jury and the public disagreed about the evidence today";
+  await capturing([text], async (s, seed) => {
+    const page = await s.open("editor");
+    await addCard(page, s.rows[0]!, text.length);
+    await page$(page, "toggle").click();
+    await page$(page, "url").fill("https://capture.example.org/article");
+    await page$(page, "capture").click();
+    await seed.complete(await queuedJob(s));
+    await page$(page, "place").click();
+    await expect.poll(async () => (await identities(s)).length, patient).toBe(1);
+    const [pin] = await identities(s);
+    const presentations = async () => (await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!)).document.activeDraft.blocks
+      .flatMap(row => row.type === "narration" ? row.primaryVisualSequence?.slots ?? [] : [])
+      .flatMap(slot => slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.articlePresentation
+        ? [slot.payload.articlePresentation] : []);
+    await page$(page, "presentation").click();
+    const editor = page.getByRole("dialog", { name: "Page presentation editor" });
+    await expect.poll(() => editor.getAttribute("aria-busy"), patient).toBe("false");
+    await drawHighlight(page, "jury", 1);
+    await expect.poll(async () => (await presentations())[0]?.groups.length, patient).toBe(1);
+    await expect.poll(() => editor.getAttribute("aria-busy"), patient).toBe("false");
+    await editor.getByRole("button", { name: "Done", exact: true }).click();
+    await editor.waitFor({ state: "detached" });
+    const kept = await presentations();
+    expect(kept[0]!.frames).toHaveLength(2);
+    // The new picture ends where the highlight starts. Positions are saved at a third of its pixels.
+    const height = Math.floor(kept[0]!.groups[0]!.boxes[0].y) * 3;
+    expect(height).toBeGreaterThan(0);
+
+    // Today's capture browser always saves 3840×2160, so the shorter height is supplied where
+    // the verified capture enters the document. The refusal, its reply and the card are real.
+    const apply = Reflect.get(PageAuthoringService.prototype, "apply");
+    const shorter = vi.spyOn(PageAuthoringService.prototype, "apply").mockImplementation(function (this: PageAuthoringService, ...args) {
+      const port = Reflect.get(this, "port") as PageAuthoringPort;
+      const stageLocal: PageAuthoringPort["stageLocal"] = async (...given) => {
+        const local = await port.stageLocal(...given);
+        return { ...local, height, region: { ...local.region, height } };
+      };
+      return apply.apply(new PageAuthoringService(Reflect.get(this, "documents") as ProjectDocumentService, { ...port, stageLocal }), args);
+    });
+    if (await page$(page, "toggle").getAttribute("aria-expanded") === "false") await page$(page, "toggle").click();
+    await page$(page, "refresh").click();
+    await seed.complete(await queuedJob(s));
+    await page$(page, "compare").click();
+    await page$(page, "use").click();
+    await page.locator(".z32-page-failed").waitFor();
+    expect(await page.locator(".z32-page-failed").innerText()).toContain(
+      "A highlight or camera move falls outside the new capture. Move or delete it in Cues and framing, then try again.");
+    expect(shorter).toHaveBeenCalledOnce();
+    shorter.mockRestore();
+    expect(await identities(s)).toEqual([pin]);
+    expect(await presentations()).toEqual(kept);
+    // The writer can still open the shot that was kept.
+    await page$(page, "presentation").click();
+    await expect.poll(() => editor.getAttribute("aria-busy"), patient).toBe("false");
+  });
+}, 120_000);
