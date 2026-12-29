@@ -1,4 +1,3 @@
-import { createArticlePreviewClock, paintArticleFrame } from "./article-presentation-player.js";
 import { mountYouTubeViewport } from "./youtube-viewport.js";
 import { mountYoutubeTimeline, presetButton } from "./youtube-timeline.js";
 import { normalizedSupport, transitionTrimStatus } from "./youtube-trim-projection.js";
@@ -402,7 +401,8 @@ export function createPresentationEditorController({ projection, current, publis
 }
 
 // Position within the script workspace, not over or in the existing Library.
-export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, commit, history, historyAvailable }) {
+// The article card passes its own estimated preview, so this editor never loads article code for YouTube.
+export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, commit, history, historyAvailable, articlePreview }) {
   const doc = frame.ownerDocument, win = doc.defaultView;
   const abort = new win.AbortController();
   const listen = (node, type, fn) => node.addEventListener(type, fn, { signal: abort.signal });
@@ -487,7 +487,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   }
   function paintTransport() {
     if (!clockAvailable()) return;
-    paintArticleFrame(compositeContext, shot, clockInput, clock.time, composite.width, composite.height);
+    articlePreview.paint(compositeContext, shot, clockInput, clock.time, composite.width, composite.height);
     composite.hidden = false; shot.hidden = true; previewStatus.hidden = true;
     updateTimeline();
   }
@@ -535,7 +535,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     clockState = state;
     if (clockInput !== state.articlePreviewInput) {
       clockInput = state.articlePreviewInput;
-      clock = createArticlePreviewClock(clockInput?.use);
+      clock = articlePreview?.createClock(clockInput?.use) ?? null;
     }
     if (composite) composite.hidden = true;
     updateTimeline();

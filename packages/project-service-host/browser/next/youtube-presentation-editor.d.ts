@@ -80,4 +80,12 @@ export function mountYouTubePresentationEditor(args: {
   projection: YouTubePresentationProjection;
   current: () => boolean;
   onDone: () => void;
+  /** Supplied only by the article card: its estimated, silent preview. */
+  articlePreview?: {
+    createClock: (use: { startSeconds: number; endSeconds: number } | undefined) => {
+      readonly time: number; readonly playing: boolean;
+      pause(): void; seek(value: number): void; play(start: number, stop: number): void; advance(at: number): void;
+    } | null;
+    paint: (ctx: CanvasRenderingContext2D, image: HTMLImageElement, input: unknown, t: number, width: number, height: number) => void;
+  };
 } & Editing): () => void;

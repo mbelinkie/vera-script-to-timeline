@@ -1,4 +1,4 @@
-import { mountArticlePlayer } from "./article-presentation-player.js";
+import { createArticlePreviewClock, mountArticlePlayer, paintArticleFrame } from "./article-presentation-player.js";
 import { mountYouTubePresentationEditor } from "./youtube-presentation-editor.js";
 // S15 r3: add a page and follow its capture on the placement's own card. Every picture and
 // identity comes from the host's exact saved capture, never from a live webpage. The script
@@ -145,6 +145,7 @@ export function mountPageCapture(root, payload, edits, card = {}, frame) {
       if (play) session.dispose = mountArticlePlayer(frame, projection, () => closeArticle());
       else session.dispose = mountYouTubePresentationEditor({ frame, card: { ...card, title: card.detail ?? card.rowName ?? "Saved article" },
         projection, current, onDone: () => closeArticle(),
+        articlePreview: { createClock: createArticlePreviewClock, paint: paintArticleFrame },
         commit: (before, frames, groups, label) => transact(before, () => edits.setArticlePresentation(card, before, frames, groups, label, null)),
         history: (before, direction) => transact(before, () => edits.articleHistory(card, before, direction)),
         historyAvailable: direction => edits.articleHistoryAvailable(card, direction) });
