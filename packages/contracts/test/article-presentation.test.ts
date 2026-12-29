@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { articleAnchorProblem, articlePin, articlePresentationProblem } from "../src/article-presentation.js";
+import { ARTICLE_WORDS_CHANGED, articleAnchorProblem, articleOnCurrentWords, articlePin, articlePresentationProblem } from "../src/article-presentation.js";
 import { planArticleShot, sampleArticleShot, sampleArticleFrames } from "../src/article-presentation-timing.js";
 import { validateArticlePresentationStructure } from "../src/authoring-v2-structure.js";
 import type { ArticlePresentationV2, NarratedVisualPayloadV2, NarrationBlockV2, WordInpointAnchor } from "../src/generated/contracts-v2.js";
@@ -114,6 +114,30 @@ describe("recorded article timing", () => {
     expect(planArticleShot({ ...input, wordFrames: missing })).toMatch(/verified recorded word/);
     input.state.captureVersion = "stale";
     expect(planArticleShot(input)).toMatch(/exact saved capture/);
+  });
+  it("keeps cues on a respelled word, and says what to do when a cue word was removed", () => {
+    const input = setup();
+    const saved = structuredClone(input.state);
+    Object.assign(input.row, { text: "Teh news was here", version: 2 });
+    input.row.tokens[0]!.value = "Teh"; input.row.tokens[2]!.value = "was"; input.row.tokens[2]!.endOffset += 1;
+    Object.assign(input.row.tokens[3]!, { startOffset: 13, endOffset: 17 });
+    expect(articleAnchorProblem(input.state, input.row, 0, 4)).toBeTruthy();
+    const plan = planArticleShot(input);
+    if (typeof plan === "string") throw new Error(plan);
+    expect(plan.input.groups[0]).toMatchObject({ onSeconds: 8 / 24, offSeconds: 12 / 24 });
+    // Remove "news", which starts the highlight.
+    input.row.tokens.splice(1, 1);
+    input.row.text = "Teh was here";
+    Object.assign(input.row.tokens[1]!, { startOffset: 4, endOffset: 7 });
+    Object.assign(input.row.tokens[2]!, { startOffset: 8, endOffset: 12 });
+    expect(planArticleShot(input)).toBe(ARTICLE_WORDS_CHANGED);
+    expect(input.state).toEqual(saved);
+    const proposal = articleOnCurrentWords(input.state, input.row, 0, 3);
+    expect(proposal.lost).toBe(true);
+    expect(articleAnchorProblem(proposal.state, input.row, 0, 3)).toBeUndefined();
+    expect(proposal.state.groups[0]).toMatchObject({ on: { quotedWord: "Teh" }, off: { quotedWord: "was" },
+      boxes: saved.groups[0]!.boxes });
+    expect(proposal.state.frames.map(frame => frame.crop)).toEqual(saved.frames.map(frame => frame.crop));
   });
   it("refuses a hold whose next verified onset collapses to the same output frame", () => {
     const input = setup();

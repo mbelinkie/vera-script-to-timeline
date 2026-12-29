@@ -31,7 +31,7 @@ export function createPresentationEditorController({ projection, current, publis
   };
   adopt(projection);
   let edgeGesture = null, cameraDraft = null, cameraGuides = null;
-  let draft = null, transaction = null, locked = false, message = "";
+  let draft = null, transaction = null, locked = false, message = projection.notice ?? "";
   const base = () => projection.timing.status === "word" ? projection.timing.sourceBasis : null;
   let imageSrc = null, selection = null, pending = null, gesture = null, disposed = false;
   let width = preferredInspectorWidth(preferred);

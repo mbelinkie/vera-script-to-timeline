@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { it } from "vitest";
 import type { ArticlePresentationV2, NarratedVisualPayloadV2, NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import { articlePin, articleWordAnchors } from "@vera/contracts/article-presentation";
 import { pageSource } from "@vera/contracts/research-clip-client";
 import { pinNewPlacement } from "@vera/contracts/page-revision";
@@ -135,4 +136,34 @@ it("article timeline word, camera and highlight boundaries share the exact ratio
   const edited = projectArticlePresentation(args);
   assert.equal(edited.resolution.input.groups[0]!.onSeconds, edited.timeline.words[3]!.onsetSeconds);
   assert.equal(edited.resolution.input.groups[0]!.offSeconds, edited.timeline.words[6]!.onsetSeconds);
+});
+
+it("an edited article still opens after its words are respelled or removed, and saves again", () => {
+  const f = fixture();
+  let document = editPage(f.document, f.operation, { current: f.revision });
+  const saved = structuredClone(pageOccurrence(document, f.payloadId).payload.articlePresentation);
+  const type = (startOffset: number, endOffset: number, insertedText: string) => {
+    const result = applyRowEditV2(document, document.rowEditRevision ?? 0, { kind: "edit_narration_text",
+      rowId: f.row.id, startOffset, endOffset, insertedText, editId: randomUUID() });
+    assert.ok(result.ok, JSON.stringify(result.diagnostics));
+    assert.doesNotThrow(() => assertPageWrites(document, result.document));
+    document = result.document;
+    const { payload, row, start, end } = pageOccurrence(document, f.payloadId);
+    assert.deepEqual(payload.articlePresentation, saved);
+    return projectArticlePresentation({ payload, row: row!, start: start!, end: end!, documentId: document.id,
+      projectId: f.projectId, revision: 2, digest: f.digest, rowEditRevision: document.rowEditRevision ?? 0,
+      rasterBase64: "cGljdHVyZQ==", researchRevision: f.revision });
+  };
+  const respelled = type(0, 3, "won");
+  assert.equal(respelled.notice, undefined);
+  assert.equal(respelled.saved.frames[0]!.first.text, "won");
+  const removed = type(3, 7, "");
+  assert.match(removed.notice!, /words this article used were removed/);
+  assert.deepEqual(removed.saved.frames.map(frame => [frame.first.text, frame.last.text, frame.crop]),
+    [["won", "won", f.presentation.frames[0]!.crop]]);
+  const [frame] = removed.saved.frames;
+  const presentation: ArticlePresentationV2 = { ...f.presentation,
+    frames: [{ ...f.presentation.frames[0]!, first: removed.anchors[frame!.first.ordinal]!, last: removed.anchors[frame!.last.ordinal]! }] };
+  document = editPage(document, { ...f.operation, command: { kind: "article_presentation", presentation } }, { current: f.revision });
+  assert.deepEqual(pageOccurrence(document, f.payloadId).payload.articlePresentation, presentation);
 });

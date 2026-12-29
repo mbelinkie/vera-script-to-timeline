@@ -247,9 +247,15 @@ it("article presentation opens from a saved card, preserves presets and highligh
     await player.getByText(/Estimated timing/).waitFor();
     await player.getByRole("button", { name: "Close", exact: true }).click();
     await player.waitFor({ state: "detached" });
+    await card.locator("[data-view-thumbnail-body]").click();
+    await player.getByText(/Estimated timing/).waitFor();
+    await player.getByRole("button", { name: "Close", exact: true }).click();
+    await player.waitFor({ state: "detached" });
     await open();
     await expect.poll(() => frames.count(), patient).toBe(2);
     await expect.poll(() => camera.locator('[data-from][data-type="ease"]').count()).toBe(1);
+    // The article card supplies this preview; the shared editor has none of its own.
+    await editor.getByLabel("Estimated article camera and highlight preview").waitFor();
     await frames.first().click();
     await expect.poll(() => action("Wide").getAttribute("aria-pressed"), patient).toBe("true");
     await shot(page, "article-default");

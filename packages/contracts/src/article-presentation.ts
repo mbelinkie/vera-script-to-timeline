@@ -60,6 +60,39 @@ export function articleAnchorProblem(state: ArticlePresentationV2, row: Narratio
   return undefined;
 }
 
+export const ARTICLE_WORDS_CHANGED =
+  "Words this article's camera or highlights use were removed. Open Cues and framing on its card, check the timing and save a change.";
+
+/** Read saved intent on the row's current words. A respelled word keeps its ID, so
+ * it is still the same cue. When a word is gone, `lost` is true and the state is only
+ * a proposal for the editor: every highlight is kept, starting with the shot if its
+ * own word is gone, and a camera hold keeps whichever end remains. */
+export function articleOnCurrentWords(state: ArticlePresentationV2, row: NarrationBlockV2,
+  start: number, end: number): { state: ArticlePresentationV2; lost: boolean } {
+  const words = articleWordAnchors(row, start, end);
+  const index = (anchor: WordInpointAnchor) => words.findIndex(word => word.tokenId === anchor.tokenId);
+  let lost = false, next = 0;
+  const found = state.frames.map(frame => ({ frame, first: index(frame.first), last: index(frame.last) }))
+    .map(hold => {
+      if (hold.first >= 0 && hold.last >= hold.first) return hold;
+      lost = true;
+      const kept = Math.max(hold.first, hold.last);
+      return { ...hold, first: kept, last: kept };
+    });
+  const frames = [...found].sort((a, b) => a.first - b.first).flatMap(({ frame, first, last }) => {
+    if (first < next) { lost = true; return []; }
+    next = last + 1;
+    return [{ ...frame, first: words[first]!, last: words[last]! }];
+  });
+  const groups = !words.length ? [] : state.groups.map(({ on, off, ...group }) => {
+    const from = index(on), to = off ? index(off) : -1;
+    if (from < 0 || off && to < from) lost = true;
+    const begin = Math.max(0, from);
+    return { ...group, on: words[begin]!, ...(off && to >= begin && { off: words[to]! }) };
+  });
+  return { state: { ...state, frames, groups }, lost: lost || !words.length };
+}
+
 /** Keep the precise stored anchors, even when the preview uses an estimated
  * clock. Only the renderer may convert these to actual recorded word times. */
 export function articleWordAnchors(row: NarrationBlockV2, start: number, end: number): WordInpointAnchor[] {

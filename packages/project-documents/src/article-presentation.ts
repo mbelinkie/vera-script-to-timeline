@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { ArticlePresentationV2, ArticlePresentationHighlightV2, NarrationBlockV2, NarratedVisualPayloadV2,
   StandaloneVisualPayloadV2, WordInpointAnchor } from "@vera/contracts/v2";
 import type { PageRevision } from "@vera/contracts/page-revision";
-import { articleAnchorProblem, articlePin, articleWordAnchors } from "@vera/contracts/article-presentation";
+import { articleAnchorProblem, articleOnCurrentWords, articlePin, articleWordAnchors } from "@vera/contracts/article-presentation";
 import { articlePage, articleCameraPresets, initialArticleHolds, matchArticleFraming } from "@vera/contracts/article-presentation-framing";
 import { evaluateYouTubePresentation, evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
 import { ProjectDocumentInputError } from "./model.js";
@@ -80,7 +80,11 @@ export function projectArticlePresentation(input: {
   if (!raster) throw invalid("Article needs an exact saved picture.");
   const page = articlePage(raster), anchors = articleWordAnchors(row, start, end);
   const savedHighlights = articleSavedHighlights(payload.payloadId, input.researchRevision, page.width);
-  const state = payload.articlePresentation ?? initialArticlePresentation(payload, anchors, page, savedHighlights);
+  const initial = () => initialArticlePresentation(payload, anchors, page, savedHighlights);
+  const current = payload.articlePresentation && articleOnCurrentWords(payload.articlePresentation, row, start, end);
+  // Nothing is saved until the person edits. If every camera word is gone, offer the first zoom again.
+  const state = !current ? initial() : current.lost && !current.state.frames.length && payload.articlePresentation?.frames.length
+    ? { ...current.state, frames: initial().frames } : current.state;
   const problem = articleAnchorProblem(state, row, start, end);
   if (problem) throw invalid(problem);
   const track = { transcriptVersionId: input.documentId, trackId: row.id, trackVersion: 1 };
@@ -116,7 +120,9 @@ export function projectArticlePresentation(input: {
   if (groups.length) matchFramings.push({ id: "all", label: "All highlights", crop: fit(groups), groupIds: groups.map(group => group.id) });
   const pin = { captureId: state.captureId, revisionId: state.captureVersion, rasterDigest: state.rasterDigest };
   return {
-    kind: "article" as const, anchors, savedHighlights, matchFramings,
+    kind: "article" as const,
+    ...(current?.lost && { notice: "Some words this article used were removed from the script. Check the timing below. Your next change saves it." }),
+    anchors, savedHighlights, matchFramings,
     sourceTextStatus: "unavailable" as const, maxCameraWidth: page.maxCameraWidth,
     identity: { projectId: input.projectId, documentId: input.documentId, revision: input.revision, digest: input.digest,
       rowEditRevision: input.rowEditRevision, rowId: row.id, payloadId: payload.payloadId, placementId: payload.payloadId, rowVersion: row.version },

@@ -4,7 +4,7 @@ import type {
   ArticlePresentationV2, FrameRangeV2, NarratedVisualPayloadV2, NarrationBlockV2,
   RationalRate, StandaloneVisualPayloadV2, WordInpointAnchor,
 } from "./generated/contracts-v2.js";
-import { articleAnchorProblem, articlePin, articlePresentationProblem } from "./article-presentation.js";
+import { ARTICLE_WORDS_CHANGED, articleAnchorProblem, articleOnCurrentWords, articlePin, articlePresentationProblem } from "./article-presentation.js";
 import { articlePage } from "./article-presentation-framing.js";
 import { resolveHighlightAppearance } from "./highlight-appearance.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
@@ -32,9 +32,9 @@ export function planArticleShot({
   interrupted: boolean;
 }): ArticleShotPlan | string {
   if (interrupted || !row) return "An article presentation needs one uninterrupted shot over its own narration.";
-  const state = payload.articlePresentation;
+  const saved = payload.articlePresentation;
   const pin = articlePin(payload);
-  if (!state || !pin) return "Article presentation needs its exact saved capture.";
+  if (!saved || !pin) return "Article presentation needs its exact saved capture.";
   const problem = articlePresentationProblem(payload);
   if (problem) return problem;
   const source = payload.source;
@@ -45,6 +45,8 @@ export function planArticleShot({
       startFrame < rowRange.startFrame || endFrame > rowRange.endFrame || endFrame <= startFrame ||
       frameRate.numerator <= 0 || frameRate.denominator <= 0) return "Article presentation has invalid recorded shot timing.";
   const words = spokenTokensV2(row);
+  const { state, lost } = articleOnCurrentWords(saved, row, 0, words.length);
+  if (lost) return ARTICLE_WORDS_CHANGED;
   const anchorProblem = articleAnchorProblem(state, row, 0, words.length);
   if (anchorProblem) return anchorProblem;
   const seconds = (absoluteFrame: number) => (absoluteFrame - startFrame) * frameRate.denominator / frameRate.numerator;
