@@ -69,7 +69,7 @@ const trimmed = (id: number, candidate = loggedRange) => createResearchClipOccur
   orderKey: "clip-" + id, candidate, frameBinding: binding(3), selectedRange: { startFrame: 48, endFrame: 144 } });
 
 /** A real host with a trimmed narrated use; behavior tests also have a second separate use. */
-export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean; singleUse?: boolean; playableStash?: boolean } = {}) {
+export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean; singleUse?: boolean; playableStash?: boolean; noFootage?: boolean } = {}) {
   const logged = options.playableStash
     ? { ...loggedRange, video: { ...loggedRange.video, youtubeVideoId: "synthetic01", canonicalUrl: "https://youtu.be/synthetic01" } }
     : loggedRange;
@@ -118,7 +118,9 @@ export async function researchRangeFixture(options: { rows?: string[]; signedIn?
   const placed = toNarratedPlacementV2(wordlessPlacementsV2(trimmed(870000, logged))[0]!);
   if (!("value" in placed) || slot.kind !== "content") throw new Error("Expected a narrated clip");
   slot.payload = placed.value;
-  const other = trimmed(880000, logged);
+  // As the Library adds a clip: nothing fetched, so no cut and no trim.
+  const other = options.noFootage ? createResearchClipOccurrenceV2({ rowId: researchId(880000), payloadId: researchId(880001),
+    orderKey: "clip-880000", candidate: logged }) : trimmed(880000, logged);
   document.activeDraft.blocks = [...rows, ...(options.singleUse ? [] : [other])];
   const valid = validateScriptDocumentV2(document);
   if (!valid.valid) throw new Error(JSON.stringify(valid));

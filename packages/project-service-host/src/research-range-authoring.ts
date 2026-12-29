@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import { isTimedVersionV2, takeUpTimedVersionV2 } from "@vera/contracts/research-timed-version";
+import { isTimedVersionV2, takeUpTimedVersionV2, type TimedCutV2 } from "@vera/contracts/research-timed-version";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService,
   type ResearchChoicesView, type ResearchCompareView } from "@vera/project-documents";
@@ -274,9 +274,11 @@ export async function handleResearchRange(request: Request, path: string, ports:
     } catch (error) { return mediaRefusal(error); }
   }
 
-  /** Move one use to its timed version and that version's prepared cut, in one save (#2465). */
+  /**
+   * Move one use to its timed version and that version's prepared cut, in one save (#2465). A use placed without
+   * footage has no cut to protect: it moves alone, so Prep Media can fetch the version Research has now.
+   */
   async function takeUpTimed(input: TimedRequest): Promise<Response> {
-    if (media?.projectId !== projectId) return reply(404, { error: "research_media_unavailable" });
     const view = await compare();
     if (view instanceof Response) return view;
     const { assessment } = view;
@@ -294,17 +296,18 @@ export async function handleResearchRange(request: Request, path: string, ports:
     if (head.revision !== view.revision || head.digest !== view.digest) return reply(409, { error: "version_conflict" });
     const occurrenceId = view.occurrenceId.toLowerCase(), use = savedResearchUse(head.document, occurrenceId);
     const { pinned, latest } = assessment;
-    let cut;
-    try {
+    let cut: TimedCutV2 | undefined;
+    if (use?.binding) try {
+      if (media?.projectId !== projectId) return reply(404, { error: "research_media_unavailable" });
       const resolve = (pin: ResearchClipSnapshotV2) => (ports.resolveMedia ?? resolveResearchMedia)(media, pin,
         randomUUID(), randomUUID(), false, false, request.signal);
-      // The old cut proves what the saved frames mean. A use that never had one has none to compare.
-      const [next, old] = await Promise.all([resolve(latest), use?.binding ? resolve(pinned) : null]);
-      if (old && !isDeepStrictEqual(old.binding, use!.binding)) return reply(409, { error: "version_conflict" });
+      // The old cut proves what the saved frames mean.
+      const [next, old] = await Promise.all([resolve(latest), resolve(pinned)]);
+      if (!isDeepStrictEqual(old.binding, use.binding)) return reply(409, { error: "version_conflict" });
       const rate = (resolved: typeof next) => resolved.descriptor.sourceFrameMap.decodedPackageFrameRate;
       // A build would refuse the new cut's sound, so the footage that works stays until a person decides.
       if (soundStartsTooEarlyForBuild(next.descriptor)) return reply(422, { error: "timed_version_needs_review" });
-      cut = { binding: next.binding, sameFrameRate: !old || isDeepStrictEqual(rate(old), rate(next)) };
+      cut = { binding: next.binding, sameFrameRate: isDeepStrictEqual(rate(old), rate(next)) };
     } catch (error) { return mediaRefusal(error); }
     if (!takeUpTimedVersionV2(head.document, occurrenceId, latest, cut)) return reply(422, { error: "timed_version_needs_review" });
     const after = await compare();
@@ -312,7 +315,7 @@ export async function handleResearchRange(request: Request, path: string, ports:
     if (!isDeepStrictEqual(after, view)) return reply(409, { error: "version_conflict" });
     try {
       const saved = await ports.saveUndo!(projectId, { clientMutationId: input.clientMutationId, expectedRevision: input.expectedRevision,
-        expectedDigest: input.expectedDigest, edit: { kind: "timed", occurrenceId, latest, cut } });
+        expectedDigest: input.expectedDigest, edit: { kind: "timed", occurrenceId, latest, ...(cut && { cut }) } });
       return reply(200, { projectId, revision: saved.revision, digest: saved.digest });
     } catch (error) { return saveRefusal(error); }
   }

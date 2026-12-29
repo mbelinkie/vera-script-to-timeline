@@ -590,7 +590,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** #2465: a version that only timed the words. Nobody asked for this now,
      * so an open footage panel keeps its clip, and a local script being typed in is not redrawn. */
-    get canTakeUpTimed() { return !footage && (!!writer?.live || !editableProse(document.activeElement)); },
+    get canTakeUpTimed() { return !footage && !!writer?.canTakeUpTimed && (!!writer?.live || !editableProse(document.activeElement)); },
     async takeUpTimed(use) {
       const owner = writer;
       if (!owner?.read().writable || !edits.canTakeUpTimed) return { ok: false };

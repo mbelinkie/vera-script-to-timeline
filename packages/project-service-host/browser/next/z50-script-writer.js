@@ -1628,6 +1628,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return result;
       });
     },
+    /** A local script's Undo steps belong to the versions they were made on. */
+    get canTakeUpTimed() { return !!live || !undo.length && !redo.length; },
     takeUpTimed(use) { return run(() => takeUpTimed(use)); },
     /** Keep writes nothing. Use is one revision and one Undo step for this use only. */
     rangeChoice(choice, view, focus) {

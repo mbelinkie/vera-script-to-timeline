@@ -21,8 +21,8 @@ const cardFocused = (page: Page, f: Fixture) => page.waitForFunction(row =>
   document.activeElement?.getAttribute("data-z31-row") === row, f.rowId);
 
 async function opened(viewport: { width: number; height: number }, run: (page: Page, f: Fixture) => Promise<void>,
-  before?: (f: Fixture) => unknown) {
-  const f = await researchRangeFixture();
+  before?: (f: Fixture) => unknown, options?: Parameters<typeof researchRangeFixture>[0]) {
+  const f = await researchRangeFixture(options);
   const page = await browser.newPage({ viewport });
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -144,6 +144,46 @@ it("takes up a version that only timed the words without asking, and still asks 
     expect((await f.head()).revision).toBe(1);
   }, f => f.change(timedRange(24_100, 31_900)));
 });
+
+it("takes up timed words for a clip placed without footage, while the one with footage waits for its cut", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    await expect.poll(async () => (await f.head()).document.activeDraft.blocks.at(-1), { timeout: 20_000 })
+      .toMatchObject({ id: f.otherId, researchClip: { clipVersion: 4 } });
+    expect(await pinned(f)).toEqual([3, 96]);
+    expect(await page.locator(flag).count()).toBe(0);
+  }, async f => { f.change(timedRange()); await f.media("missing"); }, { noFootage: true });
+});
+
+it("doesn't tell a viewer about a version that only timed the words", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const listed = page.waitForResponse(response => response.url().endsWith("/research-choices"));
+    await page.reload();
+    await listed;
+    await card(page, f).waitFor();
+    await page.waitForTimeout(500);
+    expect(await page.locator(flag).count()).toBe(0);
+    expect((await f.head()).revision).toBe(1);
+  }, async f => { f.change(timedRange()); await f.setRole("viewer"); });
+});
+
+it("asks for no timed footage while a local script has Undo steps", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    let prepared = 0;
+    page.on("request", request => { if (request.url().endsWith("/prepare")) prepared++; });
+    await caret(page, (await f.head()).document.activeDraft.blocks[1]!.id, 0);
+    await page.keyboard.type("Truly, ", { delay: 40 });
+    await expect.poll(async () => (await f.head()).revision, { timeout: 10_000 }).toBeGreaterThan(1);
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    f.change(timedRange());
+    const listed = page.waitForResponse(response => response.url().endsWith("/research-choices"));
+    await page.waitForTimeout(5100);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    expect(await (await listed).json()).toMatchObject({ occurrences: [{ timed: true }, { timed: true }] });
+    await page.waitForTimeout(1500);
+    expect(prepared).toBe(0);
+    expect(await pinned(f)).toEqual([3, 96]);
+  }, f => f.change(loggedRange));
+}, 60_000);
 
 it("waits to take up timed words while someone is typing in a local script", async () => {
   await opened(sizes[0]!, async (page, f) => {

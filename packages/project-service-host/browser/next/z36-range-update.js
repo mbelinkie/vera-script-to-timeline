@@ -54,11 +54,12 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     .map(card => card.payloadId + "@" + card.clipVersion).join();
 
   const timedKey = item => item.occurrenceId + "@" + item.pinnedVersion;
-  const follows = item => !!item.timed && canEditAuthoring(scriptPageRole(mounted?.saved)) && timed.get(timedKey(item)) !== "review";
+  // Nobody has a choice to make here, so nobody is told of one, whether or not they can edit.
+  const follows = item => !!item.timed && timed.get(timedKey(item)) !== "review";
 
   /** Only the words were timed: prepare that version's footage, then move the use to it. Nobody is asked. */
   async function takeUpTimed() {
-    if (takingUp || !mounted || !listed?.some(follows)) return;
+    if (takingUp || !mounted || !canEditAuthoring(scriptPageRole(mounted.saved)) || !listed?.some(follows)) return;
     window.clearTimeout(timedTimer);
     timedTimer = window.setTimeout(() => void takeUpTimed(), timedWaitMs);
     if (!mounted.edits?.canTakeUpTimed || !canChoose()) return;
@@ -72,8 +73,12 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         if (!follows(item) || dialog || now() < (timed.get(key) ?? -Infinity)) continue;
         timed.set(key, now() + timedRetryMs);
         try {
-          const ready = await send("/" + item.occurrenceId + "/prepare", { body: { clipVersion: item.latestVersion }, timeout: 150_000 });
-          if (!ready.ok || !here()) continue;
+          // A clip placed without footage has none to replace; Prep Media fetches it for the version it is on.
+          const use = savedRangeUse(script(), item.occurrenceId);
+          if (!use || use.binding) {
+            const ready = await send("/" + item.occurrenceId + "/prepare", { body: { clipVersion: item.latestVersion }, timeout: 150_000 });
+            if (!ready.ok || !here()) continue;
+          }
           const result = await mounted.edits.takeUpTimed({ id: item.occurrenceId, savedVersion: item.pinnedVersion,
             latestVersion: item.latestVersion });
           if (result.ok) listed = listed?.map(other => other.occurrenceId === item.occurrenceId

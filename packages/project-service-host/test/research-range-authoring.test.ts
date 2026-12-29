@@ -140,6 +140,23 @@ describe("changed Research range routes", () => {
     } finally { await own.stop(); }
   });
 
+  it("moves a clip placed without footage to its timed version when no cut of it exists", async () => {
+    const own = await researchRangeFixture({ noFootage: true });
+    try {
+      const before = await own.head();
+      own.change(timedRange(24_100, 31_900));
+      await own.media("missing");
+      const { occurrences } = await json<{ occurrences: { occurrenceId: string; timed?: true }[] }>(await own.browser(own.path));
+      expect(occurrences.find(item => item.occurrenceId === own.otherId)).toMatchObject({ timed: true });
+      await json(await own.browser(`${own.path}/${own.otherId}/timed`, { savedVersion: 3, latestVersion: 4,
+        expectedRevision: before.revision, expectedDigest: before.digest, clientMutationId: randomUUID() }));
+      const after = await own.head(), row = after.document.activeDraft.blocks.at(-1)!;
+      expect(row).toMatchObject({ id: own.otherId, researchClip: { clipVersion: 4 } });
+      expect(row).not.toHaveProperty("frameBinding");
+      expect(savedResearchUse(after.document, own.occurrenceId)).toEqual(savedResearchUse(before.document, own.occurrenceId));
+    } finally { await own.stop(); }
+  });
+
   it("signs a choice saved with its next move separately, and undoes it around a later save", async () => {
     f.change();
     const start = await f.head(), owner = f.host.actors.owner!, other = `${f.path}/${f.otherId}`;

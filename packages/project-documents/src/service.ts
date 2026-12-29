@@ -368,8 +368,9 @@ export interface FootageReplacementSave {
     /** `savedDigest`: the revision after the original, when it was saved with a `followUp` (#2229).
      * Its Undo keeps what other people have saved since; without it, nothing else may have been. */
     { kind: "undo"; originalRevision: number; savedDigest?: string } |
-    /** #2465: the host verified both cuts and that Research only timed this clip's words. */
-    { kind: "timed"; occurrenceId: string; latest: ResearchClipSnapshotV2; cut: TimedCutV2 };
+    /** #2465: the host verified that Research only timed this clip's words, and both cuts of a use with footage.
+     * No `cut` means the use has no footage. */
+    { kind: "timed"; occurrenceId: string; latest: ResearchClipSnapshotV2; cut?: TimedCutV2 };
 }
 /** Host port (#945): what the trusted import worker's private records prove about one pick. */
 export interface LocalFileRelinkVerifier {
