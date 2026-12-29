@@ -2885,7 +2885,7 @@ describe("protected kept Research stills", () => {
     const h = await researchBrowserRequests();
     const request = requestFixture();
     const before = request.document.activeDraft.blocks[0]!;
-    const after = researchNote(880101);
+    const after = researchNote(880200);
     request.document.activeDraft.blocks.push(after);
     const destination = { sectionId: null, afterRowId: before.id, beforeRowId: after.id };
     const body = { ...request, placement: { kind: "gap", destination } };
@@ -2896,10 +2896,10 @@ describe("protected kept Research stills", () => {
       expect((await send()).status).toBe(403);
     }
     expect(h.fake.calls).toHaveLength(0);
-    expect((await send({ ...body, itemId: researchId(880102) })).status).toBe(404);
+    expect((await send({ ...body, itemId: researchId(880300) })).status).toBe(404);
     for (const invalid of [
       { ...body, expectedDocumentRevision: body.expectedDocumentRevision + 1 },
-      { ...body, placement: { kind: "gap", destination: { ...destination, beforeRowId: researchId(880103) } } },
+      { ...body, placement: { kind: "gap", destination: { ...destination, beforeRowId: researchId(880301) } } },
     ]) {
       expect(await (await send(invalid)).json()).toMatchObject({ ok: false, document: body.document });
     }
