@@ -119,6 +119,12 @@ it("shows import and ready in the toolbar, resumes the list on reload, and stops
     await expect.poll(h.engineWaiting).toBe(true);
     await entry(page, names.paired).getByText("Finding takes", { exact: true }).waitFor();
     expect(await assertFits(page)).toBe(true);
+    for (const width of [1280, 1024]) {
+      await page.setViewportSize({ width, height: 768 });
+      await page.locator(`#next-body-row[data-df-variant="${width === 1280 ? "1280x800" : "1024x768"}"]`).waitFor();
+      expect(await entry(page, names.paired).getByText("Finding takes", { exact: true }).isVisible()).toBe(true);
+      expect(await entry(page, names.paired).getByRole("button", { name: "Cancel", exact: true }).isVisible()).toBe(true);
+    }
     await page.route("**" + h.path, route => route.fulfill({ status: 503, json: { error: "presenter_import_failed" } }), { times: 1 });
     await page.getByText("Couldn’t read the import status.", { exact: true }).waitFor();
     expect(await entry(page, names.paired).getByText("Finding takes", { exact: true }).isVisible()).toBe(true);
@@ -337,6 +343,12 @@ it("reopens finished sync by keyboard and shifts by whole frames with no choice 
     expect(await sync.getByRole("button", { name: "Move the sound one frame later" }).evaluate(node => node === document.activeElement)).toBe(true);
     await page.keyboard.press("Space");
     expect(await sync.getByText("1 frame later").isVisible()).toBe(true);
+    for (const width of [1280, 1024]) {
+      await page.setViewportSize({ width, height: 768 });
+      await page.locator(`#next-body-row[data-df-variant="${width === 1280 ? "1280x800" : "1024x768"}"]`).waitFor();
+      expect(await sync.getByText("1 frame later", { exact: true }).isVisible()).toBe(true);
+      expect(await sync.getByRole("button", { name: "Move the sound one frame later" }).evaluate(node => node === document.activeElement)).toBe(true);
+    }
     const saved = page.waitForRequest(request => request.url().endsWith("/sync") && request.method() === "POST");
     await page.keyboard.press("Tab");
     expect(await sync.getByRole("button", { name: "Looks in sync" }).evaluate(node => node === document.activeElement)).toBe(true);

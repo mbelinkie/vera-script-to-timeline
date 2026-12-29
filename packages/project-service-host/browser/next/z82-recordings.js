@@ -24,6 +24,7 @@ export function mountRecordings(ctx, { bar, body, done, back, reloadTakes, refre
   const hiddenRows = [];
   const gaps = [];
   const screen = add("div", "z82-import-screen");
+  screen.setAttribute("data-preserve-on-resize", "");
   const toolbar = add("div", "z82-recordings");
   const announcement = add("span", "z82-takes-ready");
   announcement.setAttribute("role", "status");
