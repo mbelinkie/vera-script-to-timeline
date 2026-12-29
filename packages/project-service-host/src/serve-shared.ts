@@ -207,6 +207,8 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
   const pendingFile = env.VERA_STT_SHARED_PENDING_FILE;
   return { config, infrastructure: { ...(pageCapture && { pageCapture }), ...pageInfrastructure,
     countdownRoot, frontDoorSecretFile: secretFile, ...research,
+    // #1186: Show contributions. Research's front door does not count these background looks as activity.
+    contributions: true,
     admission: { root: admissionRoot, identity }, ...(pendingFile !== undefined && { pendingFile }),
     ...(intakeToken && { problemReports: { token: intakeToken } }) } };
 }
