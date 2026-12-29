@@ -170,7 +170,14 @@ export function createSettingController(kind, access, { request = access.request
     pendingPatch = null;
     try {
       if (response.status === 409) {
+        const refusal = kind.conflictRefusal?.(await response.clone().json().catch(() => null));
         const current = await read(patch);
+        if (refusal) {
+          // A semantic refusal is not an optimistic revision conflict. Never
+          // offer to replay the same impossible settings transaction.
+          emit({ phase: "unavailable", current, intended: null, draft: structuredClone(current.value), message: refusal });
+          return;
+        }
         const attribution = current.attribution ?? await readConflictAttribution(response, current, patch.setting, kind.same);
         emit({ phase: "conflict", current, conflictName: attribution?.name,
           message: conflictMessage(kind, current.value, value, attribution) });

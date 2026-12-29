@@ -84,6 +84,8 @@ class NativeResolve:
             check=False,
             timeout=10,
         )
+        if found.returncode not in (0, 1):
+            raise ResolveUnavailable("no_connection")
         return found.returncode == 0
 
     def template_roots(self) -> Sequence[TemplateRoot]:
