@@ -512,7 +512,8 @@ it("keeps the playing row through two saves that supersede a takes refresh", asy
     { text: "The second camera rolled.", frames: 44 },
   ] });
   let page: Page | undefined, editor: Page | undefined;
-  const gate = Promise.withResolvers<void>();
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
   try {
     const { analysis, rows } = await choosePublished(h);
     const { revision } = await h.saved();
@@ -527,7 +528,7 @@ it("keeps the playing row through two saves that supersede a takes refresh", asy
     let held = false;
     await p.route(firstRefresh, async route => {
       held = true;
-      await gate.promise;
+      await gate;
       await route.continue();
     });
     await startAll(p).press("Enter");
@@ -538,7 +539,7 @@ it("keeps the playing row through two saves that supersede a takes refresh", asy
     await editor.keyboard.insertText(" studio");
     await expect.poll(async () => (await h.saved()).revision).toBe(revision + 2);
     const conflict = p.waitForResponse(response => firstRefresh(new URL(response.url())) && response.status() === 409);
-    gate.resolve();
+    release();
     await conflict;
     await expect.poll(() => p.locator(".takes-bar-status").textContent()).toContain("Presenter takes are up to date");
     expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
@@ -546,7 +547,7 @@ it("keeps the playing row through two saves that supersede a takes refresh", asy
     await expect.poll(() => playhead(p)).toBeGreaterThan(at);
     await dialog.getByRole("button", { name: "Pause", exact: true }).waitFor();
   } finally {
-    gate.resolve();
+    release();
     await editor?.context().close();
     await page?.context().close();
     await h.stop();
