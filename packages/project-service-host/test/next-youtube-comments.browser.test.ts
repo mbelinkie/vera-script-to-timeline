@@ -77,14 +77,14 @@ it("shares account preference and admission across modes, preserves focus and re
       // disposable fixture lacks a Research front door; attach only a synthetic
       // catalog capability/admission projection and matching Research routes.
       await context.route(h.origin + "/authoring/account", async route => {
-        const response = await route.fetch();
+        const response = await h.request("/authoring/account", who);
         const data = await response.json() as object;
-        await route.fulfill({ response, json: { ...data, membershipManagedByCatalog: true, scriptPresence: false } });
+        await route.fulfill({ status: response.status, json: { ...data, membershipManagedByCatalog: true, scriptPresence: false } });
       });
       await context.route(h.origin + path + "/access", async route => {
-        const response = await route.fetch();
+        const response = await h.request(path + "/access", who);
         const data = await response.json() as object;
-        await route.fulfill({ response, json: { ...data, admissionGeneration: "1" } });
+        await route.fulfill({ status: response.status, json: { ...data, admissionGeneration: "1" } });
       });
       await context.route(h.origin + "/api/session", route => route.fulfill({ json: {
         authenticated: true, registered: true, youtubeComments: supported,
@@ -99,7 +99,12 @@ it("shares account preference and admission across modes, preserves focus and re
       });
       page.on("pageerror", error => errors.push(error.message));
       await page.goto(h.origin + "/next/?project=" + h.projectId);
-      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      try {
+        await page.locator('#next-frame[data-state="ready"], #next-frame[data-state="error"]').waitFor();
+        expect(await page.locator("#next-frame").getAttribute("data-state"), await page.locator("#next-status").textContent() ?? "").toBe("ready");
+      } catch (error) {
+        throw new Error(`Authoring startup: ${await page.locator("#next-frame").getAttribute("data-state")}; ${await page.locator("#next-status").textContent()}; ${errors.join("; ")}`, { cause: error });
+      }
       return { page, context, changeSession: (next: string) => { sessionActor = next; } };
     }
     async function openSettings(page: Page) {
