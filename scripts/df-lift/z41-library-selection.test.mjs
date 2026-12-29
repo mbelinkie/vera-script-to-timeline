@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureLibraryWords, refreshLibraryWords, selectedInRange, setLibraryTrimOwner, libraryTrimMemory, libraryTrimForIntent } from "../../packages/project-service-host/browser/next/z41-library-selection.js";
+import { captureLibraryWords, refreshLibraryWords, selectedInRange, setLibraryTrimOwner, libraryTrimMemory, libraryTrimForIntent, warnLibraryPlacement, clearLibraryPlacementWarning, refreshLibraryButtons } from "../../packages/project-service-host/browser/next/z41-library-selection.js";
 const id = n => "aaaaaaaa-bbbb-4ccc-8ddd-" + String(n).padStart(12, "0");
 const fixture = () => ({ id: id(20), projectId: id(21), activeDraft: { blocks: [{
   id: id(1), type: "narration", state: "active", version: 2, text: "same same",
@@ -37,4 +37,29 @@ test("verified trim is scoped to actor, clip and document; a refused trim cannot
   assert.deepEqual(await libraryTrimForIntent(document, { ...model, id: id(99) }, gap), { ok: true });
   setLibraryTrimOwner(document, id(31), model);
   assert.deepEqual(await libraryTrimForIntent(document, model, gap), { ok: true });
+});
+
+test("refusal is button text and accessible explanation, survives a redraw, and clears for retry", () => {
+  const model = fixture(), attrs = { "data-z41-card": id(11), "data-z41-project": id(10) };
+  let button;
+  const document = { querySelectorAll: () => [button], dispatchEvent() {}, defaultView: { CustomEvent: class {} } };
+  const makeButton = () => {
+    const a = { "aria-label": "Place clip in script" };
+    return { ownerDocument: document, isConnected: true, dataset: {},
+      closest: () => ({ getAttribute: name => attrs[name] ?? null }),
+      getAttribute: name => a[name] ?? null, setAttribute: (name, value) => { a[name] = value; },
+      removeAttribute: name => { delete a[name]; } };
+  };
+  setLibraryTrimOwner(document, id(30), model);
+  button = makeButton();
+  warnLibraryPlacement(button, "The Library trim could not be saved.", "⚠ Trim not saved");
+  assert.equal(button.textContent, "⚠ Trim not saved");
+  assert.equal(button.getAttribute("aria-label"), "The Library trim could not be saved.");
+  button = makeButton();
+  refreshLibraryButtons(document, model);
+  assert.equal(button.textContent, "⚠ Trim not saved");
+  clearLibraryPlacementWarning(button);
+  refreshLibraryButtons(document, model);
+  assert.equal(button.textContent, "Place in script…");
+  assert.equal(button.getAttribute("aria-label"), "Place clip in script");
 });

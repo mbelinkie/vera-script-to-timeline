@@ -3,7 +3,7 @@
 import { rowGaps, rowLabel, rowSections } from "../row-model.js";
 import { captureLibraryCard, captureLibraryGap, captureMoveRow, captureWordDrop,
   resolveUnattachedDrop, resolveWordDrop } from "./z53-card-drag-model.js";
-import { libraryWords, libraryWordsStale, trackLibraryWords, refreshLibraryButtons } from "./z41-library-selection.js";
+import { libraryWords, libraryWordsStale, trackLibraryWords, refreshLibraryButtons, warnLibraryPlacement, clearLibraryPlacementWarning } from "./z41-library-selection.js";
 import { renderPlacementDialog } from "./z57-stash-placement.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { beatName } from "./z56-sort-model.js";
@@ -172,8 +172,9 @@ export function mountFootagePlacement(ctx, list, owned) {
     view.clearTimeout(pressTimer); pressTimer = null;
     acquire();
     // selectionchange can still be on its way when the button is pressed from the keyboard.
+    clearLibraryPlacementWarning(button);
     rememberSelection();
-    if (libraryWordsStale(document, model())) { release(); announce("The selected words changed. Select them again."); return; }
+    if (libraryWordsStale(document, model())) { release(); warnLibraryPlacement(button, "The selected words changed. Select them again.", "⚠ Words changed"); return; }
     const kept = libraryWords(document, model());
     if (kept) {
       const source = captureLibraryCard(model(), catalog(), card);
@@ -185,7 +186,13 @@ export function mountFootagePlacement(ctx, list, owned) {
       void edits.placeFootage(intent, { undoFocus: focus, after: focus,
         current: () => active === info && edits.writable && currentCard(root, card) &&
           Boolean(resolveWordDrop(model(), target)) &&
-          JSON.stringify(libraryWords(document, model())?.target) === JSON.stringify(target) }).finally(() => { if (active === info) close(false); });
+          JSON.stringify(libraryWords(document, model())?.target) === JSON.stringify(target) }).then(result => {
+          if (!result?.ok && !result?.committed && active === info) {
+            const stale = !resolveWordDrop(model(), target);
+            warnLibraryPlacement(button, result?.message || "Footage could not be added. Try again.",
+              stale ? "⚠ Words changed" : result?.trimRefused ? "⚠ Trim not saved" : "⚠ Add · try again");
+          }
+        }).finally(() => { if (active === info) close(false); });
       return;
     }
     const chooser = footageChoices(model(), catalog(), card, selected);

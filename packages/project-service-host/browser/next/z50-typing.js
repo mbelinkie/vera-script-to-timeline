@@ -877,7 +877,8 @@ export function createEdits({ document, status, remount }) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
       const choice = await libraryTrimForIntent(document, owner.read().document, intent);
-      if (!choice.ok || writer !== owner || !current()) return { ok: false };
+      if (!choice.ok) return { ok: false, trimRefused: true, message: "The Library trim could not be saved. Reopen the clip and set its point again." };
+      if (writer !== owner || !current()) return { ok: false, message: "The card or selected words changed. Select them again." };
       const result = await owner.drag(choice.trim ? { ...intent, trim: choice.trim } : intent, undoFocus, { current: () => writer === owner && current() });
       if (writer !== owner) return result;
       if (result.ok || result.committed) await redraw(after);

@@ -5,6 +5,7 @@ import { proseRange, readSelection } from "./z51-selection-toolbar.js";
 
 const kept = new WeakMap();
 const trimOwners = new WeakMap();
+const refusals = new WeakMap();
 const trimIdentity = (source, model) => JSON.stringify([model.projectId, model.id, source.projectId, source.clipId, source.clipVersion]);
 const wordsIdentity = held => held && JSON.stringify([held.target.row.rowId, held.target.row.sequenceId, held.tokens]);
 
@@ -13,6 +14,7 @@ export function setLibraryTrimOwner(document, actorId, model) {
   const previous = trimOwners.get(document);
   if (previous?.key !== key) {
     if (previous) kept.delete(document);
+    refusals.delete(document);
     trimOwners.set(document, { key, clips: new Map() });
   }
 }
@@ -97,6 +99,7 @@ export function libraryWordsStale(document, model) {
 export function trackLibraryWords(document, root, model, { clear = false, readNative = true } = {}) {
   if (clear) {
     kept.delete(document);
+    refusals.delete(document);
     for (const entry of trimOwners.get(document)?.clips.values() ?? []) delete entry.selected;
   }
   else if (readNative && root && model && root.contains(document.activeElement)) {
@@ -105,6 +108,7 @@ export function trackLibraryWords(document, root, model, { clear = false, readNa
       const held = hit.target && captureLibraryWords(model, hit.target);
       if (held) {
         if (wordsIdentity(held) !== wordsIdentity(kept.get(document))) {
+          refusals.delete(document);
           for (const entry of trimOwners.get(document)?.clips.values() ?? []) delete entry.selected;
         }
         kept.set(document, held);
@@ -120,6 +124,33 @@ export function trackLibraryWords(document, root, model, { clear = false, readNa
     else highlights.delete("vera-library-words");
   }
   return held;
+}
+
+// Scope the message to this exact selection and card, across a Library redraw.
+function warningKey(button) {
+  const card = button?.closest("[data-z41-card], [data-z42-card]");
+  if (!card) return null;
+  return JSON.stringify(["data-z41-project", "data-z41-card", "data-z42-project", "data-z42-card"].map(attr => card.getAttribute(attr)));
+}
+function showWarning(button, refusal) {
+  if (!button.dataset.libraryPlaceAria) button.dataset.libraryPlaceAria = button.getAttribute("aria-label") || "Place in script";
+  button.dataset.libraryPlacementWarning = "true";
+  button.textContent = refusal.label;
+  button.setAttribute("aria-label", refusal.message);
+  button.title = refusal.message;
+}
+export function warnLibraryPlacement(button, message, label = "⚠ Add · try again") {
+  const key = warningKey(button);
+  if (!key) return;
+  const document = button.ownerDocument;
+  if (!refusals.has(document)) refusals.set(document, new Map());
+  const refusal = { words: wordsIdentity(kept.get(document)), label, message };
+  refusals.get(document).set(key, refusal);
+  if (button.isConnected) showWarning(button, refusal);
+}
+export function clearLibraryPlacementWarning(button) {
+  if (!button) return;
+  refusals.get(button.ownerDocument)?.delete(warningKey(button));
 }
 
 export function refreshLibraryButtons(document, model, wpm) {
@@ -140,6 +171,17 @@ export function refreshLibraryButtons(document, model, wpm) {
         if (shortfall) text = "⚠ Add · " + (shortfall * frameRate.denominator / frameRate.numerator).toFixed(1) + "s too short";
         break;
       }
+    }
+    const warnings = refusals.get(document), key = warningKey(button);
+    const refusal = warnings?.get(key);
+    if (refusal && refusal.words === wordsIdentity(kept.get(document))) {
+      showWarning(button, refusal);
+      continue;
+    }
+    if (refusal) warnings.delete(key);
+    if (button.dataset.libraryPlacementWarning) {
+      delete button.dataset.libraryPlacementWarning;
+      button.removeAttribute("title");
     }
     if (button.textContent !== text) button.textContent = text;
     if (!button.dataset.libraryPlaceAria) button.dataset.libraryPlaceAria = button.getAttribute("aria-label") || "Place in script";
