@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from http.client import HTTPException
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 from typing import Any, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -162,22 +162,39 @@ def acquire_research_cut(
         "authorizationConfirmed": True,
         "expectedClipVersion": clip.clip_version,
     }
-    remaining_wait: float = MAX_CUT_RETRY_WAIT_SECONDS
+    retry_deadline: float | None = None
     while True:
-        response = _request(opener, "POST", research_base + cut_path, token(), payload)
+        credential = token()
+        if retry_deadline is not None:
+            _cut_retry_time_left(retry_deadline)
+        response = _request(opener, "POST", research_base + cut_path, credential, payload)
 
-        # Recheck authorization and the exact revision after every cut response.
-        _assert_current_catalog(opener, catalog_base, catalog_path, token(), clip)
+        busy = False
+        try:
+            if response.oversized:
+                raise ResearchCutError("Research cut response exceeded its size limit.")
+            result = _json_object(response.body, "Research cut response")
+            error = result.get("error")
+            busy = (
+                response.status == 503
+                and isinstance(error, dict)
+                and error.get("code") == "clip_cuts_busy"
+            )
+            if busy and retry_deadline is None:
+                retry_deadline = monotonic() + MAX_CUT_RETRY_WAIT_SECONDS
+        finally:
+            # Recheck authorization and the exact revision after every cut response.
+            # Only a busy response puts this check on the retry deadline.
+            _assert_current_catalog(
+                opener,
+                catalog_base,
+                catalog_path,
+                token(),
+                clip,
+                retry_deadline=retry_deadline if busy else None,
+            )
 
-        if response.oversized:
-            raise ResearchCutError("Research cut response exceeded its size limit.")
-        result = _json_object(response.body, "Research cut response")
-        error = result.get("error")
-        if not (
-            response.status == 503
-            and isinstance(error, dict)
-            and error.get("code") == "clip_cuts_busy"
-        ):
+        if not busy:
             break
 
         # Research sends delta seconds. Use its normal delay for missing,
@@ -185,10 +202,10 @@ def acquire_research_cut(
         retry_after = (response.retry_after or "").strip()
         delay = float(retry_after) if re.fullmatch(r"[0-9]+", retry_after) else 0.0
         delay = delay or DEFAULT_CUT_RETRY_SECONDS
-        if delay > remaining_wait:
+        assert retry_deadline is not None
+        if delay >= _cut_retry_time_left(retry_deadline):
             raise ResearchCutBusyError("Research is busy. Try again shortly.")
         sleep(delay)
-        remaining_wait -= delay
 
     if response.status != 200:
         failure = _known_download_failure(response.status, result, clip.video_id)
@@ -519,12 +536,21 @@ def _bearer_token(bearer: str | None = None) -> str:
     return token
 
 
+def _cut_retry_time_left(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise ResearchCutBusyError("Research is busy. Try again shortly.")
+    return remaining
+
+
 def _request(
     opener: Any,
     method: str,
     url: str,
     token: str,
     payload: Json | None = None,
+    *,
+    retry_deadline: float | None = None,
 ) -> _Response:
     data = (
         json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -535,8 +561,13 @@ def _request(
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = Request(url, data=data, headers=headers, method=method)
+    timeout = (
+        REQUEST_TIMEOUT_SECONDS
+        if retry_deadline is None
+        else _cut_retry_time_left(retry_deadline)
+    )
     try:
-        with opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        with opener.open(request, timeout=timeout) as response:
             return _read_response(response.status, response)
     except HTTPError as error:
         try:
@@ -544,6 +575,8 @@ def _request(
         finally:
             error.close()
     except (URLError, TimeoutError, OSError, HTTPException):
+        if retry_deadline is not None:
+            _cut_retry_time_left(retry_deadline)
         raise ResearchCutError("Research local service request failed.") from None
 
 
@@ -573,8 +606,12 @@ def _assert_current_catalog(
     path: str,
     token: str,
     clip: _FrozenClip,
+    *,
+    retry_deadline: float | None = None,
 ) -> None:
-    response = _request(opener, "GET", catalog_origin + path, token)
+    response = _request(
+        opener, "GET", catalog_origin + path, token, retry_deadline=retry_deadline
+    )
     if response.oversized:
         raise ResearchCutError("Research catalog response exceeded its size limit.")
     if response.status in (401, 403):

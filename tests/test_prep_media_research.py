@@ -1012,8 +1012,8 @@ def test_timeout_is_a_transport_error_not_a_typed_download_failure(
 @pytest.mark.parametrize(
     ("code", "headers", "expected_waits", "error"),
     [
-        ("clip_cuts_busy", ["30", "30"], [30, 30], None),
-        ("clip_cuts_busy", ["30", "30", "30"], [30, 30], "Research is busy"),
+        ("clip_cuts_busy", ["30", "20"], [30, 20], None),
+        ("clip_cuts_busy", ["30", "20", "30"], [30, 20], "Research is busy"),
         ("clip_cuts_busy", [None], [30], None),
         ("clip_cuts_busy", ["not a delay"], [30], None),
         ("clip_cuts_busy", ["9" * 5000], [], "Research is busy"),
@@ -1040,6 +1040,7 @@ def test_cut_busy_waits_only_within_budget(
         cut_refusals=[(code, header) for header in headers],
     )
     waits: list[float] = []
+    monkeypatch.setattr(adapter, "monotonic", lambda: sum(waits))
     monkeypatch.setattr(adapter, "sleep", waits.append)
 
     with _serve(state) as origin:
@@ -1069,6 +1070,52 @@ def test_cut_busy_waits_only_within_budget(
     assert [request["authorization"] for request in state.requests] == [
         f"Bearer fake-token-{index}" for index in range(len(state.requests))
     ]
+
+
+def test_slow_catalog_rechecks_count_against_cut_retry_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = _snapshot()
+    state = _ServerState(
+        [_catalog_record(snapshot)],
+        cut_refusals=[("clip_cuts_busy", "30")] * 3,
+    )
+    now = 0.0
+    cut_times: list[float] = []
+    build_opener = adapter.build_opener
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    class SlowCatalog:
+        def __init__(self, *handlers: Any) -> None:
+            self.opener = build_opener(*handlers)
+
+        def open(self, request: Any, timeout: float) -> Any:
+            if request.get_method() == "GET":
+                advance(min(20, timeout))
+                if timeout < 20:
+                    raise TimeoutError
+            else:
+                assert timeout == adapter.REQUEST_TIMEOUT_SECONDS
+                cut_times.append(now)
+            return self.opener.open(request, timeout=timeout)
+
+    monkeypatch.setattr(adapter, "build_opener", SlowCatalog)
+    monkeypatch.setattr(adapter, "monotonic", lambda: now, raising=False)
+    monkeypatch.setattr(adapter, "sleep", advance)
+    with _serve(state) as origin, pytest.raises(adapter.ResearchCutBusyError):
+        adapter.acquire_research_cut(
+            snapshot,
+            tmp_path / "research",
+            research_origin=origin,
+            catalog_origin=origin,
+            bearer="fake-token",
+        )
+
+    assert cut_times == [20, 70]
+    assert now == 20 + adapter.MAX_CUT_RETRY_WAIT_SECONDS
 
 
 def test_stop_during_cut_busy_wait_does_not_retry(
