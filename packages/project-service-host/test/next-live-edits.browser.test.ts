@@ -218,6 +218,37 @@ it("never removes the other person's words with Undo or Redo, however the row ca
   });
 }, 90_000);
 
+it.each(["Undo", "Redo"])("#2501 %s protects a collaborator's words in Stash", async direction => {
+  await studio(["first row", "second row"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    if (direction === "Undo") {
+      await caret(a, rows[0]!, 5);
+      await a.keyboard.press("Tab");
+      await shows(b, ["first", "row", "second row"]);
+    } else {
+      a.on("dialog", dialog => { void dialog.accept(); });
+      await rowMenu(a, rows[1]!, "delete");
+      await shows(b, ["first row"]);
+      await undoFocused(a);
+      await a.locator("[data-undo]").click();
+      await shows(b, ["first row", "second row"]);
+    }
+    const id = (await b.locator("#z20-script [data-prose]").nth(1).getAttribute("data-prose"))!;
+    const initial = direction === "Undo" ? "row" : "second row";
+    await caret(b, id, initial.length);
+    await b.keyboard.type(" by B");
+    await rowMenu(b, id, "stash");
+    const left = direction === "Undo" ? ["first", "second row"] : ["first row"];
+    await shows(a, left);
+    await a.keyboard.press(direction === "Undo" ? "ControlOrMeta+z" : "ControlOrMeta+Shift+z");
+    const action = direction === "Undo" ? "Undo Split into new row" : "Redo Delete row";
+    await expect.poll(() => status(a)).toBe(action + " could not be applied because the affected edit changed.");
+    await shows(b, left);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.stash?.flatMap(bundle => bundle.rows)).toMatchObject([{ id, text: initial + " by B" }]);
+  });
+}, 90_000);
+
 it("keeps typing made while disconnected and ends with the same script on both pages", async () => {
   await studio(["one two", "three four", "five six"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);

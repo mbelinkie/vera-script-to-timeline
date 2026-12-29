@@ -1027,7 +1027,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       known = lastCommit = binding.readDocument();
       const action = binding.history("undo").at(-1);
       if (action && action !== previous) {
-        const kinds = doc => new Map(doc.activeDraft.blocks.map(row => [row.id, row.type]));
+        const kinds = doc => new Map(allRows(doc).map(row => [row.id, row.type]));
         const had = kinds(basis), has = kinds(next);
         entries.set(action, { focus: entry.focus, reverseFocus: entry.reverseFocus, split: entry.split,
           // Also a cleared row typed into again: its words are new even if the row is not.
@@ -1061,7 +1061,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         if (binding.history(direction).at(-1) !== action || (!writable() && (count !== 1 || !lockedCommentStep(direction, action)))) { message = refused; break; }
         // Undoing "Add row" or a split, or redoing a deletion, removes a row.
         // Someone else's work in it is not this person's to remove.
-        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && rowOf(before, id));
+        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && allRows(before).some(row => row.id === id));
         if (action.extras) {
           const result = await entry.replay(direction);
           if (!result.ok) {
@@ -1369,8 +1369,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     forgetUnsent(hasUnsyncedChanges ? storedChangeCount : Infinity);
     takeSavedHead();
     if (next !== known) {
-      const was = new Map(known.activeDraft.blocks.map(row => [row.id, JSON.stringify(row, followsText)]));
-      for (const row of next.activeDraft.blocks)
+      const was = new Map(allRows(known).map(row => [row.id, JSON.stringify(row, followsText)]));
+      for (const row of allRows(next))
         if (was.has(row.id) && was.get(row.id) !== JSON.stringify(row, followsText)) peerRows.add(row.id);
       known = next;
     }
