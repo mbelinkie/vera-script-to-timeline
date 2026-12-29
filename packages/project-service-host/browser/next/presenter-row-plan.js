@@ -8,7 +8,7 @@ const sourceRate = recording => {
 };
 const OFFLINE = "Recording not on this computer";
 
-export async function planPresenterRow({ playback, recordings, read, path, row, range, cached, timeline, documentId, signal }) {
+export async function planPresenterRow({ playback, recordings, read, path, row, range, cached, cachedOnly, timeline, documentId, signal }) {
   const sources = new Map(recordings.map(recording => [recording.recordingId, recording]));
   const assets = new Map();
   const clock = cached?.plan;
@@ -84,7 +84,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
       }
       if (!video) waveform = { url: asset.url + "/waveform", start, length: length / RATE };
     } else if (piece.voice) {
-      audio = { url: path.replace(/\/presenter-recordings$/u, "/preview-narration") +
+      audio = { url: path.replace(/\/presenter-recordings$/u, cachedOnly ? "/preview-plan/cached/audio" : "/preview-narration") +
         "/" + piece.voice.voice + "/" + piece.voice.audioId, startSeconds: piece.audioStart + trim / RATE };
     }
     files.set(id, { audio, picture });
@@ -104,7 +104,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
           name: recording?.name ?? "Temp narration", card: null });
       }
     }
-    moments.push({ ...piece, ...entry, available, waveform, zoom });
+    moments.push({ ...piece, ...entry, available, waveform, zoom, card });
     at += length;
   }
   for (const group of Map.groupBy(moments, moment => moment.sentence).values()) {

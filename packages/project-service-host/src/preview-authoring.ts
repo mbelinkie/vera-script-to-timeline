@@ -8,12 +8,13 @@ import { previewSoundResponse, type PreviewNarration } from "./preview-narration
 const ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const PLAN = new RegExp(`^/projects/(${ID})/preview-plan(?:/from/(${ID}))?$`, "u");
 const CACHED = new RegExp(`^/projects/(${ID})/preview-plan/cached/from/(${ID})$`, "u");
-const SOUND = new RegExp(`^/projects/(${ID})/preview-narration/(generated|computer)/([0-9a-f-]{36,64})$`, "u");
+const SOUND = new RegExp(`^/projects/(${ID})/(?:preview-narration|preview-plan/cached/audio)/(generated|computer)/([0-9a-f-]{36,64})$`, "u");
 
 /**
  * `GET projects/:id/preview-plan[/from/:rowId]` answers `{ revision, digest, plan, preparing, countdownAssetId? }`; the last names the
  * artwork whose frames `GET projects/:id/countdown/assets/:assetId/frames/:ordinal` returns.
  * `GET projects/:id/preview-narration/:voice/:audioId` answers the WAV named by a narration sound's `voice` and `audioId`.
+ * Play all reads the same cached WAV at `preview-plan/cached/audio/:voice/:audioId`.
  */
 export const isPreviewRoute = (path: string, method: string): boolean => method === "GET" && (PLAN.test(path) || CACHED.test(path) || SOUND.test(path));
 

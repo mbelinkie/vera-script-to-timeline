@@ -34,6 +34,9 @@ export default {
     status.setAttribute("role", "status");
     const done = add("button", "takes-done", "Done");
     done.type = "button";
+    const playAll = add("button", "takes-play-all", "▶ Play all");
+    playAll.type = "button";
+    playAll.hidden = true;
     bar.append(add("strong", "", "Presenter takes"), status, done);
 
     const panel = add("section", "takes-panel");
@@ -48,15 +51,19 @@ export default {
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
     let rowLifetime, endSelection, player, passage, writing = false, refreshing = false;
+    let all, playRows = [], selection, paintPosition, pausedTag;
     let recordingsChanged = false;
     const recordings = mountRecordings(ctx, { bar, body, done, back: () => close(),
-      reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows });
+      reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows,
+      showImports: showing => { playAll.hidden = showing || !playRows.length; if (showing) all?.player.close(false); } });
+    done.before(playAll);
     const controls = new Map();
     const inert = new Set();
     const restoreProse = [];
     const framingLabels = [];
     const framingSplits = [];
     const selectionSplits = [];
+    const pausedSplits = [];
     const editor = () => canEditAuthoring(scriptPageRole(ctx.savedProject));
     const writable = () => editor() && ctx.edits?.writable;
     const script = () => {
@@ -76,7 +83,13 @@ export default {
       return view.fetch(path + "?" + query, { headers: { ...saved.requestHeaders }, credentials: "same-origin",
         cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
     }
+    function removePausedTag() {
+      pausedTag?.remove();
+      pausedTag = null;
+      for (const undo of pausedSplits.splice(0).reverse()) undo();
+    }
     function highlight(node, row, range) {
+      removePausedTag();
       view.CSS.highlights?.delete(HIGHLIGHT);
       for (const undo of selectionSplits.splice(0).reverse()) undo();
       passage = null;
@@ -93,6 +106,7 @@ export default {
     function revealPassage() {
       if (!passage) return;
       const scroll = scroller(), floating = body().querySelector(".takes-player");
+      if (!scroll || !floating) return;
       const words = passage.getBoundingClientRect();
       const top = scroll.getBoundingClientRect().top + 12;
       const bottom = floating.getBoundingClientRect().top - 12;
@@ -104,6 +118,7 @@ export default {
       rowLifetime?.abort();
       endSelection?.dispose();
       endSelection = null;
+      selection = paintPosition = null;
       highlight();
     }
     function disable(node) {
@@ -133,11 +148,14 @@ export default {
     function close(restoreFocus = true) {
       if (!openedAt) return;
       request?.abort();
+      all?.player.close(false);
       openedAt = result = selected = null;
       recordingsChanged = false;
       const hadRows = controls.size > 0;
       bar.remove();
       clearRows();
+      playRows = [];
+      paintPlayAll();
       recordings?.close();
       frame.style.removeProperty("--takes-width");
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
@@ -147,8 +165,11 @@ export default {
       const restore = controls.size && (panel.contains(document.activeElement) ||
         [...controls.values()].includes(document.activeElement));
       const hadRows = controls.size > 0;
+      all?.player.close(false);
       result = null;
       clearRows();
+      playRows = [];
+      paintPlayAll();
       recordings?.resetRows();
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       status.textContent = message;
@@ -182,8 +203,136 @@ export default {
     divider.addEventListener("dblclick", () => fit(DEFAULT_WIDTH));
     done.addEventListener("click", () => close());
 
+    function paintPlayAll() {
+      const start = playRows.find(({ row }) => row.rowId === selected);
+      playAll.hidden = !playRows.length || done.textContent !== "Done";
+      playAll.textContent = all ? "■ Stop all" : "▶ Play all";
+      const from = start ? "row " + start.number + (selection ? ", sentence " + selection.from : "") : "the start";
+      const label = all ? "Stop Play all" : "Play all from " + from + " to the end of the " +
+        (playRows.length < result?.edit.rows.length ? "filtered rows" : "script");
+      playAll.setAttribute("aria-label", label);
+      playAll.setAttribute("aria-pressed", String(Boolean(all)));
+      playAll.title = label;
+    }
+    function paintAllMoment(moment, fraction, force = false) {
+      if (!all || selected !== all.rowId || !paintPosition) return;
+      paintPosition(moment, fraction, null, null, all.player.position().play, force);
+    }
+    function paintHold(held) {
+      removePausedTag();
+      const current = all && playRows.find(({ row }) => row.rowId === all.rowId);
+      if (!current) return;
+      const { node, row } = current;
+      node.toggleAttribute("data-takes-held", held);
+      const moment = all.player.currentMoment();
+      if (held && moment) {
+        pausedTag = add("span", "takes-paused-tag", "❚❚ Paused here");
+        const token = row.sentences[moment.sentence - 1]?.startTokenId;
+        const prose = node.querySelector("[data-prose]");
+        const anchor = token && prose && wordElement(prose, token, pausedSplits);
+        if (anchor) anchor.before(pausedTag);
+        else node.querySelector(".takes-row-label")?.append(pausedTag);
+      }
+      if (!held) {
+        endSelection?.audition(null);
+        paintAllMoment(moment, all.fraction, true);
+      }
+    }
+    function playCurrent({ row, number, node }, position = {}) {
+      all.rowId = row.rowId;
+      all.result = result;
+      if (selected !== row.rowId) showRow(node, row, number);
+      all.player.showSequence(playRows, row.rowId, all.startLabel);
+      const basis = openedAt;
+      async function answers(scope, signal) {
+        const response = await read(basis, scope, signal);
+        if (response.status === 409) {
+          // Keep the requested place while the saved-head subscription catches up.
+          await reload(UPDATED, true);
+          return;
+        }
+        if (!response.ok || signal.aborted) return;
+        const answer = await response.json();
+        if (matches(basis, answer.script) && !signal.aborted) return answer;
+      }
+      void all.player.start({ kind: "current", row, number, result, answers, ...position });
+      paintHold(position.play === false);
+    }
+    function moveAll(direction, ended) {
+      if (!all) return;
+      if (ended && !all.player.position().play) return;
+      if (ended && (refreshing || !stillCurrent())) {
+        all.atEnd = true;
+        return;
+      }
+      const index = playRows.findIndex(({ row }) => row.rowId === all.rowId);
+      const next = playRows[index + direction];
+      if (index < 0 || !next) {
+        if (ended) all.player.close();
+        return;
+      }
+      all.atEnd = false;
+      playCurrent(next, { play: all.player.position().play });
+    }
+    function updateAll(previous) {
+      if (!all) return;
+      if (!all.player.root.isConnected) body().append(all.player.root);
+      const current = playRows.find(({ row }) => row.rowId === all.rowId);
+      if (current) {
+        all.player.showSequence(playRows, all.rowId, all.startLabel);
+        if (all.atEnd && stillCurrent()) {
+          if (!refreshing) moveAll(1, true);
+        }
+        else if (all.result !== result) {
+          const position = all.player.position();
+          all.atEnd = false;
+          playCurrent(current, position);
+        } else {
+          paintAllMoment(all.player.currentMoment(), all.fraction, true);
+          paintHold(!all.player.position().play);
+        }
+        return;
+      }
+      const oldIndex = previous.findIndex(({ row }) => row.rowId === all.rowId);
+      const remaining = new Set(previous.slice(oldIndex + 1).map(({ row }) => row.rowId));
+      const next = playRows.find(({ row }) => remaining.has(row.rowId));
+      if (next) playCurrent(next, { play: all.player.position().play });
+      else all.player.close();
+    }
+    playAll.addEventListener("click", () => {
+      if (all) { all.player.close(); return; }
+      const start = playRows.find(({ row }) => row.rowId === selected) ?? playRows[0];
+      if (!start || !stillCurrent()) return;
+      const sentence = selection?.from;
+      player?.close(false);
+      endSelection?.audition(null);
+      const sequencePlayer = createPresenterRowPlayer({
+        host: body(), path: path.replace(/\/takes$/u, ""), headers: saved.requestHeaders,
+        sequence: { move: moveAll, onHold: paintHold },
+        onPosition(moment, fraction) {
+          all.fraction = fraction;
+          paintAllMoment(moment, fraction);
+          if (!pausedTag && !all.player.position().play) paintHold(true);
+        },
+        onClose(source) {
+          all = null;
+          removePausedTag();
+          frame.querySelector("[data-takes-held]")?.removeAttribute("data-takes-held");
+          paintPosition?.(null);
+          highlight();
+          paintPlayAll();
+          if (source) playAll.focus({ preventScroll: true });
+        },
+      });
+      all = { player: sequencePlayer, startLabel: "from row " + start.number, fraction: 0 };
+      playCurrent(start, { sentence });
+      paintPlayAll();
+      sequencePlayer.focus();
+    });
+
     function showRow(node, row, number) {
       clearSelection();
+      frame.querySelector("[data-takes-held]")?.removeAttribute("data-takes-held");
       selected = row.rowId;
       for (const [other, control] of controls) {
         const active = other === node;
@@ -213,18 +362,18 @@ export default {
       const save = (command, label, focus) => saveChoice(basis, command, label, focus);
       let playRow, lastSentence, lastTake, ring, head;
       const playLabel = "Play row " + number;
-      function position(moment, fraction, range, take) {
+      function position(moment, fraction, range, take, follow = true, force = false) {
         if (!moment && range) {
           endSelection?.audition({ ...range, takeId: take.takeId });
           revealPassage();
         }
-        if (moment?.sentence !== lastSentence || moment?.takeId !== lastTake || !moment) {
+        if (force || moment?.sentence !== lastSentence || moment?.takeId !== lastTake || !moment) {
           ring?.removeAttribute("data-takes-playing");
           head?.style.removeProperty("--takes-playhead");
           head = ring = null;
           lastSentence = moment?.sentence;
           lastTake = moment?.takeId;
-          if (moment && !range) {
+          if (moment && !range && follow) {
             highlight(node, row, { from: lastSentence, to: lastSentence });
             revealPassage();
           }
@@ -243,11 +392,13 @@ export default {
           head.style.setProperty("--takes-playhead", offset * 100 + "%");
         }
       }
+      paintPosition = position;
       function play(change) {
+        all?.player.close(false);
         if (change.kind === "current" && playRow.hasAttribute("data-stopping")) { player?.close(); return; }
         if (!player) {
           player = createPresenterRowPlayer({ host: body(), path: path.replace(/\/takes$/u, ""),
-            headers: saved.requestHeaders, row, number, result, answers, save, onPosition: position,
+            headers: saved.requestHeaders, save, onPosition: position,
             onClose(source) {
               player = null;
               position(null);
@@ -267,7 +418,7 @@ export default {
         playRow.textContent = change.kind === "current" ? "■ Stop" : "▶ " + playLabel;
         playRow.setAttribute("aria-label", change.kind === "current" ? "Stop row " + number : playLabel);
         node.scrollIntoView({ block: "start", inline: "nearest" });
-        void player.start(change);
+        void player.start({ ...change, row, number, result, answers });
         player.focus();
       }
       let gridLifetime;
@@ -279,7 +430,13 @@ export default {
         const previous = content.querySelector(".takes-grid-scroll");
         const position = previous && [previous.scrollLeft, previous.scrollTop];
         const grid = renderTakesGrid(content, result, line, number, {
-          signal, highlight: range => highlight(node, line, range),
+          signal, highlight(range) {
+            if (range) all?.player.hold();
+            selection = range;
+            highlight(node, line, range);
+            if (all && !all.player.position().play) paintHold(true);
+            paintPlayAll();
+          },
           options: async (scope, pending = signal) => (await answers(scope, pending))?.options,
           save: writable() ? save : null, play,
         });
@@ -288,6 +445,7 @@ export default {
         if (position) content.querySelector(".takes-grid-scroll").scrollTo(...position);
       }
       renderGrid(row);
+      paintPlayAll();
     }
 
     function showFraming(prose, row) {
@@ -312,6 +470,8 @@ export default {
       const rowsById = new Map(result.edit.rows.map(row => [row.rowId, row]));
       const rows = [...frame.querySelectorAll("[data-rowband]")];
       const matching = recordings?.filterRows(result, rows);
+      const previous = playRows;
+      playRows = [];
       frame.dataset.takesRows = "";
       frame.toggleAttribute("data-takes-editable", !!writable());
       const visible = scroller().getBoundingClientRect();
@@ -331,16 +491,19 @@ export default {
         if (audio) label.append(add("span", "takes-voice", "Voice-over"));
         node.querySelector("[data-leftcell]").prepend(label);
         controls.set(node, selector);
-        selector.addEventListener("click", () => showRow(node, result.edit.rows.find(item => item.rowId === row.rowId) ?? row, number));
         const choice = { node, row, number };
-        if (row.rowId === selected) picked = choice;
+        selector.addEventListener("click", () => {
+          if (!all) showRow(node, result.edit.rows.find(item => item.rowId === row.rowId) ?? row, number);
+        });
+        if (row.sentences.length) playRows.push(choice);
+        if (row.rowId === (all?.rowId ?? selected)) picked = choice;
         if (row.takes.length) {
           first ??= choice;
           const bounds = node.getBoundingClientRect();
           if (!inSight && bounds.bottom > visible.top && bounds.top < visible.bottom) inSight = choice;
         }
       }
-      const initial = picked ?? inSight ?? first;
+      const initial = picked ?? inSight ?? first ?? playRows[0];
       if (!initial) { notice("No takes match this script."); return; }
       // Keep the live script, but prevent its authoring controls and the covered sidebar from receiving input.
       for (const node of frame.querySelectorAll(
@@ -359,6 +522,7 @@ export default {
       body().append(panel);
       fit(!picked && initial.row.sentences.length >= 9 ? MIN_WIDTH : width);
       showRow(initial.node, initial.row, initial.number);
+      updateAll(previous);
       if (!picked && !inSight) initial.node.scrollIntoView({ block: "nearest" });
     }
 
@@ -377,7 +541,7 @@ export default {
         if (!stillCurrent() || !matches(basis, answer.script)) { notice(STALE); return; }
         if (answer.projectId !== saved.project.projectId) throw new Error("Wrong project");
         if (answer.recordings.length === 0) { notice("No presenter recordings yet."); return; }
-        if (answer.edit.nothingRecorded && !answer.edit.rows.some(row => row.takes.length)) {
+        if (!all && answer.edit.nothingRecorded && !answer.edit.rows.some(row => row.takes.length)) {
           notice("No takes found in the presenter recordings."); return;
         }
         result = answer;
@@ -420,6 +584,7 @@ export default {
       } finally {
         refreshing = false;
         if (!writing) content.removeAttribute("aria-busy");
+        if (all?.atEnd && stillCurrent()) moveAll(1, true);
         refreshRecordings();
       }
     }
@@ -459,18 +624,33 @@ export default {
 
     const listeners = new AbortController();
     frame.addEventListener("click", event => {
+      if (all && (panel.contains(event.target) || event.target.closest?.("#z20-script"))) all.player.hold();
+    }, { capture: true, signal: listeners.signal });
+    frame.addEventListener("keydown", event => {
+      if (event.key !== " " || !all || all.player.position().play) return;
+      if (!event.target.closest?.(".takes-box, #z20-script [data-prose], #z20-script .takes-row-button")) return;
+      event.preventDefault();
+      all.player.toggle();
+    }, { capture: true, signal: listeners.signal });
+    frame.addEventListener("click", event => {
       if (!event.target.closest?.(BUTTON)) return;
       if (openedAt) close(); else void open();
     }, { signal: listeners.signal });
     frame.addEventListener("keydown", event => {
-      if (!openedAt || event.defaultPrevented || event.key !== "Escape") return;
+      if (!openedAt || event.defaultPrevented) return;
+      if (all && event.key === " " && !event.target.closest?.("button, input, textarea, select, [contenteditable=true]")) {
+        event.preventDefault();
+        all.player.toggle();
+        return;
+      }
+      if (event.key !== "Escape") return;
       event.preventDefault();
-      if (player) player.close(); else close();
+      if (all) all.player.close(); else if (player) player.close(); else close();
     }, { signal: listeners.signal });
     function refreshRows(keepFocus) {
       if (!result) return;
       if (!stillCurrent()) {
-        if (!editor()) notice(STALE);
+        if (!editor() && !all) notice(STALE);
         return;
       }
       const focus = document.activeElement;
@@ -494,11 +674,14 @@ export default {
         return;
       }
       // A script redraw replaces the rows, but the view's status and Done keep their place.
-      if (!writing && !refreshing) refreshRows();
+      if (!writing && !refreshing) {
+        if (all && !stillCurrent()) followSavedHead();
+        else refreshRows();
+      }
     });
     function followSavedHead() {
       if (!result || writing || refreshing) return;
-      if (!editor() && !stillCurrent()) { notice(STALE); return; }
+      if (!editor() && !all && !stillCurrent()) { notice(STALE); return; }
       const current = script();
       if (!current.ready) return;
       if (!stillCurrent()) {

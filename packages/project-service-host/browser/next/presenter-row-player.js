@@ -5,9 +5,9 @@ import { nameOfTake, takesElement } from "./presenter-takes-grid.js";
 const frameName = framing => framing === "tight" ? "Tight" : framing === "wide" ? "Wide" : "";
 const formatTime = seconds => Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
 const scopeName = ({ from, to }) => from === to ? "sentence " + from : "sentences " + from + "–" + to;
-const readingName = moment => moment.kind === "take" ? nameOfTake(moment.takeNumber) : "Temp narration";
+const readingName = moment => moment.kind === "take" ? nameOfTake(moment.takeNumber) : moment.voice ? "Temp narration" : moment.message;
 
-export function createPresenterRowPlayer({ host, path, headers, row, number, result, answers, onPosition, onClose, save }) {
+export function createPresenterRowPlayer({ host, path, headers, onPosition, onClose, save, sequence }) {
   const document = host.ownerDocument, view = document.defaultView;
   const add = (tag, classes, text, parent) => {
     const element = takesElement(document, tag, classes, text);
@@ -17,7 +17,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   const root = add("section", "takes-player", "", host);
   root.tabIndex = -1;
   root.setAttribute("role", "dialog");
-  root.setAttribute("aria-label", "Row " + number + " player");
+  if (sequence) root.setAttribute("aria-label", "Play all player");
   const header = add("header", "", "", root);
   const title = add("strong", "", "", header);
   const time = add("span", "takes-player-time", "", header);
@@ -33,6 +33,12 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   const picture = add("div", "takes-player-picture", "", root);
   const stage = add("div", "takes-player-stage", "", picture);
   const caption = add("div", "takes-player-caption", "", picture);
+  const missing = add("div", "takes-player-missing", "", picture);
+  add("strong", "", "Sentence missing", missing);
+  const missingPlace = add("span", "", "", missing);
+  const missingWords = add("span", "", "", missing);
+  const missingTime = add("span", "", "", missing);
+  missing.hidden = true;
   const wave = add("canvas", "takes-player-wave", "", picture);
   wave.width = 400;
   wave.height = 160;
@@ -42,7 +48,10 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   const now = add("div", "takes-player-now", "", root);
   now.setAttribute("aria-live", "polite");
   const strip = add("div", "takes-player-strip", "", root);
-  strip.setAttribute("aria-label", "Playback edit");
+  strip.setAttribute("role", "group");
+  strip.setAttribute("aria-label", sequence ? "Play all progress" : "Playback edit");
+  if (sequence) strip.classList.add("takes-all-progress");
+  const gapNote = add("div", "takes-player-gap-note", "", root);
   const edges = add("div", "takes-player-edges", "", root);
   const warning = add("div", "takes-player-warning", "", root);
   warning.setAttribute("role", "status");
@@ -50,9 +59,11 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   status.setAttribute("role", "status");
   const transport = add("div", "takes-player-transport", "", root);
   const replay = button(transport, "↻ Replay", "Replay", () => void player?.play({ from: 0 }));
-  const back = button(transport, "⏮", "Previous sentence", () => step(-1));
+  const back = button(transport, "⏮", sequence ? "Previous row" : "Previous sentence", () => step(-1));
   const toggle = button(transport, "▶", "Play", () => togglePlay());
-  const next = button(transport, "⏭", "Next sentence", () => step(1));
+  const resumePicture = sequence && button(picture, "▶", "Resume from here", () => togglePlay(), "takes-resume-picture");
+  if (resumePicture) resumePicture.tabIndex = -1;
+  const next = button(transport, "⏭", sequence ? "Next row" : "Next sentence", () => step(1));
   const upcoming = add("span", "takes-player-next", "", transport);
   const cancel = button(transport, "Cancel", "Cancel", () => dismiss(), "takes-player-cancel");
   const use = button(transport, "Use", "Use", () => {
@@ -63,8 +74,8 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   }, "primary");
 
   let closed = false, config, command, loading, player, audio, active, playing, stripCells = [], built;
+  let wanted = true, resumeFrame = 0, startSentence, currentRow, rowTrack = [];
   const waveforms = new Map();
-  const committedFraming = new Map(row.sentences.map(sentence => [sentence.sentence, sentence.pictures[0]?.framing]));
   const request = (url, init = {}) => view.fetch(url, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store",
     headers: { ...headers, ...init.headers } });
   async function read(url, signal) {
@@ -75,8 +86,11 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   function stop() {
     loading?.abort();
     player?.destroy();
-    if (!player && audio && audio.state !== "closed") void audio.close().catch(() => {});
-    player = audio = built = null;
+    if (!sequence) {
+      if (!player && audio && audio.state !== "closed") void audio.close().catch(() => {});
+      audio = null;
+    }
+    player = built = null;
     active = playing = null;
     waveforms.clear();
   }
@@ -84,27 +98,57 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     if (closed) return;
     closed = true;
     stop();
+    if (audio && audio.state !== "closed") void audio.close().catch(() => {});
     root.remove();
-    onClose(restore ? config?.source : null);
+    onClose(restore ? (sequence ? true : config?.source) : null);
   }
   function setText(node, value) {
     if (node.textContent !== value) node.textContent = value;
   }
   function draw(state) {
-    const busy = state.status === "playing" || state.status === "loading";
+    const busy = wanted && (state.status === "playing" || state.status === "loading");
+    const label = busy ? "Pause" : sequence ? "Resume" : "Play";
     setText(toggle, busy ? "❚❚" : "▶");
-    toggle.setAttribute("aria-label", busy ? "Pause" : "Play");
-    toggle.title = busy ? "Pause" : "Play";
-    const message = state.status === "blocked" ? "The browser stopped the sound. Press Play again." : state.soundProblem ?? "";
+    toggle.setAttribute("aria-label", label);
+    toggle.title = label;
+    if (sequence) {
+      toggle.setAttribute("aria-keyshortcuts", "Space");
+      resumePicture.hidden = busy;
+      if (!busy) setText(upcoming, "Space resumes");
+      else showUpcoming();
+    }
+    const message = state.status === "blocked" ? "The browser stopped the sound. Press " + label + " again." : state.soundProblem ?? "";
     setText(status, message);
     status.hidden = !message;
   }
   function togglePlay() {
+    if (sequence) {
+      if (wanted) { hold(); return; }
+      wanted = true;
+      sequence.onHold(false);
+      if (!player) { draw({ status: "loading" }); return; }
+      const state = player.state();
+      if (state.frame >= state.durationFrames) { sequence.move(1, true); return; }
+      void player.play();
+      return;
+    }
     if (!player) return;
     if (["playing", "loading"].includes(player.state().status)) player.pause();
     else void player.play();
   }
+  function hold() {
+    if (!sequence || !wanted) return;
+    wanted = false;
+    player?.pause();
+    if (player) draw(player.state());
+    else {
+      const message = status.textContent;
+      draw({ status: "paused", soundProblem: message });
+    }
+    sequence.onHold(true);
+  }
   function step(direction) {
+    if (sequence) { sequence.move(direction); return; }
     if (!active) return;
     const sentences = [...new Set(built.moments.map(moment => moment.sentence))];
     const wanted = sentences[Math.max(0, sentences.indexOf(active.sentence) + direction)];
@@ -170,28 +214,44 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   }
   function frameChanged(frame, signal) {
     const { plan, moments } = built;
+    const { row, number } = config;
     const moment = moments.find(item => frame < item.endFrame) ?? moments.at(-1);
     if (moment && active !== moment) {
       active = moment;
       stage.style.setProperty("--takes-zoom", String(moment.zoom));
       const take = readingName(moment);
       const framing = frameName(moment.framing);
-      const saved = frameName(committedFraming.get(moment.sentence));
+      const saved = frameName(row.sentences[moment.sentence - 1]?.pictures[0]?.framing);
       const proposed = config.range && moment.sentence >= config.range.from && moment.sentence <= config.range.to;
       setText(caption, moment.waveform ? "Audio only" : proposed && framing && saved && framing !== saved
         ? "Plays " + framing + " · script has " + saved + " for " + moment.sentence
         : moment.kind === "take" ? [take, framing].filter(Boolean).join(" · ") : framing);
       caption.hidden = !caption.textContent;
-      setText(now, "Sentence " + moment.sentence + " of " + row.sentences.length + " · " +
-        (moment.kind === "take" ? "from " + take : moment.message) + (framing ? " · " + framing : ""));
-      const cell = stripCells.find(item => item.start <= frame && frame < item.end) ?? stripCells.at(-1);
-      if (playing !== cell) { playing?.node.removeAttribute("data-playing"); playing = cell; playing?.node.setAttribute("data-playing", ""); }
-      const following = moments.find(item => item.sentence > moment.sentence);
-      setText(upcoming, following ? "Next: sentence " + following.sentence + " · " + readingName(following) : "");
+      setText(now, (sequence ? "Row " + number + " · " : "") + "Sentence " + moment.sentence + " of " + row.sentences.length + " · " +
+        (moment.kind === "take" ? sequence && !moment.available ? moment.card : "from " + take : moment.message) +
+        (framing ? " · " + framing : ""));
+      missing.hidden = !sequence || moment.kind !== "slate" || moment.message !== "Sentence missing";
+      if (!missing.hidden) {
+        const where = framing ? "On Camera, " + framing : "Voice-over";
+        setText(missingPlace, "Row " + number + " · Sentence " + moment.sentence + " · " + where);
+        setText(missingWords, moment.text);
+      }
+      if (!sequence) {
+        const cell = stripCells.find(item => item.start <= frame && frame < item.end) ?? stripCells.at(-1);
+        if (playing !== cell) { playing?.node.removeAttribute("data-playing"); playing = cell; playing?.node.setAttribute("data-playing", ""); }
+        const following = moments.find(item => item.sentence > moment.sentence);
+        setText(upcoming, following ? "Next: sentence " + following.sentence + " · " + readingName(following) : "");
+      } else if (wanted) showUpcoming();
       upcoming.title = upcoming.textContent;
       showWave(moment, signal);
     }
-    if (moment) onPosition(moment, Math.min(1, (frame - moment.sentenceStart) / moment.sentenceLength), config.range);
+    if (moment) {
+      const rate = plan.frameRate.numerator;
+      if (!missing.hidden) setText(missingTime, (moment.voice ? "Temp narration" : "Silent slate") + " · " +
+        formatTime((frame - moment.startFrame) / rate) + " / " + formatTime(moment.length / rate));
+      currentRow?.style.setProperty("--takes-row-playhead", frame / plan.durationFrames * 100 + "%");
+      onPosition(moment, Math.min(1, (frame - moment.sentenceStart) / moment.sentenceLength), config.range);
+    }
     setText(time, formatTime(frame / plan.frameRate.numerator) + " / " + formatTime(plan.durationFrames / plan.frameRate.numerator));
   }
   function drawStrip(moments, range) {
@@ -207,33 +267,79 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       return { node, start, end };
     });
   }
+  function showSequence(rows, rowId, startLabel) {
+    if (rows !== rowTrack) {
+      rowTrack = rows;
+      strip.replaceChildren();
+      let gaps = 0;
+      stripCells = rows.map(({ row, number }) => {
+        const node = add("span", "", "", strip);
+        node.title = "Row " + number;
+        node.style.flexGrow = String(row.sentences.length);
+        for (const [index, sentence] of row.sentences.entries()) {
+          if (sentence.state === "plays") continue;
+          gaps++;
+          const mark = add("i", "takes-all-gap", "", node);
+          mark.style.left = (index + 0.5) / row.sentences.length * 100 + "%";
+        }
+        return { rowId: row.rowId, node };
+      });
+      setText(gapNote, gaps ? gaps + (gaps === 1 ? " sentence needs a take" : " sentences need takes") : "");
+    }
+    currentRow?.removeAttribute("aria-current");
+    currentRow = stripCells.find(cell => cell.rowId === rowId)?.node;
+    currentRow?.setAttribute("aria-current", "true");
+    const index = rows.findIndex(({ row }) => row.rowId === rowId);
+    const following = rows[index + 1];
+    back.disabled = index <= 0;
+    next.disabled = !following;
+    upcoming.dataset.nextRow = following ? "Next: row " + following.number : "Last row";
+    if (wanted) showUpcoming();
+    setText(title, "Play all · " + startLabel);
+  }
+  function showUpcoming() {
+    const following = active?.kind === "slate" && built?.moments.find(item => item.sentence > active.sentence);
+    setText(upcoming, following ? "Next: sentence " + following.sentence + " · " + readingName(following) : upcoming.dataset.nextRow);
+    upcoming.title = upcoming.textContent;
+  }
   async function start(change, movedEdge) {
     stop();
     config = change;
     command = null;
-    const { range, take, kind } = change;
+    const { row, number, result, answers, range, take, kind } = change;
+    wanted = change.play !== false;
+    resumeFrame = change.frame ?? 0;
+    startSentence = change.sentence;
     const run = loading = new AbortController(), { signal } = run;
     const scope = { rowId: row.rowId, play: kind === "current" ? "current" : "proposed",
       ...(range && { takeId: take.takeId, ...range }) };
     updateEdges();
     cancel.hidden = use.hidden = !range;
     replay.hidden = !range;
-    use.disabled = toggle.disabled = back.disabled = next.disabled = replay.disabled = true;
-    setText(title, range ? "Trying: " + nameOfTake(take.number) + " · " + scopeName(range) :
-      kind === "suggested" ? "Row " + number + " · Suggested readings" : "Play row " + number);
+    use.disabled = replay.disabled = true;
+    toggle.disabled = !sequence;
+    if (sequence) {
+      draw({ status: "loading" });
+      currentRow?.style.setProperty("--takes-row-playhead", "0%");
+    } else {
+      back.disabled = next.disabled = true;
+      root.setAttribute("aria-label", "Row " + number + " player");
+      setText(title, range ? "Trying: " + nameOfTake(take.number) + " · " + scopeName(range) :
+        kind === "suggested" ? "Row " + number + " · Suggested readings" : "Play row " + number);
+      setText(upcoming, "");
+      upcoming.title = "";
+      strip.replaceChildren();
+    }
     status.hidden = false;
     setText(status, "Getting the row ready…");
     setText(warning, "");
     setText(now, "");
-    setText(upcoming, "");
-    upcoming.title = "";
     setText(time, "");
-    caption.hidden = wave.hidden = true;
-    strip.replaceChildren();
+    caption.hidden = wave.hidden = missing.hidden = true;
     onPosition(null, 0, range, take);
     // Unlock Web Audio during the button press, before the server answers.
     try {
-      audio = new view.AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+      audio ??= new view.AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
       if (audio.state !== "running") void audio.resume().catch(() => {});
     } catch { /* The player shows its blocked-sound control. */ }
     try {
@@ -250,15 +356,18 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
         const [width, height] = (settings?.effective?.videoFormat?.resolution ?? "1920x1080").split("x").map(Number);
         timeline = { width, height };
       }
-      const ready = await planPresenterRow({ playback: answer.playback, cached: speech, timeline,
+      const ready = await planPresenterRow({ playback: answer.playback, cached: speech, cachedOnly: Boolean(sequence), timeline,
         documentId: basis.documentId, recordings: answer.recordings, read, path, row, range, signal });
       if (signal.aborted) return;
       if (!ready.plan.durationFrames) throw new Error("There is nothing to play in this row.");
       built = ready;
       command = answer.options?.use?.command;
       use.disabled = !command;
-      toggle.disabled = replay.disabled = back.disabled = next.disabled = false;
-      drawStrip(built.moments, range);
+      toggle.disabled = replay.disabled = false;
+      if (!sequence) {
+        back.disabled = next.disabled = false;
+        drawStrip(built.moments, range);
+      }
       if (range) {
         const joins = answer.playback.jumpCuts.filter(cut => cut.into >= range.from && cut.after <= range.to);
         const uncertain = [...new Set(answer.playback.uncertain.filter(sentence => sentence >= range.from && sentence <= range.to))];
@@ -266,7 +375,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
           (cut.insideSentence ? "in " : "after ") + "sentence " + cut.after).join(", ") : "✓ No jump cuts",
           uncertain.length && "⚠ Timing uncertain · " + uncertain.map(sentence => "Sentence " + sentence).join(", ")].filter(Boolean).join(" · "));
       }
-      player = createPreviewPlayer({ host: stage, createContext: () => audio ??= new view.AudioContext({ sampleRate: 48000 }),
+      player = createPreviewPlayer({ host: stage, createContext: () => audio ??= new view.AudioContext({ sampleRate: 48000 }), closeContext: !sequence,
         media: {
           async picture({ picture, attempt, signal: preparing }) {
             const file = ready.files.get(picture.id)?.picture;
@@ -275,13 +384,32 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
             return file;
           },
           sound: ({ picture }) => ready.files.get(picture?.id)?.audio,
-        }, fetchSound: request, onChange: draw, onFrame: frame => frameChanged(frame, signal) });
+        }, fetchSound: request, onChange(state) {
+          if (signal.aborted) return;
+          if (sequence && state.status === "paused" && wanted && state.frame >= ready.plan.durationFrames) {
+            queueMicrotask(() => { if (!signal.aborted && wanted) sequence.move(1, true); });
+            return;
+          }
+          if (sequence && state.status === "blocked") {
+            wanted = false;
+            sequence.onHold(true);
+          }
+          draw(state);
+        }, onFrame: frame => { if (!signal.aborted) frameChanged(frame, signal); } });
       player.load(ready.plan);
       const join = movedEdge === "from" ? ready.moments.find(moment => moment.sentence >= range.from)?.startFrame
         : movedEdge === "to" ? ready.moments.findLast(moment => moment.sentence <= range.to)?.endFrame : 0;
-      void player.play({ from: Math.max(0, (join ?? 0) - ready.plan.frameRate.numerator) });
+      const from = sequence ? Math.min(ready.plan.durationFrames - 1,
+        startSentence ? ready.moments.find(moment => moment.sentence >= startSentence)?.startFrame ?? 0 : resumeFrame)
+        : Math.max(0, (join ?? 0) - ready.plan.frameRate.numerator);
+      if (wanted) void player.play({ from });
+      else void player.seek(from);
     } catch (error) {
-      if (!signal.aborted) { setText(status, error.message); status.hidden = false; }
+      if (!signal.aborted) {
+        if (sequence) { hold(); toggle.disabled = true; }
+        setText(status, error.message);
+        status.hidden = false;
+      }
     }
   }
   root.addEventListener("keydown", event => {
@@ -293,5 +421,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       step(event.key === "ArrowLeft" ? -1 : 1);
     }
   });
-  return { start, close: dismiss, focus: () => root.focus({ preventScroll: true }) };
+  return { start, close: dismiss, hold, toggle: togglePlay, showSequence,
+    position: () => ({ frame: player?.state().frame ?? resumeFrame, sentence: player ? undefined : startSentence, play: wanted }),
+    currentMoment: () => active, focus: () => root.focus({ preventScroll: true }), root };
 }
