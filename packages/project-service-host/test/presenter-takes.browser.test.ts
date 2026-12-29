@@ -598,6 +598,8 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       expect(await selectionText()).toBe("The ferry waited.");
       await page.getByRole("button", { name: "Show all shoot days ✕" }).click();
       expect(await fixCount().getAttribute("aria-label")).toBe("Missing 2");
+      await clickKey("Next issue");
+      expect(await actionStatus(page).textContent()).toContain("Issue 2 of 2 · Row 2");
 
       await clickKey("Show takes for row 1");
       await box(page, 1, 3).click();
