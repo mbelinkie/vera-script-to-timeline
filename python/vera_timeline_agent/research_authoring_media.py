@@ -30,6 +30,7 @@ from .prep_media_research import (
     DEFAULT_CATALOG_ORIGIN,
     DEFAULT_RESEARCH_ORIGIN,
     ResearchCutAuthorizationError,
+    ResearchCutBusyError,
 )
 from .research_cut_binding import (
     CutGeometry,
@@ -326,16 +327,19 @@ def resolve(
             if cut_manifest_hash(cut, pin) != manifest_hash:
                 raise ValueError("Research cut manifest changed during inspection")
             timing["receipt"] = geometry_receipt(cut_geometry(media, manifest_hash))
-        result = json.dumps(
-            {
-                "binding": row["frameBinding"],
-                "sourceFrameMap": descriptor["sourceFrameMap"],
-                "descriptor": descriptor,
-                **timing,
+        result = {
+            "binding": row["frameBinding"],
+            "sourceFrameMap": descriptor["sourceFrameMap"],
+            "descriptor": descriptor,
+            **timing,
+        }
+        if request.get("includeDisplaySize"):
+            result["displaySize"] = {
+                "width": media.video["width"],
+                "height": media.video["height"],
             }
-        )
         tools.check_cancel()
-        print(result)
+        print(json.dumps(result))
         return
     geometry = cut_geometry(media, manifest_hash)
     _read_media(request, source, geometry, row["frameBinding"], tools)
@@ -697,6 +701,8 @@ def main() -> int:
         return 5
     except StaleReceiptError:
         return 6
+    except ResearchCutBusyError:
+        return 7
     except FileNotFoundError:
         return 3
     except (

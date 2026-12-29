@@ -198,6 +198,18 @@ export function projectZ44(document) {
   return { sections, counts, count };
 }
 
+// Filter a section's validated preorder, keeping the folded note itself.
+// Use true outline depth, not the capped visual indentation.
+export function visibleZ44Entries(entries, foldedNotes) {
+  let hiddenBelow = null;
+  return entries.filter(entry => {
+    if (hiddenBelow !== null && entry.depth > hiddenBelow) return false;
+    hiddenBelow = entry.kind === "note" && entry.hasChildren && foldedNotes?.has(entry.rowId)
+      ? entry.depth : null;
+    return true;
+  });
+}
+
 // r36 stBreak; VERA's saved Research items, which r36 does not draw, follow it.
 export function stashBreakdown(projection) {
   const { counts: c } = projection;

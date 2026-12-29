@@ -1,4 +1,4 @@
-import { readResearchLibraryItem, type ResearchLibrarySource } from "./research-library-records.js";
+import { readResearchImportProvenance, readResearchLibraryItem, type ResearchImportProvenance, type ResearchLibrarySource } from "./research-library-records.js";
 import { researchQuoteCitation } from "./research-quote-citations.js";
 
 export interface ResearchQuoteChoice {
@@ -16,6 +16,7 @@ export interface ResearchQuoteChoice {
   logger?: string;
   topics?: string[];
   credit?: string;
+  importProvenance?: ResearchImportProvenance;
 }
 
 export type ResearchQuoteRecord = ResearchQuoteChoice & {
@@ -62,6 +63,7 @@ export function readResearchQuote(value: unknown, projectId: string, expectedIte
     ...(speakerTitle === undefined ? {} : { speakerTitle }),
     ...(createdAt === undefined ? {} : { createdAt }),
     ...(logger === undefined ? {} : { logger }),
+    ...(item.importProvenance === undefined ? {} : { importProvenance: item.importProvenance }),
     topics, details: {
       ...(location === undefined ? {} : { location }),
       ...(citationOverride === undefined ? {} : { citationOverride }),
@@ -87,6 +89,8 @@ export function describeResearchQuote(
 export function publicResearchQuote(quote: ResearchQuoteRecord) {
   const { itemId, researchProjectId, sourceId, itemVersion, text, displayText, speakerName,
     speakerTitle, sourceTitle, citationText, createdAt, logger, topics, credit, italicSpan, sourceKind, sourceSubtype } = quote;
+  const importProvenance = readResearchImportProvenance(quote.importProvenance, researchProjectId, itemId);
   return { itemId, researchProjectId, sourceId, itemVersion, text, displayText, speakerName,
-    speakerTitle, sourceTitle, citationText, createdAt, logger, topics, credit, italicSpan, sourceKind, sourceSubtype };
+    speakerTitle, sourceTitle, citationText, createdAt, logger, topics, credit, italicSpan, sourceKind, sourceSubtype,
+    ...(importProvenance === undefined ? {} : { importProvenance }) };
 }

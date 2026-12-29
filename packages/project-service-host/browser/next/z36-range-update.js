@@ -5,6 +5,8 @@ import { cardForUse, mediaFailed, mediaUnbuildable, messages, playedRange, playe
   savedRangeUse, shortfallText } from "./z36-range-model.js";
 
 const recheckMs = 5000;
+// A timed version whose footage is not ready is asked for again this much later; one that only had to wait, sooner.
+const timedRetryMs = 10 * 60_000, timedWaitMs = 15_000;
 const flagLabel = "Update available for this clip. Research has a changed range.";
 const names = { saved: "Saved in this script", changed: "Changed in Research" };
 
@@ -28,6 +30,9 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   const notes = new Map(), media = new Map();
   // Uses an Undo moved off the version last prepared for them.
   const undone = new Set();
+  // Timed versions being taken up (#2465): when each may be tried next, or "review" once it needs a person.
+  const timed = new Map();
+  let takingUp = false, timedTimer = 0;
   let mounted = null, listed = null, reading = null, readAt = -Infinity, askedFor = "", dialog = null, opening = null, disposed = false;
 
   const path = suffix => "/authoring/projects/" + mounted.saved.project.projectId + "/research-choices" + suffix;
@@ -48,6 +53,42 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   const signature = () => footageOccurrences(script()).filter(card => card.clipId)
     .map(card => card.payloadId + "@" + card.clipVersion).join();
 
+  const timedKey = item => item.occurrenceId + "@" + item.pinnedVersion;
+  // Nobody has a choice to make here, so nobody is told of one, whether or not they can edit.
+  const follows = item => !!item.timed && timed.get(timedKey(item)) !== "review";
+
+  /** Only the words were timed: prepare that version's footage, then move the use to it. Nobody is asked. */
+  async function takeUpTimed() {
+    if (takingUp || !mounted || !canEditAuthoring(scriptPageRole(mounted.saved)) || !listed?.some(follows)) return;
+    window.clearTimeout(timedTimer);
+    timedTimer = window.setTimeout(() => void takeUpTimed(), timedWaitMs);
+    if (!mounted.edits?.canTakeUpTimed || !canChoose()) return;
+    takingUp = true;
+    const project = mounted.saved.project.projectId;
+    const here = () => !disposed && mounted?.saved.project.projectId === project;
+    try {
+      for (const item of [...listed ?? []]) {
+        if (!here()) return;
+        const key = timedKey(item);
+        if (!follows(item) || dialog || now() < (timed.get(key) ?? -Infinity)) continue;
+        timed.set(key, now() + timedRetryMs);
+        try {
+          // A clip placed without footage has none to replace; Prep Media fetches it for the version it is on.
+          const use = savedRangeUse(script(), item.occurrenceId);
+          if (!use || use.binding) {
+            const ready = await send("/" + item.occurrenceId + "/prepare", { body: { clipVersion: item.latestVersion }, timeout: 150_000 });
+            if (!ready.ok || !here()) continue;
+          }
+          const result = await mounted.edits.takeUpTimed({ id: item.occurrenceId, savedVersion: item.pinnedVersion,
+            latestVersion: item.latestVersion });
+          if (result.ok) listed = listed?.map(other => other.occurrenceId === item.occurrenceId
+            ? { occurrenceId: other.occurrenceId, location: other.location, pinnedVersion: item.latestVersion, state: "current" } : other) ?? null;
+          else timed.set(key, result.failure === "review" ? "review" : now() + timedWaitMs);
+        } catch { /* tried again later; the saved footage still plays */ }
+      }
+    } finally { takingUp = false; paint(); }
+  }
+
   /** Every listed use that has a card, with the saved version it was listed for. */
   function uses() {
     if (!mounted || !listed) return [];
@@ -56,7 +97,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       const card = cardForUse(cards, occurrence, script());
       const use = card && savedRangeUse(script(), occurrence.occurrenceId);
       return use ? [{ id: occurrence.occurrenceId, card, use, current: use.pin.clipVersion === occurrence.pinnedVersion,
-        changed: occurrence.state === "update_available" }] : [];
+        changed: occurrence.state === "update_available" && !follows(occurrence) }] : [];
     });
   }
   const nodeFor = card => [...mounted.root.querySelectorAll("[data-z31-footage]")]
@@ -133,6 +174,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       if (disposed || mounted?.saved.project.projectId !== project) return;
       listed = next;
       paint();
+      void takeUpTimed();
     })();
     return mine;
   }
@@ -425,6 +467,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       }
       paint();
       prepareRedone();
+      // The first read can finish before the script can be changed.
+      void takeUpTimed();
       // Ask again only when a Research clip was added, removed or moved to another version.
       const asked = signature();
       if (first ? asked : asked && asked !== askedFor) return reading ? reading.then(() => { if (mounted) return read(); }) : read();
@@ -432,6 +476,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     unmount(redrawing) {
       if (!mounted) return;
       if (!redrawing) {
+        window.clearTimeout(timedTimer);
         opening?.abort();
         opening = null;
         close(false);
@@ -441,6 +486,6 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         live.remove();
       }
     },
-    dispose() { this.unmount(false); disposed = true; listed = null; notes.clear(); media.clear(); undone.clear(); },
+    dispose() { this.unmount(false); disposed = true; listed = null; notes.clear(); media.clear(); undone.clear(); timed.clear(); },
   };
 }

@@ -73,6 +73,7 @@ export default {
       }, onOpen: () => toolbar?.close(), onReselect: reselect?.begin,
       onLowerThird: pinnedLowerThirdSchema && !ctx.params.get("float")
         ? (snapshot, from) => ctx.slots.get("openLowerThird")?.(snapshot, from) : undefined,
+      onQuoteBox: snapshot => { clearRange(); return beginVisualPicker(ctx, "quote", snapshot.rowId, snapshot); },
       onTable: pinnedTableSchema ? snapshot => ctx.slots.get("tablePanel")?.begin(snapshot) : undefined }) : null;
     const reattach = () => discussionWork(ctx.savedProject.commentAccount).reattach;
     const pick = (anchor, preview = false) => {
