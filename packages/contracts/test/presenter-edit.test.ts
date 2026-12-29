@@ -5,7 +5,7 @@ import {
 } from "../src/authoring-v2.js";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
-  presenterEdit, presenterRowsShotOn,
+  presenterChoiceOptions, presenterEdit, presenterRowsShotOn,
   type PresenterCut, type PresenterEditOptions, type PresenterEditResult, type PresenterRowResult, type PresenterTakes,
 } from "../src/presenter-edit.js";
 import { recordingsExample } from "./support/presenter-recordings-example.js";
@@ -843,6 +843,18 @@ describe("found in review", () => {
     expect(toFix(result)).toEqual(["uncertain_timing 1", "jump_cut 2", "uncertain_timing 2"]);
   });
 
+  it("keeps each jump cut's warning ID when its sentence number changes", () => {
+    const start = docOf(rowOf(1, S3));
+    const takes = madeTakes(start, reads("RRR", "RRR"));
+    const chosen = choose(start, takes, [1, 2, 1]);
+    const jumpCuts = (document: ScriptDocumentV2) => check(document, takes).toFix.filter(item => item.kind === "jump_cut");
+    const before = jumpCuts(chosen);
+    const joined = retype(retype(chosen, ". Four", ", Four"), ". Seven", ", Seven");
+    expect(before.map(item => item.sentence)).toEqual([2, 3]);
+    expect(new Set(before.map(item => item.id)).size).toBe(2);
+    expect(jumpCuts(joined)).toEqual(before.map(item => ({ ...item, sentence: 1 })));
+  });
+
   describe("round what the editor chose, a whole read doesn't leave the take in hand on camera", () => {
     const start = docOf(rowOf(1, S3));
     const from = (document: ScriptDocumentV2, takes: PresenterTakes, ...edits: (number | null)[]) => {
@@ -1024,6 +1036,21 @@ function soundAndClip(document: ScriptDocumentV2, clipTake: Partial<MadeTake> = 
   clip!.separateSound = sound!.file;
   return { takes, clip: clip! };
 }
+
+it("clears a saved sound reading from its paired camera box", () => {
+  const document = docOf(rowOf(1, ONE));
+  const { takes, clip } = soundAndClip(document);
+  const chosen = choose(document, takes, [1]);
+  clip.sync = { state: "paired", offsetMs: 0 };
+  const [camera] = check(chosen, takes).rows[0]!.takes;
+  expect(camera).toMatchObject({ number: 2, inUse: [1] });
+  const { use, clear } = presenterChoiceOptions(chosen, takes, { rowId: rowAt(chosen).id, takeId: camera!.takeId, from: 1, to: 1 }, fresh);
+  expect(use).toBeUndefined();
+  if (!clear || !("command" in clear)) throw new Error("The selected camera box should offer Don't use");
+  expect(clear.command.changes[0]).toMatchObject({ kind: "clear_readings" });
+  const cleared = edit(chosen, clear.command);
+  expect(check(cleared, takes).rows[0]!.takes).toMatchObject([{ number: 2, inUse: [], shortlisted: true }]);
+});
 
 it("matches a paired performance when one analysis estimates a word", () => {
   const document = docOf(rowOf(1, ONE));

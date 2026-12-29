@@ -213,3 +213,32 @@
 [data-cmt-stash] :is([data-addclip], [data-lib], [data-pickerx], [data-noteedit]):focus-visible {
   outline: 2px solid #c49b50; outline-offset: -2px;
 }
+
+/* r36's in-place section naming fields and two-entry section menu (D109). */
+[data-cmt-stash] [data-z44-section-editor] { display: grid; gap: 4px; min-width: 0; }
+[data-cmt-stash] [data-z44-section-editor="new"] { padding: 8px 2px 0; }
+[data-cmt-stash] [data-secnew] {
+  height: 28px; min-width: 0; padding: 0 8px; border: 1px solid #b8933f; border-radius: 5px;
+  background: #fff; color: #16181c; font: 600 12px/1 Inter, sans-serif;
+}
+[data-cmt-stash] [data-z44-section-editor="new"] span { color: #4b525d; font: 400 11px/1.4 Inter, sans-serif; }
+[data-cmt-stash] [data-secren] {
+  height: 26px; min-width: 0; margin: 2px 0; padding: 0 7px; border: 1px solid #b8933f; border-radius: 5px;
+  background: #fff; color: #16181c; font: 700 11.5px/1 Inter, sans-serif;
+}
+[data-cmt-stash] [data-z44-section-naming] { display: none !important; }
+[data-cmt-stash] :is([data-secmenust], [data-z44-section-confirm]) {
+  display: grid; gap: 1px; margin: 2px 0 4px 14px; padding: 4px; border: 1px solid #c9cdd3;
+  border-radius: 7px; background: #fff; box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+}
+[data-cmt-stash] :is([data-secmenust], [data-z44-section-confirm]) button {
+  text-align: left; padding: 7px 9px; border: 0; border-radius: 5px;
+  background: transparent; color: #16181c; font: 500 12.5px/1.25 Inter, sans-serif; cursor: pointer;
+}
+[data-cmt-stash] :is([data-secmenust], [data-z44-section-confirm]) button:hover { background: #f1f2f4; }
+[data-cmt-stash] :is([data-secmenust], [data-z44-section-confirm]) button:focus-visible {
+  outline: 2px solid #c49b50; outline-offset: -2px;
+}
+[data-cmt-stash] [data-z44-section-confirm] p {
+  margin: 4px 9px; color: #3f4650; overflow-wrap: anywhere; font: 400 12px/1.4 Inter, sans-serif;
+}
