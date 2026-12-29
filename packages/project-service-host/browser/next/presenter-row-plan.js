@@ -8,6 +8,11 @@ const sourceRate = recording => {
 };
 const OFFLINE = "Recording not on this computer";
 
+export function presenterFramingScale(framing, size, timeline) {
+  if (framing !== "tight" || !size || !timeline) return 1;
+  return Math.max(1, size.width / timeline.width, size.height / timeline.height);
+}
+
 export async function planPresenterRow({ playback, recordings, read, path, row, range, cached, timeline, documentId, signal }) {
   const sources = new Map(recordings.map(recording => [recording.recordingId, recording]));
   const assets = new Map();
@@ -58,7 +63,6 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
   }));
 
   const pictures = [], sounds = [], shots = [], files = new Map(), moments = [];
-  const { width, height } = timeline;
   let at = 0;
   for (const piece of sequence) {
     const { recording, framing, length, trim } = piece;
@@ -68,8 +72,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     const available = asset && ratio(asset.frameRate) === piece.rate &&
       (recording.hasPicture ? piece.endFrame <= asset.frameCount : piece.startFrame < asset.frameCount);
     const video = available && recording.hasPicture;
-    const zoom = framing === "tight" && recording?.pictureSize
-      ? Math.max(1, recording.pictureSize.width / width, recording.pictureSize.height / height) : 1;
+    const zoom = presenterFramingScale(framing, recording?.pictureSize, timeline);
     const start = recording ? piece.startFrame / piece.rate + trim / RATE : 0;
     let audio, picture, waveform, soundStart = at, soundEnd = at + length;
     const card = recording ? !available ? OFFLINE : video ? null : "Audio only" : piece.message + " · " + piece.text;

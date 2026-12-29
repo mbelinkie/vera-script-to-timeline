@@ -406,6 +406,7 @@ it("previews the framing fix across a saved cut and applies it as hand framing i
     await exact(p, "Apply").click();
     const fixed = p.getByRole("region", { name: "Join after 1", exact: true });
     await fixed.getByText("Take 2 · Tight", { exact: true }).waitFor();
+    await expect.poll(() => fixed.locator("video").last().evaluate(video => video.style.scale)).toBe("2");
     expect(narrationRow((await h.saved()).document, 0).primaryVisualSequence!.slots)
       .toContainEqual(expect.objectContaining({ payload: { kind: "on_camera", presenterChoiceId: null, framing: "tight" } }));
     await fixed.getByRole("button", { name: "Undo", exact: true }).click();

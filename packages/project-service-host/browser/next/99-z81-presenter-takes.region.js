@@ -2,6 +2,7 @@ import { renderTakesGrid, takesElement } from "./presenter-takes-grid.js";
 import { tokenAtPoint, wordElement } from "./narration-region.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
+import { presenterFramingScale } from "./presenter-row-plan.js";
 import { createPresenterRowPlayer } from "./presenter-row-player.js";
 import { cutCaption, renderCutDock } from "./presenter-cut-dock.js";
 import { issueName, pickupControls, reviewDock, rowWhileEditing, takesReview, visibleIssues } from "./presenter-takes-review.js";
@@ -446,12 +447,18 @@ export default {
         const scope = AbortSignal.any([signal, dockLifetime.signal]);
         const root = path.replace(/\/takes$/u, "");
         const media = new Map();
+        const dockRead = address => view.fetch(address, { headers: { ...saved.requestHeaders }, credentials: "same-origin",
+          redirect: "error", signal: AbortSignal.any([scope, AbortSignal.timeout(6000)]) })
+          .then(response => response.ok ? response.json() : null).catch(() => null);
+        const needsCrop = cut.from?.framing === "tight" || cut.to?.framing === "tight";
+        const timeline = needsCrop ? dockRead(root.replace(/\/presenter-recordings$/u, "/settings")).then(settings => {
+          const [width, height] = (settings?.effective?.videoFormat?.resolution ?? "").split("x").map(Number);
+          return width > 0 && height > 0 ? { width, height } : null;
+        }) : null;
         const thumbnail = (video, side, before) => {
           const address = root + "/" + side.recordingId + "/preview";
-          if (!media.has(address)) media.set(address, view.fetch(address, { headers: { ...saved.requestHeaders },
-            credentials: "same-origin", redirect: "error", signal: AbortSignal.any([scope, AbortSignal.timeout(6000)]) })
-            .then(response => response.ok ? response.json() : null).catch(() => null));
-          void media.get(address).then(asset => {
+          if (!media.has(address)) media.set(address, dockRead(address));
+          void Promise.all([media.get(address), timeline]).then(([asset, format]) => {
             if (!asset || scope.aborted) return;
             const seconds = time => Number(time.numerator) / Number(time.denominator);
             const frame = side.frame - (before ? 1 : 0);
@@ -459,6 +466,8 @@ export default {
             video.addEventListener("loadedmetadata", () => {
               video.currentTime = Math.max(0, (frame + 0.5) / seconds(asset.frameRate) + seconds(asset.atFrameZero.video));
             }, { once: true, signal: scope });
+            const size = result.recordings.find(recording => recording.recordingId === side.recordingId)?.pictureSize;
+            video.style.scale = String(presenterFramingScale(side.framing, size, format));
             video.addEventListener("seeked", () => { video.style.visibility = "visible"; }, { once: true, signal: scope });
             scope.addEventListener("abort", () => { video.removeAttribute("src"); video.load(); }, { once: true });
             video.src = address + "/video";
