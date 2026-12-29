@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Page } from "playwright";
+import type { Page, Request } from "playwright";
 import { expect, it } from "vitest";
 import { caret, place, prose, savedTexts, shows, status, studio, texts } from "./next-live-studio.js";
 
@@ -87,6 +87,53 @@ it("keeps the place in the script, and scrolling and typing, while a panel opene
     expect([await top(page), (await texts(page))[0], seen]).toEqual([700, "row 0! with a few words in it", []]);
   });
 }, 60_000);
+
+it("opens and saves the script while Research startup requests never answer", async () => {
+  await studio(["Opening words"], async ({ h, rows, open }) => {
+    let sawResearch!: (page: Page) => void;
+    const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
+    const opening = open("owner", "", async page => {
+      page.setDefaultTimeout(60_000);
+      await page.route("**/authoring/research/**", () => { sawResearch(page); });
+    });
+    const page = await Promise.race([requested, opening.then(() => { throw Error("No Research request was held"); })]);
+    const row = prose(page, rows[0]!);
+    await row.waitFor({ timeout: 5_000 });
+    expect(await row.innerText()).toBe("Opening words");
+    expect(await status(page)).toBe("");
+    await caret(page, rows[0]!, 13);
+    await page.keyboard.type(" here");
+    await expect.poll(() => savedTexts(h), { timeout: 5_000 }).toEqual(["Opening words here"]);
+    await page.locator(row2 + "[data-r32hist-btn]").click({ timeout: 5_000 });
+    await page.locator("[data-z62-history]").waitFor({ timeout: 5_000 });
+    await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor({ timeout: 50_000 });
+    await opening;
+    expect(await row.innerText()).toBe("Opening words here");
+  });
+}, 90_000);
+
+it("keeps the writer’s selection when the held Library reads finish", async () => {
+  await studio(["Opening words"], async ({ rows, open }) => {
+    let release!: () => void, sawResearch!: (page: Page) => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
+    const opening = open("owner", "", async page => {
+      await page.route("**/authoring/research/**", async route => {
+        sawResearch(page);
+        await held;
+        await route.fulfill({ status: 403 });
+      });
+    });
+    const page = await Promise.race([requested, opening.then(() => { throw Error("No Research request was held"); })]);
+    const row = rows[0]!;
+    await caret(page, row, 0, 7);
+    expect(await place(page)).toEqual([row, 0, 7]);
+    release();
+    await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor();
+    await opening;
+    await expect.poll(() => place(page)).toEqual([row, 0, 7]);
+  });
+}, 30_000);
 
 it("closes the side panel and opens it again in place, giving the script its room (#2061)", async () => {
   await studio(many, async ({ open }) => {
@@ -420,11 +467,15 @@ it("adds no listeners or requests however often views are opened and closed", as
     });
     await page.reload();
     await ready(page);
+    // These reads are page-owned and can run at any point in a view switch.
+    const buildDisplayRead = (request: Request) =>
+      request.method() === "GET" && new URL(request.url()).pathname.endsWith("/builds/latest-display");
     const requests: string[] = [];
     page.on("request", request => {
       const { pathname } = new URL(request.url());
-      // On a timer: the comments of an open page, and the quote catalog this fixture does not have.
-      if (!/\/comments$|\/account$|\/research\/[^/]+\/projects$/u.test(pathname)) requests.push(request.method() + " " + pathname);
+      if (!/\/comments$|\/account$|\/research\/[^/]+\/projects$/u.test(pathname) && !buildDisplayRead(request)) {
+        requests.push(request.method() + " " + pathname);
+      }
     });
     const round = async () => {
       requests.length = 0;
@@ -444,7 +495,7 @@ it("adds no listeners or requests however often views are opened and closed", as
     const late: string[] = [];
     const notice = `GET ${h.origin}/authoring/account?build-requests=unread`;
     page.on("request", request => {
-      if (!request.url().endsWith("/comments")) late.push(request.method() + " " + request.url());
+      if (!request.url().endsWith("/comments") && !buildDisplayRead(request)) late.push(request.method() + " " + request.url());
     });
     await expect.poll(() => late.filter(request => request === notice).length).toBe(2);
     expect(late).toEqual([notice, notice]);

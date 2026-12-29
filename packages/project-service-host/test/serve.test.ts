@@ -249,6 +249,25 @@ it("#2226 placement rename checks edit authorization before preparing the comman
   expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
 });
 
+it("#2252 local authoring checks edit authorization before preparing a selected-words Stash", async () => {
+  const { document, source } = pictureMoveFixture();
+  const token = source.tokens[0]!.id;
+  const command = { kind: "stash_selected_words", rowId: source.id,
+    words: { startTokenId: token, endTokenId: token }, bundleId: randomUUID(), stashRowId: randomUUID() };
+  const authorize = vi.fn(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  const origin = "http://127.0.0.1:38429";
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, authorize);
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await host.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
+  const denied = await post("command", { document, command }, { "X-VERA-Session": sessionProof });
+  expect(denied.status, "local selected-word Stash edit authorization").toBe(403);
+  expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
+});
+
 it("#1965 saves take choices through the command route, for editors only", async () => {
   const { document, narrated } = pictureMoveFixture();
   const token = narrated.tokens[0]!.id;
@@ -3036,7 +3055,17 @@ describe("protected Research quote placement", () => {
     expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
     const afterDelete = removed.document.activeDraft.blocks[0] as NarrationBlockV2;
     expect(afterDelete.tokens).toEqual(row.tokens);
-    expect(afterDelete.primaryVisualSequence).toEqual(row.primaryVisualSequence);
+    // The quote-only generated placeholder no longer has its build-slate exception.
+    expect(row.primaryVisualSequence?.slots).toMatchObject([{
+      kind: "content", payload: { kind: "visual", payloadId: event.quoteBox!.backgroundPayloadId,
+        pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description: "Find a picture for this Research quote." } },
+    }]);
+    expect(afterDelete.primaryVisualSequence).toMatchObject({
+      id: row.primaryVisualSequence!.id, version: rangedRow.primaryVisualSequence!.version + 1,
+      slots: [{ kind: "content", boundaryBefore: { kind: "row_start" }, relation: { kind: "base" },
+        payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval" }],
+    });
+    expect(afterDelete.text).toBe(row.text);
     expect(afterDelete.overlayEvents).toEqual([]);
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
   });

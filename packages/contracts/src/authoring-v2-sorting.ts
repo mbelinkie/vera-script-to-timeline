@@ -13,6 +13,7 @@ import {
   serializeAuthoringDocumentV2,
   type RowEditCommandV2,
   type RowEditResultV2,
+  type StashWordPlacementV2,
 } from "./authoring-v2-rows.js";
 import { LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
 
@@ -265,6 +266,7 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
   let projection = createSortingProjectionV2(baseline);
   const projectionHistory: typeof projection[] = [];
   const actions: Action[] = [];
+  const placementHistory: StashWordPlacementV2[][] = [];
   const markHistory: Set<string>[] = [];
   const activeTransfers: Array<RowEditCommandV2 | null> = [];
   let movedRows = new Set<string>();
@@ -331,6 +333,7 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
         projection = updateSortingProjectionV2(projection, beforeDocument, result.document, command);
         actions.push(structuredClone(command));
         markHistory.push(movedRows);
+        placementHistory.push(result.stashWordPlacements ?? []);
         activeTransfers.push(isStashVisualTransfer(command) ? structuredClone(command) : null);
         const current = positions(result.document);
         const unchanged = originalRowPositions(originalPositions, containers, current);
@@ -361,6 +364,7 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
         projection = updateSortingProjectionV2(projection, beforeDocument, result.document, command);
         actions.push({ kind: "visual", command: structuredClone(command), expectedSequenceVersion });
         markHistory.push(movedRows);
+        placementHistory.push([]);
         activeTransfers.push(null);
       }
       return result;
@@ -368,7 +372,7 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
     undo(): RowEditResultV2 {
       if (phase !== "sorting") return failure("SORTING_READ_ONLY", "Return to Sorting before undoing a trial operation.");
       const result = session.undo();
-      if (result.ok) { actions.push({ kind: "undo" }); movedRows = markHistory.pop()!; projection = projectionHistory.pop()!; activeTransfers.pop(); }
+      if (result.ok) { actions.push({ kind: "undo" }); movedRows = markHistory.pop()!; projection = projectionHistory.pop()!; activeTransfers.pop(); placementHistory.pop(); }
       return result;
     },
     accept(canonical: ScriptDocumentV2, outcome: SortingAcceptanceV2 = "all", comments?: SortingCommentContextV2): SortingResultV2 {
@@ -422,7 +426,8 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
         phase = "accepted";
         finalDocument = structuredClone(document);
         return { ok: true, document, diagnostics: [], changed,
-          ...(projected.comments ? { comments: projected.comments } : {}) };
+          ...(projected.comments ? { comments: projected.comments } : {}),
+          ...(projected.stashWordPlacements ? { stashWordPlacements: projected.stashWordPlacements } : {}) };
       }
       const projected = outcome === "all" ? { ok: true, document: session.document, diagnostics: [] } : projectSortingDocumentV2(projection, session.document, outcome);
       if (!projected.ok) return { ...projected, document: canonical, changed: false };
@@ -440,7 +445,15 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
       if (discussion && !discussion.ok) return { ...failure("SORTING_COMMENTS_INVALID", discussion.error, canonical), changed: false };
       phase = "accepted";
       finalDocument = structuredClone(document);
-      return { ok: true, document, diagnostics: [], changed, ...(discussion?.ok ? { comments: discussion.state } : {}) };
+      const activeTokens = new Set(document.activeDraft.blocks.flatMap((row) =>
+        row.type === "narration" ? row.tokens.map(({ id }) => id) : []));
+      const originalRows = new Set(baseline.activeDraft.blocks.map(({ id }) => id));
+      const acceptedRows = new Set(document.activeDraft.blocks.map(({ id }) => id));
+      const stashWordPlacements = placementHistory.flat().filter(({ tokenIds, reversibleCopyId }) => reversibleCopyId
+        ? originalRows.has(reversibleCopyId) && !acceptedRows.has(reversibleCopyId) && tokenIds.every(id => !activeTokens.has(id))
+        : tokenIds.every(id => activeTokens.has(id)));
+      return { ok: true, document, diagnostics: [], changed, ...(discussion?.ok ? { comments: discussion.state } : {}),
+        ...(stashWordPlacements.length ? { stashWordPlacements } : {}) };
     },
     discard(canonical: ScriptDocumentV2, comments?: SortingCommentContextV2): RowEditResultV2 & { comments?: CommentStateV2 } {
       if (!pending()) return failure("SORTING_TRIAL_CLOSED", "This trial has already been accepted or discarded.", canonical);

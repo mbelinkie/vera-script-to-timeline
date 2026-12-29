@@ -458,6 +458,7 @@ function endChangedCuts(document: ScriptDocumentV2, changed: ReadonlySet<string>
 /** Apply every change to a working copy. A returned problem means the copy must be discarded. */
 export function applyPresenterChoicesV2(
   working: ScriptDocumentV2, command: PresenterChoicesCommandV2, reservedIds: ReadonlySet<string>,
+  pairedTakeIds?: ReadonlyMap<string, string>,
 ): Problem | null {
   const used = new Set(reservedIds);
   const claim = (id: string): boolean => {
@@ -559,7 +560,8 @@ export function applyPresenterChoicesV2(
         break;
       }
       case "set_shortlist": {
-        const others = lists.presenterShortlist.filter((take) => take.id !== change.takeId);
+        const others = lists.presenterShortlist.filter((take) => take.id !== change.takeId &&
+          (change.shortlisted || pairedTakeIds?.get(take.id) !== change.takeId));
         const listed = others.length < lists.presenterShortlist.length;
         if (listed !== change.shortlisted) writeLists(row, { presenterShortlist: change.shortlisted ? [...others, { id: change.takeId }] : others });
         break;

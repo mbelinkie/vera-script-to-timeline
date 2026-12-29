@@ -1,3 +1,5 @@
+import { commentCardOwner } from "./comment-model.js";
+
 export { cardCommentCount } from "./comment-model.js";
 
 /** r29 row label: preserve short rows and keep the selected quotation separate. */
@@ -33,12 +35,8 @@ export function scriptCommentLabel(document, anchor, cardLabel = () => "Visual",
     }
   }
   if (anchor.kind === "card") {
-    const card = block.type === "narration"
-      ? block.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === anchor.cardId) ??
-        block.unattachedVisuals?.find(visual => visual.slotId === anchor.cardId)
-      : block.type === "visual_only"
-        ? (block.payload.payloadId === anchor.cardId ? block : block.additionalVisuals?.find(visual => visual.payload.payloadId === anchor.cardId))
-        : null;
+    const card = blocks.filter(row => row.id === block.id).length === 1
+      ? commentCardOwner(block, anchor.cardId) : undefined;
     return card ? cardLabel(card, block) : null;
   }
   return commentRowLabel(block.type === "section" ? block.title : block.text) ||

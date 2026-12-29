@@ -8,8 +8,10 @@ waits in a process group of its own, as the real engines do. A file called
 times as the file says, and the second sentence of the second read gets no times.
 """
 
+import json
 import os
 import subprocess
+import time
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +20,7 @@ import numpy as np
 import vera_timeline_agent.presenter_import as worker
 import vera_timeline_agent.presenter_readings as readings
 import vera_timeline_agent.presenter_takes as takes
+import vera_timeline_agent.review_proxy as proxy
 from vera_word_timing.adapters.local_engines import ParakeetRecognizer
 from vera_word_timing.ports import PortRefusal
 
@@ -82,6 +85,35 @@ def stages(audio, recognizer, config, *, script_text, policy, **_):
     )
 
 
+def wait_with_decoded_audio(pending):
+    (pending / "samples.wav").write_text("unfinished decoded speech")
+    marker = NOTES / "prepare.json"
+    staging = marker.with_suffix(".tmp")
+    staging.write_text(json.dumps({"pending": str(pending), "pid": os.getpid()}))
+    staging.rename(marker)
+    while True:
+        time.sleep(1)
+
+
+run_tool = worker.run_tool
+execute_stage = proxy._execute_stage
+
+
+def sound_or_wait(command, **options):
+    output = Path(command[-1])
+    if output.name == "samples.wav" and (NOTES / "hang-prepare").exists():
+        wait_with_decoded_audio(output.parent)
+    return run_tool(command, **options)
+
+
+def clip_or_wait(source, stage, directory, cache_root):
+    if stage == "audio" and (NOTES / "hang-prepare").exists():
+        wait_with_decoded_audio(directory)
+    return execute_stage(source, stage, directory, cache_root)
+
+
+worker.run_tool = sound_or_wait
+proxy._execute_stage = clip_or_wait
 readings.load_dictionary = lambda config: ""
 takes.script_to_timeline = stages
 ParakeetRecognizer.recognise = recognise

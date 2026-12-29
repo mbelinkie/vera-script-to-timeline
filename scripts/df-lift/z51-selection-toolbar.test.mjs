@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderSelectionToolbar, selectionActions, selectionPosition, readSelection, snapSelection, mountSelectionToolbar } from "../../packages/project-service-host/browser/next/z51-selection-toolbar.js";
 
-import { captureRowTransform, captureSelection, resolveRowTransform, rowTransformRange } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { captureRowTransform, captureSelection, resolveRowTransform, rowTransformRange, captureStashSelection, resolveStashSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 
 const row = { id: "r", type: "narration", state: "active", text: "one two one",
   tokens: [{ value: "one", startOffset: 0, endOffset: 3 }, { value: "two", startOffset: 4, endOffset: 7 },
@@ -137,7 +137,7 @@ test("verified account comment action is independent of local visual writer", ()
 
 // A mounted toolbar with native-like focus transfer, including synchronous
 // focusout while removing a focused descendant (the lifecycle under test).
-function mountedToolbar({ pendingCapture, reselectOwns, onTransform } = {}) {
+function mountedToolbar({ pendingCapture, reselectOwns, onTransform, onStash } = {}) {
   const listeners = new Map();
   const dispatch = (name, event) => listeners.get(name)?.(event);
   let removals = 0, leaves = 0, selections = 0;
@@ -231,7 +231,7 @@ function mountedToolbar({ pendingCapture, reselectOwns, onTransform } = {}) {
     writable: true, viewer: false, capture: async target => {
       if (pendingCapture) await pendingCapture;
       return captureSelection(model, target);
-    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; }, reselectOwns, onTransform });
+    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; }, reselectOwns, onTransform, onStash });
   const key = value => {
     const event = { key: value, target: doc.activeElement, preventDefault() { this.prevented = true; },
       stopPropagation() { this.stopped = true; } };
@@ -483,5 +483,43 @@ test("#2251 changed selection cannot trigger the original mounted transform", as
     f.model.activeDraft.blocks.length = 0;
     bar.events.get("click")({ target: button, stopPropagation() {} });
     assert.deepEqual(calls, []);
+  } finally { f.owner.dispose(); }
+});
+
+test("#2252 Stash captures the exact repeated word and whole-row Stash uses the existing row command", () => {
+  const source = { ...row, version: 1, primaryVisualSequence: { id: "seq", version: 1, slots: [] },
+    tokens: row.tokens.map((token, i) => ({ ...token, id: "t" + i })) };
+  const model = { projectId: "p", id: "doc", activeDraft: { id: "draft", blocks: [source] } };
+  const select = (start, end) => captureStashSelection(model,
+    captureSelection(model, { rowId: "r", text: source.text, selection: { start, end } }));
+  const partial = select(8, 11), whole = select(0, 11);
+  let i = 0;
+  const plan = intent => resolveStashSelection(model, intent, () => "id" + (++i));
+  assert.deepEqual(plan(partial).command, { kind: "stash_selected_words", rowId: "r",
+    words: { startTokenId: "t2", endTokenId: "t2" }, bundleId: "id1", stashRowId: "id2" });
+  assert.deepEqual(plan(whole).command, { kind: "stash_rows", rowIds: ["r"], bundleId: "id3" });
+  source.notes = ["changed"];
+  assert.equal(plan(partial), null);
+  assert.equal(plan(whole), null);
+  delete source.notes;
+  model.activeDraft.id = "other";
+  assert.equal(plan(partial), null);
+});
+
+test("#2252 mounted Stash click acts on the frozen words, not a later native selection", async () => {
+  const calls = [];
+  const f = mountedToolbar({ onStash: intent => { calls.push(intent); return true; } });
+  try {
+    await f.owner.refresh(false);
+    const bar = f.bar(), button = bar.nodes[0].nodes.find(item => item.attrs["data-cmt-selbtn"] === "stash");
+    assert.equal(button.attrs["data-z51-unwired"], undefined);
+    f.range.startOffset = 8; f.range.endOffset = 11;
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.deepEqual(calls, []);
+    f.range.startOffset = 4; f.range.endOffset = 7;
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].source.words, { startTokenId: "t1", endTokenId: "t1" });
+    assert.equal(f.bar(), null);
   } finally { f.owner.dispose(); }
 });
