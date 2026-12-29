@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Page, Request } from "playwright";
 import { expect, it } from "vitest";
-import { caret, place, prose, savedTexts, shows, status, studio, texts } from "./next-live-studio.js";
+import { caret, place, prose, savedTexts, shows, status, shareStudio, studio, texts } from "./next-live-studio.js";
+
+const sharedStudio = shareStudio();
 
 // #1982: Library, Stash, Comments, History and Sort rows open in place, by mouse and keyboard,
 // for two signed-in people with the same script open.
@@ -61,7 +63,7 @@ it.each([undefined, "Enter", "Space"] as const)("switches panels, Sorting and ba
 }, 90_000);
 
 it("keeps the place in the script, and scrolling and typing, while a panel opened for the first time still reads", async () => {
-  await studio(many, async ({ rows, open }) => {
+  await sharedStudio(many, async ({ rows, open }) => {
     const page = await open("owner", "&panel=stash"), seen = navigations(page);
     await scrollTo(page, 1500);
     const at = await top(page);
@@ -89,7 +91,7 @@ it("keeps the place in the script, and scrolling and typing, while a panel opene
 }, 60_000);
 
 it("opens and saves the script while Research startup requests never answer", async () => {
-  await studio(["Opening words"], async ({ h, rows, open }) => {
+  await sharedStudio(["Opening words"], async ({ h, rows, open }) => {
     let sawResearch!: (page: Page) => void;
     const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
     const opening = open("owner", "", async page => {
@@ -251,7 +253,7 @@ it("opens History in place, and Back, Forward and reload show the view the addre
 }, 120_000);
 
 it("keeps an open History comparison while the panel beside it changes", async () => {
-  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+  await sharedStudio(["alpha one", "beta two"], async ({ h, rows, open }) => {
     const { revision } = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const checkpointId = randomUUID();
     await h.documents.createCheckpoint(h.projectId, h.actors.owner!, { checkpointId, clientMutationId: randomUUID(), name: "First cut", sourceRevision: revision });
@@ -332,7 +334,7 @@ it("keeps words that are not saved yet through a switch, and saves them when the
 }, 60_000);
 
 it("draws Sorting's rows only when the fonts that fit them have arrived, whatever the computer has installed", async () => {
-  await studio(["alpha one", "beta two"], async ({ open }) => {
+  await sharedStudio(["alpha one", "beta two"], async ({ open }) => {
     let release = () => {};
     const held = new Promise<void>(resolve => { release = resolve; });
     const page = await open("owner", "", async page => {
@@ -432,7 +434,7 @@ it("asks about pending Sorting before Back, a tab or the browser's Back leaves i
 }, 90_000);
 
 it("adds no listeners or requests however often views are opened and closed", async () => {
-  await studio(["alpha one", "beta two"], async ({ h, open }) => {
+  await sharedStudio(["alpha one", "beta two"], async ({ h, open }) => {
     const page = await open("owner");
     await page.addInitScript(() => {
       const live = new Map<string, number>();
@@ -503,7 +505,7 @@ it("adds no listeners or requests however often views are opened and closed", as
 }, 90_000);
 
 it("keeps an unsent comment, a reply and an open edit while another panel is showing", async () => {
-  await studio(["hello wide world", "second row"], async ({ rows, open }) => {
+  await sharedStudio(["hello wide world", "second row"], async ({ rows, open }) => {
     const page = await open("owner"), seen = navigations(page);
     const start = async (from: number, to: number) => {
       await caret(page, rows[0]!, from, to);
@@ -557,7 +559,7 @@ it("still opens panels in place, and Sorting by loading it, for an Editor whose 
 }, 60_000);
 
 it.each(["viewer", "researcher"])("shows a %s the same as today, in place", async who => {
-  await studio(many, async ({ h, open }) => {
+  await sharedStudio(many, async ({ h, open }) => {
     if (who === "researcher") await h.addResearcher();
     const page = await open(who), seen = navigations(page);
     await scrollTo(page, 1200);
@@ -577,7 +579,7 @@ it.each(["viewer", "researcher"])("shows a %s the same as today, in place", asyn
 }, 60_000);
 
 it("switches in place at VERA's own address, which names the project in its path", async () => {
-  await studio(many, async ({ h, open }) => {
+  await sharedStudio(many, async ({ h, open }) => {
     const page = await open("owner"), own = `${h.origin}/p/${h.projectId}/authoring`;
     // Research serves this same page there.
     await page.route(url => url.pathname === `/p/${h.projectId}/authoring`, async route =>
@@ -604,7 +606,7 @@ it("switches in place at VERA's own address, which names the project in its path
 }, 90_000);
 
 it.each(["post", "deletion"])("finishes a comment's %s that starts while the next panel is being read, and only then opens it", async what => {
-  await studio(["hello wide world", "second row"], async ({ rows, open }) => {
+  await sharedStudio(["hello wide world", "second row"], async ({ rows, open }) => {
     const page = await open("owner"), seen = navigations(page);
     await caret(page, rows[0]!, 6, 10);
     await prose(page, rows[0]!).dispatchEvent("mouseup");
