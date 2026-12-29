@@ -465,15 +465,27 @@ class LoopbackBuildTransport:
     ) -> None:
         if type(epoch) is not int or epoch < 1:
             raise AgentTransportRefusal("invalid lease epoch")
+        job_id = _uuid(job_id)
+        if partial_project_name is not None and (
+            reason != "stopped_partway"
+            or not re.fullmatch(
+                rf"VERA Delivery {job_id} [0-9a-f]{{12}}", partial_project_name
+            )
+        ):
+            raise AgentTransportRefusal("invalid partial project name")
         self._call(
             "POST",
-            self._root() + f"/jobs/{_uuid(job_id)}/leases/{epoch}/progress",
+            self._root() + f"/jobs/{job_id}/leases/{epoch}/progress",
             {
                 "status": status,
                 "stageKey": stage,
                 "receiptDigest": digest,
                 "reasonCode": reason,
-                **({"partialProjectName": partial_project_name} if partial_project_name is not None else {}),
+                **(
+                    {"partialProjectName": partial_project_name}
+                    if partial_project_name is not None
+                    else {}
+                ),
             },
         )
 
@@ -1329,7 +1341,9 @@ class LocalBuildAgentService:
             if prior is not None and not report_package(prior):
                 return "needs_action"
 
-        def report_problem(state: Mapping[str, Any], fallback_stage: str = "transport") -> None:
+        def report_problem(
+            state: Mapping[str, Any], fallback_stage: str = "transport"
+        ) -> None:
             problem = state["problem"]
             stage = next(
                 (s["name"] for s in state["stages"] if s["status"] == state["status"]),
@@ -1337,7 +1351,11 @@ class LocalBuildAgentService:
             )
             label = "waiting_reconcile" if state["status"] == "waiting" else "failed"
             self.transport.progress(
-                job_id, epoch, stage, label, None,
+                job_id,
+                epoch,
+                stage,
+                label,
+                None,
                 problem["reasonCode"] if problem else "local_stage_unverified",
                 partial_project_name=problem["partialProjectName"] if problem else None,
             )
@@ -1346,7 +1364,9 @@ class LocalBuildAgentService:
             report_problem(before)
             return str(before["status"])
         requested = [
-            s["name"] for s in before["stages"] if s["status"] in ("requested", "running")
+            s["name"]
+            for s in before["stages"]
+            if s["status"] in ("requested", "running")
         ]
         if not requested:
             return str(before["status"])

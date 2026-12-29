@@ -26,8 +26,17 @@ from .narration.cache import NarrationCache
 from .ordinary_pdf_package import replaced_source_ids
 from .placeholder_slate import render_placeholder_slate
 from .prep_media_pages import watch_page_placements
-from .v2_package import V2PackageError, _id_component, build_v2_package, verify_v2_package
-from .workflow_v2 import PackageChangedError, VerifiedPackageV2, load_verified_package_v2
+from .v2_package import (
+    V2PackageError,
+    _id_component,
+    build_v2_package,
+    verify_v2_package,
+)
+from .workflow_v2 import (
+    PackageChangedError,
+    VerifiedPackageV2,
+    load_verified_package_v2,
+)
 from .workflow_v2_cli import attest_package_v2
 
 
@@ -69,7 +78,8 @@ def checked_package(
         or verified.attestation["buildId"] != snapshot.build_id
     ):
         raise BuildStageProblem(
-            BuildProblemCode.PACKAGE_MISMATCH, "attestation does not match frozen package/build"
+            BuildProblemCode.PACKAGE_MISMATCH,
+            "attestation does not match frozen package/build",
         )
     return verified
 
@@ -274,7 +284,8 @@ class PackageStagePort:
             raise
         if result.build_id != snapshot.build_id:
             raise BuildStageProblem(
-                BuildProblemCode.PACKAGE_MISMATCH, "package build identity differs from frozen snapshot"
+                BuildProblemCode.PACKAGE_MISMATCH,
+                "package build identity differs from frozen snapshot",
             )
         inputs = package_inputs(context, snapshot)
         build = root / "Builds" / result.build_id
@@ -287,7 +298,7 @@ class PackageStagePort:
             if hash_file(inputs[input_name]) != hash_file(build / package_name):
                 raise BuildStageProblem(
                     BuildProblemCode.PACKAGE_MISMATCH,
-                    "package contains different compiler/frozen input bytes"
+                    "package contains different compiler/frozen input bytes",
                 )
         return build / "package-verification.json"
 
@@ -297,12 +308,12 @@ class PackageStagePort:
         if context.stage != "writing_interchange":
             raise BuildJobError("wrong package publication stage")
         root = package_root(context, snapshot)
-        if not root.exists():
+        if not root.is_dir() or not any(root.iterdir()):
             attestation = VerifyPackageStagePort.attestation(context, snapshot)
             if attestation.is_file():
                 checked_package(context, snapshot, attestation, hash_file(attestation))
-            return Inspection(EffectState.ABSENT)
-        if not root.is_dir() or not any(root.iterdir()):
+            if not root.exists():
+                return Inspection(EffectState.ABSENT)
             return Inspection(
                 EffectState.UNCERTAIN, reason="partial package output retained"
             )
@@ -333,7 +344,8 @@ class PackageStagePort:
         )
         if built.build_id != snapshot.build_id:
             raise BuildStageProblem(
-                BuildProblemCode.PACKAGE_MISMATCH, "published package uses a different build ID"
+                BuildProblemCode.PACKAGE_MISMATCH,
+                "published package uses a different build ID",
             )
         self._verify(context, snapshot)
 

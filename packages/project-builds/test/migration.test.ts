@@ -179,6 +179,19 @@ describe("forward-only checksum-pinned build schema", () => {
       .rejects.toThrow("append-only");
   });
 
+  it("preserves a stopped job saved before the partial project name column existed", async () => {
+    const db = await migrated();
+    await db.exec("ALTER TABLE stt_build_dispatches DROP COLUMN partial_project_name");
+    await db.query("DELETE FROM vera_schema_migrations WHERE migration_name=$1", [PARTIAL_PROJECT_NAME_MIGRATION]);
+    const { actor, project } = await actorAndProject(db);
+    const job = await submission(db, project, actor);
+    await db.query("INSERT INTO stt_build_dispatches(project_id,job_id,status,reason_code) " +
+      "VALUES($1,$2,'waiting_reconcile','local_stage_unverified')", [project, job]);
+    await applyProjectBuildsMigration(db);
+    expect((await db.query("SELECT status,reason_code,partial_project_name FROM stt_build_dispatches WHERE job_id=$1", [job])).rows)
+      .toEqual([{ status: "waiting_reconcile", reason_code: "local_stage_unverified", partial_project_name: null }]);
+  });
+
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {
     const db = await migrated();
     await db.query("UPDATE vera_schema_migrations SET checksum=decode($1,'hex') " +

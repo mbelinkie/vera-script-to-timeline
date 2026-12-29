@@ -11,7 +11,7 @@ import {
 } from "@vera/project-authorization";
 
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
-import { buildRecovery, disclosedBuildReason, isBuildProblemCode } from "./build-problems.js";
+import { type BuildProblemDetails, disclosedBuildReason, isBuildProblemCode, producerBuildProblem } from "./build-problems.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
   appendEvent, assertReleaseSource, assertSubmitter, authorizeSubmitter, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
@@ -125,7 +125,7 @@ function parseBarResults(raw: unknown): BarResults {
 }
 
 /** Small browser-only projection; never drives the build state machine. */
-export interface LatestBuildDisplay {
+export interface LatestBuildDisplay extends Partial<BuildProblemDetails> {
   readonly projectId: string;
   readonly jobId: string;
   readonly targetId: string | null;
@@ -285,17 +285,18 @@ export class ProjectBuildStatusService {
    * whether the script has since been saved at another revision. */
   async latestDisplay(projectId: string, viewer: UserPrincipal): Promise<LatestBuildDisplay | null> {
     if (!validId(projectId)) return invalid();
-    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
+    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db, _actor, { role }) => {
       const row = (await db.query<{
         project_id: string; job_id: string; target_id: string;
         expected_revision: number | string; document_digest: string;
         mode: LatestBuildDisplay["mode"]; status: BuildStatus;
+        reason_code: string | null; partial_project_name: string | null;
         lease_epoch: number | string; lease_expires_at: Date | string | null;
         stage_key: string | null; submitted_at: Date | string | null; verified_at: Date | string | null;
         superseded: boolean;
       }>(
         "SELECT s.project_id,s.id AS job_id,s.target_id,s.expected_revision,s.document_digest,s.mode," +
-          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key,s.submitted_at,v.verified_at," +
+          "d.status,d.reason_code,d.partial_project_name,d.lease_epoch,d.lease_expires_at,e.stage_key,s.submitted_at,v.verified_at," +
           "NOT EXISTS (SELECT 1 FROM stt_document_heads h WHERE h.project_id=s.project_id " +
           "AND h.revision=s.expected_revision AND h.content_digest=s.document_digest) AS superseded " +
           "FROM (SELECT project_id,id,target_id,expected_revision,document_digest,mode,submitted_at " +
@@ -324,6 +325,7 @@ export class ProjectBuildStatusService {
         mode: row.mode, status, leaseEpoch: safeNumber(row.lease_epoch),
         stageKey: status === "running" && validStage(row.stage_key) ? row.stage_key : null,
         buildElapsedMs: ready ? verifiedElapsedMs(row.submitted_at, row.verified_at) : null,
+        ...producerBuildProblem(role, row.reason_code, row.partial_project_name),
         ...(row.superseded && { superseded: true }),
       };
     });
@@ -443,10 +445,7 @@ export class ProjectBuildStatusService {
         snapshotDigest: frozen.row.snapshot_digest,
         selectedSources: frozen.pins,
         status: dispatch.status, reasonCode: disclosedBuildReason(dispatch.reason_code, role),
-        ...(role === "producer" && isBuildProblemCode(dispatch.reason_code) && {
-          recovery: buildRecovery(dispatch.reason_code),
-          ...(dispatch.partial_project_name !== null && { partialProjectName: dispatch.partial_project_name }),
-        }),
+        ...producerBuildProblem(role, dispatch.reason_code, dispatch.partial_project_name),
         leaseEpoch: safeNumber(dispatch.lease_epoch), events, evidence,
         // Never return raw stored authoring JSON, local paths, credentials or agent tokens.
       };

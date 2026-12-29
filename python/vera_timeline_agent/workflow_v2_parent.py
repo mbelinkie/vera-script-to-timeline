@@ -281,8 +281,10 @@ def status(
         hashes_path = evidence / f"hashes-{expected}.json"
         started_path = evidence / f"started-{expected}.json"
         if (
-            not report_path.exists() and not report_path.is_symlink()
-            and not hashes_path.exists() and not hashes_path.is_symlink()
+            not report_path.exists()
+            and not report_path.is_symlink()
+            and not hashes_path.exists()
+            and not hashes_path.is_symlink()
             and started_path.is_file()
         ):
             started = _read(started_path)

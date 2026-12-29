@@ -64,7 +64,11 @@ from .resolve_studio_versions import (
 )
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_graphics_runtime import BadgeBuildCopy
-from .studio_spike import StudioSpikeError, _project_settings, _still_source_frame_duration
+from .studio_spike import (
+    StudioSpikeError,
+    _project_settings,
+    _still_source_frame_duration,
+)
 from .transition_delivery_v2 import (
     TransitionRefusal,
     add_edge_wipes_to_otio,
@@ -336,8 +340,8 @@ def _inventory(root: Path) -> list[dict[str, Any]]:
     for path in paths:
         try:
             info = path.lstat()
-        except OSError as error:
-            raise WorkflowV2Error("package changed during inventory") from error
+        except FileNotFoundError as error:
+            raise PackageChangedError("package changed during inventory") from error
         if stat.S_ISLNK(info.st_mode):
             raise WorkflowV2Error("package contains a symbolic link")
         if stat.S_ISDIR(info.st_mode):
@@ -353,7 +357,7 @@ def _inventory(root: Path) -> list[dict[str, Any]]:
             }
         )
     if not entries:
-        raise WorkflowV2Error("package is empty")
+        raise PackageChangedError("attested package is now empty")
     return entries
 
 
@@ -4919,7 +4923,7 @@ def run_workflow_delivery_v2(
                 "native music at this frame rate requires a measured Studio profile"
             )
         if resolve is None:
-            raise WorkflowV2Error("Resolve did not inject an API object")
+            raise RuntimeError("Resolve did not inject an API object")
         settings = _project_settings(timeline)
         # The decimal setting is only Resolve's API label. Keep the rational
         # clock for all timing, and check the open project's label in preflight.
@@ -4949,9 +4953,15 @@ def run_workflow_delivery_v2(
             result["refusal"] = unsupported_resolve_message(
                 edition, version, build, BUILD_IDENTITIES
             )
-            if edition == "free" or (edition == "studio" and version and build is not None and (
-                getattr(connected, "suffix", "") or connected_identity not in BUILD_IDENTITIES
-            )):
+            if edition == "free" or (
+                edition == "studio"
+                and version
+                and build is not None
+                and (
+                    getattr(connected, "suffix", "")
+                    or connected_identity not in BUILD_IDENTITIES
+                )
+            ):
                 result["reasonCode"] = BuildProblemCode.UNSUPPORTED_RESOLVE
             # An unavailable connection does not establish the edition or build.
             raise RuntimeError(result["refusal"])
@@ -5344,7 +5354,9 @@ def run_workflow_delivery_v2(
             )
         stage = "final package validation"
         if load_verified_package_v2(attestation_path, attestation_sha256) != package:
-            raise PackageChangedError("package changed during native delivery or readback")
+            raise PackageChangedError(
+                "package changed during native delivery or readback"
+            )
         observe_next(None, succeeded=not discrepancies)
         result["discrepancies"] = list(discrepancies)
         result["verified"] = not discrepancies
@@ -5412,7 +5424,9 @@ def run_workflow_delivery_v2(
                 if isinstance(error, PackageChangedError):
                     result["reasonCode"] = BuildProblemCode.PACKAGE_CHANGED
                 elif "buildId" in result:
-                    result.setdefault("reasonCode", BuildProblemCode.STOPPED_BEFORE_RESOLVE)
+                    result.setdefault(
+                        "reasonCode", BuildProblemCode.STOPPED_BEFORE_RESOLVE
+                    )
         result["failureType"] = type(error).__name__
         result["failureStage"] = stage
         result["message"] = (

@@ -511,7 +511,9 @@ class BuildJobStore:
                 "leaseEpoch": job["lease_epoch"],
                 "leaseUntil": job["lease_until"],
                 "lastError": job["last_error"],
-                "problem": json.loads(job["problem_json"]) if job["problem_json"] else None,
+                "problem": json.loads(job["problem_json"])
+                if job["problem_json"]
+                else None,
                 "stages": [dict(row) for row in stages],
                 "attempts": [dict(row) for row in attempts],
                 "events": [dict(row) for row in events],
@@ -833,7 +835,10 @@ class BuildJobStore:
         problem = None
         if isinstance(error, BuildStageProblem):
             problem = json.dumps(
-                {"reasonCode": error.code, "partialProjectName": error.partial_project_name}
+                {
+                    "reasonCode": error.code,
+                    "partialProjectName": error.partial_project_name,
+                }
             )
         with self._connection(write=True) as connection:
             job = self._job(connection, lease.project_id, lease.job_id)
@@ -855,7 +860,13 @@ class BuildJobStore:
             connection.execute(
                 "UPDATE jobs SET status=?,active_stage=NULL,lease_worker=NULL,"
                 "lease_until=NULL,last_error=?,problem_json=?,updated_at=? WHERE id=?",
-                ("queued" if pending else status_value, message, problem, now, lease.job_id),
+                (
+                    "queued" if pending else status_value,
+                    message,
+                    problem,
+                    now,
+                    lease.job_id,
+                ),
             )
             self._event(
                 connection,
@@ -921,13 +932,15 @@ class BuildJobStore:
             job = self._job(connection, project_id, job_id)
             if job["status"] not in ("waiting", "failed"):
                 raise BuildJobError("only waiting or failed jobs can resume")
+            if job["problem_json"] is not None:
+                raise BuildJobError("this build problem requires a new request")
             connection.execute(
                 "UPDATE stages SET status='requested' WHERE job_id=? "
                 "AND status IN ('waiting','failed')",
                 (job_id,),
             )
             connection.execute(
-                "UPDATE jobs SET status='queued',last_error=NULL,problem_json=NULL,updated_at=? "
+                "UPDATE jobs SET status='queued',last_error=NULL,updated_at=? "
                 "WHERE id=?",
                 (now, job_id),
             )

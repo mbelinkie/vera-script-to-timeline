@@ -33,7 +33,11 @@ from .build_jobs import (
     UncertainResult,
     publish_immutable_output,
 )
-from .build_package_stage import VerifyPackageStagePort, checked_package, package_receipt
+from .build_package_stage import (
+    VerifyPackageStagePort,
+    checked_package,
+    package_receipt,
+)
 from .build_problems import BuildProblemCode
 from .build_stage_receipt import canonical_json, hash_file
 from .build_studio_parent_driver import ParentStudioDriver
@@ -181,16 +185,36 @@ def _native_problem(
         return None
     status = result.get("status")
     reason = result.get("reasonCode")
-    if status == "stopped_safely" and isinstance(reason, str) and reason in _BEFORE_WRITE:
-        return BuildStageProblem(BuildProblemCode(reason), "native operation stopped before writing")
-    if status == "interrupted":
-        return BuildStageProblem(BuildProblemCode.BUILD_INTERRUPTED, "native operation ended without a saved result")
-    if any(result.get(key) != target[key] for key in ("buildId", "projectName", "timelineName")):
-        return None
-    if status == "verification_failed" and isinstance(result.get("discrepancies"), list) and result["discrepancies"]:
-        return BuildStageProblem(BuildProblemCode.FINISHED_WITH_DIFFERENCES, "native readback has discrepancies")
     if (
-        status == "mutation_failed" and reason == BuildProblemCode.STOPPED_PARTWAY
+        status == "stopped_safely"
+        and isinstance(reason, str)
+        and reason in _BEFORE_WRITE
+    ):
+        return BuildStageProblem(
+            BuildProblemCode(reason), "native operation stopped before writing"
+        )
+    if status == "interrupted":
+        return BuildStageProblem(
+            BuildProblemCode.BUILD_INTERRUPTED,
+            "native operation ended without a saved result",
+        )
+    if any(
+        result.get(key) != target[key]
+        for key in ("buildId", "projectName", "timelineName")
+    ):
+        return None
+    if (
+        status == "verification_failed"
+        and isinstance(result.get("discrepancies"), list)
+        and result["discrepancies"]
+    ):
+        return BuildStageProblem(
+            BuildProblemCode.FINISHED_WITH_DIFFERENCES,
+            "native readback has discrepancies",
+        )
+    if (
+        status == "mutation_failed"
+        and reason == BuildProblemCode.STOPPED_PARTWAY
         and result.get("partialTargetRetained") is True
     ):
         return BuildStageProblem(
@@ -262,7 +286,8 @@ def _check_authority(
             or submission.get("mode") != "studio"
         ):
             raise BuildStageProblem(
-                BuildProblemCode.PACKAGE_MISMATCH, "native target does not match frozen submission"
+                BuildProblemCode.PACKAGE_MISMATCH,
+                "native target does not match frozen submission",
             )
     if auth.route == "Local" and (
         not auth.job_id
@@ -311,7 +336,8 @@ class _HostReservation:
         finished = self.root / f"composition-finished-{request_id}.json"
         if finished.exists() or finished.is_symlink():
             raise BuildStageProblem(
-                BuildProblemCode.REQUEST_ALREADY_USED, "native request ID was already consumed"
+                BuildProblemCode.REQUEST_ALREADY_USED,
+                "native request ID was already consumed",
             )
         parent = self.root / "active.json"
         if parent.exists():
@@ -423,11 +449,17 @@ class BuildStudioStagePort:
             raise NeedsAction("injected None route cannot dispatch Local parent")
 
     def _record_problem(
-        self, result: Mapping[str, Any], target: Mapping[str, Any], digest: str,
-        result_path: Path, context: StageContext,
+        self,
+        result: Mapping[str, Any],
+        target: Mapping[str, Any],
+        digest: str,
+        result_path: Path,
+        context: StageContext,
     ) -> None:
         if result.get("parentState") == "live":
-            raise StagePending("native build live; inspect existing parent, never restart")
+            raise StagePending(
+                "native build live; inspect existing parent, never restart"
+            )
         problem = _native_problem(result, target, digest)
         if problem is None:
             return
@@ -435,7 +467,9 @@ class BuildStudioStagePort:
         # Keep only the locally correlated result, never redispatch its intent.
         publish_immutable_output(result_path, canonical_json(dict(result)))
         if problem.code in _BEFORE_WRITE:
-            self.reservation.finish(self.authorization.request_id, digest, status="stopped_safely")
+            self.reservation.finish(
+                self.authorization.request_id, digest, status="stopped_safely"
+            )
         raise problem
 
     def inspect(
@@ -538,7 +572,9 @@ class BuildStudioStagePort:
             _intent_body(context, snapshot, self.authorization, target, digest)
         )
 
-        result_path = _stage_file(context, snapshot, context.stage, "native-result.json")
+        result_path = _stage_file(
+            context, snapshot, context.stage, "native-result.json"
+        )
         if isinstance(self.driver, ParentStudioDriver):
 
             def prepare_dispatch(root: Path) -> None:

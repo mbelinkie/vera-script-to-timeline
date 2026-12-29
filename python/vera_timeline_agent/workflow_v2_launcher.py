@@ -10,8 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from .build_problems import BuildProblemCode
-from .workflow_package import sha256, write_immutable_json
-from .workflow_v2 import PackageChangedError, load_verified_package_v2, run_workflow_delivery_v2
+from .workflow_package import read_object, sha256, write_immutable_json
+from .workflow_v2 import (
+    PackageChangedError,
+    load_verified_package_v2,
+    run_workflow_delivery_v2,
+)
 
 REQUEST_KEYS = {
     "schemaVersion",
@@ -81,10 +85,7 @@ def _run_installed_request_v2(
         raise ValueError("attestation, evidence and package paths must be absolute")
     protected = [root.resolve()]
     if attestation.exists():
-        payload = attestation.read_bytes()
-        if hashlib.sha256(payload).hexdigest() == request["attestationSha256"]:
-            # Only a pinned attestation can establish an additional protected root.
-            protected.append(Path(json.loads(payload)["packageDir"]).resolve())
+        protected.append(Path(read_object(attestation)["packageDir"]).resolve())
     if any(path.is_symlink() for path in (evidence, *evidence.parents)) or any(
         evidence.resolve().is_relative_to(path) for path in protected
     ):

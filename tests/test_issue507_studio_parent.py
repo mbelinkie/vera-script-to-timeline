@@ -166,7 +166,10 @@ def test_busy_native_owner_allows_fresh_authorization_but_killed_worker_does_not
     finally:
         for fd in child_fds:
             os.close(fd)
-    assert workflow_v2_parent.status(request_path, sha256(request_path))["state"] == "unknown"
+    assert (
+        workflow_v2_parent.status(request_path, sha256(request_path))["state"]
+        == "unknown"
+    )
     assert fresh.inspect(context, snapshot).state == EffectState.UNCERTAIN
     with pytest.raises(UncertainResult, match="one-use"):
         fresh.execute(context, snapshot)
@@ -419,23 +422,15 @@ def test_parent_result_without_this_dispatch_intent_is_refused(
 
 
 @pytest.mark.parametrize(
-    "state,verified",
-    [
-        ("busy", False),
-        ("unknown", False),
-        ("failed", False),
-        ("not_started", False),
-        ("terminal", False),
-    ],
+    "state", ["busy", "unknown", "failed", "not_started", "terminal"]
 )
 def test_parent_ambiguous_response_never_forges_verified_native_result(
     local: tuple[StudioCase, ParentStudioDriver],
     monkeypatch: pytest.MonkeyPatch,
     state: str,
-    verified: bool,
 ) -> None:
     (snapshot, auth, fake, ctx, host), driver = local
-    response: dict[str, Any] = {"state": state, "verified": verified}
+    response: dict[str, Any] = {"state": state, "verified": False}
     if state == "terminal":
         response["result"] = fake.verified()
 
@@ -446,10 +441,17 @@ def test_parent_ambiguous_response_never_forges_verified_native_result(
 
     monkeypatch.setattr(parent_driver, "start", start)
     monkeypatch.setattr(parent_driver, "status", lambda *_a, **_k: response)
+    build = BuildStudioStagePort(auth, driver, host_state=host)
+    context = ctx("building_resolve_timeline")
+    if state == "not_started":
+        with pytest.raises(BuildStageProblem) as error:
+            build.execute(context, snapshot)
+        assert error.value.code == BuildProblemCode.STOPPED_BEFORE_RESOLVE
+        assert (host / f"composition-finished-{auth.request_id}.json").exists()
+        assert not context.output_path.exists()
+        return
     with pytest.raises(UncertainResult, match="never restart"):
-        BuildStudioStagePort(auth, driver, host_state=host).execute(
-            ctx("building_resolve_timeline"), snapshot
-        )
+        build.execute(context, snapshot)
     # Every ambiguous attempt has only its own immutable intent, never a
     # synthetic "verified" native-result file or a released host slot.
     status_dir = (

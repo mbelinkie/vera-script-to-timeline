@@ -1865,6 +1865,7 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
       ["build_interrupted", false, true],
       ["request_already_used", false, false],
     ] as const) {
+      h.clock.ms += 1000;
       const job = await h.submissions.submit(h.projectId, h.producer, h.intent([], { mode: "studio" }));
       const { leaseEpoch } = await status.claim(agent, job.jobId);
       const partialProjectName = `VERA Delivery ${job.jobId} 123456abcdef`;
@@ -1881,10 +1882,13 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
       } else await status.appendProgress(agent, job.jobId, report);
       const reopened = h.status();
       const producer = await reopened.get(h.projectId, h.producer, job.jobId);
+      const recovery = { canRetrySameRequest: false, requiresNewProjectName, inspectResolveFirst };
       expect(producer).toMatchObject({
-        status: report.status, reasonCode, evidence: [],
-        recovery: { canRetrySameRequest: false, requiresNewProjectName, inspectResolveFirst },
+        status: report.status, reasonCode, evidence: [], recovery,
       });
+      const display = await reopened.latestDisplay(h.projectId, h.producer);
+      expect(display).toMatchObject({ jobId: job.jobId, status: report.status, reasonCode, recovery });
+      expect(display?.partialProjectName).toBe(reasonCode === "stopped_partway" ? partialProjectName : undefined);
       expect("partialProjectName" in producer ? producer.partialProjectName : undefined)
         .toBe(reasonCode === "stopped_partway" ? partialProjectName : undefined);
       expect(producer.events.at(-1)).toMatchObject({ reasonCode, evidenceKind: "untrusted_report" });
@@ -1896,6 +1900,11 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
         expect(view).not.toHaveProperty("recovery");
         expect(view).not.toHaveProperty("partialProjectName");
         expect(view.events.at(-1)?.reasonCode).toBe("local_stage_unverified");
+        const readerDisplay = await reopened.latestDisplay(h.projectId, reader);
+        expect(readerDisplay).toMatchObject({ jobId: job.jobId, status: report.status });
+        expect(readerDisplay).not.toHaveProperty("reasonCode");
+        expect(readerDisplay).not.toHaveProperty("recovery");
+        expect(readerDisplay).not.toHaveProperty("partialProjectName");
       }
     }
   });

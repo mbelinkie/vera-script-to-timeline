@@ -48,12 +48,16 @@ class ParentStudioDriver:
 
     def _validate(self, attestation: Path, digest: str, request_id: str) -> None:
         if request_id != self.request_id:
-            raise BuildStageProblem(BuildProblemCode.PACKAGE_MISMATCH, "parent request identity changed")
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_MISMATCH, "parent request identity changed"
+            )
         request = _request(self.request_path, self.request_sha256)
         try:
             package = load_verified_package_v2(attestation, digest)
         except PackageChangedError as error:
-            raise BuildStageProblem(BuildProblemCode.PACKAGE_CHANGED, str(error)) from error
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_CHANGED, str(error)
+            ) from error
         if (
             self.request_path
             != self.request_path.parent.parent / "vera-delivery-v2" / "request.json"
@@ -68,10 +72,13 @@ class ParentStudioDriver:
             or request.get("projectName") != request.get("timelineName")
         ):
             raise BuildStageProblem(
-                BuildProblemCode.PACKAGE_MISMATCH, "Local parent request is not the exact disposable package"
+                BuildProblemCode.PACKAGE_MISMATCH,
+                "Local parent request is not the exact disposable package",
             )
         if hash_file(attestation) != digest:
-            raise BuildStageProblem(BuildProblemCode.PACKAGE_CHANGED, "Local native attestation changed")
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_CHANGED, "Local native attestation changed"
+            )
 
     def preflight(
         self, attestation: Path, digest: str, request_id: str
@@ -94,7 +101,10 @@ class ParentStudioDriver:
         request = _request(self.request_path, self.request_sha256)
         session = Path(request["evidenceDir"]) / "parent.json"
         if session.exists() or session.is_symlink():
-            raise BuildStageProblem(BuildProblemCode.REQUEST_ALREADY_USED, "Local parent request already consumed; inspect only")
+            raise BuildStageProblem(
+                BuildProblemCode.REQUEST_ALREADY_USED,
+                "Local parent request already consumed; inspect only",
+            )
         # #302 locks the host and runs the qualified Local worker. Repeated
         # starts are read-only in #302; this adapter refuses to credit them.
         preparing = False
@@ -133,7 +143,10 @@ class ParentStudioDriver:
             if result.get("state") == "busy":
                 raise NeedsAction("another Local parent is dispatching")
             if session.exists() or session.is_symlink():
-                raise BuildStageProblem(BuildProblemCode.REQUEST_ALREADY_USED, "Local parent request already consumed; inspect only")
+                raise BuildStageProblem(
+                    BuildProblemCode.REQUEST_ALREADY_USED,
+                    "Local parent request already consumed; inspect only",
+                )
             raise UncertainResult("Local parent returned without this attempt's intent")
         return self._terminal_result(result, digest)
 
@@ -141,16 +154,23 @@ class ParentStudioDriver:
     def _terminal_result(result: Mapping[str, Any], digest: str) -> Mapping[str, Any]:
         if (
             result.get("state") == "terminal"
-            and isinstance(result.get("result"), dict)
+            and isinstance(report := result.get("result"), dict)
+            and result.get("verified") is report.get("verified")
         ):
-            return result["result"]  # type: ignore[no-any-return]
+            return report
         if result.get("state") == "not_started":
             return {
-                "status": "stopped_safely", "verified": False, "attestationSha256": digest,
+                "status": "stopped_safely",
+                "verified": False,
+                "attestationSha256": digest,
                 "reasonCode": BuildProblemCode.STOPPED_BEFORE_RESOLVE,
             }
         if result.get("interrupted") is True:
-            return {"status": "interrupted", "verified": False, "attestationSha256": digest}
+            return {
+                "status": "interrupted",
+                "verified": False,
+                "attestationSha256": digest,
+            }
         return {
             "status": "unknown",
             "verified": False,
@@ -161,7 +181,9 @@ class ParentStudioDriver:
         self, attestation: Path, digest: str, request_id: str
     ) -> Mapping[str, Any]:
         self._validate(attestation, digest, request_id)
-        return self._terminal_result(status(self.request_path, self.request_sha256), digest)
+        return self._terminal_result(
+            status(self.request_path, self.request_sha256), digest
+        )
 
     def resume(
         self, attestation: Path, digest: str, request_id: str

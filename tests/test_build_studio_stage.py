@@ -315,7 +315,11 @@ def test_partial_native_readback_is_never_a_verified_result(
     ("status", "reason", "expected"),
     [
         ("stopped_safely", "unsupported_resolve", BuildProblemCode.UNSUPPORTED_RESOLVE),
-        ("stopped_safely", "stopped_before_resolve", BuildProblemCode.STOPPED_BEFORE_RESOLVE),
+        (
+            "stopped_safely",
+            "stopped_before_resolve",
+            BuildProblemCode.STOPPED_BEFORE_RESOLVE,
+        ),
         ("verification_failed", None, BuildProblemCode.FINISHED_WITH_DIFFERENCES),
         ("mutation_failed", "stopped_partway", BuildProblemCode.STOPPED_PARTWAY),
         ("interrupted", None, BuildProblemCode.BUILD_INTERRUPTED),

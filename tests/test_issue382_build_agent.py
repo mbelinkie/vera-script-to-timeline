@@ -30,8 +30,9 @@ from vera_timeline_agent.build_composition import (
     StageEvidence,
 )
 from vera_timeline_agent.build_jobs import (
-    BuildStageProblem,
     CORE_STAGES,
+    BuildJobError,
+    BuildStageProblem,
     StageContext,
     StagePending,
     publish_immutable_output,
@@ -332,23 +333,42 @@ def test_uncertain_port_retains_waiting_with_no_effect_or_native_success(
 def test_build_problem_survives_restart_and_only_reports_public_fields(
     tmp_path: Path, code: BuildProblemCode
 ) -> None:
-    name = f"VERA Delivery {JOB} abcde1234567" if code == BuildProblemCode.STOPPED_PARTWAY else None
+    name = (
+        f"VERA Delivery {JOB} abcde1234567"
+        if code == BuildProblemCode.STOPPED_PARTWAY
+        else None
+    )
 
     class InterruptedReport(FakeTransport):
         def progress(
-            self, job_id: str, epoch: int, stage: str, status: str,
-            receipt_digest: str | None, reason: str | None,
-            *, partial_project_name: str | None = None,
+            self,
+            job_id: str,
+            epoch: int,
+            stage: str,
+            status: str,
+            receipt_digest: str | None,
+            reason: str | None,
+            *,
+            partial_project_name: str | None = None,
         ) -> None:
             if reason is not None:
                 raise AgentTransportRefusal("lost report before delivery")
-            super().progress(job_id, epoch, stage, status, receipt_digest, reason,
-                             partial_project_name=partial_project_name)
+            super().progress(
+                job_id,
+                epoch,
+                stage,
+                status,
+                receipt_digest,
+                reason,
+                partial_project_name=partial_project_name,
+            )
 
     class RefusingPort(FakePort):
         def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
             self.calls += 1
-            raise BuildStageProblem(code, "/private/path and raw error", partial_project_name=name)
+            raise BuildStageProblem(
+                code, "/private/path and raw error", partial_project_name=name
+            )
 
     port = RefusingPort()
     with pytest.raises(AgentTransportRefusal, match="lost report"):
@@ -360,6 +380,8 @@ def test_build_problem_survives_restart_and_only_reports_public_fields(
     assert transport.partial_names == ([] if name is None else [name])
     assert transport.inspections == []
     assert port.calls == 1
+    with pytest.raises(BuildJobError, match="requires a new request"):
+        restarted.store.resume(PROJECT, _job(restarted))
 
 
 def test_live_stage_can_report_an_interruption_on_read_only_reattachment(
@@ -371,9 +393,13 @@ def test_live_stage_can_report_an_interruption_on_read_only_reattachment(
             publish_immutable_output(self._effect(context, snapshot), b"one-use intent")
             raise StagePending("worker still owns the request")
 
-        def inspect(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> Inspection:
+        def inspect(
+            self, context: StageContext, snapshot: FrozenBuildSnapshot
+        ) -> Inspection:
             if self._effect(context, snapshot).is_file():
-                raise BuildStageProblem(BuildProblemCode.BUILD_INTERRUPTED, "no saved result")
+                raise BuildStageProblem(
+                    BuildProblemCode.BUILD_INTERRUPTED, "no saved result"
+                )
             return Inspection(EffectState.ABSENT)
 
     port, transport = LiveThenInterrupted(), FakeTransport()
@@ -381,7 +407,12 @@ def test_live_stage_can_report_an_interruption_on_read_only_reattachment(
     assert transport.reports == [(CORE_STAGES[0], "running", None, None)]
     resumed = service(tmp_path, transport, port)
     assert resumed.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "waiting"
-    assert transport.reports[-1] == (CORE_STAGES[0], "waiting_reconcile", None, "build_interrupted")
+    assert transport.reports[-1] == (
+        CORE_STAGES[0],
+        "waiting_reconcile",
+        None,
+        "build_interrupted",
+    )
     assert port.calls == 1
     assert transport.inspections == []
 
@@ -734,6 +765,35 @@ def test_bar_results_report_before_free_terminal_inspection(
         == "ready_to_import"
     )
     assert len(transport.bar_reports) == 1
+
+
+def test_loopback_progress_only_sends_the_generated_partial_project_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = LoopbackBuildTransport(
+        "http://127.0.0.1:4500", AgentCredentials(PROJECT, "sttag_" + "A" * 43, 1)
+    )
+    reports: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        transport, "_call", lambda _method, _route, payload: reports.append(payload)
+    )
+    args = (JOB, 1, "building_resolve_timeline", "waiting_reconcile", None)
+    with pytest.raises(AgentTransportRefusal, match="invalid partial project name"):
+        transport.progress(
+            *args, "stopped_partway", partial_project_name="/private/error"
+        )
+    assert reports == []
+    name = f"VERA Delivery {JOB} abcdef123456"
+    transport.progress(*args, "stopped_partway", partial_project_name=name)
+    assert reports == [
+        {
+            "status": "waiting_reconcile",
+            "stageKey": "building_resolve_timeline",
+            "receiptDigest": None,
+            "reasonCode": "stopped_partway",
+            "partialProjectName": name,
+        }
+    ]
 
 
 def test_loopback_bar_results_uses_scoped_route(

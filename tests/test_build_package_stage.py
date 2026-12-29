@@ -15,7 +15,7 @@ from vera_timeline_agent.build_composition import (
     SnapshotRepository,
 )
 from vera_timeline_agent.build_jobs import (
-    BuildJobError,
+    BuildStageProblem,
     StageContext,
     publish_immutable_output,
 )
@@ -24,7 +24,8 @@ from vera_timeline_agent.build_package_stage import (
     VerifyPackageStagePort,
     package_root,
 )
-from vera_timeline_agent.v2_package import V2PackageError, verify_v2_package
+from vera_timeline_agent.build_problems import BuildProblemCode
+from vera_timeline_agent.v2_package import verify_v2_package
 from vera_timeline_agent.workflow_package import sha256
 
 PreparedCase = tuple[
@@ -153,8 +154,9 @@ def test_stage_port_is_still_explicitly_uncached(
     )
 
 
-def test_package_attestation_detects_retained_media_tamper(
-    prepared_case: PreparedCase,
+@pytest.mark.parametrize("change", ["edited", "added", "removed", "empty", "missing"])
+def test_package_attestation_detects_changes_after_check(
+    prepared_case: PreparedCase, change: str
 ) -> None:
     _fixture, snap, ctx, sources = prepared_case
     writer = PackageStagePort(
@@ -167,9 +169,20 @@ def test_package_attestation_detects_retained_media_tamper(
     verify.execute(imported, snap)
     root = package_root(writing, snap)
     media = next((root / "Media").rglob("*.mov"))
-    media.write_bytes(b"tampered bytes")
-    with pytest.raises((V2PackageError, ValueError, BuildJobError)):
-        verify.inspect(imported, snap)
+    if change == "edited":
+        media.write_bytes(b"tampered bytes")
+    elif change == "added":
+        media.with_name("extra.mov").write_bytes(b"new file")
+    elif change == "removed":
+        media.unlink()
+    else:
+        shutil.rmtree(root)
+        if change == "empty":
+            root.mkdir()
+    for stage, context in ((writer, writing), (verify, imported)):
+        with pytest.raises(BuildStageProblem) as error:
+            stage.inspect(context, snap)
+        assert error.value.code == BuildProblemCode.PACKAGE_CHANGED
 
 
 def test_issue336_stages_attest_original_otio_without_rewriting_prior_output(
