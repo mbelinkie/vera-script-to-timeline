@@ -719,6 +719,11 @@ describe("#2229: Use current and what it was chosen for, in one saved revision",
       { ...place(h.different.id, null).command, note: "extra" }]) {
       expect(await post(use(h.different, 0, { choices: [], operations: [{ kind: "command", command }] }))).toBe(400);
     }
+    // #2239: the cutaways Restore puts back are word references only.
+    for (const restoreCutaways of [null, [{ startTokenId: "a" }], [{ startTokenId: "a", endTokenId: "b", text: "extra" }]]) {
+      expect(await post(use(h.different, 0, { choices: [], operations: [{ kind: "visual", expectedSequenceVersion: 1,
+        command: { kind: "attach_visual_to_words", blockId: h.first.id, slotId: "s", startTokenId: "a", endTokenId: "b", restoreCutaways } }] }))).toBe(400);
+    }
     expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(before);
 
     const body = use(h.different, 0, { ...go, choices: [{ occurrenceId: h.first.id, researchProjectId: h.first.researchClip!.researchProjectId,

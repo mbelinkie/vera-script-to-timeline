@@ -7,6 +7,7 @@ import type { PresenterAnalysisSubmissionV1, PresenterAnalysisV1, ScriptDocument
 import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { CROSS_DISSOLVE_MENU_ID as cross } from "@vera/contracts/transition-menu-v2";
 
 let h: Awaited<ReturnType<typeof accountFixture>>, browser: Browser;
 let quoteChoices: SelectableQuoteTemplate[] = [];
@@ -1081,6 +1082,63 @@ it("lists the members to a local Producer", async () => {
     expect((await page.locator(".ps-person-name").allInnerTexts()).length).toBe(3);
     expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
   } finally { await context.close(); await local.stop(); }
+}, 60_000);
+
+it.each(sizes)("S18 project transition defaults save independently of the script at $width x $height", async size => {
+  const before: unknown = await (await h.request("/authoring/projects/" + h.projectId + "/document")).json();
+  const write = async (who: string, value: unknown) => {
+    const { settingsRevision } = await (await h.request(settingsPath())).json() as { settingsRevision: number };
+    return h.request(settingsPath(), who, { method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseSettingsRevision: settingsRevision, clientMutationId: crypto.randomUUID(), setting: "transitions", value }) });
+  };
+  const defaults = { presenterToBroll: null, brollToPresenter: null, brollToBroll: null };
+  const entries = [{ id: cross, startingDurationFrames: 12 }];
+  expect((await write("owner", { entries, defaults })).status).toBe(200);
+  const { context, page, errors } = await open("owner", size);
+  try {
+    const gear = async () => {
+      await page.locator("[data-gear]").click();
+      await section(page, "video");
+    };
+    await gear();
+    const duration = card(page, "trlist").getByRole("spinbutton", { name: "Cross Dissolve starting duration in frames" });
+    await expect.poll(() => duration.isEnabled()).toBe(true);
+    await duration.fill("16");
+    await duration.press("Tab");
+    await expect.poll(async () => (await stored()).transitions).toEqual({ entries: [{ id: cross, startingDurationFrames: 16 }], defaults });
+    const select = card(page, "trans").getByRole("combobox", { name: "Default transition, B-roll → B-roll" });
+    await expect.poll(() => select.isEnabled()).toBe(true);
+    await select.selectOption(cross);
+    const next = { entries: [{ id: cross, startingDurationFrames: 16 }], defaults: { ...defaults, brollToBroll: cross } };
+    await expect.poll(async () => (await stored()).transitions).toEqual(next);
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await gear();
+    await expect.poll(() => select.inputValue()).toBe(cross);
+    expect(await duration.inputValue()).toBe("16");
+    expect(await card(page, "trlist").getByRole("button", { name: "Remove Cross Dissolve", exact: true }).isDisabled()).toBe(true);
+    const refusal = await write("owner", { entries: [], defaults });
+    expect(refusal.status).toBe(409);
+    expect(await refusal.json()).toMatchObject({ operationCode: "TRANSITION_IS_DEFAULT" });
+    expect((await write("editor", { entries, defaults })).status).toBe(403);
+    const editor = await open("editor", size);
+    try {
+      await editor.page.locator("[data-gear]").click();
+      await section(editor.page, "video");
+      const readOnly = card(editor.page, "trans").getByRole("combobox", { name: "Default transition, B-roll → B-roll" });
+      await expect.poll(() => readOnly.inputValue()).toBe(cross);
+      expect(await readOnly.isDisabled()).toBe(true);
+      expect(editor.writes).toEqual([]);
+      expect(editor.errors).toEqual([]);
+    } finally { await editor.context.close(); }
+    expect(await (await h.request("/authoring/projects/" + h.projectId + "/document")).json()).toEqual(before);
+    expect(errors).toEqual([]);
+    await capture(page, "s18-defaults-reloaded");
+  } finally {
+    await context.close();
+    expect((await write("owner", { entries, defaults })).status).toBe(200);
+    expect((await write("owner", null)).status).toBe(200);
+  }
 }, 60_000);
 
 it("measures a published take before saving it and preserves the manual pace", async () => {

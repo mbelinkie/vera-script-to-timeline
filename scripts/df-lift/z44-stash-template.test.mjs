@@ -27,6 +27,8 @@ class Element {
   getClientRects() { return this.isConnected ? [{}] : []; }
   scrollIntoView() { this.scrolledIntoView = true; }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
+  prepend(node) { node.remove(); node.parent = this; this.nodes.unshift(node); }
+  before(node) { node.remove(); node.parent = this.parent; this.parent.nodes.splice(this.parent.nodes.indexOf(this), 0, node); }
   remove() { if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = undefined; } }
   querySelectorAll(selector) {
     const match = node => selector.startsWith("[") ? node.hasAttribute(selector.slice(1, -1)) : node.tag === selector;
@@ -228,7 +230,7 @@ test("only wired writable Stash triggers are connected; saved row provenance com
     const trigger = root.querySelectorAll("[data-more]")[0];
     assert.equal(trigger.hasAttribute("data-z44-unwired"), false);
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
-    const wired = ["data-more", "data-addnote", "data-addnotemenu", "data-secnote", "data-secclip"];
+    const wired = ["data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"];
     for (const marker of wired) assert.equal(root.querySelectorAll("[" + marker + "]").length, 1, marker);
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.hasAttribute("data-z44-unwired"), !wired.some(marker => button.hasAttribute(marker)));
@@ -236,6 +238,15 @@ test("only wired writable Stash triggers are connected; saved row provenance com
     assert.equal(root.querySelectorAll("[data-r32from]")[0].textContent, "From Opening");
     const readonly = renderZ44Shell(dom, viewport, saved, populated, false);
     assert.ok(readonly.querySelectorAll("[data-more]")[0].hasAttribute("data-z44-unwired"));
+    for (const marker of ["data-addsec", "data-secmorest"]) {
+      assert.ok(readonly.querySelectorAll("[" + marker + "]")[0].hasAttribute("data-z44-unwired"), marker);
+    }
+    for (const role of ["viewer", "researcher"]) {
+      const restricted = structuredClone(saved);
+      restricted.headerContext.role = role;
+      const view = renderZ44Shell(dom, viewport, restricted, populated, true);
+      for (const marker of ["data-addsec", "data-secmorest"]) assert.equal(view.querySelectorAll("[" + marker + "]").length, 0, role + ": " + marker);
+    }
   }
 });
 
@@ -289,6 +300,32 @@ test("named section folds independently, keeps focus through resize, and never w
   assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
   assert.equal(JSON.stringify(saved), before);
   cleanup();
+});
+
+
+test("All Stash overlays verified pending rows without increasing durable count or wiring ordinary actions", () => {
+  const saved = receipt(rows);
+  const state = { writable: true, busy: false, pendingOut: [{ bundleId: "pending", rowIds: ["p"] }],
+    document: { stash: [{ id: "pending", rows: [{ id: "p", text: "Pending row" }] }] } };
+  saved.sortTrial = { read: () => state };
+  const calls = [];
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, false, new Map(), undefined, null, state, id => calls.push(id));
+    assert.equal(root.querySelectorAll("[data-breakdown]")[0].textContent, "2 rows");
+    assert.deepEqual(root.querySelectorAll("[data-sitem]").map(node => node.getAttribute("data-sitem")), ["p", "saved-first", "saved-second"]);
+    assert.equal(root.querySelectorAll("[data-ostashdrop]").length, 1);
+    const more = root.querySelectorAll("[data-z56-pending-more]")[0];
+    assert.equal(more.hasAttribute("data-z44-unwired"), false);
+    more.fire("click");
+    const menu = root.querySelectorAll("[data-z56-pending-menu]")[0];
+    assert.equal(menu.querySelectorAll("[data-sact]").length, 1);
+    const action = menu.querySelectorAll("[data-sact]")[0];
+    assert.equal(action.textContent, "Put back in the list");
+    action.fire("click");
+    assert.equal(root.querySelectorAll("[data-z56-pending-menu]").length, 0);
+  }
+  assert.deepEqual(calls, ["p", "p"]);
+  assert.deepEqual(saved.head.document.stash[0].rows, rows);
 });
 
 test("#2429 note disclosure is personal, read-only, retains nested folds and reveals comment ancestors", async () => {

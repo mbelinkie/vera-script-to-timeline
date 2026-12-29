@@ -1,6 +1,7 @@
 import { renderTakesGrid, takesElement } from "./presenter-takes-grid.js";
 import { wordElement } from "./narration-region.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
+import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { mountRecordings } from "./z82-recordings.js";
 
 const BUTTON = "[data-takesbtn]";
@@ -8,6 +9,8 @@ const ROW = '[data-rowband][data-z20-row-kind="narration"]';
 const DEFAULT_WIDTH = 404;
 const MIN_WIDTH = 340;
 const STALE = "The script has changed. Return to the script and reopen Presenter takes once it is saved.";
+const UPDATED = "The script changed elsewhere. Presenter takes are up to date.";
+const HIGHLIGHT = "presenter-takes-selection";
 
 export default {
   id: "z81-presenter-takes",
@@ -43,13 +46,18 @@ export default {
     panel.append(divider, content);
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
+    let rowLifetime, endSelection, writing = false, refreshing = false;
+    let recordingsChanged = false;
     const recordings = mountRecordings(ctx, { bar, body, done, back: () => close(),
-      reloadTakes: () => { if (openedAt?.ready && stillCurrent()) void readTakes(); }, refreshRows });
+      reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows });
     const controls = new Map();
     const inert = new Set();
     const restoreProse = [];
     const framingLabels = [];
     const framingSplits = [];
+    const selectionSplits = [];
+    const editor = () => canEditAuthoring(scriptPageRole(ctx.savedProject));
+    const writable = () => editor() && ctx.edits?.writable;
     const script = () => {
       const state = ctx.edits?.state();
       return state ? { ...state, ready: state.settled === true && state.save === "saved" && !state.restoreLocked }
@@ -57,8 +65,35 @@ export default {
     };
     const stillCurrent = () => {
       const current = script();
-      return current.ready && current.revision === openedAt.revision && current.digest === openedAt.digest;
+      return openedAt && current.ready && current.revision === openedAt.revision && current.digest === openedAt.digest;
     };
+    const matches = (head, stamp) => stamp?.revision === head.revision && stamp?.digest === head.digest &&
+      stamp?.documentId === head.document.id;
+    const path = "/authoring/projects/" + saved.project.projectId + "/presenter-recordings/takes";
+    function read(basis, scope, signal) {
+      const query = new URLSearchParams({ expectedRevision: basis.revision, ...scope });
+      return view.fetch(path + "?" + query, { headers: { ...saved.requestHeaders }, credentials: "same-origin",
+        cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+    }
+    function highlight(node, row, range) {
+      view.CSS.highlights?.delete(HIGHLIGHT);
+      for (const undo of selectionSplits.splice(0).reverse()) undo();
+      const prose = node?.querySelector("[data-prose]");
+      if (!range || !prose || !view.Highlight) return;
+      const first = wordElement(prose, row.sentences[range.from - 1].startTokenId, selectionSplits);
+      const last = wordElement(prose, row.sentences[range.to - 1].endTokenId, selectionSplits);
+      if (!first || !last) return;
+      const passage = document.createRange();
+      passage.setStartBefore(first);
+      passage.setEndAfter(last);
+      view.CSS.highlights.set(HIGHLIGHT, new view.Highlight(passage));
+    }
+    function clearSelection() {
+      rowLifetime?.abort();
+      endSelection?.();
+      endSelection = null;
+      highlight();
+    }
     function disable(node) {
       if (node && !node.inert) {
         node.inert = true;
@@ -66,8 +101,10 @@ export default {
       }
     }
     function clearRows() {
+      clearSelection();
       recordings?.clearRows();
       delete frame.dataset.takesRows;
+      delete frame.dataset.takesEditable;
       panel.remove();
       for (const [node, control] of controls) {
         delete node.dataset.takesSelected;
@@ -85,6 +122,7 @@ export default {
       if (!openedAt) return;
       request?.abort();
       openedAt = result = selected = null;
+      recordingsChanged = false;
       const hadRows = controls.size > 0;
       bar.remove();
       clearRows();
@@ -133,13 +171,30 @@ export default {
     done.addEventListener("click", () => close());
 
     function showRow(node, row, number) {
+      clearSelection();
       selected = row.rowId;
       for (const [other, control] of controls) {
         const active = other === node;
         other.toggleAttribute("data-takes-selected", active);
         control.setAttribute("aria-pressed", String(active));
       }
-      renderTakesGrid(content, result, row, number);
+      const lifetime = rowLifetime = new AbortController();
+      const basis = openedAt;
+      endSelection = renderTakesGrid(content, result, row, number, writable() ? {
+        signal: lifetime.signal,
+        highlight: range => highlight(node, row, range),
+        async options(scope, signal = lifetime.signal) {
+          try {
+            const response = await read(basis, scope, AbortSignal.any([signal, lifetime.signal]));
+            if (signal.aborted || lifetime.signal.aborted) return;
+            if (response.status === 409) { void reload(UPDATED, true); return; }
+            if (!response.ok) return;
+            const answer = await response.json();
+            if (matches(basis, answer.script) && stillCurrent() && !lifetime.signal.aborted) return answer.options;
+          } catch { /* The menu explains when the cuts couldn't be checked. */ }
+        },
+        save: (command, label, focus) => saveChoice(basis, command, label, focus),
+      } : null);
     }
 
     function showFraming(prose, row) {
@@ -165,6 +220,7 @@ export default {
       const rows = [...frame.querySelectorAll("[data-rowband]")];
       const matching = recordings?.filterRows(result, rows);
       frame.dataset.takesRows = "";
+      frame.toggleAttribute("data-takes-editable", !!writable());
       const visible = scroller().getBoundingClientRect();
       let first, inSight, picked;
       for (const [index, node] of rows.entries()) {
@@ -213,43 +269,98 @@ export default {
       if (!picked && !inSight) initial.node.scrollIntoView({ block: "nearest" });
     }
 
-    function open() {
-      openedAt = script();
-      previousScroll = scroller().scrollTop;
-      body().before(bar);
-      syncPresenterTakesToolbar(frame);
-      done.focus({ preventScroll: true });
-      recordings?.openIfRunning();
-      if (!openedAt.ready) { notice(STALE); return; }
-      status.textContent = "Reading presenter takes…";
-      void readTakes();
-    }
-
-    async function readTakes() {
+    async function load(basis, message = "", keepFocus) {
+      openedAt = basis;
+      recordingsChanged = false;
       request?.abort();
       const pending = request = new AbortController();
       try {
-        const path = "/authoring/projects/" + saved.project.projectId +
-          "/presenter-recordings/takes?expectedRevision=" + openedAt.revision;
-        const response = await view.fetch(path, { headers: { ...saved.requestHeaders }, credentials: "same-origin",
-          cache: "no-store", redirect: "error", signal: AbortSignal.any([pending.signal, AbortSignal.timeout(12_000)]) });
+        const response = await read(basis, {}, pending.signal);
         if (pending.signal.aborted) return;
         if (response.status === 409) { notice(STALE); return; }
         if (!response.ok) throw new Error("Takes unavailable");
         const answer = await response.json();
         if (pending.signal.aborted) return;
-        if (!stillCurrent() || answer.script?.revision !== openedAt.revision || answer.script?.digest !== openedAt.digest ||
-            answer.script?.documentId !== openedAt.document.id) { notice(STALE); return; }
+        if (!stillCurrent() || !matches(basis, answer.script)) { notice(STALE); return; }
         if (answer.projectId !== saved.project.projectId) throw new Error("Wrong project");
         if (answer.recordings.length === 0) { notice("No presenter recordings yet."); return; }
         if (answer.edit.nothingRecorded && !answer.edit.rows.some(row => row.takes.length)) {
           notice("No takes found in the presenter recordings."); return;
         }
         result = answer;
-        status.textContent = answer.edit.readingsNotFound.length ? "Some chosen readings are missing." : "";
-        if (!ctx.scriptRemountToken) refreshRows();
+        status.textContent = [message, answer.edit.readingsNotFound.length && "Some chosen readings are missing."].filter(Boolean).join(" ");
+        if (!ctx.scriptRemountToken) refreshRows(keepFocus);
       } catch {
         if (!pending.signal.aborted) notice("Presenter takes couldn’t be loaded.");
+      }
+    }
+    async function open() {
+      const basis = openedAt = script();
+      previousScroll = scroller().scrollTop;
+      body().before(bar);
+      syncPresenterTakesToolbar(frame);
+      done.focus({ preventScroll: true });
+      recordings?.openIfRunning();
+      if (!basis.ready) { notice(STALE); return; }
+      status.textContent = "Reading presenter takes…";
+      await load(basis);
+    }
+
+    function refreshRecordings() {
+      if (recordingsChanged && stillCurrent() && !writing && !refreshing) void reload("");
+    }
+
+    async function reload(message, catchUp = false, restoreFocus) {
+      if (!openedAt || refreshing) return;
+      const opening = openedAt;
+      refreshing = true;
+      content.setAttribute("aria-busy", "true");
+      try {
+        if (catchUp && !await ctx.edits?.refreshPresenterHead()) {
+          if (openedAt === opening) notice(STALE);
+          return;
+        }
+        if (openedAt !== opening) return;
+        const basis = script();
+        if (!basis.ready) { notice(STALE); return; }
+        await load(basis, message, restoreFocus);
+      } finally {
+        refreshing = false;
+        if (!writing) content.removeAttribute("aria-busy");
+        refreshRecordings();
+      }
+    }
+
+    async function saveChoice(basis, command, label, source) {
+      if (writing || refreshing || !writable() || basis !== openedAt) return;
+      if (!stillCurrent()) { void reload(UPDATED, true); return; }
+      writing = true;
+      const startRow = selected;
+      const cell = source?.closest("[data-takes-take]");
+      const tick = source?.classList.contains("takes-tick") ? source.getAttribute("aria-label") : null;
+      const restoreFocus = () => {
+        if (selected !== startRow) return;
+        const target = cell ? content.querySelector(`[data-takes-take="${cell.dataset.takesTake}"][data-takes-sentence="${cell.dataset.takesSentence}"] button`) :
+          tick ? [...content.querySelectorAll(".takes-tick")].find(box => box.getAttribute("aria-label") === tick) : null;
+        (target ?? frame.querySelector("[data-takes-selected] .takes-row-button"))?.focus({ preventScroll: true });
+      };
+      content.setAttribute("aria-busy", "true");
+      status.textContent = "Saving presenter choice…";
+      try {
+        const answer = await ctx.edits.presenterChoice(result.script, command, label);
+        if (basis !== openedAt) return;
+        if (answer.stale || answer.ok) {
+          await reload(answer.stale ? UPDATED : "Presenter choice saved.",
+            answer.stale || answer.arrived === false || !script().ready, restoreFocus);
+        } else {
+          status.textContent = answer.message || "The reading change could not be saved.";
+          if (source?.isConnected) source.focus({ preventScroll: true });
+        }
+      } finally {
+        writing = false;
+        if (!refreshing) content.removeAttribute("aria-busy");
+        followSavedHead();
+        refreshRecordings();
       }
     }
 
@@ -263,9 +374,12 @@ export default {
       event.preventDefault();
       close();
     }, { signal: listeners.signal });
-    function refreshRows() {
+    function refreshRows(keepFocus) {
       if (!result) return;
-      if (!stillCurrent()) { notice(STALE); return; }
+      if (!stillCurrent()) {
+        if (!editor()) notice(STALE);
+        return;
+      }
       const focus = document.activeElement;
       const focusedRow = [...controls].find(([, control]) => control === focus)?.[0];
       const at = content.querySelector(".takes-grid-scroll");
@@ -277,6 +391,7 @@ export default {
       if (focus === divider) divider.focus({ preventScroll: true });
       else if (focus === at) grid?.focus({ preventScroll: true });
       else if (focusedRow) controls.get(focusedRow)?.focus({ preventScroll: true });
+      if (typeof keepFocus === "function") keepFocus();
     }
     ctx.onResize(refreshRows);
     ctx.onRedrawSettled(() => {
@@ -286,11 +401,18 @@ export default {
         return;
       }
       // A script redraw replaces the rows, but the view's status and Done keep their place.
-      refreshRows();
+      if (!writing && !refreshing) refreshRows();
     });
-    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(() => {
-      if (result && !stillCurrent()) notice(STALE);
-    }));
+    function followSavedHead() {
+      if (!result || writing || refreshing) return;
+      if (!editor() && !stillCurrent()) { notice(STALE); return; }
+      const current = script();
+      if (!current.ready) return;
+      if (!stillCurrent()) {
+        void reload(current.undoEpoch !== openedAt.undoEpoch ? "" : UPDATED);
+      } else if (frame.hasAttribute("data-takes-editable") !== !!writable()) refreshRows();
+    }
+    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(followSavedHead));
     ctx.defer(() => { listeners.abort(); close(false); });
   },
 };

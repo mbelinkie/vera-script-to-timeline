@@ -487,3 +487,37 @@ it("refreshes a stale card from the collaborator's saved copy when Cancel return
     expect(await copyField(first).inputValue()).toBe("Collaborator copy");
   });
 }, 60_000);
+
+it("shows a Wall of Text's saved words when Sorting opens its row, without saving", async () => {
+  const words = Array.from({ length: 12 }, (_, index) => `Wall line ${index + 1}`).join("\n");
+  await localStudio(async (page, h, _spoken, empty) => {
+    await page.locator(`[data-addvisual="${empty}"]`).click();
+    await page.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    await wallCard(page).locator("summary").click();
+    await copyField(page).fill(words);
+    await wallCard(page).getByRole("button", { name: "Save", exact: true }).click();
+    await focusedSummary(page);
+    await settled(page);
+    const writes: string[] = [];
+    page.on("request", request => { if (request.method() === "PUT") writes.push(request.url()); });
+
+    await page.locator("[data-otosort]").first().click();
+    const row = page.locator(`#next-sort-body [data-orow="${empty}"]`);
+    await row.locator("[data-obody]").click();
+    expect(await row.getAttribute("aria-expanded")).toBe("true");
+    const detail = page.locator(`#next-sort-body [data-z56-detail="${empty}"]`);
+    const copy = detail.locator("textarea");
+    expect(await copy.isVisible()).toBe(true);
+    expect(await copy.inputValue()).toBe(words);
+    expect(await copy.evaluate((node: HTMLTextAreaElement) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Tab");
+    expect(await detail.evaluate(node => node.contains(window.document.activeElement))).toBe(false);
+    await row.focus();
+    await page.keyboard.press("Escape");
+    expect(await detail.count()).toBe(0);
+    await page.keyboard.press("Enter");
+    expect(await detail.count()).toBe(1);
+    expect(writes).toEqual([]);
+    expect(await savedTexts(h)).toEqual(["Narration", "visual_only"]);
+  });
+}, 60_000);

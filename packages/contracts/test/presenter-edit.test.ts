@@ -5,7 +5,7 @@ import {
 } from "../src/authoring-v2.js";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
-  presenterEdit, presenterRowsShotOn,
+  presenterChoiceOptions, presenterEdit, presenterRowsShotOn,
   type PresenterCut, type PresenterEditOptions, type PresenterEditResult, type PresenterRowResult, type PresenterTakes,
 } from "../src/presenter-edit.js";
 import { recordingsExample } from "./support/presenter-recordings-example.js";
@@ -1024,6 +1024,21 @@ function soundAndClip(document: ScriptDocumentV2, clipTake: Partial<MadeTake> = 
   clip!.separateSound = sound!.file;
   return { takes, clip: clip! };
 }
+
+it("clears a saved sound reading from its paired camera box", () => {
+  const document = docOf(rowOf(1, ONE));
+  const { takes, clip } = soundAndClip(document);
+  const chosen = choose(document, takes, [1]);
+  clip.sync = { state: "paired", offsetMs: 0 };
+  const [camera] = check(chosen, takes).rows[0]!.takes;
+  expect(camera).toMatchObject({ number: 2, inUse: [1] });
+  const { use, clear } = presenterChoiceOptions(chosen, takes, { rowId: rowAt(chosen).id, takeId: camera!.takeId, from: 1, to: 1 }, fresh);
+  expect(use).toBeUndefined();
+  if (!clear || !("command" in clear)) throw new Error("The selected camera box should offer Don't use");
+  expect(clear.command.changes[0]).toMatchObject({ kind: "clear_readings" });
+  const cleared = edit(chosen, clear.command);
+  expect(check(cleared, takes).rows[0]!.takes).toMatchObject([{ number: 2, inUse: [], shortlisted: true }]);
+});
 
 it("matches a paired performance when one analysis estimates a word", () => {
   const document = docOf(rowOf(1, ONE));
