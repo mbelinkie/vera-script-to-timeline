@@ -738,6 +738,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     recover: true, stale: presenterChanged, refused: "The reading change could not be saved.",
     unconfirmed: "The reading save could not be confirmed. Reopen the saved script before choosing again.",
   });
+  const stillGapChanged = "The script changed before the still image could be saved. Reload and choose the gap again.";
+  const saveStillGap = (at, next) => saveGuardedDocument(at, next, {
+    stale: stillGapChanged, refused: "The script refused the still image save.",
+    unconfirmed: "The still image save could not be confirmed. Reload the saved script.",
+  });
   async function readPresenterHead() {
     const response = await send(`/authoring/projects/${projectId}/document`, "GET");
     const saved = response.ok && await response.json();
@@ -2858,6 +2863,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The pending picker owns a single immutable choice. A host response
       // never changes the original range or the selected source identity.
       const picker = intent?.kind === "library-picker" ? structuredClone(intent) : null;
+      const stillGap = picker?.media === "still" && picker.destination?.mode === "gap";
       // A picked clip is a Library placement like any other: same checks, same prepared use.
       const pickedClip = picker?.media === "clip" &&
         { selected: "library-selected", unattached: "library-unattached", gap: "library-gap" }[picker.destination?.mode];
@@ -2868,11 +2874,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         // A previous PUT can discover a storage conflict while this drop waits.
         // Do not send another command until that outcome is known.
         while (saving) await saving;
-        const refuse = (message) => {
-          refusal = message;
-          changed();
-          return { ok: false, message };
-        };
         if (!read().writable || !current()) return refuse("The card placement is no longer current.");
         if (failure === "conflict") return refuse(conflictSave);
         const library = ["library-selected", "library-unattached", "library-gap"].includes(intent?.kind);
@@ -2880,9 +2881,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return refuse(picker ? "Finish saving the script before choosing a visual." : "Finish saving before placing footage.");
         if (!read().writable || !current()) return refuse("The card placement is no longer current.");
         if (picker && blocked()) return refuse("Finish saving the script before choosing a visual.");
-        if (picker && live && latest() !== document) throw scriptMoved;
+        if (picker && !stillGap && live && latest() !== document) throw scriptMoved;
         if (live && intent?.kind === "library-replace") return replaceFootage(intent, focus);
-        const before = document;
+        const at = stillGap ? (live ? await live.settledHead() : headNow()) : null;
+        if (stillGap && (!at || !Number.isSafeInteger(at.revision) || at.revision < 0 || !savedDigest.test(at.digest)))
+          return refuse("Finish saving the script before choosing a gap.");
+        if (stillGap && (!read().writable || !current())) return refuse("The card placement is no longer current.");
+        const before = at?.document ?? document;
         let next, label, use;
         try {
           if (picker && !library) {
@@ -2938,6 +2943,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           }
         } catch (error) {
           return refuse(error.message || "Card drop could not be applied.");
+        }
+        if (stillGap) {
+          if (!same(latest(), before)) return refuse(stillGapChanged);
+          const result = await saveStillGap(at, next);
+          if (!result.ok) return result.stale && !live ? refuse(stillGapChanged, true) : result;
+          if (live) live.recordSaved(label, { focus, replay: async direction => {
+            const [expected, desired] = direction === "undo" ? [next, before] : [before, next];
+            const saved = await live.settledHead();
+            // A snapshot replay must never replace another editor's changes.
+            if (!saved || !same(savedContent(saved.document), savedContent(expected)))
+              return { ...refuse(stillGapChanged), incompatible: true };
+            return saveStillGap(saved, desired);
+          } });
+          else {
+            undo.push({ document: before, label, focus });
+            redo.length = 0;
+          }
+          historyChanged();
+          return { ok: true, focus, undoToken: undoEpoch };
         }
         commit({ document: before, label, focus }, next);
         changed();
