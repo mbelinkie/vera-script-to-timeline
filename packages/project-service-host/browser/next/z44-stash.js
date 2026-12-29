@@ -1,3 +1,4 @@
+import { debt, condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { wireStashSize } from "./view-preferences.js";
 import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
@@ -93,6 +94,7 @@ export function z44ChromePart(document, template, viewport, marker, breakdown, s
 const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
 const stop = event => event.preventDefault();
 export function z44Inert(root, writable = false) {
+  root.setAttribute("data-audit-stash-writable", String(!!writable));
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
     if (control.hasAttribute("data-strel")) continue;
     if (control.hasAttribute("data-z44-readonly-content")) continue;
@@ -107,7 +109,25 @@ export function z44Inert(root, writable = false) {
       control.setAttribute("aria-expanded", "false");
       continue;
     }
-    control.setAttribute("data-z44-unwired", "");
+    markUnavailable(control, "data-z44-unwired", controlDescriptor(control, {
+      "data-addnote": debt("stash.add-note"),
+      "data-addnotemenu": debt("stash.add-menu"),
+      "data-addsec": debt("stash.add-section"),
+      "data-hidedone": debt("stash.hide-completed"),
+      "data-done": debt("stash.complete-item"),
+      "data-open": debt("stash.edit-item"),
+      "data-more": condition("stash.item-menu.read-only"),
+      "data-sechead": condition("stash.section-fold.no-controller"),
+      "data-secmorest": debt("stash.section-menu"),
+      "data-chev": condition("stash.note-fold.no-controller"),
+      "data-footthumb": debt("stash.attachment-preview-thumb"),
+      "data-foottitle": debt("stash.attachment-preview-title"),
+      "data-clipopen": debt("stash.clip-open"),
+      "data-stfind": debt("stash.find-source"),
+      "data-streplace": debt("stash.replace-source"),
+      "data-secnote": debt("stash.section-add-note"),
+      "data-secclip": debt("stash.section-add-clip")
+    }));
     if (control.localName === "button") control.setAttribute("type", "button");
     control.addEventListener("click", stop);
     if (control.localName === "input") {
@@ -414,6 +434,7 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
       }
     }
   }
+  root.setAttribute("data-audit-stash-folding", String(!!folding?.toggleSection));
   z44Inert(root, writable);
   wireStashSize(root, preferences);
   return root;

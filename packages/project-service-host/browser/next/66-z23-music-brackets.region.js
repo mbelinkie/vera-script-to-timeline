@@ -13,7 +13,7 @@ export default {
     "z23-music-brackets.css",
   ],
   mount(ctx) {
-    const mounted = mountMusicBrackets(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport());
+    const mounted = mountMusicBrackets(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport(), Boolean(ctx.edits?.writable && !ctx.isolated));
     ctx.defer(mounted.dispose);
     ctx.onResize(() => mounted.resize(ctx.viewport()));
     return mounted.ready;

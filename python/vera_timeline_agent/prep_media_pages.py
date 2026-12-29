@@ -59,7 +59,7 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
     """Active pinned or URL page captures with their compiler occurrence owner."""
 
     def visuals() -> Iterator[tuple[Json, Json]]:
-        for block in document["activeDraft"]["blocks"]:
+        for block in document.get("activeDraft", {}).get("blocks", []):
             if block.get("resolveCut"):
                 continue  # The compiler uses the accepted cut, not these visuals.
             if block["type"] == "visual_only":
@@ -106,6 +106,35 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
             or (payload.get("source") or {}).get("kind") == "url"
         )
     ]
+
+
+def watch_page_placements(document: Json) -> dict[str, Json]:
+    """The active primary placements eligible for saved watch-page preparation."""
+    result: dict[str, dict[str, Any]] = {}
+    for block in document.get("activeDraft", {}).get("blocks", []):
+        if block.get("resolveCut"):
+            continue
+        if block["type"] == "visual_only":
+            placements = [block, *block.get("additionalVisuals", [])]
+        elif (
+            block["type"] == "narration"
+            and block["state"] == "active"
+            and not block.get("attachedFootage")
+        ):
+            placements = [
+                slot
+                for slot in (block.get("primaryVisualSequence") or {}).get("slots", [])
+                if slot["kind"] == "content"
+            ]
+        else:
+            continue
+        for placement in placements:
+            payload = placement["payload"]
+            if payload.get("pictureKind") == "clip" and payload.get(
+                "youtubePresentation", {}
+            ).get("enabled"):
+                result[payload["payloadId"]] = placement
+    return result
 
 
 def resolve_page_motion(
@@ -166,7 +195,7 @@ def resolve_page_motion(
     return "cover", dict(DEFAULT_IMAGE_MOTION)
 
 
-def _raster(entry: Json, project_root: Path) -> bytes:
+def read_frozen_page_raster(entry: Json, project_root: Path) -> bytes:
     path = Path(entry["rasterPath"])
     if (
         not path.is_absolute()
@@ -246,7 +275,7 @@ def _bind(
     tools: MediaTools,
     raster_root: Path,
 ) -> tuple[int, int]:
-    raw = _raster(entry, raster_root)
+    raw = read_frozen_page_raster(entry, raster_root)
     digest = entry["rasterDigest"]
     path = media_root / "Page Captures" / f"{digest.removeprefix('sha256:')}.png"
     if any(part.is_symlink() for part in (path, *path.parents)):
