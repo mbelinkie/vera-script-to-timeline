@@ -13,8 +13,41 @@ from typing import Any
 import pytest
 from issue177_package_fixture import PackageCase, make_package_case
 from PIL import Image
+from test_issue382_build_agent import (
+    JOB,
+    PROJECT,
+    SNAPSHOT,
+    FakeInputAuthority,
+    FakePort,
+    FakeTransport,
+    _job,
+    digest,
+    manifest,
+)
 from test_prep_media_research import VIDEO_ID, _snapshot
+from vera_timeline_agent.build_agent_service import (
+    AgentTransportRefusal,
+    LocalBuildAgentService,
+    _freeze_page_inputs,
+)
+from vera_timeline_agent.build_compile_stage import CompileStagePort
 from vera_timeline_agent.build_compiler_bridge import invoke_bridge
+from vera_timeline_agent.build_composition import (
+    FrozenBuildSnapshot,
+    SnapshotRepository,
+)
+from vera_timeline_agent.build_jobs import StageContext, publish_immutable_output
+from vera_timeline_agent.build_media_stage import (
+    MediaStageAuthorization,
+    MediaStagePort,
+)
+from vera_timeline_agent.build_package_stage import (
+    PackageStagePort,
+    VerifyPackageStagePort,
+    package_inputs,
+)
+from vera_timeline_agent.build_submission_inputs import AcceptedSourceFile
+from vera_timeline_agent.media_preparation import PreparationAuthorization
 from vera_timeline_agent.v2_package import (
     V2PackageError,
     _canonical_json,
@@ -37,6 +70,24 @@ FIRST = "00000000-0000-4000-8000-000000000901"
 SECOND = "00000000-0000-4000-8000-000000000902"
 # Real measurements rarely land on a whole page unit.
 PLAYER = {"x": 0, "y": 110.5, "width": 1280, "height": 720}
+SLATE_TEXT = "Generated logged clip: the YouTube page picture is unavailable"
+
+
+def _slate(payload_id: str) -> Json:
+    return {
+        "youtubeSlate": {
+            "payload": {
+                "kind": "visual",
+                "payloadId": payload_id,
+                "pictureKind": "intentional_placeholder",
+                "source": {"kind": "intentional_placeholder", "text": SLATE_TEXT},
+                "audioPolicy": "mute",
+                "framingPolicy": "contain",
+            },
+            "timing": {"kind": "visual_only", "durationOverrideMs": 100},
+            "sourceRateUnknown": True,
+        }
+    }
 
 
 def _digest(path: Path) -> str:
@@ -189,6 +240,271 @@ def test_no_reader_gets_the_clip_without_its_page(tmp_path: Path) -> None:
     with pytest.raises(WorkflowV2Error, match=re.escape(PAGE_REFUSAL)):
         attest_package_v2(case.project_root, attestation)
     assert not attestation.exists()
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_frozen_build_transfers_the_watch_page_or_packages_a_named_slate(
+    tmp_path: Path, available: bool
+) -> None:
+    case = _case(tmp_path / "case")
+    authored = case.document_path.read_text()
+    dependencies = json.loads(case.dependencies_path.read_text())
+    (page,) = dependencies.pop("youtubePages")
+    if not available:
+        dependencies["preparedMedia"] = []
+    payload_id = page["payloadId"]
+    key = f"youtube-page:{payload_id}"
+    picture = case.media_paths.pop(key)
+    handoff = (
+        {"youtubePage": page, "rasterPath": str(picture)}
+        if available
+        else _slate(payload_id)
+    )
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    transfer = {
+        "snapshotDigest": "frozen",
+        "pageInputs": {"projectRoot": str(picture.parent), "handoff": handoff},
+    }
+    bound, files = _freeze_page_inputs(
+        {"documentJson": authored, "snapshotDigest": "frozen"},
+        json.dumps(dependencies).encode(),
+        inputs,
+        lambda _payload_id: transfer,
+    )
+    assert _freeze_page_inputs(
+        {"documentJson": authored, "snapshotDigest": "frozen"},
+        json.dumps(dependencies).encode(),
+        inputs,
+        None,
+    ) == (bound, files)
+    bound_path = inputs / "dependencies.json"
+    bound_path.write_bytes(bound)
+    project_id = dependencies["document"]["projectId"]
+    build_id = dependencies["build"]["buildId"]
+    extras = (
+        {f"test:{name}": path for name, path in case.media_paths.items()}
+        if available
+        else {}
+    )
+    repository = SnapshotRepository(
+        tmp_path / "snapshots",
+        read_roots=(tmp_path,),
+        write_root=tmp_path / "output",
+        live_head=lambda _: (0, _digest(case.document_path)[7:], "rev"),
+        live_settings=lambda _: "f" * 64,
+    )
+    snapshot = repository.freeze(
+        project_id=project_id,
+        mode="free",
+        build_id=build_id,
+        build_class="preview",
+        settings_hash="f" * 64,
+        inputs={
+            "document": case.document_path,
+            "dependencies": bound_path,
+            **files,
+            **extras,
+        },
+        adapter_versions={"v2-package": "v2-package/v1"},
+    )
+    context = StageContext(
+        project_id,
+        "job",
+        snapshot.snapshot_id,
+        "writing_interchange",
+        "stage",
+        snapshot.write_root,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    result = invoke_bridge("compile", snapshot.build_document, bound_path).result
+    assert result["report"]["status"] == "ready"
+    paths = package_inputs(context, snapshot)
+    for target, raw in (
+        (paths["manifest"], result["manifestJson"]),
+        (paths["report"], result["reportJson"]),
+        (paths["dependencies"], bound.decode()),
+    ):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(raw)
+    local_preps = {}
+    for requirement, original in case.preparation_paths.items() if available else ():
+        folder = paths["preparationPaths"].parent / requirement
+        shutil.copytree(original.parent, folder)
+        shutil.copyfile(
+            case.document_path.parents[1] / "media/source-audio.wav",
+            folder / "audio.wav",
+        )
+        local_preps[requirement] = str(folder / original.name)
+    paths["preparationPaths"].write_text(json.dumps(local_preps))
+    port = PackageStagePort(
+        extra_media={name: f"test:{name}" for name in case.media_paths}
+        if available
+        else {}
+    )
+    port.execute(context, snapshot)
+    package = snapshot.write_root / "job" / "package"
+    receipt = next(package.glob("Builds/*/package-verification.json"))
+    assert json.loads(receipt.read_bytes())["status"] == (
+        "awaiting_resolve_check" if available else "ready_to_import"
+    )
+    if available:
+        assert (
+            next((package / "Media/Page").glob("*.png")).read_bytes()
+            == picture.read_bytes()
+        )
+    else:
+        assert [
+            event["pictureTreatment"]["text"]
+            for event in result["manifest"]["events"]
+            if event["kind"] == "placeholder"
+        ] == [SLATE_TEXT]
+        assert list((package / "Media/Resolved").glob("*.png"))
+    assert case.document_path.read_text() == authored
+
+
+@pytest.mark.slow
+def test_queued_build_keeps_the_first_slate_when_the_page_and_clip_become_available(
+    tmp_path: Path,
+) -> None:
+    case = _case(tmp_path / "case")
+    document = json.loads(case.document_path.read_text())
+    document["projectId"] = PROJECT
+    document["liveContentHash"] = _compiler_hash(
+        {key: value for key, value in document.items() if key != "liveContentHash"}
+    )
+    data = manifest()
+    data["documentJson"] = json.dumps(document)
+    data["documentDigest"] = digest(data["documentJson"])
+    dependencies = json.loads(case.dependencies_path.read_text())
+    (page,) = dependencies.pop("youtubePages")
+    dependencies["build"]["buildId"] = JOB
+    dependencies["build"]["buildClass"] = data["buildClass"]
+    dependencies["document"].update(
+        projectId=PROJECT,
+        revision=data["documentRevision"],
+        settingsHash=data["settingsDigest"],
+        contentHash=document["liveContentHash"],
+    )
+    dependencies["authoringDefaults"]["settingsHash"] = data["settingsDigest"]
+    dependencies["preparedMedia"] = []
+    dependencies["timeline"]["frameRate"] = {"numerator": 24000, "denominator": 1001}
+    (occurrence,) = dependencies["occurrenceResolutions"]
+    source_id = occurrence["mediaReferenceId"]
+    source_digest = occurrence["sourceSnapshot"]["contentHash"]
+    (source,) = (
+        path for key, path in case.media_paths.items() if key.startswith("original:")
+    )
+    assert _digest(source) == source_digest
+    data["selectedSources"] = [
+        {"sourceId": source_id, "revision": "saved", "sha256": source_digest}
+    ]
+    payload_id = page["payloadId"]
+    picture = case.media_paths[f"youtube-page:{payload_id}"]
+    reads: list[str] = []
+
+    class QueuedTransport(FakeTransport):
+        def frozen_page_inputs(self, job_id: str, epoch: int, payload: str) -> Json:
+            assert (job_id, epoch, payload) == (JOB, 1, payload_id)
+            reads.append(payload)
+            handoff = (
+                _slate(payload)
+                if len(reads) == 1
+                else {"youtubePage": page, "rasterPath": str(picture)}
+            )
+            return {
+                "snapshotDigest": SNAPSHOT,
+                "pageInputs": {"projectRoot": str(picture.parent), "handoff": handoff},
+            }
+
+    class SilentNarration(FakePort):
+        def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
+            publish_immutable_output(
+                snapshot.write_root
+                / context.job_id
+                / context.stage
+                / "timing-maps.json",
+                b"[]",
+            )
+            super().execute(context, snapshot)
+
+    transport = QueuedTransport(data=data)
+    authority = FakeInputAuthority(transport, dependencies)
+    root = tmp_path / "agent"
+    versions = {
+        "synthetic": "v1",
+        "prepare-media-v2": "authoring-media-preparation/v1",
+        "compiler-v2": "compiler/v2",
+        "v2-package": "v2-package/v1",
+        "v2-attestation": "vera-injected-delivery-attestation/v2",
+    }
+    ports = {"generating_speech": SilentNarration()}
+    first = LocalBuildAgentService(
+        root,
+        PROJECT,
+        transport,
+        ports,
+        versions,
+        authority,
+        (source.parent,),
+    )
+    (job_id,) = transport.poll()
+    assert first.run_one(job_id) == "queued"
+    (snapshot_path,) = (root / "snapshots").glob("*.json")
+
+    authority.accepted[source_id] = AcceptedSourceFile(
+        PROJECT, source_id, "saved", source_digest, source
+    )
+    restarted = LocalBuildAgentService(
+        root,
+        PROJECT,
+        transport,
+        {
+            **ports,
+            "resolving_media": MediaStagePort(
+                MediaStageAuthorization(
+                    PROJECT,
+                    snapshot_path.stem,
+                    PreparationAuthorization(
+                        "synthetic",
+                        (root / "inputs",),
+                        root / "outputs",
+                        "sha256:" + "0" * 64,
+                    ),
+                    {},
+                )
+            ),
+            "compiling": CompileStagePort(),
+            "writing_interchange": PackageStagePort(),
+            "verifying_import_package": VerifyPackageStagePort(),
+        },
+        versions,
+        authority,
+        (source.parent,),
+    )
+    for status in ("queued", "queued", "queued", "ready_to_import"):
+        assert (
+            restarted.run_one(job_id, resumed_epoch=1, resumed_digest=SNAPSHOT)
+            == status
+        )
+    assert reads == [payload_id]
+    assert list((root / "snapshots").glob("*.json")) == [snapshot_path]
+    package = root / "outputs" / _job(restarted) / "package"
+    verify_v2_package(package)
+    assert [
+        event["v2Event"]["pictureTreatment"]["text"]
+        for event in _view(package)["events"]
+        if event["kind"] == "placeholder"
+    ] == [SLATE_TEXT]
+    assert list((package / "Media/Resolved").glob("*.png"))
+
+    transport.fail_on_read = transport.reads + 1
+    with pytest.raises(AgentTransportRefusal, match="revoked lease"):
+        restarted.run_one(job_id, resumed_epoch=1, resumed_digest=SNAPSHOT)
+    assert reads == [payload_id]
 
 
 def test_a_refresh_leaves_the_earlier_package_as_it_was(tmp_path: Path) -> None:

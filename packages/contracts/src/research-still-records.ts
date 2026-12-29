@@ -1,4 +1,5 @@
 import type { ResearchStillSnapshotV2 } from "./generated/contracts-v2.js";
+import { readResearchImportProvenance, type ResearchImportProvenance } from "./research-library-records.js";
 
 type StillItem = Omit<ResearchStillSnapshotV2, "original" | "provenance">;
 type Asset = ResearchStillSnapshotV2["original"];
@@ -8,6 +9,7 @@ export type ResearchStillChoice = Pick<StillItem, "researchProjectId" | "itemId"
   createdAt?: string;
   logger?: string;
   topics: string[];
+  importProvenance?: ResearchImportProvenance;
 };
 export class UnsupportedKeptStillError extends Error {}
 
@@ -75,7 +77,9 @@ export function readStillChoice(value: unknown, projectId: string): ResearchStil
     throw new Error("Research returned invalid still catalog metadata.");
   }
   const { researchProjectId, itemId, itemVersion, title, credit, licence, usageNote } = item;
+  const importProvenance = readResearchImportProvenance(raw.importProvenance, researchProjectId, itemId);
   return { researchProjectId, itemId, itemVersion, title, topics,
+    ...(importProvenance === undefined ? {} : { importProvenance }),
     ...(credit === undefined ? {} : { credit }), ...(licence === undefined ? {} : { licence }),
     ...(usageNote === undefined ? {} : { usageNote }), ...(createdAt === undefined ? {} : { createdAt }),
     ...(logger === undefined ? {} : { logger }) };

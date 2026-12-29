@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { PrincipalRef } from "@vera/contracts";
 import { createResearchClient, ResearchReadError } from "@vera/contracts/research-clip-client";
 import type { SqlPool } from "@vera/project-authorization";
@@ -8,6 +9,30 @@ import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./
 
 export const RESEARCH_CREDENTIAL_PATH = "/internal/authoring/v1/credential";
 type SharedResearchCatalog = AuthoringResearchCatalog & Omit<ReturnType<typeof createResearchClient>, "setQuoteDisplayText">;
+
+const proofWindowMs = 5_000;
+const lastIssuedAt = new Map<string, number>();
+
+async function nextIssuedAt(personId: string, admissionGeneration: string): Promise<number> {
+  const key = JSON.stringify([personId, admissionGeneration]);
+  for (;;) {
+    const now = Date.now();
+    const issuedAt = Math.max(now, (lastIssuedAt.get(key) ?? -1) + 1);
+    const waitMs = issuedAt - now - proofWindowMs;
+    if (waitMs <= 0) {
+      lastIssuedAt.set(key, issuedAt);
+      // Research also rejects proofs dated after its current clock.
+      let untilIssued = issuedAt - Date.now();
+      while (untilIssued > 0) {
+        await delay(Math.min(untilIssued, proofWindowMs));
+        untilIssued = issuedAt - Date.now();
+      }
+      if (untilIssued >= -proofWindowMs) return issuedAt;
+    } else {
+      await delay(Math.min(waitMs, proofWindowMs));
+    }
+  }
+}
 
 /** A numeric loopback origin also works in the Python cut worker and should be dedicated to this API. */
 export function sharedResearchOrigin(value: string): string {
@@ -35,7 +60,8 @@ export function createSharedResearchAccess(pool: SqlPool, url: string, secret: s
   const createCatalog = (personId: string, admissionGeneration: string): SharedResearchCatalog => {
     const currentBearer = async () => {
       if (await generationFor({ principalKind: "user", principalId: personId }) !== admissionGeneration) throw denied();
-      const body = JSON.stringify({ personId, admissionGeneration, issuedAt: Date.now() });
+      const issuedAt = await nextIssuedAt(personId, admissionGeneration);
+      const body = JSON.stringify({ personId, admissionGeneration, issuedAt });
       const proof = createHmac("sha256", secret).update("vera-authoring-research/v1\n").update(body).digest("base64url");
       const response = await fetch(origin + RESEARCH_CREDENTIAL_PATH, {
         method: "POST", redirect: "manual", signal: AbortSignal.timeout(3_000), body,

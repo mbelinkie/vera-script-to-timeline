@@ -48,6 +48,8 @@ export function isCurrentAgentPairing(
 
 /** Not a SuiteIdentityPort and never an authorization to edit a project. */
 export interface AgentCredentialInput {
+  readonly supportsUpdatePlan?: true;
+  readonly supportsUpdateApply?: true;
   readonly projectId: unknown;
   readonly agentToken: unknown;
   readonly credentialVersion: unknown;

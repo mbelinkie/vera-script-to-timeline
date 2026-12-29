@@ -37,6 +37,24 @@ test("authorized quotes distinguish items sharing a source and deduplicate saved
   assert.equal(projectQuoteCards([quote, quote], doc, p), null);
 });
 
+test("imported quote marks retain target identity, not the origin's identity or use counts", () => {
+  const metadata = { originProjectId: other, originItemId: second, originVersion: 9,
+    originProjectName: "Stored <name>", importedBy: id(7), importedAt: "2025-12-09T12:00:00Z", operationId: id(8) };
+  const [native] = projectQuoteCards([quote], doc, p);
+  const [imported] = projectQuoteCards([{ ...quote, importProvenance: metadata, importedByName: "Dana" }], doc, p);
+  const { importMark, ...unchanged } = imported;
+  assert.deepEqual(unchanged, native);
+  assert.deepEqual(importMark, { originProjectId: other, originProjectName: "Stored <name>", originItemId: second,
+    originVersion: 9, importedAt: metadata.importedAt, importerName: "Dana", text: "From Stored <name> · Dana · 9 Dec 2025" });
+  const [former] = projectQuoteCards([{ ...quote, importProvenance: metadata, importedByName: id(7) }], doc, p);
+  assert.equal(former.importMark.text, "From Stored <name> · 9 Dec 2025");
+  for (const bad of [null, { ...metadata, originProjectId: p }, { ...metadata, originItemId: item },
+    { ...metadata, originProjectName: "" }, { ...metadata, importedAt: "2025-12-09" }, { ...metadata, operationId: 4 }]) {
+    assert.deepEqual(projectQuoteCards([{ ...quote, importProvenance: bad }], doc, p), [native]);
+  }
+  assert.equal(projectQuoteCards([{ ...quote, researchProjectId: other, importProvenance: metadata }], doc, p), null);
+});
+
 test("presentation uses actual subtype, safe logger and Unicode citation spans", () => {
   const citationText = "A😀 Book. End";
   const fields = { ...quote, citationText, italicSpan: { start: 1, end: 7 }, sourceKind: "offline",
@@ -734,6 +752,22 @@ test("only the authorized writable placement affordance is bound, including used
       assert.equal(bound[0][4](), false);
     }
     f.dispose();
+  }
+});
+
+test("imported quote marks are plain text and do not enable placement on read-only cards", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const native = renderQuoteCard(dom, viewport, cards[0]);
+    assert.equal(native.querySelector("[data-amark]"), null);
+    const imported = renderQuoteCard(dom, viewport, { ...cards[0], importMark: { text: "From <Project> · 9 Aug 2025" } });
+    const mark = imported.querySelector("[data-amark]");
+    assert.equal(mark.textContent, "From <Project> · 9 Aug 2025");
+    assert.equal(mark.getAttribute("href"), null);
+    assert.equal(imported.getAttribute("data-z42-card"), native.getAttribute("data-z42-card"));
+    assert.doesNotMatch(imported.textContent, /Logged/, "the mark takes the place of who logged it");
+    assert.equal(imported.querySelector("[data-q30place]").getAttribute("aria-disabled"), "true");
+    assert.equal(renderQuoteCard(dom, viewport, { ...cards[0], importMark: { text: "From <Project>" } }, { readOnly: true })
+      .querySelector("[data-q30place]"), null);
   }
 });
 

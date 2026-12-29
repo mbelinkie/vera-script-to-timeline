@@ -24,6 +24,7 @@ from .timeline_update_native import (
     _hand_markers,
     _require,
     _same_properties,
+    _try,
     live_items,
     restamp,
     restamp_copies,
@@ -42,6 +43,40 @@ def _transitions(timeline: Any) -> list[tuple[int, Any]]:
         for uid, (kind, index, item) in live_items(timeline).items()
         if kind == "video" and item.GetType() == "transition"
     ]
+
+
+def check_placement_tracks(timeline: Any, placed: Sequence[Mapping[str, Any]]) -> None:
+    """Confirm the build's destination track still occupies its original slot."""
+    if not placed:
+        return
+    locations = {
+        uid: (kind, index) for uid, (kind, index, _) in live_items(timeline).items()
+    }
+    for edit in placed:
+        kind, index = edit["slot"]
+        count = timeline.GetTrackCount(kind)
+        if not 1 <= index <= count:
+            raise RetimePrecheckError(
+                f"the new row needs {kind} track {index}, which this timeline "
+                "does not have"
+            )
+        name = edit["trackName"]
+        matching = [
+            slot
+            for slot in range(1, count + 1)
+            if _try(timeline, "GetTrackName", kind, slot) == name
+        ]
+        anchors = edit["trackAnchors"]
+        if (
+            not name
+            or matching != [index]
+            or not anchors
+            or any(locations.get(uid) != (kind, index) for uid in anchors)
+        ):
+            raise RetimePrecheckError(
+                f"the {name!r} track for the new clip could not be confirmed in "
+                "Resolve. VERA cannot place the clip safely"
+            )
 
 
 def precheck(
@@ -95,6 +130,7 @@ def precheck(
             "swap": op["swapPicture"],
             "restamp": True,
             "gone": op["replaceAudio"],
+            **({"keepSourceEnd": True} if op.get("preserveTrim") and grow == 0 else {}),
         }
     for uid, delta in editor.items():
         if uid not in items:
@@ -118,13 +154,9 @@ def precheck(
         stop = start + change.get("duration", item.GetDuration(False))
         final.setdefault((kind, index), []).append((start, stop))
         end = max(end, stop)
+    check_placement_tracks(timeline, placed)
     for edit in placed:
         kind, index = edit["slot"]
-        if not 1 <= index <= timeline.GetTrackCount(kind):
-            raise RetimePrecheckError(
-                f"the new row needs {kind} track {index}, which this timeline "
-                "does not have"
-            )
         stop = edit["startFrame"] + edit["durationFrames"]
         final.setdefault((kind, index), []).append((edit["startFrame"], stop))
         end = max(end, stop)
@@ -662,7 +694,9 @@ def check(
         if now is None:
             problems.append(f"clip on {where} is gone")
             continue
-        skip = {"id", "start", "duration", "sourceEnd"}
+        skip = {"id", "start", "duration"}
+        if not change.get("keepSourceEnd"):
+            skip.add("sourceEnd")
         if change.get("swap") or uid in created:
             skip |= {"name", "mediaId", "sourceStart", "takes"}
         if change.get("restamp"):
@@ -695,5 +729,6 @@ __all__ = [
     "RetimePrecheckError",
     "apply",
     "check",
+    "check_placement_tracks",
     "precheck",
 ]

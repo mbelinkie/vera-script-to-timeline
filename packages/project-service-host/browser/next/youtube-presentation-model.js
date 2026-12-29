@@ -40,11 +40,18 @@ export function placementSummary(saved, resolution, durationSeconds) {
     ? durationSeconds.toFixed(1) + " s" : null;
   const total = saved ? saved.frames.length + saved.groups.length : 0;
   if (!saved?.enabled) return { state: total ? "kept" : "off", total, duration };
-  if (resolution?.status !== "ready") return { state: "review", total, duration };
-  const count = items => items.filter(p => p.status === "active" || p.status === "clipped").length;
+  // The default camera has no words to review, timed or not.
+  if (total && resolution?.status !== "ready") return { state: "review", total, duration };
+  const count = items => (items ?? []).filter(p => p.status === "active" || p.status === "clipped").length;
   return { state: total ? "active" : "empty", duration,
-    frames: { active: count(resolution.frames), total: saved.frames.length },
-    groups: { active: count(resolution.groups), total: saved.groups.length } };
+    frames: { active: count(resolution?.frames), total: saved.frames.length },
+    groups: { active: count(resolution?.groups), total: saved.groups.length } };
+}
+
+// Research times a logged clip's words overnight. A cut with no word clock was
+// made before that; any other gap in the evidence will not fix itself by waiting.
+export function timingPending(projection) {
+  return projection?.timing?.status === "unavailable" && projection.timing.reason === "missing_clock";
 }
 
 // A viewport box is not a timeline group; never identify either by its label.

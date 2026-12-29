@@ -102,6 +102,7 @@ export function rangeFailure(status, body) {
   if (status === 403) return "denied";
   if (status === 409 && body?.operationCode === "YOUTUBE_PRESENTATION_REVIEW_REQUIRED") return "presentation";
   if (status === 409 && body?.operationCode === "RESTORE_CUTAWAY_CHANGED") return "destination";
+  if (status === 422 && body?.error === "timed_version_needs_review") return "review";
   return status === 409 || status === 404 ? "stale" : "unconfirmed";
 }
 export const rangeRefusal = failure => messages[failure] ?? messages.unconfirmed;

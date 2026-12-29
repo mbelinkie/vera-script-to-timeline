@@ -20,6 +20,8 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
+import { presenterEdit, type PresenterEditResult } from "@vera/contracts/presenter-edit";
+import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
@@ -47,6 +49,58 @@ export interface PresenterStatusView extends PresenterRecordingStatusV2 {
   entries: PresenterRecordingListEntryV2[];
   /** The day of the latest recording, where its date is known. */
   lastShotOn: string | null;
+  lastPrompter?: LastPrompterView;
+  prompterExportSequence?: string;
+}
+
+export interface PrompterSnapshot extends Omit<LastPrompterExportV2, "document"> {
+  scope: "full" | "pickups";
+  text: string;
+}
+
+export interface LastPrompterView extends PrompterStalenessV2 {
+  createdAt: string;
+  scope: PrompterSnapshot["scope"];
+}
+
+interface PrompterExportResult {
+  output: Record<string, unknown>;
+  lastPrompter?: Omit<LastPrompterView, "createdAt">;
+}
+
+export interface PrompterExportReceipt extends PrompterExportResult {
+  createdAt: string;
+}
+
+interface PrompterExportRow {
+  created_at: Date | string;
+  export_result: PrompterExportResult;
+}
+
+export interface PrompterExportStore {
+  replay(projectId: string, creationId: string): Promise<PrompterExportReceipt | undefined>;
+  save(projectId: string, creationId: string, revision: number, digest: string, snapshot: PrompterSnapshot,
+    result: PrompterExportResult): Promise<PrompterExportReceipt>;
+}
+
+function exportReceipt(row: PrompterExportRow): PrompterExportReceipt {
+  return { ...row.export_result, createdAt: new Date(row.created_at).toISOString() };
+}
+
+async function findPrompterExport(db: SqlClient, projectId: string, actor: string, creationId: string) {
+  const { rows } = await db.query<PrompterExportRow>(
+    "SELECT created_at,export_result FROM stt_prompter_exports WHERE project_id=$1 AND created_by=$2 AND creation_id=$3",
+    [projectId, actor, creationId],
+  );
+  return rows[0] && exportReceipt(rows[0]);
+}
+
+export interface PresenterTakesView {
+  projectId: string;
+  script: PresenterStatusView["script"];
+  edit: PresenterEditResult;
+  recordings: { recordingId: string; name: string; shotOn: string | null; hasPicture: boolean }[];
+  takeLengthsMs: Record<string, number>;
 }
 
 export interface PresenterAnalysisReceipt {
@@ -486,14 +540,102 @@ export class PresenterRecordingsService {
     }));
   }
 
+  /** The saved edit and its evidence are read under one authorized snapshot. */
+  async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
+    const projectId = requireUuid(projectIdInput);
+    const snapshot = await this.authorized(projectId, principal, "view_document", async (db) => {
+      const head = await this.scriptHead(db, projectId);
+      const revision = Number(head.revision);
+      if (expectedRevision !== undefined && expectedRevision !== revision) {
+        mismatch("stale_script", { expectedRevision, revision });
+      }
+      const document = verified<ScriptDocumentV2>(head.document_json, head.content_digest);
+      const recordings = await this.recordings(db, projectId);
+      const latestIds = [...new Set(recordings.map(({ latestAnalysisId }) => latestAnalysisId))];
+      const analyses = latestIds.length === 0 ? [] : (await db.query<AnalysisRow>(
+        "SELECT analysis_json,content_digest FROM stt_presenter_analyses WHERE project_id=$1 AND analysis_id=ANY($2::uuid[]) ORDER BY sequence",
+        [projectId, latestIds],
+      )).rows.map((row) => verified<PresenterAnalysisV1>(row.analysis_json, row.content_digest));
+      const chosenIds = [...new Set(document.activeDraft.blocks.flatMap((row) =>
+        row.type === "narration" ? (row.presenterReadings ?? []).map(({ readingId }) => readingId) : []))];
+      const records = chosenIds.length === 0 ? [] : await this.readingRecords(db, projectId, chosenIds);
+      const chosenTakeIds = [...new Set(records.map(({ takeId }) => takeId))];
+      const retainedTakes = chosenTakeIds.length === 0 ? [] : (await db.query<Pick<KnownTake, "take_id" | "recording_id" | "start_frame" | "end_frame">>(
+        "SELECT take_id,recording_id,start_frame::text,end_frame::text FROM stt_presenter_takes WHERE project_id=$1 AND take_id=ANY($2::uuid[])",
+        [projectId, chosenTakeIds],
+      )).rows;
+      return { document, script: { documentId: head.document_id, revision, digest: head.content_digest }, recordings, analyses, records, retainedTakes };
+    });
+    const { document, script, recordings, analyses } = snapshot;
+    const latest = new Map(recordings.map((recording) => [recording.recordingId, recording]));
+    const takeLengthsMs = Object.fromEntries(analyses.flatMap((analysis) => analysis.takes.flatMap((take) => {
+      const recording = latest.get(take.recordingId);
+      return recording?.latestAnalysisId === analysis.analysisId ?
+        [[take.takeId, (take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate)]] : [];
+    })));
+    const edit = presenterEdit(document, snapshot);
+    const inUse = new Set(edit.rows.flatMap(row => row.takes.filter(take => take.inUse.length).map(take => take.takeId)));
+    for (const take of snapshot.retainedTakes) {
+      const recording = latest.get(take.recording_id);
+      if (recording && inUse.has(take.take_id)) {
+        takeLengthsMs[take.take_id] ??= (Number(take.end_frame) - Number(take.start_frame)) * msPerFrame(recording.frameRate);
+      }
+    }
+    return {
+      projectId, script, edit, takeLengthsMs,
+      recordings: recordings.map(({ recordingId, file, shotOn, hasPicture }) => ({ recordingId, name: file.name, shotOn, hasPicture })),
+    };
+  }
+
+  private async scriptHead(db: SqlClient, projectId: string) {
+    const head = (await db.query<{ document_id: string; revision: string; document_json: string; content_digest: string }>(
+      "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
+    )).rows[0];
+    if (!head) throw missing();
+    return head;
+  }
+
+  /** The host prepares exports from a saved head. Creating a shared baseline
+   * is an authoring action beside the script, including while it is locked. */
+  prompterExports(principal: () => PrincipalRef | Promise<PrincipalRef>): PrompterExportStore {
+    return {
+      replay: async (projectId, creationId) => this.authorized(projectId, await principal(), "work_beside_script",
+        (db, actor) => findPrompterExport(db, projectId, actor, creationId)),
+      save: async (projectId, creationId, revision, digest, snapshot, result) =>
+        this.authorized(projectId, await principal(), "work_beside_script", async (db, actor) => {
+          // The original call may have committed while the retry was preparing its export.
+          const previous = await findPrompterExport(db, projectId, actor, creationId);
+          if (previous) return previous;
+          const { rows } = await db.query<PrompterExportRow>(
+            "INSERT INTO stt_prompter_exports(project_id,sequence,script_revision,snapshot,created_by,creation_id,export_result) " +
+            "SELECT h.project_id,coalesce((SELECT max(sequence) FROM stt_prompter_exports WHERE project_id=$1),0)+1," +
+            "h.revision,$4::jsonb,$5,$6,$7::jsonb FROM stt_document_heads h " +
+            "WHERE h.project_id=$1 AND h.revision=$2 AND h.content_digest=$3 RETURNING created_at,export_result",
+            [projectId, revision, digest, JSON.stringify(snapshot), actor, creationId, JSON.stringify(result)],
+          );
+          if (!rows[0]) throw new ProjectDocumentError("content_mismatch", 409);
+          return exportReceipt(rows[0]);
+        }),
+    };
+  }
+
+  /** A cheap check for a shared export made without a script edit. */
+  async prompterExportSequence(projectIdInput: string, principal: PrincipalRef): Promise<string | null> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async db => {
+      const { rows } = await db.query<{ sequence: string }>(
+        "SELECT sequence::text FROM stt_prompter_exports WHERE project_id=$1 ORDER BY stt_prompter_exports.sequence DESC LIMIT 1",
+        [projectId],
+      );
+      return rows[0]?.sequence ?? null;
+    });
+  }
+
   /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */
   async status(projectIdInput: string, principal: PrincipalRef): Promise<PresenterStatusView> {
     const projectId = requireUuid(projectIdInput);
     const saved = await this.authorized(projectId, principal, "view_document", async (db) => {
-      const head = (await db.query<{ document_id: string; revision: string; document_json: string; content_digest: string }>(
-        "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
-      )).rows[0];
-      if (!head) throw missing();
+      const head = await this.scriptHead(db, projectId);
       const scripts = await db.query<StoredVersion & { analysis_id: string; revision: string }>(
         "SELECT a.analysis_id,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_presenter_analyses a " +
           "JOIN stt_document_revisions r ON r.project_id=a.project_id AND r.revision=a.script_revision " +
@@ -504,7 +646,13 @@ export class PresenterRecordingsService {
       const readings = await db.query<{ record_json: string }>(
         "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 ORDER BY reading_id", [projectId],
       );
-      return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId) };
+      const last = (await db.query<{ revision: string; sequence: string; created_at: Date | string; snapshot: PrompterSnapshot } & StoredVersion>(
+        "SELECT e.sequence::text,e.created_at,e.snapshot,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_prompter_exports e " +
+        "JOIN stt_document_revisions r ON r.project_id=e.project_id AND r.revision=e.script_revision " +
+        "WHERE e.project_id=$1 ORDER BY e.sequence DESC LIMIT 1", [projectId],
+      )).rows[0];
+      const lastDocument = last && (last.revision === head.revision ? head : await new SavedVersions(db, projectId).open(last));
+      return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId), last, lastDocument };
     });
     const { head, recordings } = saved;
     const readings = saved.readings.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
@@ -521,11 +669,18 @@ export class PresenterRecordingsService {
     const status = presenterRecordingStatusV2({
       document, readings, recordings, recordedScripts, earlier, ...(availability && { availability }),
     });
+    const lastPrompter = saved.last && saved.lastDocument && {
+      ...compareLastPrompterExportV2({ ...saved.last.snapshot,
+        document: verified<ScriptDocumentV2>(saved.lastDocument.document_json, saved.lastDocument.content_digest) }, { document, recording: status }),
+      createdAt: new Date(saved.last.created_at).toISOString(), scope: saved.last.snapshot.scope,
+    };
     const words = presenterEntryWordsV2(document, status);
     const dates = await this.entryDates(projectId, principal, presenterEntryQuestionsV2(document, status, recordedScripts), Number(head.revision));
     return {
       projectId, script: { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest },
       ...status,
+      ...(lastPrompter && { lastPrompter }),
+      ...(saved.last && { prompterExportSequence: saved.last.sequence }),
       entries: status.entries.map((entry, index) => ({
         ...entry, ...words[index]!,
         changedAt: entry.kind === "changed" ? dates.get(entry) ?? null : null,
@@ -648,13 +803,15 @@ export class PresenterRecordingsService {
     const projectId = requireUuid(projectIdInput);
     const ids = [...new Set(readingIds.map(requireUuid))];
     if (ids.length > MAX_READING_IDS) refuse("too_many_readings");
-    return await this.authorized(projectId, principal, "view_document", async (db) => {
-      const found = await db.query<{ record_json: string }>(
-        "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 AND reading_id=ANY($2::uuid[]) ORDER BY reading_id",
-        [projectId, ids],
-      );
-      return found.rows.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
-    });
+    return await this.authorized(projectId, principal, "view_document", (db) => this.readingRecords(db, projectId, ids));
+  }
+
+  private async readingRecords(db: SqlClient, projectId: string, ids: readonly string[]): Promise<PresenterReadingRecordV1[]> {
+    const found = await db.query<{ record_json: string }>(
+      "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 AND reading_id=ANY($2::uuid[]) ORDER BY reading_id",
+      [projectId, ids],
+    );
+    return found.rows.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
   }
 
   /** Adds one analysis and changes nothing already published. The content is the
