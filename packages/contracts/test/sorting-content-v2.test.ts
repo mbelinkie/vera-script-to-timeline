@@ -81,6 +81,41 @@ function copiedNote(doc: ScriptDocumentV2, sourceId: string): NarrationBlockV2 {
 const activeIds = (doc: ScriptDocumentV2) => doc.activeDraft.blocks.map((item) => item.id);
 
 describe("content-editable Sorting", () => {
+  it("stages an ordinary two-row outgoing run at an exact occupied Stash root gap", () => {
+    const baseline = seed();
+    const original = structuredClone(baseline);
+    const trial = createSortingTrialV2(baseline);
+    const rowIds = [id(100), id(200)];
+    const bundleId = id(8920);
+    const command = { kind: "stash_rows", rowIds, bundleId,
+      destination: { sectionId: null, parentRowId: null, afterRowId: id(500), beforeRowId: null } } as const;
+    const stale = trial.apply({ ...command, destination: { ...command.destination, afterRowId: null } });
+    expect(stale.ok).toBe(false);
+    expect(trial.document).toEqual(baseline);
+    apply(trial, command);
+    expect(activeIds(trial.document)).toEqual([id(300)]);
+    expect(trial.document.stash?.find(bundle => bundle.id === bundleId)?.rows.map(row => row.id)).toEqual(rowIds);
+    expect(trial.document.stash?.find(bundle => bundle.id === bundleId)?.originalGap).toEqual(gap(null, id(300)));
+    expect(trial.document.stashOutline?.filter(entry => entry.sectionId === null && entry.parentRowId === null).map(entry => entry.rowId))
+      .toEqual([id(400), id(500), ...rowIds]);
+    expect(trial.movedRowIds).toEqual(rowIds);
+    expect(trial.undoDepth).toBe(1);
+    const pending = trial.preview();
+    expect(baseline).toEqual(original);
+    const snapshot = trial.serialize();
+    const discard = resumeSortingTrialV2(snapshot).discard(baseline);
+    expect(discard.ok).toBe(true);
+    expect(discard.document).toEqual(baseline);
+    const accept = resumeSortingTrialV2(snapshot).accept(baseline, "all");
+    expect(accept.ok, JSON.stringify(accept.diagnostics)).toBe(true);
+    expect(accept.document).toEqual({ ...pending, rowEditRevision: (baseline.rowEditRevision ?? 0) + 1 });
+    expect(validateScriptDocumentV2(accept.document).valid).toBe(true);
+    const undo = resumeSortingTrialV2(snapshot);
+    expect(undo.returnToSorting()).toBe(true);
+    expect(undo.undo().ok).toBe(true);
+    expect({ ...undo.document, rowEditRevision: 0 }).toEqual({ ...baseline, rowEditRevision: 0 });
+  });
+
   it.each(["all", "edits_only", "sorting_only", "discard"] as const)("composes mixed edited-parent return as %s with exact replay, original history and no orphan", (outcome) => {
     const baseline = seed();
     const original = structuredClone(baseline);
@@ -423,5 +458,64 @@ describe("content-editable Sorting", () => {
     malformed.actions.push({ kind: "edit_row", rowId: id(100), row: null });
     expect(() => resumeSortingTrialV2(JSON.stringify(malformed))).toThrow(/SORTING_COMMAND_INVALID/);
     expect(trial.accept(baseline).ok).toBe(true);
+  });
+});
+
+describe("#2241 exact pending return", () => {
+  it("returns independent rows around surviving siblings and keeps a later move", () => {
+    const baseline = document();
+    baseline.activeDraft.blocks = [row(100), row(200), row(300), row(400), row(500)];
+    const trial = createSortingTrialV2(baseline);
+    const bundleId = id(8990);
+    apply(trial, { kind: "stash_rows", rowIds: [id(200), id(300)], bundleId,
+      destination: { sectionId: null, parentRowId: null, afterRowId: null, beforeRowId: null } });
+    // This gap exists only while the outgoing rows are absent.
+    apply(trial, { kind: "move_rows", rowIds: [id(500)], destination: gap(id(100), id(400)) });
+    apply(trial, { kind: "restore_stash_rows", rowIds: [id(300)], destination: gap(id(100), id(500)) });
+    expect(trial.document.stash?.[0]?.rows.map(row => row.id)).toEqual([id(200)]);
+    expect(trial.movedRowIds).toContain(id(200));
+    apply(trial, { kind: "restore_stash_rows", rowIds: [id(200)], destination: gap(id(100), id(300)) });
+    expect(activeIds(trial.document)).toEqual([id(100), id(200), id(300), id(500), id(400)]);
+    expect(trial.document.stash?.length ?? 0).toBe(0);
+    expect(trial.document.stashOutline).toBeUndefined();
+    const accepted = trial.accept(baseline);
+    expect(accepted.ok, JSON.stringify(accepted.diagnostics)).toBe(true);
+    expect(accepted.changed).toBe(true);
+    expect(accepted.document.activeDraft.blocks).toEqual([row(100), row(200), row(300), row(500), row(400)]);
+    expect(accepted.document.rowEditRevision).toBe(1);
+  });
+
+  it("stash and exact return alone leave no durable Stash metadata or revision", () => {
+    const baseline = document();
+    const trial = createSortingTrialV2(baseline);
+    apply(trial, { kind: "stash_rows", rowIds: [id(100), id(200)], bundleId: id(8991),
+      destination: { sectionId: null, parentRowId: null, afterRowId: null, beforeRowId: null } });
+    apply(trial, { kind: "restore_stash_rows", rowIds: [id(100), id(200)], destination: gap(null, id(300)) });
+    expect(trial.movedRowIds).toEqual([]);
+    const accepted = trial.accept(baseline);
+    expect(accepted.ok).toBe(true);
+    expect(accepted.changed).toBe(false);
+    expect(accepted.document).toEqual(baseline);
+  });
+
+  it("refuses splitting a linked supporting item and returns the complete run intact", () => {
+    const baseline = document();
+    const [first, second] = baseline.activeDraft.blocks as NarrationBlockV2[];
+    const anchor = (block: NarrationBlockV2) => ({ blockId: block.id, tokenId: block.tokens[0]!.id, affinity: "before" as const, quotedWord: block.tokens[0]!.value, anchorVersion: 1 });
+    baseline.activeDraft.supportingItems = [{
+      id: id(8993), version: 1, orderKey: "support", role: "audio_cue", content: "Linked",
+      placement: { kind: "timed", start: { kind: "word", anchor: anchor(first!) }, end: { kind: "word", anchor: anchor(second!) } },
+    }];
+    const trial = createSortingTrialV2(baseline);
+    apply(trial, { kind: "stash_rows", rowIds: [first!.id, second!.id], bundleId: id(8992),
+      destination: { sectionId: null, parentRowId: null, afterRowId: null, beforeRowId: null } });
+    const staged = trial.document;
+    const refused = trial.apply({ kind: "restore_stash_rows", rowIds: [first!.id], destination: gap(null, id(300)) });
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics[0]?.code).toBe("ROW_REFERENCE_REVIEW_REQUIRED");
+    expect(trial.document).toEqual(staged);
+    apply(trial, { kind: "restore_stash_rows", rowIds: [first!.id, second!.id], destination: gap(null, id(300)) });
+    expect(trial.document.activeDraft.supportingItems).toEqual(baseline.activeDraft.supportingItems);
+    expect(trial.accept(baseline)).toMatchObject({ ok: true, changed: false, document: baseline });
   });
 });

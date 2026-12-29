@@ -808,6 +808,13 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
+    async restoreCue(intent, updates, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer;
+      const result = await owner.restoreCue(intent, updates, label, { undoFocus, redoFocus: after });
+      if (writer === owner && (result.ok || result.committed)) await redraw(result.focus);
+      return result;
+    },
     /** #2229: the same, with the Research ranges the writer chose for the item, saved as one step. */
     async rangePlacement(views, intent, label, { undoFocus = null, after = null } = {}) {
       if (!edits.writable) return { ok: false };
