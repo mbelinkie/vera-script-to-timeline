@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { ProjectAuthError } from "@vera/project-authorization";
 import { researchId as id, researchNote, researchStashFixture, researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { createAuthoringHandler, type AuthoringResearchAccess } from "../src/authoring.js";
 
@@ -65,7 +66,7 @@ console.log(JSON.stringify({ durationSamples: (selection.endMs - selection.start
     role: "effects", location: { sectionId: null, noteRowId: note.id, afterItemId: null } };
   const placement = { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
     expectedSequenceVersion: row.primaryVisualSequence!.version, startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[1]!.id };
-  return { directory, document, note, row, state, send, common, capture, placement };
+  return { directory, document, note, row, state, send, common, capture, placement, authorizeTimelineProject };
 }
 
 describe("#1024 Stash audio prepares apart from its commit", () => {
@@ -127,6 +128,78 @@ describe("#1024 Stash audio prepares apart from its commit", () => {
     try {
       const quote = { ...f.common, action: "capture_still", researchProjectId, itemId, itemVersion: 1, location: f.capture.location };
       expect((await f.send("research-stash-audio-prepare", quote)).status).toBe(400);
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+});
+
+// #2444: the saved Library file's own preparation, sealed for one exact placement.
+describe("#2444 saved Library audio prepares apart from its commit", () => {
+  it("places from a sealed receipt after unrelated edits, and refuses changed words or a changed file", async () => {
+    const f = await fixture();
+    try {
+      const place = { ...f.common, researchProjectId, itemId, itemVersion: 3, sourceVersion: 2, role: "effects",
+        cueId: id(940020), placement: f.placement, acknowledgeNarrationOverlap: false };
+      const prepared = await f.send("research-audio-prepare", place);
+      expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
+      expect(prepared.body).toEqual({ ok: true, preparedReceipt: expect.any(String) as string });
+      const { preparedReceipt } = prepared.body;
+      const preparations = f.state.prepared;
+      const insert = (patch = {}) => f.send("research-audio-insert", { ...place, preparedReceipt, ...patch });
+
+      const changed = structuredClone(f.document);
+      const changedRow = changed.activeDraft.blocks[0]!;
+      if (changedRow.type !== "narration") throw new Error("Expected narration");
+      changedRow.version++;
+      for (const patch of [
+        { placement: { ...f.placement, endTokenId: f.row.tokens[0]!.id } },
+        { document: changed },
+        { document: changed, placement: { ...f.placement, expectedRowVersion: changedRow.version } },
+      ]) {
+        const refused = await insert(patch);
+        expect(refused).toEqual({ status: 409, body: { error: "The selected narration changed. Select the words again." } });
+      }
+      // The receipt is for this file, use and cue only, and is never taken unsealed.
+      for (const patch of [{ preparedReceipt: "forged" }, { preparedReceipt: 7 }, { cueId: id(940021) }, { itemId: id(940022) },
+        { itemVersion: 4 }, { sourceVersion: 3 }, { role: "ambience" }, { acknowledgeNarrationOverlap: true }]) {
+        expect((await insert(patch)).status, JSON.stringify(patch)).toBe(422);
+      }
+      const stashed = await f.send("research-stash-audio-prepare", f.capture);
+      expect((await insert({ preparedReceipt: stashed.body.preparedReceipt })).status).toBe(422);
+      expect((await f.send("research-audio-prepare", { ...place, preparedReceipt })).status).toBe(400);
+      f.state.sourceVersion++;
+      expect(await insert()).toEqual({ status: 409, body: { error: "The saved audio selection changed. Choose the item again." } });
+      f.state.sourceVersion--;
+      f.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+      expect((await insert()).status).toBe(403);
+
+      const committedPreparations = f.state.prepared;
+      const edited = { ...f.document, title: f.document.title + " (edited)", rowEditRevision: 1 };
+      const placed = await insert({ document: edited, expectedDocumentRevision: 1 });
+      expect(placed.body.ok, JSON.stringify(placed.body)).toBe(true);
+      expect(placed.body.document).toMatchObject({ title: edited.title, rowEditRevision: 2,
+        rowAudioSpans: [{ id: place.cueId, role: "effects", source: { researchSelection: { itemId, itemVersion: 3 } } }] });
+      // Committing never fetches or prepares the file again.
+      expect(f.state.prepared).toBe(committedPreparations);
+      expect(committedPreparations).toBe(preparations + 1); // Only the Stash preparation above.
+    } finally {
+      await rm(f.directory, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses stale words and a changed file before preparing anything", async () => {
+    const f = await fixture();
+    try {
+      const place = { ...f.common, researchProjectId, itemId, itemVersion: 3, sourceVersion: 2, role: "effects",
+        cueId: id(940020), placement: f.placement, acknowledgeNarrationOverlap: false };
+      expect(await f.send("research-audio-prepare", { ...place, placement: { ...f.placement, expectedRowVersion: f.row.version + 1 } }))
+        .toEqual({ status: 409, body: { error: "The selected narration changed. Select the words again." } });
+      expect(await f.send("research-audio-prepare", { ...place, sourceVersion: 1 }))
+        .toEqual({ status: 409, body: { error: "The saved audio selection changed. Choose the item again." } });
+      expect(await f.send("research-audio-prepare", { ...place, itemId: "not-an-id" }))
+        .toEqual({ status: 400, body: { error: "Choose saved audio and current spoken words." } });
+      expect(f.state.prepared).toBe(0);
     } finally {
       await rm(f.directory, { recursive: true, force: true });
     }

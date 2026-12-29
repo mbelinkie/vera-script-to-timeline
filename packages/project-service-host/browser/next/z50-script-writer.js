@@ -2367,7 +2367,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, undoToken: undoEpoch };
       });
     },
-    /** #961: slow clip/Stash acquisition never occupies the authoring queue. */
+    /** #961, #2444: slow audio preparation never occupies the authoring queue. */
     async placeAudio(source, target, { confirmed = false, current = () => true } = {}) {
       if (audioPending || !read().writable || !target) return { ok: false, message: "Choose audio and current spoken words." };
       const selection = structuredClone(target), chosen = structuredClone(source), cueId = newId();
@@ -2411,15 +2411,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         await settled();
         const basis = latest(), intent = make(basis);
         if (!intent) return stale();
-        let preparedReceipt;
-        if (intent.prepare) {
-          let prepared;
-          try { prepared = await post(intent.prepare, basis, intent.body, 1_200_000); }
-          catch (error) { return acquisitionRefusal(error); }
-          preparedReceipt = prepared.preparedReceipt;
-          if (typeof preparedReceipt !== "string" || !preparedReceipt) return loggedClip
-            ? clipRefusal("unavailable-audio") : refuse("Audio preparation could not be confirmed.");
-        }
+        let prepared;
+        try { prepared = await post(intent.prepare, basis, intent.body, chosen.kind === "file" ? 250_000 : 1_200_000); }
+        catch (error) { return acquisitionRefusal(error); }
+        const { preparedReceipt } = prepared;
+        if (typeof preparedReceipt !== "string" || !preparedReceipt) return loggedClip
+          ? clipRefusal("unavailable-audio") : refuse("Audio preparation could not be confirmed.");
         return await run(async () => {
           group = null;
           if (!active() || !await acknowledged()) return refuse("Finish saving before placing audio.");
@@ -2427,8 +2424,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!nextIntent || !same(intent, nextIntent)) return stale();
           let result;
           try {
-            result = await post(intent.path, prior, { ...intent.body,
-              ...(preparedReceipt ? { preparedReceipt } : {}) }, intent.prepare ? 12_000 : 250_000);
+            result = await post(intent.path, prior, { ...intent.body, preparedReceipt }, 12_000);
           } catch (error) { return acquisitionRefusal(error); }
           if (!active() || !matchesAudioPlacement(prior, result.document, chosen, cueId, intent.body.placement))
             return refuse("The prepared audio did not match the requested placement.");
@@ -2726,7 +2722,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const picker = intent?.kind === "library-picker" ? structuredClone(intent) : null;
       // A picked clip is a Library placement like any other: same checks, same prepared use.
       const pickedClip = picker?.media === "clip" &&
-        { selected: "library-selected", unattached: "library-unattached" }[picker.destination?.mode];
+        { selected: "library-selected", unattached: "library-unattached", gap: "library-gap" }[picker.destination?.mode];
       if (pickedClip) intent = { kind: pickedClip, source: picker.source, target: picker.destination.target };
       return run(async () => {
         group = null;

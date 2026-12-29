@@ -5,10 +5,22 @@ export type ResearchLibrarySource = MlaSource & { id: string; projectId: string 
 
 export type ResearchLibraryItemKind = "quote" | "clip" | "still" | "audio";
 
+/** Display metadata on an authorized target record, never part of a saved pin. */
+export interface ResearchImportProvenance {
+  originProjectId: string;
+  originProjectName: string;
+  originItemId: string;
+  originVersion: number;
+  importedBy: string;
+  importedAt: string;
+  operationId: string;
+}
+
 export interface ResearchLibraryItem {
   sourceId: string;
   version: number;
   content: ResearchQuoteCitationDetails & Record<string, unknown>;
+  importProvenance?: ResearchImportProvenance;
 }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
@@ -30,6 +42,32 @@ function validOptionalUrl(value: unknown): boolean {
   return value === undefined || isCitationUrl(value);
 }
 
+/** Invalid optional display metadata cannot hide an otherwise valid target item.
+ * The caller must first validate the enclosing record's target identity. */
+export function readResearchImportProvenance(
+  value: unknown, targetProjectId: string, targetItemId: string,
+): ResearchImportProvenance | undefined {
+  if (!record(value)) return undefined;
+  const { originProjectId, originProjectName, originItemId, originVersion, importedBy, importedAt, operationId } = value;
+  if (typeof originProjectId !== "string" || !uuid.test(originProjectId) || matchesId(originProjectId, targetProjectId) ||
+      typeof originItemId !== "string" || !uuid.test(originItemId) || matchesId(originItemId, targetItemId) ||
+      typeof importedBy !== "string" || !uuid.test(importedBy) ||
+      typeof operationId !== "string" || !uuid.test(operationId) ||
+      typeof originVersion !== "number" || !Number.isSafeInteger(originVersion) || originVersion < 1 || originVersion > 2_147_483_647 ||
+      typeof originProjectName !== "string" || !originProjectName.trim() || originProjectName.trim().length > 500 ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(originProjectName) || uuid.test(originProjectName.trim()) ||
+      typeof importedAt !== "string" || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.test(importedAt) ||
+      importedAt.length > 64 || !Number.isFinite(Date.parse(importedAt))) return undefined;
+  // Date.parse normalizes impossible calendar days. Do not display them as real imports.
+  const day = new Date(importedAt.slice(0, 10) + "T00:00:00Z");
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== importedAt.slice(0, 10)) return undefined;
+  return {
+    originProjectId: originProjectId.toLowerCase(), originProjectName: originProjectName.trim(),
+    originItemId: originItemId.toLowerCase(), originVersion, importedBy: importedBy.toLowerCase(),
+    importedAt, operationId: operationId.toLowerCase(),
+  };
+}
+
 export function readResearchLibraryItem(
   value: unknown, projectId: string, itemId: string, kind: ResearchLibraryItemKind,
 ): ResearchLibraryItem {
@@ -42,7 +80,9 @@ export function readResearchLibraryItem(
       )) {
     throw new Error("Research returned an invalid or different Library item.");
   }
-  return { sourceId: value.sourceId.toLowerCase(), version: value.version, content: value.content };
+  const importProvenance = readResearchImportProvenance(value.importProvenance, projectId, itemId);
+  return { sourceId: value.sourceId.toLowerCase(), version: value.version, content: value.content,
+    ...(importProvenance === undefined ? {} : { importProvenance }) };
 }
 
 export function readResearchLibrarySource(value: unknown, projectId: string, sourceId: string): ResearchLibrarySource {
