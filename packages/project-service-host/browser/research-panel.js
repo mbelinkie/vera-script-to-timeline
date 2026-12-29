@@ -1969,7 +1969,10 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     try {
       await player.load(action, bounds, descriptor?.sourceFrameMap.decodedPackageFrameRate, frame);
     } catch (error) {
-      if (selected === target && basis === savedBasis) status.textContent = mediaUnavailable(error);
+      if (selected === target && basis === savedBasis) {
+        status.textContent = plain && error?.body?.error === "research_pin_changed" ?
+          "This Research clip changed. Your placed version is still saved." : mediaUnavailable(error);
+      }
     } finally {
       if (stepping !== null && frameRequest === stepping) {
         frameRequest = null;

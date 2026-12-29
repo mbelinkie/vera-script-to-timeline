@@ -286,7 +286,9 @@ function tileAria(tile) {
 }
 
 function tileElement(document, viewport, tile) {
-  const label = tile.beat?.undefinedVisual ? "No visual yet" : "No thumbnail";
+  const plain = tile.beat?.plain;
+  const label = plain ? tile.beat.name + " · " + plain.range :
+    tile.beat?.undefinedVisual ? "No visual yet" : "No thumbnail";
   const template = tile.more ? tileMore : tile.beat.kind === "on-camera" ? tileCamera : tile.picture ? tileImage : tileNone;
   const values = (marker, key) => {
     if (key === "aria-label") return tileAria(tile);

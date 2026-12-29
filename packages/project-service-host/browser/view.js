@@ -392,7 +392,6 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       meta.append(makeElement(document, "span", "visual-card__source-state",
         `Frames ${range.startFrame}–${end} (end exclusive)`));
     }
-    // The inspector reads transcript evidence, which a plain Research clip does not have.
     if (plain) {
       meta.append(makeElement(document, "span", "visual-card__source-state", plain.range));
       if (plain.hasLocalPreview) {

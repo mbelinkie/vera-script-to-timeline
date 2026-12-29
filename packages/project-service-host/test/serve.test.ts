@@ -2161,7 +2161,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const origin = "http://127.0.0.1:38429";
     const host = createAuthoringHandler(origin, `Bearer ${privateToken}`,
       vi.fn(() => Promise.resolve(Response.json({ error: "unexpected" }, { status: 500 }))));
-    for (const path of ["/", "/research-panel.js", "/footage-player.js", "/contracts/browser/authoring-v2-json.js"]) {
+    for (const path of ["/", "/research-panel.js", "/plain-research-card.js", "/footage-player.js", "/contracts/browser/authoring-v2-json.js"]) {
       const response = await host.handle(new Request(`${origin}${path}`));
       expect(response?.status).toBe(200);
       const csp = response?.headers.get("Content-Security-Policy");
@@ -3485,7 +3485,7 @@ process.stdin.on("end", () => {
     h.fake.state.extraClips = [player];
     h.fake.state.libraryClip = libraryResearchCandidate();
     const path = `research/${TIMELINE_PROJECT}/projects/${RESEARCH_PROJECT}/clips`;
-    const list = async () => {
+    const list = async (): Promise<unknown> => {
       const result = await h.read(path);
       expect(result.status).toBe(200);
       return result.json();
@@ -3524,6 +3524,7 @@ process.stdin.on("end", () => {
       const request = () => h.read("research-insert", { method: "POST", body: insert });
       h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
       expect((await request()).status).toBe(403);
+      expect(h.authorizeTimelineProject).toHaveBeenLastCalledWith(TIMELINE_PROJECT, "edit_document");
       expect(h.fake.calls).toHaveLength(0);
       const placed = await commandResult(await request());
       expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
@@ -3554,6 +3555,9 @@ process.stdin.on("end", () => {
         const missing = await preview();
         expect(missing.status).toBe(404);
         expect(await missing.json()).toEqual({ error: "relink_required" });
+        library.endMs++;
+        expect((await preview()).status).toBe(409);
+        library.endMs--;
         library.version++;
       } else {
         h.fake.state.playerDetail.version++;

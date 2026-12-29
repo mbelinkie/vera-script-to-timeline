@@ -8,7 +8,7 @@ import {
   findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
-import { isPlainResearchClipV2, transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
+import { isPlainResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { presentationTimeBase, type PresentationTime, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type {
@@ -420,14 +420,14 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
   const stashed = selector === "stashClipRowId";
   const rows = stashed ? (document.stash ?? []).flatMap(bundle => bundle.rows) : document.activeDraft.blocks;
   const direct = rows.find(block => block.id === id);
-  const note = rows.find(block =>
+  const note = stashed ? undefined : rows.find(block =>
     block.type === "narration" && block.attachedFootage?.clip.id === id);
   if (direct && note) return undefined;
   const attachment = note?.type === "narration" ? note : undefined;
   const row = direct ?? attachment?.attachedFootage?.clip;
   const pin = row?.type === "visual_only" ? row.researchClip : undefined;
   if (row?.type !== "visual_only" || !pin) return undefined;
-  if (stashed && !isPlainResearchClipV2(pin) && (attachment || grouped(row.id) || row.frameBinding || row.visualOnlyTiming.selectedSourceRange ||
+  if (stashed && (isPlainResearchClipV2(pin) || grouped(row.id) || row.frameBinding || row.visualOnlyTiming.selectedSourceRange ||
       row.payload.pictureKind !== "unresolved_visual" || row.payload.source.kind !== "unresolved_visual" ||
       row.payload.youtubePresentation || !/^[A-Za-z0-9_-]{11}$/u.test(pin.video.youtubeVideoId) ||
       pin.loggedSelection.exportEndMs > 86_400_000)) return undefined;
@@ -643,9 +643,10 @@ async function previewPlainClip(
   pin: ResearchPlainClipSnapshotV2, catalog: AuthoringResearchAccess["catalog"], signal: AbortSignal,
 ): Promise<Response> {
   if (!catalog.plainClip) return response(503, { error: "research_unavailable" });
+  const read = catalog.plainClip;
   const changed = () => response(409, { error: "research_pin_changed" });
   const check = async () => {
-    const current = await catalog.plainClip!(pin.researchProjectId, pin.clipId, pin.clipVersion, pin.form, signal);
+    const current = await read(pin.researchProjectId, pin.clipId, pin.clipVersion, pin.form, signal);
     return current.researchProjectId.toLowerCase() === pin.researchProjectId.toLowerCase() &&
       current.clipId.toLowerCase() === pin.clipId.toLowerCase() && current.clipVersion === pin.clipVersion &&
       current.form === pin.form && current.sourceId.toLowerCase() === pin.sourceId.toLowerCase() &&
@@ -699,7 +700,7 @@ export async function handleResearchMedia(
       !Number.isSafeInteger(value.expectedRowEditRevision) || Number(value.expectedRowEditRevision) < 0 ||
       typeof value.expectedDigest !== "string" || !digest.test(value.expectedDigest) ||
       (action !== "bind" && action !== "describe" && !preview) ||
-      (stashTrim && action !== "describe" && action !== "saved") ||
+      (stashTrim && action !== "describe") ||
       (action === "frame" && !Number.isSafeInteger(value.frame))) {
     return response(400, { error: "invalid_request" });
   }
@@ -716,7 +717,7 @@ export async function handleResearchMedia(
     return isDeepStrictEqual(snapshotResearchCandidateV2(current), pin);
   };
   await research.authorizeTimelineProject(value.timelineProjectId,
-    action === "bind" || stashTrim && action === "describe" ? "edit_document" : "view_document");
+    action === "bind" || stashTrim ? "edit_document" : "view_document");
   const saved = await read();
   if (!saved.ok) return saved;
   const head = await saved.json() as SavedHead;
@@ -725,7 +726,7 @@ export async function handleResearchMedia(
   if (!owner) return response(404, { error: "research_occurrence_unavailable" });
   const pin = owner.pin;
   if (isPlainResearchClipV2(pin)) {
-    if (action !== "saved" && action !== "logged") return response(422, { error: "research_binding_unsupported" });
+    if (action !== "saved") return response(422, { error: "research_binding_unsupported" });
     const result = await previewPlainClip(pin, research.catalog, request.signal);
     const latest = await read();
     if (!latest.ok) return latest;
@@ -733,7 +734,6 @@ export async function handleResearchMedia(
     request.signal.throwIfAborted();
     return result;
   }
-  if (stashTrim && action !== "describe") return response(400, { error: "invalid_request" });
   if (!config) return response(404, { error: "research_media_unconfigured" });
   if (!(await authorizeResearch(pin))) return response(409, { error: "research_pin_changed" });
   if (action === "bind" && (selector === "additionalPayloadId" || !owner.binding && !owner.bindable))
