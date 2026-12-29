@@ -122,16 +122,19 @@ def main(
 
         port = NativeResolve(args.resolve_app)
     if args.command == "status":
-        result = check_reachability(port)
+        reachability = check_reachability(port)
         receipt = {
-            "outcome": result.outcome,
+            "outcome": reachability.outcome,
             "checkedAt": now()
             .astimezone(UTC)
             .isoformat(timespec="milliseconds")
             .replace("+00:00", "Z"),
         }
-        if result.outcome == "checked":
-            receipt |= {"edition": result.edition, "version": result.version}
+        if reachability.outcome == "checked":
+            receipt |= {
+                "edition": reachability.edition,
+                "version": reachability.version,
+            }
         print(json.dumps(receipt))
         return 0
     remembered = RememberedTests(tests_file or Path.home() / _TESTS_FILE)
