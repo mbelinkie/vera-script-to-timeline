@@ -11,6 +11,7 @@ import { presenterEdit } from "@vera/contracts/presenter-edit";
 import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1, PresenterRecordingsV1,
   ScriptDocumentV2 } from "@vera/contracts/v2";
 import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
+import { chromium } from "playwright";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { nudgedAnalysis, type PresenterImport, presenterScriptInput } from "../src/presenter-import.js";
@@ -642,6 +643,24 @@ it("serves the exact 29.97 frame range and synced sound through the private prev
     const nativeBytes = await native(mediaCookie);
     expect(nativeBytes.status).toBe(206);
     expect(Buffer.from(await nativeBytes.arrayBuffer())).toEqual(video.subarray(4, 20));
+    const chromiumBrowser = await chromium.launch();
+    try {
+      const page = await chromiumBrowser.newPage();
+      await page.goto(t.h.origin + "/next/");
+      const mediaPath = `/authoring/projects/${t.h.projectId}${path}`;
+      const width = await page.evaluate(async ({ mediaPath, sessionProof }) => {
+        const metadata = await fetch(mediaPath, { headers: { "x-vera-session": sessionProof, "x-vera-authoring": "1" } });
+        if (!metadata.ok) throw new Error("Could not read presenter metadata (" + metadata.status + ")");
+        await metadata.json();
+        const clip = document.createElement("video");
+        clip.muted = true;
+        document.body.append(clip);
+        clip.src = mediaPath + "/video";
+        await clip.play();
+        return clip.videoWidth;
+      }, { mediaPath, sessionProof });
+      expect(width).toBe(64);
+    } finally { await chromiumBrowser.close(); }
     const invalid = await browser("/video", { range: "bytes=10-1" });
     expect(invalid.status).toBe(416);
     expect(invalid.headers.get("content-range")).toBe(`bytes */${video.length}`);

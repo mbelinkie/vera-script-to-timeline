@@ -93,10 +93,13 @@ async function open(h: Awaited<ReturnType<typeof takesFixture>>, recordings: Pic
       return;
     }
     const headers = await route.request().allHeaders();
-    if (file === "video" && (!headers.cookie?.includes("synthetic_video=ready") ||
-      headers["sec-fetch-dest"] !== "video" || headers["sec-fetch-site"] !== "same-origin")) {
-      await route.fulfill({ status: 403 });
-      return;
+    if (file === "video") {
+      const cookies = await page.context().cookies(route.request().url());
+      if (!cookies.some(cookie => cookie.name === "synthetic_video" && cookie.value === "ready") ||
+        route.request().resourceType() !== "media") {
+        await route.fulfill({ status: 403 });
+        return;
+      }
     }
     const bytes = file === "video" ? video : audio;
     const range = /^bytes=(\d+)-(\d*)$/u.exec(route.request().headers().range ?? "");
