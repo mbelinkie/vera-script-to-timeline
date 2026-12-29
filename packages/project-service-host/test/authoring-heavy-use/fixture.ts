@@ -40,7 +40,7 @@ async function seed(projectId: string, documentId: string) {
   const rich = bracket.activeDraft.blocks[0] as NarrationBlockV2;
   const clip = (extrasDocumentFor(projectId).document.activeDraft.blocks[1] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
   if (clip.kind !== "content" || clip.payload.kind !== "visual") throw new Error("Missing synthetic clip payload");
-  const payload = { ...clip.payload, selectedSourceRange: { startFrame: 0, durationFrames: 24 } };
+  const selectedSourceRange = { startFrame: 0, durationFrames: 24 };
   const noteItem = note.activeDraft.supportingItems[0]!;
   if (noteItem.placement.kind !== "point" || noteItem.placement.anchor.kind !== "word") throw new Error("Missing editor note anchor");
 
@@ -53,7 +53,7 @@ async function seed(projectId: string, documentId: string) {
     const anchor = (at: number) => ({ affinity: "before" as const, anchorVersion: 1, blockId: row.id, tokenId: row.tokens[at]!.id, quotedWord: row.tokens[at]!.value });
     sequence.id = row.primaryVisualSequence!.id;
     base.id = row.primaryVisualSequence!.slots[0]!.id;
-    base.payload = { ...payload, payloadId: randomUUID() };
+    base.payload = { ...clip.payload, payloadId: randomUUID(), selectedSourceRange };
     cutaway.id = randomUUID();
     cutaway.relation = { kind: "cutaway", parentSlotId: base.id };
     cutaway.boundaryBefore.anchor = anchor(3);
@@ -65,7 +65,8 @@ async function seed(projectId: string, documentId: string) {
       placement: { kind: "point", anchor: { kind: "word", anchor: anchor(2) } } });
   }
   const clipRow = (visual.activeDraft.blocks[0] as VisualOnlyBlockV2);
-  clipRow.payload = payload;
+  clipRow.payload = clip.payload;
+  clipRow.visualOnlyTiming = { kind: "visual_only", selectedSourceRange };
   const extra = narration("The deck log records a second crossing as the fog begins to lift.");
   const noteRow = narration("Check whether the bell can be heard from the far side of the harbor.");
   full.projectId = projectId;
