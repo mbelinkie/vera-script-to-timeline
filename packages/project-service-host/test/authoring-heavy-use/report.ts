@@ -46,7 +46,8 @@ export class HeavyUseReport {
     const byRow = new Map(actions.map(action => [action.row, action]));
     const findings = new Map<string, Finding>();
     const add = (key: string, kind: Finding["kind"], row: string, detail: string, origin?: Action) => {
-      const action = byRow.get(row) ?? origin ?? actions[0];
+      const latest = byRow.get(row);
+      const action = (latest?.kind === "typing" ? origin ?? latest : latest ?? origin) ?? actions[0];
       findings.set(surface + "/" + key, { kind, surface, row, detail, ms: this.now(), ...(action && { action }) });
     };
     for (const item of diff.mismatches) {
@@ -89,8 +90,8 @@ export class HeavyUseReport {
     for (const kind of new Set([...Object.keys(budgets), ...this.timings.map(sample => sample.kind)])) {
       const all = this.timings.filter(sample => sample.kind === kind);
       const failed = all.filter(sample => sample.outcome === "timeout").length;
-      const first = all.filter(sample => sample.elapsed < load.first + tenMinutes);
-      const last = all.filter(sample => sample.elapsed >= Math.max(load.first, load.last - tenMinutes));
+      const first = all.filter(sample => sample.elapsed >= load.first && sample.elapsed < Math.min(load.first + tenMinutes, load.last));
+      const last = all.filter(sample => sample.elapsed >= Math.max(load.first, load.last - tenMinutes) && sample.elapsed <= load.last);
       lines.push(`| ${kind} | ${all.length - failed} | ${failed} | ${stats(all)} | ${stats(first)} | ${stats(last)} | ${slow.filter(sample => sample.kind === kind).length} |`);
     }
     const peak = (values: number[]) => values.length ? String(Math.max(...values)) : "—";

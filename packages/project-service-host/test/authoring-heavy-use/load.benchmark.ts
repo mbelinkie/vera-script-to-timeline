@@ -37,6 +37,7 @@ class Run {
   readonly typed = new Map<string, Action>();
   readonly persisted = new Set<Person>();
   readonly sent = new Set<Person>();
+  latestRevision = 0;
   readonly lastStatus: Partial<Record<Person, string>> = {};
   private readonly pick = seeded(seed);
 
@@ -88,7 +89,11 @@ class Run {
     const expected = scoped(this.model);
     const reads = [
       ...people.map(who => ({ surface: who, read: () => visibleScript(this.pages[who]) })),
-      { surface: "database", read: async () => scriptOf((await this.host.saved()).document) },
+      { surface: "database", read: async () => {
+        const { document, revision } = await this.host.saved();
+        this.latestRevision = revision;
+        return scriptOf(document);
+      } },
     ];
     const complete = await Promise.all(reads.map(async ({ surface, read }) => {
       try {
@@ -307,8 +312,8 @@ it("measures two signed-in authors working on the same long script", async () =>
       inFlight ??= sampleResources(report.now(), host?.pgStats).then(sample => { report.resources.push(sample); })
         .catch((error: unknown) => report.error("resource sampler", error)).finally(() => { inFlight = undefined; });
     };
-    const initialRevision = (await host.saved()).revision;
     if ((await run.check([])).some(snapshot => !snapshot)) throw new Error("Could not observe the starting script on all three surfaces");
+    const initialRevision = run.latestRevision;
     load.first = report.now();
     timer = setInterval(resources, 5000);
     resources();
@@ -333,7 +338,7 @@ it("measures two signed-in authors working on the same long script", async () =>
     };
     report.convergence = convergence;
     final = { before, after, expected: { draft: run.model.draft, stash: run.model.stash } };
-    if (run.sent.size !== people.length || (await host.saved()).revision <= initialRevision) {
+    if (run.sent.size !== people.length || run.latestRevision <= initialRevision) {
       throw new Error("No real two-person load: both actors must send text and the database must record edits");
     }
   } catch (error) {
