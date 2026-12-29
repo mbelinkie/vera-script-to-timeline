@@ -117,6 +117,10 @@ class ParentStudioDriver:
             raise NeedsAction(
                 "another native parent remains active or uncertain"
             ) from error
+        except OSError:
+            result = status(self.request_path, self.request_sha256)
+            if not preparing or result.get("state") != "not_started":
+                raise
         except NativeOwnerError as error:
             if preparing:
                 raise

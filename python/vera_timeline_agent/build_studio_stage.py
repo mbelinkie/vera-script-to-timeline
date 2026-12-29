@@ -29,6 +29,7 @@ from .build_jobs import (
     BuildStageProblem,
     NeedsAction,
     StageContext,
+    StagePending,
     UncertainResult,
     publish_immutable_output,
 )
@@ -167,6 +168,7 @@ def _verified_result(
 
 _BEFORE_WRITE = {
     BuildProblemCode.PACKAGE_CHANGED,
+    BuildProblemCode.PACKAGE_MISMATCH,
     BuildProblemCode.UNSUPPORTED_RESOLVE,
     BuildProblemCode.STOPPED_BEFORE_RESOLVE,
 }
@@ -424,6 +426,8 @@ class BuildStudioStagePort:
         self, result: Mapping[str, Any], target: Mapping[str, Any], digest: str,
         result_path: Path, context: StageContext,
     ) -> None:
+        if result.get("parentState") == "live":
+            raise StagePending("native build live; inspect existing parent, never restart")
         problem = _native_problem(result, target, digest)
         if problem is None:
             return

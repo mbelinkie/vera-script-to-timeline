@@ -19,6 +19,7 @@ import {
   BUILD_REFUSALS_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
+  PARTIAL_PROJECT_NAME_MIGRATION, PARTIAL_PROJECT_NAME_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
   PROJECT_BUILDS_MIGRATION_DIGEST,
 } from "../src/migration.js";
@@ -157,7 +158,12 @@ describe("forward-only checksum-pinned build schema", () => {
       [BUILD_REQUEST_EMAIL_MIGRATION],
     );
     expect(emailReceipt.rows[0]?.checksum).toBe(BUILD_REQUEST_EMAIL_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 11);
+    const partialReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations " +
+        "WHERE migration_name=$1", [PARTIAL_PROJECT_NAME_MIGRATION],
+    );
+    expect(partialReceipt.rows[0]?.checksum).toBe(PARTIAL_PROJECT_NAME_MIGRATION_DIGEST);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 12);
   });
 
   it("adds production notes to an existing database without touching old builds", async () => {

@@ -16,10 +16,12 @@ from vera_timeline_agent.build_composition import (
     SnapshotRepository,
 )
 from vera_timeline_agent.build_jobs import (
+    BuildStageProblem,
     NeedsAction,
     StageContext,
     UncertainResult,
 )
+from vera_timeline_agent.build_problems import BuildProblemCode
 from vera_timeline_agent.build_studio_stage import (
     BuildStudioStagePort,
     NativeAuthorization,
@@ -309,14 +311,78 @@ def test_partial_native_readback_is_never_a_verified_result(
         _HostReservation(host).reserve("different-target", "f" * 64)
 
 
+@pytest.mark.parametrize(
+    ("status", "reason", "expected"),
+    [
+        ("stopped_safely", "unsupported_resolve", BuildProblemCode.UNSUPPORTED_RESOLVE),
+        ("stopped_safely", "stopped_before_resolve", BuildProblemCode.STOPPED_BEFORE_RESOLVE),
+        ("verification_failed", None, BuildProblemCode.FINISHED_WITH_DIFFERENCES),
+        ("mutation_failed", "stopped_partway", BuildProblemCode.STOPPED_PARTWAY),
+        ("interrupted", None, BuildProblemCode.BUILD_INTERRUPTED),
+    ],
+)
+def test_connected_result_explains_failure_without_native_proof(
+    setup: StudioCase,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    reason: str | None,
+    expected: BuildProblemCode,
+) -> None:
+    snap, auth, driver, ctx, host = setup
+    report = {
+        **driver.verified(),
+        "verified": False,
+        "status": status,
+        "reasonCode": reason,
+        "discrepancies": ["different-track"],
+        "partialTargetRetained": status == "mutation_failed",
+    }
+    operation = "preflight" if status == "stopped_safely" else "start"
+    monkeypatch.setattr(driver, operation, lambda *_: report)
+    stage = BuildStudioStagePort(auth, driver, host_state=host)
+    context = ctx("building_resolve_timeline")
+    for check in (stage.execute, stage.inspect):
+        with pytest.raises(BuildStageProblem) as error:
+            check(context, snap)
+        assert error.value.code == expected
+        assert error.value.partial_project_name == (
+            driver.target["projectName"]
+            if expected == BuildProblemCode.STOPPED_PARTWAY
+            else None
+        )
+    assert not context.output_path.exists()
+
+
+def test_checked_package_change_and_wrong_project_are_distinct(
+    setup: StudioCase,
+) -> None:
+    from dataclasses import replace
+
+    snap, auth, driver, ctx, host = setup
+    context = ctx("building_resolve_timeline")
+    mismatch = BuildStudioStagePort(
+        replace(auth, project_id="different-project"), driver, host_state=host
+    )
+    with pytest.raises(BuildStageProblem) as error:
+        mismatch.execute(context, snap)
+    assert error.value.code == BuildProblemCode.PACKAGE_MISMATCH
+    package = Path(driver.target["packageDir"])
+    (package / "added-after-verification.txt").write_text("synthetic")
+    with pytest.raises(BuildStageProblem) as error:
+        BuildStudioStagePort(auth, driver, host_state=host).execute(context, snap)
+    assert error.value.code == BuildProblemCode.PACKAGE_CHANGED
+    assert driver.starts == 0
+
+
 def test_finished_native_request_id_cannot_be_reused_for_another_target(
     tmp_path: Path,
 ) -> None:
     reservation = _HostReservation(tmp_path / "host-lock")
     reservation.reserve("single-use", "a" * 64)
     reservation.finish("single-use", "a" * 64)
-    with pytest.raises(NeedsAction, match="already consumed"):
+    with pytest.raises(BuildStageProblem, match="already consumed") as used:
         reservation.reserve("single-use", "b" * 64)
+    assert used.value.code == BuildProblemCode.REQUEST_ALREADY_USED
     with pytest.raises(NeedsAction, match="already consumed"):
         reservation.reserve("single-use", "a" * 64)
     from vera_timeline_agent.build_stage_receipt import canonical_json

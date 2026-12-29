@@ -9,8 +9,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .workflow_package import read_object, sha256, write_immutable_json
-from .workflow_v2 import load_verified_package_v2, run_workflow_delivery_v2
+from .build_problems import BuildProblemCode
+from .workflow_package import sha256, write_immutable_json
+from .workflow_v2 import PackageChangedError, load_verified_package_v2, run_workflow_delivery_v2
 
 REQUEST_KEYS = {
     "schemaVersion",
@@ -80,7 +81,10 @@ def _run_installed_request_v2(
         raise ValueError("attestation, evidence and package paths must be absolute")
     protected = [root.resolve()]
     if attestation.exists():
-        protected.append(Path(read_object(attestation)["packageDir"]).resolve())
+        payload = attestation.read_bytes()
+        if hashlib.sha256(payload).hexdigest() == request["attestationSha256"]:
+            # Only a pinned attestation can establish an additional protected root.
+            protected.append(Path(json.loads(payload)["packageDir"]).resolve())
     if any(path.is_symlink() for path in (evidence, *evidence.parents)) or any(
         evidence.resolve().is_relative_to(path) for path in protected
     ):
@@ -97,6 +101,7 @@ def _run_installed_request_v2(
         "parentInvocationId": os.environ.get("VERA_DELIVERY_PARENT_ID"),
     }
     write_immutable_json(evidence / f"started-{run_id}.json", context)
+    reason: BuildProblemCode | None = None
     try:
         package = load_verified_package_v2(attestation, request["attestationSha256"])
         if (
@@ -104,6 +109,7 @@ def _run_installed_request_v2(
             or request["projectName"] != package.attestation["projectName"]
             or request["timelineName"] != package.attestation["timelineName"]
         ):
+            reason = BuildProblemCode.PACKAGE_MISMATCH
             raise ValueError(
                 "operator-authorized package/target differs from attestation"
             )
@@ -117,6 +123,8 @@ def _run_installed_request_v2(
             allow_fractional_native=True,
         )
     except Exception as error:
+        if isinstance(error, PackageChangedError):
+            reason = BuildProblemCode.PACKAGE_CHANGED
         result = {
             "schemaVersion": "vera-injected-delivery-result/v2",
             "status": "stopped_safely",
@@ -125,6 +133,8 @@ def _run_installed_request_v2(
             "failureType": type(error).__name__,
             "partialTargetRetained": False,
         }
+        if reason is not None:
+            result["reasonCode"] = reason
     result.update(context)
     # Console retains the native outcome if evidence storage subsequently fails.
     print(json.dumps(result, indent=2, sort_keys=True))

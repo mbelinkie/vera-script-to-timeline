@@ -1329,11 +1329,11 @@ class LocalBuildAgentService:
             if prior is not None and not report_package(prior):
                 return "needs_action"
 
-        def report_problem(state: Mapping[str, Any]) -> None:
+        def report_problem(state: Mapping[str, Any], fallback_stage: str = "transport") -> None:
             problem = state["problem"]
             stage = next(
                 (s["name"] for s in state["stages"] if s["status"] == state["status"]),
-                "transport",
+                fallback_stage,
             )
             label = "waiting_reconcile" if state["status"] == "waiting" else "failed"
             self.transport.progress(
@@ -1385,5 +1385,5 @@ class LocalBuildAgentService:
                     except AgentTransportRefusal:
                         return "needs_action"
         elif after["status"] in ("waiting", "failed"):
-            report_problem(after)
+            report_problem(after, stage)
         return str(after["status"])

@@ -23,7 +23,14 @@ from vera_timeline_agent import (
     workflow_v2_parent,
 )
 from vera_timeline_agent.build_composition import EffectState
-from vera_timeline_agent.build_jobs import BuildJobError, NeedsAction, UncertainResult
+from vera_timeline_agent.build_jobs import (
+    BuildJobError,
+    BuildStageProblem,
+    NeedsAction,
+    StagePending,
+    UncertainResult,
+)
+from vera_timeline_agent.build_problems import BuildProblemCode
 from vera_timeline_agent.build_studio_parent_driver import ParentStudioDriver
 from vera_timeline_agent.build_studio_stage import (
     BuildStudioStagePort,
@@ -150,7 +157,7 @@ def test_busy_native_owner_allows_fresh_authorization_but_killed_worker_does_not
         assert not (evidence / "parent.json").exists()
 
     try:
-        with pytest.raises(UncertainResult, match="never restart"):
+        with pytest.raises(StagePending, match="never restart"):
             fresh.execute(context, snapshot)
         assert len(child_fds) == 2
         with pytest.raises(resolve_native_owner.NativeOwnerError) as blocked:
@@ -159,15 +166,29 @@ def test_busy_native_owner_allows_fresh_authorization_but_killed_worker_does_not
     finally:
         for fd in child_fds:
             os.close(fd)
-    assert (
-        workflow_v2_parent.status(request_path, sha256(request_path))["state"]
-        == "unknown"
-    )
+    assert workflow_v2_parent.status(request_path, sha256(request_path))["state"] == "unknown"
     assert fresh.inspect(context, snapshot).state == EffectState.UNCERTAIN
     with pytest.raises(UncertainResult, match="one-use"):
         fresh.execute(context, snapshot)
     with pytest.raises(BuildJobError, match="identity changed"):
         build.inspect(context, snapshot)
+
+    request_digest = sha256(request_path)
+    session = json.loads((evidence / "parent.json").read_bytes())
+    write_immutable_json(
+        evidence / f"started-{request_digest}.json",
+        {
+            "requestSha256": request_digest,
+            "releaseSha256": request["releaseSha256"],
+            "attestationSha256": request["attestationSha256"],
+            "requestedProjectName": request["projectName"],
+            "requestedTimelineName": request["timelineName"],
+            "parentInvocationId": session["invocationId"],
+        },
+    )
+    with pytest.raises(BuildStageProblem) as stopped:
+        fresh.inspect(context, snapshot)
+    assert stopped.value.code == BuildProblemCode.BUILD_INTERRUPTED
 
 
 def test_parent_live_is_one_dispatch_and_read_only_resume(
@@ -196,13 +217,11 @@ def test_parent_live_is_one_dispatch_and_read_only_resume(
     monkeypatch.setattr(parent_driver, "status", read)
     monkeypatch.setattr(parent_driver, "wait", resume)
     build = BuildStudioStagePort(auth, driver, host_state=host)
-    with pytest.raises(UncertainResult, match="never restart"):
+    with pytest.raises(StagePending, match="never restart"):
         build.execute(ctx("building_resolve_timeline"), snapshot)
     assert calls == ["start"]
-    assert (
-        build.inspect(ctx("building_resolve_timeline"), snapshot).state
-        == EffectState.UNCERTAIN
-    )
+    with pytest.raises(StagePending, match="never restart"):
+        build.inspect(ctx("building_resolve_timeline"), snapshot)
     assert (
         driver.resume(
             snapshot.write_root
@@ -371,8 +390,9 @@ def test_reused_completed_parent_request_cannot_be_credited_as_new_start(
         parent_driver, "start", lambda *_a, **_k: pytest.fail("old parent replayed")
     )
     attestation = snapshot.write_root / "studio-job" / "v2-attestation.json"
-    with pytest.raises(UncertainResult, match="already consumed"):
+    with pytest.raises(BuildStageProblem, match="already consumed") as used:
         driver.start(attestation, fake.digest, auth.request_id)
+    assert used.value.code == BuildProblemCode.REQUEST_ALREADY_USED
 
 
 def test_parent_result_without_this_dispatch_intent_is_refused(

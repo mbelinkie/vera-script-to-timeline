@@ -610,12 +610,14 @@ export class ProjectBuildStatusService {
         (report.receiptDigest !== null && !validDigest(report.receiptDigest)) ||
         !validReason(report.reasonCode)) return invalid();
     const { partialProjectName, reasonCode } = report;
-    if (isBuildProblemCode(reasonCode) && (report.status !== "waiting_reconcile" || report.receiptDigest !== null))
+    if (isBuildProblemCode(reasonCode) && (report.status !== "waiting_reconcile" || report.receiptDigest !== null)) {
       return invalid();
+    }
     if (reasonCode === "stopped_partway") {
+      const prefix = `VERA Delivery ${jobId.toLowerCase()} `;
       if (typeof partialProjectName !== "string" ||
-          !/^VERA Delivery [0-9a-f-]{36} [0-9a-f]{12}$/u.test(partialProjectName) ||
-          partialProjectName.slice(14, 50) !== jobId.toLowerCase()) return invalid();
+          !partialProjectName.startsWith(prefix) || partialProjectName.length !== prefix.length + 12 ||
+          !/^[0-9a-f]{12}$/u.test(partialProjectName.slice(prefix.length))) return invalid();
     } else if (partialProjectName !== undefined) return invalid();
     return await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;

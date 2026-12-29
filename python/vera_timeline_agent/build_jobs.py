@@ -56,6 +56,10 @@ class UncertainResult(RuntimeError):
     """The adapter cannot yet prove whether its side effect completed."""
 
 
+class StagePending(UncertainResult):
+    """A known live effect can be checked again through its one-use intent."""
+
+
 class BuildStageProblem(NeedsAction):
     def __init__(
         self,
@@ -825,6 +829,7 @@ class BuildJobStore:
     def _stop_attempt(self, lease: _Lease, status_value: str, error: Exception) -> None:
         now = self.clock()
         message = str(error)
+        pending = isinstance(error, StagePending)
         problem = None
         if isinstance(error, BuildStageProblem):
             problem = json.dumps(
@@ -845,12 +850,12 @@ class BuildJobStore:
             )
             connection.execute(
                 "UPDATE stages SET status=? WHERE job_id=? AND name=?",
-                (status_value, lease.job_id, lease.stage),
+                ("requested" if pending else status_value, lease.job_id, lease.stage),
             )
             connection.execute(
                 "UPDATE jobs SET status=?,active_stage=NULL,lease_worker=NULL,"
                 "lease_until=NULL,last_error=?,problem_json=?,updated_at=? WHERE id=?",
-                (status_value, message, problem, now, lease.job_id),
+                ("queued" if pending else status_value, message, problem, now, lease.job_id),
             )
             self._event(
                 connection,
