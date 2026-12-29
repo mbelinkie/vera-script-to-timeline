@@ -36,7 +36,7 @@ import { createReturn, z35Templates } from "./z35-visual-chrome.js";
 import { compactReturns, projectReturnCards } from "./z35-data.js";
 import { draftGapChoices } from "../stash-actions.js";
 import { confirmSortingSources } from "./z68-research.js";
-import { extraCueRows, extraCueSelection, extraTransferOperations } from "./z68-extras-model.js";
+import { canAttachExtraToWords, extraCueRows, extraCueSelection, extraTransferOperations } from "./z68-extras-model.js";
 import { pressedWithoutPointer } from "./sidebar-navigation.js";
 import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
 import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
@@ -953,7 +953,7 @@ export function bindSortList(body, sections, interaction) {
 export function chooseExtraDestination(document, trial, source) {
   if (!trial?.read().writable || !trial.read().held.some(item => item.id === source.id)) return;
   const basis = trial.read().document;
-  const modal = sortDialog(document, source.kind === "clip" ? "Attach to row…" : "Choose a place…");
+  const modal = sortDialog(document, (source.kind === "clip" || source.visualCue) ? "Attach to row…" : "Choose a place…");
   if (!modal) return;
   const { dialog, button, close } = modal;
   const status = document.createElement("p");
@@ -971,7 +971,7 @@ export function chooseExtraDestination(document, trial, source) {
     } finally { running = false; }
   }
   const row = basis.stash?.flatMap(bundle => bundle.rows).find(row => row.id === source.id);
-  if (!source.groupId && row?.type === "visual_only" && !row.clearedNarration && !row.additionalVisuals?.length) {
+  if (canAttachExtraToWords(row, source)) {
     for (const target of extraCueRows(basis)) {
       button("data-extra-attach-row", target.text, () => {
         for (const element of dialog.querySelectorAll("[data-extra-attach-row], [data-extra-gap], [data-extra-word-picker]")) element.remove();
@@ -1005,7 +1005,7 @@ export function chooseExtraDestination(document, trial, source) {
   }
   for (const { gap, label } of draftGapChoices(basis)) {
     if (!extraTransferOperations(basis, source, { gap }, () => "")) continue;
-    button("data-extra-gap", (source.kind === "clip" ? "Create visual-only row · " : "") + label,
+    button("data-extra-gap", ((source.kind === "clip" || source.visualCue) ? "Create visual-only row · " : "") + label,
       () => void stage({ gap, draftSnapshot: JSON.stringify(basis.activeDraft) }));
   }
   button("data-z56-cancel", "Cancel", () => { if (!running) close(); });

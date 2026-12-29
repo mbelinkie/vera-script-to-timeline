@@ -583,11 +583,18 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
               (value.expectedDestinationRowVersion as number) < 0))) return null;
       break;
     }
-    case "attach_visual_to_words":
-      if (!exact(value, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]) ||
-          !uuid(value.blockId) || !uuid(value.slotId) ||
+    case "attach_visual_to_words": {
+      const keys = ["kind", "blockId", "slotId", "startTokenId", "endTokenId"];
+      if (Object.hasOwn(value, "restoreCutaways")) {
+        keys.push("restoreCutaways");
+        if (!Array.isArray(value.restoreCutaways) || value.restoreCutaways.length > 1000 ||
+            !value.restoreCutaways.every(range => record(range) && exact(range, ["startTokenId", "endTokenId"]) &&
+              uuid(range.startTokenId) && uuid(range.endTokenId))) return null;
+      }
+      if (!exact(value, keys) || !uuid(value.blockId) || !uuid(value.slotId) ||
           !uuid(value.startTokenId) || !uuid(value.endTokenId)) return null;
       break;
+    }
     case "add_visual_on_selection":
       if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "startTokenId", "endTokenId", "visualType"]) ||
           !id(value.payloadId) || !id(value.startTokenId) || !id(value.endTokenId) ||

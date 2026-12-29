@@ -60,6 +60,7 @@ function presentationOf(doc, card) {
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
+import { resolveExtraCueRestore, matchesExtraCueRestore } from "./z68-extras-model.js";
 import { renameFor, stashFor, removeGraphicOverlayFor } from "./z51-card-action-model.js";
 import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
@@ -1651,6 +1652,72 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!result.ok || choice !== "update") return result;
         recordRange("Use changed range", result.range, focus);
         return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /** #2239: exact original words, one queued batch and one history entry. */
+    restoreCue(intent, views, label, { undoFocus = null, redoFocus = null } = {}) {
+      return run(async () => {
+        group = null;
+        if (!read().writable) return refuse("The script is not editable.");
+        let invalid;
+        const build = script => {
+          if (!read().writable) throw Error("The script is no longer editable.");
+          const result = resolveExtraCueRestore(script, intent, newId);
+          if (!result.ok) { invalid = result; throw Error(result.message); }
+          if (views.length) {
+            const view = views[0], use = savedRangeUse(script, view.occurrenceId);
+            if (views.length !== 1 || view.occurrenceId?.toLowerCase() !== intent.source.id.toLowerCase() ||
+                !use || use.pin.researchProjectId !== view.researchProjectId || use.pin.clipId !== view.clipId ||
+                use.pin.clipVersion !== view.saved?.clipVersion)
+              throw Error("The reviewed Research range does not belong to this saved visual.");
+          }
+          return result.batch;
+        };
+        if (views.length) {
+          const [first, ...others] = views;
+          const result = await (live ? liveRangeChoice : rangeChoice)("update", first, {
+            views: others, build: script => build(script).operations,
+          });
+          if (!result.ok) {
+            const message = result.message ?? rangeRefusal(result.failure);
+            // Nothing was saved, and Sorting asks for the words instead.
+            if (invalid?.chooseDestination || result.failure === "destination") return { ok: false, chooseDestination: true, message };
+            return refuse(message);
+          }
+          recordRange(label, result.range, undoFocus, redoFocus);
+          changed();
+          return { ok: true, document, focus: redoFocus };
+        }
+        if (!await (live ? takeSettledHead() : acknowledged()) || !read().writable)
+          return refuse("Finish saving the script before restoring the visual.");
+        const prior = document;
+        let batch;
+        try { batch = build(prior); }
+        catch (error) { return invalid ?? refuse(error.message); }
+        try {
+          // This is a stateless, authorized replay. No save happens if either
+          // the insertion or the subsequent attachment is refused.
+          const response = await send(`/authoring/projects/${projectId}/sorting-trial`, "POST", {
+            expectedRevision: revision, expectedDigest: digest, operations: [batch], action: "accept", outcome: "all",
+          });
+          if (live && latest() !== prior) throw scriptMoved;
+          if (response.status === 409 && live) throw scriptMoved;
+          const result = await response.json();
+          if (live && latest() !== prior) throw scriptMoved;
+          if (!read().writable || blocked()) return refuse("The script is no longer editable.");
+          if (result?.diagnostics?.[0]?.code === "RESTORE_CUTAWAY_CHANGED")
+            return { ok: false, chooseDestination: true, message: result.diagnostics[0].message };
+          if (!response.ok || !matchesExtraCueRestore(prior, batch, result))
+            return refuse(result?.diagnostics?.[0]?.message || "The visual restore was refused or could not be verified.");
+          commit({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus },
+            live ? savedContent(result.document) : result.document);
+          changed();
+          if (!await acknowledged()) return { ok: false, committed: true, focus: redoFocus, message: read().message };
+          return { ok: true, document, focus: redoFocus, undoToken: undoEpoch };
+        } catch (error) {
+          if (error === scriptMoved) throw error;
+          return refuse(error.message || "The visual restore could not be applied.");
+        }
       });
     },
     /** #2229: Restore with Use current. The reviewed ranges and the placement are one saved revision and one Undo. */

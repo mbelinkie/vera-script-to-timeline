@@ -83,6 +83,15 @@ function rowCommand(value: unknown): RowEditCommandV2 {
   }
 }
 
+/** #2239: the On Camera words inside a visual that Restore puts back. References only, like the rest. */
+function cutaways(value: unknown): { startTokenId: string; endTokenId: string }[] {
+  if (!Array.isArray(value) || value.length > MAX_OPERATIONS) throw invalid();
+  return value.map((item: unknown) => {
+    const range = exact(item, ["startTokenId", "endTokenId"]);
+    return { startTokenId: id(range.startTokenId), endTokenId: id(range.endTokenId) };
+  });
+}
+
 function operation(value: unknown): ResearchFollowUpOperation {
   if (value === null || typeof value !== "object" || (value as { kind?: unknown }).kind !== "visual") {
     const data = exact(value, ["kind", "command"]);
@@ -90,11 +99,12 @@ function operation(value: unknown): ResearchFollowUpOperation {
     return { kind: "command", command: rowCommand(data.command) };
   }
   const data = exact(value, ["kind", "command", "expectedSequenceVersion"]);
-  const command = exact(data.command, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]);
+  const command = exact(data.command, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"], ["restoreCutaways"]);
   if (command.kind !== "attach_visual_to_words") throw invalid();
   return { kind: "visual", expectedSequenceVersion: requireRevision(data.expectedSequenceVersion),
     command: { kind: "attach_visual_to_words", blockId: id(command.blockId), slotId: id(command.slotId),
-      startTokenId: id(command.startTokenId), endTokenId: id(command.endTokenId) } };
+      startTokenId: id(command.startTokenId), endTokenId: id(command.endTokenId),
+      ...(command.restoreCutaways === undefined ? {} : { restoreCutaways: cutaways(command.restoreCutaways) }) } };
 }
 
 /** A closed, rebuilt value: nothing the browser added survives. */
