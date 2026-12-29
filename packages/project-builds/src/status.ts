@@ -384,6 +384,9 @@ export class ProjectBuildStatusService {
         return;
       }
       assertLease(dispatch, agentId, epoch, now);
+      if (!await verifiedPins(db, projectId, frozen.pins, this.sources)) {
+        throw new BuildServiceError("source_unverified", 409);
+      }
       const status = report.refusal ? "refused" : "plan_ready";
       await db.query("INSERT INTO stt_update_plans(project_id,job_id,result) VALUES($1,$2,$3)",
         [projectId, jobId, result]);
@@ -404,15 +407,16 @@ export class ProjectBuildStatusService {
         "SELECT result FROM stt_update_plans WHERE project_id=$1 AND job_id=$2", [projectId, jobId],
       )).rows[0]?.result ?? null;
       const now = checkedNow(this.clock);
-      const target = stored?.baseline && stored.timelineDigest ? (await db.query(
+      const target = stored ? (await db.query(
         "SELECT 1 FROM stt_update_plan_observations o JOIN stt_project_build_agents a " +
         "ON a.project_id=o.project_id AND a.id=o.agent_id AND a.revoked_at IS NULL " +
         "WHERE o.project_id=$1 AND o.agent_id=$2 AND o.document_id=$3 " +
-        "AND o.baseline_id=$4 AND o.timeline_name=$5 AND o.timeline_digest=$6 AND o.observed_at>$7",
-        [projectId, dispatch.assigned_agent_id, frozen.row.document_id, stored.baseline.id,
-          stored.baseline.timelineName, stored.timelineDigest, new Date(Date.parse(now) - LEASE_MS).toISOString()],
+        "AND o.baseline_id IS NOT DISTINCT FROM $4 AND o.timeline_name IS NOT DISTINCT FROM $5 " +
+        "AND o.timeline_digest IS NOT DISTINCT FROM $6 AND o.observed_at>$7",
+        [projectId, dispatch.assigned_agent_id, frozen.row.document_id, stored.baseline?.id ?? null,
+          stored.baseline?.timelineName ?? null, stored.timelineDigest, new Date(Date.parse(now) - LEASE_MS).toISOString()],
       )).rows.length > 0 : false;
-      const outOfDate = !await stillCurrent(db, frozen.row) || (dispatch.status === "plan_ready" && !target);
+      const outOfDate = !await stillCurrent(db, frozen.row) || (stored !== null && !target);
       return { status: outOfDate ? "out_of_date" : dispatch.status, plan: stored };
     });
   }

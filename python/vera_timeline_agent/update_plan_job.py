@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ from . import timeline_update_native as native
 from .build_jobs import BuildJobError, NeedsAction, UncertainResult
 from .build_stage_receipt import hash_file
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
-from .timeline_baseline import RECORD_NAME, Baseline, load_baseline
+from .timeline_baseline import RECORD_NAME, load_baseline
 from .workflow_v2 import WorkflowV2Error, _current_readback_target
 
 _LOCAL_PATH = re.compile(r"(?:file://|(?:^|[\s\x27\x22(])(?:/[^\s]|[A-Za-z]:[\\/]))")
@@ -41,7 +42,11 @@ class RememberedBaseline:
     id: str
     folder: Path
     timeline_name: str
+    project_name: str
+    project_uid: str
+    timeline_uid: str
     files: dict[str, str]
+    verified_at_ns: int
 
     def public(self) -> dict[str, str]:
         return {"id": self.id, "timelineName": self.timeline_name}
@@ -54,13 +59,11 @@ class UpdateBaselines:
     def _path(self, project_id: str, document_id: str) -> Path:
         return self.root / (_key(project_id, document_id) + ".json")
 
-    def remember(self, folder: Path) -> None:
+    def remember(self, folder: Path, *, verified_at_ns: int | None = None) -> None:
         """Register a baseline only after a build or update verified it."""
         baseline = load_baseline(folder, allow_missing_media=True)
-        project_id, document_id = (
-            baseline.document["projectId"],
-            baseline.document["id"],
-        )
+        project_id = baseline.document["projectId"]
+        document_id = baseline.document["id"]
         path = self._path(project_id, document_id)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         files = {
@@ -68,29 +71,55 @@ class UpdateBaselines:
             for name in ("row-timeline-map.json", "v2-attestation.json", RECORD_NAME)
             if (baseline.root / name).exists()
         }
-        previous = self.get(project_id, document_id)
-        if previous and previous.folder == baseline.root and files == previous.files:
-            return
+        when = (
+            verified_at_ns
+            if verified_at_ns is not None
+            else (baseline.root / "row-timeline-map.json").stat().st_mtime_ns
+        )
+        descriptor = os.open(
+            path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
+        )
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            previous = self.get(project_id, document_id)
+            if previous and (
+                previous.verified_at_ns > when
+                or (previous.folder == baseline.root and previous.files == files)
+            ):
+                return
+            self._replace(
+                path,
+                {
+                    "id": str(uuid4()),
+                    "projectId": project_id,
+                    "documentId": document_id,
+                    "folder": str(baseline.root),
+                    "timelineName": baseline.saved["timelineName"],
+                    "projectName": baseline.saved["projectName"],
+                    "resolveProjectId": baseline.saved["resolveProjectId"],
+                    "timelineId": baseline.saved["timelineId"],
+                    "files": files,
+                    "verifiedAtNs": when,
+                },
+            )
+        finally:
+            os.close(descriptor)
+
+    def _replace(self, path: Path, value: dict[str, Any]) -> None:
         with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as file:
             temporary = Path(file.name)
             try:
-                file.write(
-                    json.dumps(
-                        {
-                            "id": str(uuid4()),
-                            "projectId": project_id,
-                            "documentId": document_id,
-                            "folder": str(baseline.root),
-                            "timelineName": baseline.saved["timelineName"],
-                            "files": files,
-                        }
-                    ).encode()
-                )
+                file.write(json.dumps(value).encode())
                 file.flush()
                 os.fsync(file.fileno())
                 os.replace(temporary, path)
             finally:
                 temporary.unlink(missing_ok=True)
+        descriptor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
 
     def get(self, project_id: str, document_id: str) -> RememberedBaseline | None:
         path = self._path(project_id, document_id)
@@ -102,7 +131,11 @@ class UpdateBaselines:
             record["id"],
             Path(record["folder"]),
             record["timelineName"],
+            record["projectName"],
+            record["resolveProjectId"],
+            record["timelineId"],
             record["files"],
+            record["verifiedAtNs"],
         )
 
     def documents(self, project_id: str) -> list[str]:
@@ -131,21 +164,20 @@ class UpdatePlanJob:
         self.resolve_factory = resolve_factory
         self.prepared_inputs = prepared_inputs
 
-    def _target(self, baseline: Baseline) -> tuple[str | None, str | None]:
+    def _target(self, baseline: RememberedBaseline) -> tuple[str | None, str | None]:
         try:
             resolve = self.resolve_factory()
         except _PLAN_ERRORS:
             return None, "resolve_closed"
         if resolve is None:
             return None, "resolve_closed"
-        saved = baseline.saved
         try:
             _, timeline, _, _ = _current_readback_target(
                 resolve,
-                project_name=saved["projectName"],
-                timeline_name=saved["timelineName"],
-                project_uid=saved["resolveProjectId"],
-                timeline_uid=saved["timelineId"],
+                project_name=baseline.project_name,
+                timeline_name=baseline.timeline_name,
+                project_uid=baseline.project_uid,
+                timeline_uid=baseline.timeline_uid,
             )
         except WorkflowV2Error:
             return None, "another_timeline_open"
@@ -169,19 +201,8 @@ class UpdatePlanJob:
                 for name, digest in remembered.files.items()
             ):
                 return observation, "baseline_unavailable"
-            baseline = load_baseline(remembered.folder, allow_missing_media=True)
-            if (
-                baseline.document["projectId"],
-                baseline.document["id"],
-                baseline.saved["timelineName"],
-            ) != (
-                project_id,
-                document_id,
-                remembered.timeline_name,
-            ):
-                return observation, "baseline_unavailable"
             with exclusive_resolve_build():
-                observation["timelineDigest"], refusal = self._target(baseline)
+                observation["timelineDigest"], refusal = self._target(remembered)
             return observation, refusal
         except (*_PLAN_ERRORS, KeyError, TypeError):
             return observation, "baseline_unavailable"

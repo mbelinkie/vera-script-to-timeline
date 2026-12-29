@@ -2767,3 +2767,6 @@ def test_app_plan_reuses_cli_decisions_and_replays_without_resolve_writes(
     assert "reframed by hand in Resolve" in first["rows"][0]["reason"]
     assert pickle.dumps(project) == before
     assert (case.baseline / "row-timeline-map.json").read_bytes() == baseline_bytes
+    project.current = Timeline(project, "Other", "other-uid", 30)
+    assert agent().poll() == [JOB]
+    assert transport.observations[-1]["timelineDigest"] is None

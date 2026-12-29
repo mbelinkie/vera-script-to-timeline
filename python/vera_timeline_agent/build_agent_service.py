@@ -304,6 +304,7 @@ class LoopbackBuildTransport:
         self._base = base_url
         self._credentials = credentials
         self._opener = build_opener(ProxyHandler({}), _NoRedirect())
+        self.refresh_plan_targets: Callable[[], None] | None = None
 
     def _call(
         self,
@@ -401,6 +402,8 @@ class LoopbackBuildTransport:
             raise AgentTransportRefusal("Resolve check not recorded")
 
     def poll(self) -> list[str]:
+        if self.refresh_plan_targets is not None:
+            self.refresh_plan_targets()
         jobs = self._call("GET", self._root() + "/queue").get("jobIds")
         if not isinstance(jobs, list) or len(jobs) > 50:
             raise AgentTransportRefusal("invalid queue response")
@@ -813,6 +816,8 @@ class LocalBuildAgentService:
         self.accepted_source_roots = accepted_source_roots
         self.ordinary_pdf = ordinary_pdf
         self.update_plans = update_plans or UpdatePlanJob()
+        if isinstance(self.transport, LoopbackBuildTransport):
+            self.transport.refresh_plan_targets = self._refresh_plan_targets
         if bool(self.ports) != bool(self.adapter_versions):
             raise AgentTransportRefusal("no independently pinned local adapters")
         if self.ports and any(
@@ -821,13 +826,17 @@ class LocalBuildAgentService:
             raise AgentTransportRefusal("unrequested render or delivery adapter")
         self.store = BuildJobStore(self.root / "jobs")
 
-    def poll(self) -> list[str]:
+    def _refresh_plan_targets(self) -> None:
         """Refresh plan targets during the existing queue poll."""
         observe = getattr(self.transport, "observe_update_plan_target", None)
         if callable(observe):
             for document_id in self.update_plans.baselines.documents(self.project_id):
                 with suppress(AgentTransportRefusal):
                     observe(self.update_plans.observe(self.project_id, document_id))
+
+    def poll(self) -> list[str]:
+        if not isinstance(self.transport, LoopbackBuildTransport):
+            self._refresh_plan_targets()
         return self.transport.poll()
 
     def _run_plan(
@@ -937,6 +946,20 @@ class LocalBuildAgentService:
         result = saved["result"]
         report(job_id, epoch, result)
         return "refused" if result["refusal"] else "plan_ready"
+
+    def _remember_verified_timeline(self, folder: Path) -> None:
+        result = folder / "building_resolve_timeline" / "native-result.json"
+        row_map = json.loads(result.read_bytes()).get("rowTimelineMap")
+        if isinstance(row_map, dict):
+            _immutable(
+                folder / "row-timeline-map.json",
+                canonical_json_bytes(row_map),
+                _MAX_MEDIA_DEPENDENCIES,
+            )
+            verified = folder / "verifying_timeline" / "native-readback.json"
+            self.update_plans.baselines.remember(
+                folder, verified_at_ns=verified.stat().st_mtime_ns
+            )
 
     def run_one(
         self,
@@ -1332,6 +1355,11 @@ class LocalBuildAgentService:
                 return "needs_action"
         requested = [s["name"] for s in before["stages"] if s["status"] == "requested"]
         if not requested:
+            if isinstance(verify_port, VerifyStudioStagePort) and any(
+                item["name"] == "verifying_timeline" and item["status"] == "complete"
+                for item in before["stages"]
+            ):
+                self._remember_verified_timeline(snapshot.write_root / local_job)
             return str(before["status"])
         stage = str(requested[0])
         if (
@@ -1360,17 +1388,7 @@ class LocalBuildAgentService:
             if stage == "verifying_timeline" and isinstance(
                 verify_port, VerifyStudioStagePort
             ):
-                folder = snapshot.write_root / local_job
-                result = folder / "building_resolve_timeline" / "native-result.json"
-                # Injected proofs can omit a row map. Only remember actual v2 baselines.
-                row_map = json.loads(result.read_bytes()).get("rowTimelineMap")
-                if isinstance(row_map, dict):
-                    _immutable(
-                        folder / "row-timeline-map.json",
-                        canonical_json_bytes(row_map),
-                        _MAX_MEDIA_DEPENDENCIES,
-                    )
-                    self.update_plans.baselines.remember(folder)
+                self._remember_verified_timeline(snapshot.write_root / local_job)
             self.transport.progress(job_id, epoch, stage, "running", digest, None)
             if stage in ("verifying_import_package", "verifying_timeline"):
                 # The remote status remains unverified unless a real trusted
