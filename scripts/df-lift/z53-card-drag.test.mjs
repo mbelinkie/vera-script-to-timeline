@@ -254,6 +254,59 @@ test("a picked clip can go in a gap of its own (#1259)", async () => {
   assert.deepEqual(sent, [["/authoring/research-insert", { kind: "gap", destination: { ...gap } }]]);
 });
 
+test("a picked still uses one gap save, one Undo and one Redo, and refuses a stale save", async () => {
+  const { captureGapTarget, captureStillCard } = await import("../../packages/project-service-host/browser/next/z53-card-drag-model.js");
+  const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
+  const model = doc(), still = { researchProjectId: fresh(1), itemId: fresh(2), itemVersion: 3 };
+  const catalog = { status: "available", projectId: still.researchProjectId, stills: [still] };
+  model.activeDraft.blocks.forEach((block, index) => { block.id = fresh(200 + index); });
+  const [first, second] = model.activeDraft.blocks;
+  const gap = { sectionId: null, afterRowId: first.id, beforeRowId: second.id };
+  const destination = captureGapTarget(model, gap);
+  const source = captureStillCard(model, catalog, still);
+  const placed = structuredClone(model);
+  placed.rowEditRevision = 1;
+  placed.activeDraft.blocks.splice(1, 0, {
+    type: "visual_only", id: fresh(2010), payload: { ...picture(fresh(2011)), researchStill: still },
+    visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+  });
+  const digest = revision => "sha256:" + String(revision).repeat(64);
+  for (const stale of [false, true]) {
+    let saved = { document: model, revision: 1, digest: digest(1) }, writes = 0;
+    const request = async (path, options) => {
+      const body = JSON.parse(options.body);
+      if (path === "/authoring/research-still-insert") {
+        assert.deepEqual(body.placement, { kind: "gap", destination: gap });
+        assert.equal(body.expectedDocumentRevision, 0);
+        return Response.json({ ok: true, document: placed });
+      }
+      assert.equal(options.method, "PUT");
+      assert.equal(body.expectedRevision, saved.revision);
+      writes++;
+      if (stale) return Response.json({ error: "version_conflict" }, { status: 409 });
+      saved = { document: body.document, revision: saved.revision + 1, digest: digest(saved.revision + 1) };
+      return Response.json(saved);
+    };
+    const open = head => createScriptWriter({ projectId: model.projectId, head, headers: {}, request });
+    const writer = open(saved);
+    const result = await writer.drag({ kind: "library-picker", media: "still", catalog, source, destination });
+    assert.equal(result.ok, !stale);
+    assert.equal(writes, 1);
+    const reloaded = open(JSON.parse(JSON.stringify(saved)));
+    assert.deepEqual(reloaded.read().document, stale ? model : placed);
+    if (stale) continue;
+    assert.deepEqual(writer.read().undo, [{ label: "Add still image" }]);
+    assert.equal((await writer.undo()).ok, true);
+    await writer.settled();
+    assert.deepEqual(saved.document, model);
+    assert.equal(writes, 2);
+    assert.equal((await writer.redo()).ok, true);
+    await writer.settled();
+    assert.deepEqual(saved.document, placed);
+    assert.equal(writes, 3);
+  }
+});
+
 test("#2226 Library picker sends exactly one authorized insert and one save; stale and refused choices never save", async () => {
   const { capturePickerTarget, captureStillCard } = await import("../../packages/project-service-host/browser/next/z53-card-drag-model.js");
   const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
