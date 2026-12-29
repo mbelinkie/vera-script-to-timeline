@@ -77,14 +77,14 @@ async function assertInert(root, page) {
   await page.mouse.move(0, 0);
   for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
-  assert.equal(await note(root.locator("[data-addsec]")), '"Not available yet"');
+  assert.equal(await note(root.locator("[data-addsec]")), null);
   await root.locator("[data-hidedone]").hover();
   assert.equal(await note(root.locator("[data-hidedone]")), '"Not available yet"');
   await page.mouse.move(0, 0);
   await root.locator("[data-addnote]").focus();
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
-  for (const control of await root.locator("[data-addnote], [data-addnotemenu], [data-secnote], [data-secclip]").all()) {
+  for (const control of await root.locator("[data-addnote], [data-addnotemenu], [data-addsec], [data-secmorest], [data-secnote], [data-secclip]").all()) {
     assert.equal(await control.getAttribute("data-z44-unwired"), null);
     assert.equal(await control.isEnabled(), true);
   }
@@ -98,6 +98,20 @@ async function assertInert(root, page) {
   await root.locator("[data-addmenu]").waitFor({ state: "detached" });
   assert.equal(await menuTrigger.getAttribute("aria-expanded"), "false");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
+  await root.locator("[data-addsec]").click();
+  const newTitle = root.locator("[data-secnew]");
+  await newTitle.fill("Discard section draft");
+  await newTitle.press("Escape");
+  await newTitle.waitFor({ state: "detached" });
+  for (const trigger of await root.locator("[data-secmorest]").all()) {
+    await trigger.click();
+    await root.locator("[data-secact=rename]").click();
+    const title = root.locator("[data-secren]");
+    await title.fill("Discard rename draft");
+    await title.press("Escape");
+    await title.waitFor({ state: "detached" });
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+  }
   for (const control of await root.locator("[data-addnote], [data-secnote]").all()) {
     await control.focus();
     assert.equal(await note(control), null);

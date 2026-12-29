@@ -1240,3 +1240,232 @@ it("#2429 folds only a note's descendants with click, Enter and Space, independe
     expect(await saved()).toEqual(before);
   });
 }, 120_000);
+
+// Keep the same commit-to-ready bound on both the ordinary reload control and
+// the action journey. If it expires, distinguish an error page from an app still loading.
+async function reloadStashSection(page: Page, sectionId: string, errors: string[]) {
+  const began = Date.now();
+  await page.reload({ waitUntil: "commit" });
+  try {
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      frame: document.querySelector("#next-frame")?.getAttribute("data-state"),
+      status: document.querySelector("#next-status")?.textContent,
+      readyState: document.readyState,
+    })).catch(() => null);
+    throw new Error(`Stash reload after ${Date.now() - began}ms: ${JSON.stringify({ state, errors })}`, { cause: error });
+  }
+  await page.locator(`[data-sechead="${sectionId}"]`).filter({ hasText: "Ideas" }).waitFor();
+}
+
+// #2268: a saved named section must also reload on the unwired baseline.
+// This control uses the same persisted section shape without depending on the new UI.
+it("#2268 reloads a previously saved named Stash section", async () => {
+  await studio(["Script stays"], async ({ h, open, errors }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const before = await saved(), sectionId = randomUUID();
+    const result = applyRowEditV2(before.document, before.document.rowEditRevision ?? 0,
+      { kind: "create_stash_section", sectionId, title: "Ideas" });
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document: result.document });
+    const persisted = await saved();
+    const page = await open("owner", "&panel=stash");
+    await page.locator(`[data-sechead="${sectionId}"]`).filter({ hasText: "Ideas" }).waitFor();
+    await reloadStashSection(page, sectionId, errors);
+    expect(await saved()).toEqual(persisted);
+  });
+}, 90_000);
+
+// #2268: named Stash sections use the real saved writer, not a local-only heading.
+it("#2268 creates, renames and removes empty Stash sections with cancellation and one Undo each", async () => {
+  await studio(["Script stays"], async ({ h, open, errors }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const sections = async () => (await saved()).document.stashSections ?? [];
+    const page = await open("owner", "&panel=stash");
+    const add = page.locator("[data-addsec]"), draft = page.locator("[data-secnew]");
+    const before = await saved();
+    await add.click();
+    await draft.fill("Discard this");
+    await draft.press("Escape");
+    await draft.waitFor({ state: "detached" });
+    expect(await saved()).toEqual(before);
+    await add.click();
+    await draft.fill("  ");
+    await draft.press("Enter");
+    await draft.waitFor({ state: "detached" });
+    expect(await saved()).toEqual(before);
+
+    await add.click();
+    await draft.fill("  Ideas  ");
+    await draft.press("Enter");
+    await expect.poll(async () => (await sections()).map(s => s.title)).toEqual(["Ideas"]);
+    const id = (await sections())[0]!.id;
+    const heading = page.locator(`[data-sechead="${id}"]`);
+    const menu = page.locator(`[data-secmorest="${id}"]`);
+    await heading.waitFor();
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([]);
+    await heading.waitFor({ state: "detached" });
+
+    await add.click();
+    await draft.fill("Ideas");
+    await draft.press("Enter");
+    await expect.poll(async () => (await sections()).map(s => s.title)).toEqual(["Ideas"]);
+    const renamedId = (await sections())[0]!.id;
+    const act = async (action: string) => {
+      await page.locator(`[data-secmorest="${renamedId}"]`).click();
+      await page.locator(`[data-secact="${action}"]`).click();
+    };
+    const title = page.locator(`[data-secren="${renamedId}"]`);
+    const sectionMenu = page.locator(`[data-secmorest="${renamedId}"]`);
+    await sectionMenu.click();
+    await page.locator('[data-secact="rename"]').waitFor();
+    await page.keyboard.press("ArrowDown");
+    expect(await page.locator('[data-secact="delete"]').evaluate(node => node === document.activeElement)).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-secmenust]").waitFor({ state: "detached" });
+    expect(await sectionMenu.evaluate(node => node === document.activeElement)).toBe(true);
+    await act("rename");
+    await title.fill("Discard rename");
+    await title.press("Escape");
+    await title.waitFor({ state: "detached" });
+    expect((await sections())[0]!.title).toBe("Ideas");
+    await act("rename");
+    await title.fill("Next steps");
+    await title.press("Enter");
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Next steps", rowIds: [] }]);
+    await title.waitFor({ state: "detached" });
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
+    await page.locator(`[data-sechead="${renamedId}"]`).filter({ hasText: "Ideas" }).waitFor();
+    await act("rename");
+    await title.fill("Saved on blur");
+    await title.press("Tab");
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Saved on blur", rowIds: [] }]);
+    await title.waitFor({ state: "detached" });
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
+    await page.locator(`[data-sechead="${renamedId}"]`).filter({ hasText: "Ideas" }).waitFor();
+
+    // A single click on the next Stash control must survive both a no-op blur
+    // and an acknowledged rename that remounts the panel.
+    await act("rename");
+    await add.click();
+    await draft.waitFor();
+    expect(await title.count()).toBe(0);
+    expect((await sections())[0]!.title).toBe("Ideas");
+    await draft.press("Escape");
+    await act("rename");
+    await title.fill("Saved on click");
+    await add.click();
+    await draft.waitFor();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Saved on click", rowIds: [] }]);
+    await draft.press("Escape");
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
+    await page.locator(`[data-sechead="${renamedId}"]`).filter({ hasText: "Ideas" }).waitFor();
+
+    await act("delete");
+    await expect.poll(sections).toEqual([]);
+    expect(await page.locator("[data-z44-section-confirm]").count()).toBe(0);
+    await undoFocused(page);
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
+    // A server-side revision can become visible before the Undo redraw finishes.
+    // Reload the acknowledged, rendered heading, not a page still doing Undo work.
+    await page.locator(`[data-sechead="${renamedId}"]`).filter({ hasText: "Ideas" }).waitFor();
+    await page.locator('#next-frame[data-save="saved"]').waitFor();
+    const beforeReload = await saved();
+    await reloadStashSection(page, renamedId, errors);
+    await sectionMenu.waitFor();
+    expect(await menu.count()).toBe(0);
+    expect(await saved()).toEqual(beforeReload);
+
+    // A refused blur must release the overlay and preserve the unsaved title
+    // in the existing pending-input status rather than hide the heading.
+    await page.route("**/authoring/command", async route => {
+      const body = route.request().postDataJSON() as { command?: { kind?: string } };
+      if (body.command?.kind === "rename_stash_section")
+        await route.fulfill({ status: 403, json: { error: "action_not_allowed" } });
+      else await route.continue();
+    });
+    await act("rename");
+    await title.fill("Keep this refused title");
+    await title.press("Tab");
+    await title.waitFor({ state: "detached" });
+    await expect.poll(() => page.locator("#next-status").innerText()).toContain("Keep this refused title");
+    expect((await sections())[0]!.title).toBe("Ideas");
+    await page.unroute("**/authoring/command");
+    await sectionMenu.click();
+    await page.locator("[data-secmenust]").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("[data-secmenust]").waitFor({ state: "detached" });
+  });
+}, 90_000);
+
+it("#2268 confirms populated deletion even when folded, preserves nesting and IDs, and refuses Viewer commands", async () => {
+  await studio(["Script stays"], async ({ h, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved(), sectionId = randomUUID();
+    const loose = narration("Loose"), parent = narration("Parent"), child = narration("Child");
+    let edited = start.document;
+    const apply = (command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      edited = result.document;
+    };
+    apply({ kind: "create_stash_section", sectionId, title: "Later" });
+    apply({ kind: "create_stash_note", row: loose, bundleId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null });
+    apply({ kind: "create_stash_note", row: parent, bundleId: randomUUID(), sectionId, parentRowId: null, afterRowId: null });
+    apply({ kind: "create_stash_note", row: child, bundleId: randomUUID(), sectionId, parentRowId: parent.id, afterRowId: null });
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: edited });
+    const before = await saved();
+    const page = await open("owner", "&panel=stash");
+    const viewer = await open("viewer", "&panel=stash");
+    expect(await viewer.locator("[data-addsec], [data-secmorest]").count()).toBe(0);
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    for (const command of [
+      { kind: "create_stash_section", sectionId: randomUUID(), title: "Not allowed" },
+      { kind: "rename_stash_section", sectionId, title: "Not allowed" },
+      { kind: "delete_stash_section", sectionId },
+    ]) {
+      const denied = await h.request("/authoring/command", "viewer", {
+        method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+        body: JSON.stringify({ document: before.document, command }),
+      });
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    }
+    expect(await saved()).toEqual(before);
+    await page.locator(`[data-sechead="${sectionId}"]`).click();
+    await page.locator(`[data-sitem="${parent.id}"]`).waitFor({ state: "detached" });
+    const remove = async () => {
+      await page.locator(`[data-secmorest="${sectionId}"]`).click();
+      await page.locator('[data-secact="delete"]').click();
+    };
+    const confirm = page.locator("[data-z44-section-confirm]");
+    await remove();
+    await confirm.waitFor();
+    expect(await confirm.innerText()).toContain("2 items will move to the top of Stash");
+    await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+    await confirm.waitFor({ state: "detached" });
+    expect(await saved()).toEqual(before);
+
+    await remove();
+    await confirm.locator("[data-z44-confirm-delete]").click();
+    await expect.poll(async () => (await saved()).document.stashSections ?? []).toEqual([]);
+    const after = (await saved()).document;
+    expect(after.stash).toEqual(before.document.stash);
+    expect(after.stashOutline?.map(e => [e.rowId, e.parentRowId, e.sectionId])).toEqual([
+      [parent.id, null, null], [child.id, parent.id, null], [loose.id, null, null],
+    ]);
+    await undoFocused(page);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await saved()).document.stashOutline).toEqual(before.document.stashOutline);
+    expect((await saved()).document.stashSections).toEqual(before.document.stashSections);
+    expect((await saved()).document.stash).toEqual(before.document.stash);
+  });
+}, 90_000);

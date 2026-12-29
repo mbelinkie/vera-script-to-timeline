@@ -604,15 +604,6 @@
       ]
     },
     {
-      "id": "stash.add-section",
-      "area": "library",
-      "control": "Add section",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2268",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
       "id": "stash.complete-item",
       "area": "library",
       "control": "Complete item",
@@ -671,15 +662,6 @@
       "area": "library",
       "control": "Add note to section",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.section-menu",
-      "area": "library",
-      "control": "Section actions",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2268",
       "sites": [
         "z44-stash.js#z44Inert"
       ]
@@ -773,6 +755,12 @@
     ],
     "library.quote.place.no-capability": [
       "z42-quotes.js#renderQuoteCard"
+    ],
+    "stash.add-section.read-only": [
+      "z44-stash.js#z44Inert"
+    ],
+    "stash.section-menu.read-only": [
+      "z44-stash.js#z44Inert"
     ],
     "stash.item-menu.read-only": [
       "z44-stash.js#z44Inert"
