@@ -16,7 +16,7 @@ type Decision = Awaited<ReturnType<ProjectAuthorizationService["authorizeInTrans
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
 export type BuildStatus = "blocked" | "queued" | "leased" | "running" | "needs_action" |
   "stale_snapshot" | "waiting_reconcile" | "ready_to_import" | "import_confirmed" |
-  "verified_package" | "verified_native" | "refused" | "failed" | "cancelled";
+  "verified_package" | "verified_native" | "plan_ready" | "refused" | "failed" | "cancelled";
 
 export class BuildServiceError extends Error {
   override readonly name = "BuildServiceError";
@@ -72,6 +72,7 @@ export interface FrozenRow {
   submitted_by: string;
   request_digest: string;
   build_class: BuildIntent["buildClass"];
+  job_kind: "build" | "update_plan";
   mode: BuildIntent["mode"];
   expected_revision: number | string;
   document_id: string;
@@ -175,7 +176,7 @@ export function snapshotFingerprint(
   row: Pick<FrozenRow, "project_id" | "target_id" | "submitted_by" |
     "build_class" | "mode" | "expected_revision" | "document_id" |
     "document_json" | "document_digest" | "settings_revision" |
-    "settings_json" | "settings_digest" | "source_kind" | "checkpoint_id" | "production_notes_json">,
+    "settings_json" | "settings_digest" | "job_kind" | "source_kind" | "checkpoint_id" | "production_notes_json">,
   pins: readonly SourcePin[],
 ): string {
   return fingerprint({
@@ -185,6 +186,7 @@ export function snapshotFingerprint(
     documentDigest: row.document_digest, settingsRevision: safeNumber(row.settings_revision),
     settingsJson: row.settings_json, settingsDigest: row.settings_digest,
     selectedSources: pins,
+    ...(row.job_kind === "update_plan" && { jobKind: row.job_kind }),
     // Rows older than migration 006 keep the digest they were stored with.
     ...(row.source_kind === null ? {} : { sourceKind: row.source_kind, checkpointId: row.checkpoint_id }),
     // A build without production notes keeps the digest it always had.
@@ -196,7 +198,7 @@ export async function loadFrozen(db: SqlClient, projectId: string, jobId: string
   row: FrozenRow; pins: SourcePin[];
 }> {
   const result = await db.query<FrozenRow>(
-    "SELECT id,project_id,target_id,submitted_by,request_digest,build_class,mode," +
+    "SELECT id,project_id,target_id,submitted_by,request_digest,build_class,mode,job_kind," +
       "expected_revision,document_id,document_json,document_digest,settings_revision," +
       "settings_json,settings_digest,snapshot_digest,source_kind,checkpoint_id,production_notes_json," +
       "submitter_membership_version,submitter_admission_generation::text FROM stt_build_submissions " +
@@ -539,6 +541,7 @@ export class ProjectBuildSubmissionService {
         const row = {
           project_id: projectId, target_id: targetId, submitted_by: actorId,
           build_class: intent.buildClass, mode: intent.mode,
+          job_kind: intent.buildClass === "preview" ? intent.jobKind ?? "build" : "build" as const,
           expected_revision: intent.expectedRevision, document_id: source.document_id,
           document_json: source.document_json, document_digest: source.content_digest,
           settings_revision: safeNumber(settings.settings_revision),
@@ -553,14 +556,14 @@ export class ProjectBuildSubmissionService {
           "INSERT INTO stt_build_submissions(id,project_id,target_id,submitted_by,idempotency_key," +
             "request_digest,build_class,mode,expected_revision,document_id,document_json," +
             "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at,source_kind,checkpoint_id," +
-            "production_notes_json,submitter_membership_version,submitter_admission_generation) " +
-            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)",
+            "production_notes_json,submitter_membership_version,submitter_admission_generation,job_kind) " +
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)",
           [jobId, projectId, targetId, actorId, intent.idempotencyKey, requestDigest,
             row.build_class, row.mode, row.expected_revision, row.document_id, row.document_json,
             row.document_digest, row.settings_revision, row.settings_json,
             row.settings_digest, snapshotDigest, now, row.source_kind, row.checkpoint_id, row.production_notes_json,
             // The column refuses 0, so an unversioned decision can never be stored.
-            decision.membershipVersion ?? 0, decision.admissionGeneration ?? null],
+            decision.membershipVersion ?? 0, decision.admissionGeneration ?? null, row.job_kind],
         );
         for (const pin of intent.selectedSources) {
           await db.query(

@@ -101,6 +101,7 @@ describe("forward-only checksum-pinned build schema", () => {
       "stt_build_bar_results",
       "stt_resolve_checks", "stt_resolve_computers", "stt_resolve_items",
       "stt_build_requests",
+      "stt_update_plans", "stt_update_plan_observations",
     ].sort());
     const receipts = await db.query<{ checksum: string; version: number }>(
       "SELECT encode(checksum,'hex') AS checksum,schema_version AS version " +
@@ -157,7 +158,7 @@ describe("forward-only checksum-pinned build schema", () => {
       [BUILD_REQUEST_EMAIL_MIGRATION],
     );
     expect(emailReceipt.rows[0]?.checksum).toBe(BUILD_REQUEST_EMAIL_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 11);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 12);
   });
 
   it("adds production notes to an existing database without touching old builds", async () => {

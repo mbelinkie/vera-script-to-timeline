@@ -22,6 +22,7 @@ interface BuildIntentFields {
 /** Expects the current saved script to be this revision and digest. */
 export interface PreviewBuildIntent extends BuildIntentFields {
   readonly buildClass: "preview";
+  readonly jobKind?: "update_plan";
   /** The live edit the requesting page last heard was saved. The live editor always sends it;
    * without it, the saved revision and digest alone say which script is meant. */
   readonly expectedLiveSequence?: number;
@@ -71,8 +72,10 @@ function digest(value: unknown): value is string {
 export function parseBuildIntent(raw: unknown): BuildIntent {
   if (!ownObject(raw)) throw new BuildInputRefusal();
   const live = raw.buildClass === "preview" && Object.hasOwn(raw, "expectedLiveSequence");
-  if (!exactKeys(raw, [...INTENT_KEYS, ...(raw.buildClass === "release" ? ["checkpointId"] : []),
+  const plan = Object.hasOwn(raw, "jobKind");
+  if (!exactKeys(raw, [...INTENT_KEYS, ...(plan ? ["jobKind"] : []), ...(raw.buildClass === "release" ? ["checkpointId"] : []),
         ...(live ? ["expectedLiveSequence"] : [])]) ||
+      (plan && (raw.jobKind !== "update_plan" || raw.buildClass !== "preview" || raw.mode !== "studio")) ||
       (live && (!Number.isSafeInteger(raw.expectedLiveSequence) || (raw.expectedLiveSequence as number) < 0)) ||
       (raw.buildClass !== "preview" && raw.buildClass !== "release") ||
       (raw.mode !== "free" && raw.mode !== "studio") ||
@@ -117,6 +120,7 @@ export function parseBuildIntent(raw: unknown): BuildIntent {
   };
   if (raw.buildClass === "preview") {
     return Object.freeze({ buildClass: raw.buildClass, ...fields,
+      ...(plan && { jobKind: "update_plan" as const }),
       ...(live && { expectedLiveSequence: raw.expectedLiveSequence as number }) });
   }
   if (!uuid(raw.checkpointId)) throw new BuildInputRefusal();

@@ -174,6 +174,69 @@ afterEach(async () => {
   for (const db of databases.splice(0)) await db.close();
 });
 
+describe("read-only update plans", () => {
+  it("uses Studio Preview roles, frozen bytes, capability fencing, and idempotent readback", async () => {
+    const h = await buildHarness();
+    const intent = { ...h.intent([], { mode: "studio" }), jobKind: "update_plan" };
+    for (const actor of [h.editor, h.viewer, h.outsider]) {
+      await expect(h.submissions.submit(h.projectId, actor, intent)).rejects.toMatchObject({ status: 403 });
+    }
+    const job = await h.submissions.submit(h.projectId, h.producer, intent);
+    const old = await h.pair(["studio_readback_v1"]);
+    const paired = await h.pair(["studio_readback_v1", "update_plan_v1"]);
+    const agent = { ...paired, supportsUpdatePlan: true as const };
+    const status = h.status();
+    expect(await status.latestDisplay(h.projectId, h.viewer)).toBeNull();
+    expect(await status.pollQueued({ ...old, supportsUpdatePlan: true })).toEqual([]);
+    expect(await status.pollQueued(paired)).toEqual([]);
+    await expect(status.claim(paired, job.jobId)).rejects.toMatchObject({ status: 409 });
+    await expect(status.claim(old, job.jobId)).rejects.toMatchObject({ status: 409 });
+    expect(await status.pollQueued(agent)).toEqual([job.jobId]);
+    await status.claim(agent, job.jobId);
+    await expect(status.frozenForAgent(paired, job.jobId, 1)).rejects.toMatchObject({ status: 409 });
+
+    h.clock.ms += 61_000;
+    expect(await status.pollQueued(agent)).toEqual([job.jobId]);
+    await expect(status.claim(agent, job.jobId)).resolves.toMatchObject({ leaseEpoch: 2 });
+    const frozen = await status.frozenForAgent(agent, job.jobId, 2);
+    expect(frozen).toMatchObject({ jobKind: "update_plan", documentDigest: intent.expectedDigest });
+    await expect(status.inspectEvidence(agent, job.jobId, 2, "verifying_timeline", d("fake")))
+      .rejects.toMatchObject({ code: "invalid_transition" });
+
+    const baseline = { id: randomUUID(), timelineName: "Original timeline" };
+    const timelineDigest = d("open original");
+    const target = { documentId: h.document.id, baseline, timelineDigest };
+    await status.observeUpdatePlanTarget(agent, target);
+    const report = { baseline, timelineDigest, refusal: null,
+      rows: [{ rowId: "row-1", disposition: "will_update", reason: null, moves: [] }] };
+    await status.reportUpdatePlan(agent, job.jobId, 2, report);
+    await h.status().reportUpdatePlan(agent, job.jobId, 2, report);
+    await expect(status.reportUpdatePlan(agent, job.jobId, 2, { ...report, rows: [] }))
+      .rejects.toMatchObject({ code: "idempotency_conflict" });
+    const ready = await h.status().readUpdatePlan(h.projectId, h.viewer, job.jobId);
+    expect(ready).toMatchObject({ status: "plan_ready", plan: { ...report, scriptDigest: intent.expectedDigest } });
+    expect(ready.plan?.planDigest).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    await expect(status.readUpdatePlan(h.projectId, h.outsider, job.jobId)).rejects.toMatchObject({ status: 403 });
+
+    for (const changed of [{ timelineDigest: null }, { baseline: { ...baseline, id: randomUUID() } }]) {
+      await status.observeUpdatePlanTarget(agent, { ...target, ...changed });
+      await expect(status.readUpdatePlan(h.projectId, h.viewer, job.jobId)).resolves
+        .toMatchObject({ status: "out_of_date" });
+    }
+    await status.observeUpdatePlanTarget(agent, target);
+    const queued = await h.submissions.submit(h.projectId, h.producer, { ...intent, idempotencyKey: randomUUID() });
+    await h.documents.putDocument(h.projectId, h.producer, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: { ...h.document, title: "edited" },
+    });
+    await expect(status.readUpdatePlan(h.projectId, h.viewer, job.jobId)).resolves
+      .toMatchObject({ status: "out_of_date" });
+    await status.claim(agent, queued.jobId);
+    expect((await status.frozenForAgent(agent, queued.jobId, 1)).documentJson).toBe(frozen.documentJson);
+    await expect(h.submissions.submit(h.projectId, h.producer, intent))
+      .resolves.toMatchObject({ jobId: job.jobId, duplicateDelivery: true });
+  });
+});
+
 describe("saved Resolve handoff", () => {
   it("authorizes only the assigned Editor against the Producer-approved snapshot", async () => {
     const h = await buildHarness();
