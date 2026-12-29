@@ -12,6 +12,7 @@ from pathlib import Path
 from .build_jobs import BuildJobError, NeedsAction, UncertainResult
 from .build_music_warnings import publish_latest_music_warnings
 from .build_timeline_once import BuildOptions, StageTimings, build_once
+from .update_plan_job import remember_update_baseline
 
 
 def parser() -> argparse.ArgumentParser:
@@ -106,6 +107,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     timings = StageTimings(package_detail=args.package_timings)
     try:
         completed = build_once(options, timings=timings)
+        remember_update_baseline(options.output)
         for warning in completed.named_transition_cuts:
             print(f"Named transition built as cut_insufficient_handles: {warning}")
         for warning in completed.music_warnings:

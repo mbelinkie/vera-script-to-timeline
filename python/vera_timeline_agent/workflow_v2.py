@@ -3166,7 +3166,12 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_properties[event_id] = properties
         self.expected_fades[event_id] = fades
 
-    def place_event(self, event: Mapping[str, Any]) -> None:
+    def place_event(
+        self,
+        event: Mapping[str, Any],
+        *,
+        before_append: Callable[[], None] | None = None,
+    ) -> None:
         self.assert_current_target()
         source_id = cast(str, event["sourceId"])
         media = self.media_by_source.get(source_id)
@@ -3248,6 +3253,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     "recordFrame": record_range["startFrame"],
                 }
             ]
+            if before_append is not None:
+                before_append()
             placed = self.pool.AppendToTimeline(infos)
         finally:
             if marked and not media.ClearMarkInOut("video"):

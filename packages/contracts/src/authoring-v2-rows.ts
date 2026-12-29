@@ -322,7 +322,7 @@ export type RowEditCommandV2 =
   | { kind: "rename_stash_section"; sectionId: string; title: string }
   | { kind: "delete_stash_section"; sectionId: string }
   | { kind: "move_stash_rows"; rowIds: string[]; sectionId: string | null }
-  | { kind: "create_stash_note"; bundleId: string; row: NarrationBlockV2; sectionId: string | null; parentRowId: string | null; afterRowId: string | null; mode?: "default_direction" | "authored" }
+  | { kind: "create_stash_note"; bundleId: string; row: NarrationBlockV2; sectionId: string | null; parentRowId: string | null; afterRowId: string | null; mode?: "default_direction" | "authored"; atStart?: true }
   | { kind: "create_stash_clip"; bundleId: string; row: VisualOnlyBlockV2; sectionId: string | null; parentRowId: string | null; afterRowId: string | null; atStart?: true }
   /** Stash one visual (D91): lift it out of its row into a new Stash item with its source and trim. Never On Camera. */
   | { kind: "stash_visual"; rowId: string; slotId: string; bundleId: string; stashRowId: string; sectionId: string | null; parentRowId: string | null; afterRowId: string | null }
@@ -3802,11 +3802,11 @@ export function applyRowEditV2(
       const parent = entries.find((entry) => entry.rowId === command.parentRowId);
       if (!parent || parent.kind !== "note" || parent.sectionId !== command.sectionId) return refused(document, "STASH_OUTLINE_PARENT_INVALID", "Nest an item under a saved note in the same Stash section.");
     }
-    if (command.kind === "create_stash_clip" && Object.hasOwn(command, "atStart") &&
+    if (Object.hasOwn(command, "atStart") &&
         (command.atStart !== true || command.afterRowId !== null)) {
       return refused(document, "STASH_OUTLINE_SLOT_INVALID", "Choose an exact start or sibling position.");
     }
-    const first = command.kind === "create_stash_clip" && command.atStart
+    const first = command.atStart
       ? entries.findIndex((entry) => entry.parentRowId === command.parentRowId && entry.sectionId === command.sectionId) : -1;
     const insertAt = first >= 0 ? first :
       outlineInsertionIndex(working, entries, command.parentRowId, command.sectionId, command.afterRowId);

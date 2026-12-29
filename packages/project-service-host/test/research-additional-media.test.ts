@@ -66,6 +66,9 @@ process.stdin.on("end", () => {
     vi.mocked(catalog.clip).mockResolvedValueOnce({ ...researchCandidate(), version: 4 });
     await refusal({}, 409, "research_pin_changed");
     await refusal({ action: "bind" }, 422, "research_binding_unsupported");
+    // Only its words were timed (#2465): the saved footage keeps playing until the new cut is taken up.
+    const timed = { ...researchCandidate(), version: 4 };
+    timed.selection = { ...timed.selection, trackId: researchId(900110), transcriptVersion: 5, timingPrecision: "word" };
     expect(authorizeTimelineProject).toHaveBeenLastCalledWith(document.projectId, "edit_document");
     await expect(readFile(trace)).rejects.toMatchObject({ code: "ENOENT" });
     for (const visual of [first, second]) {
@@ -74,6 +77,7 @@ process.stdin.on("end", () => {
       expect(descriptor.status).toBe(200);
       expect(await descriptor.json()).toMatchObject({ binding: visual.frameBinding, bound: true, bindable: false,
         savedRange: visual.visualOnlyTiming.selectedSourceRange });
+      vi.mocked(catalog.clip).mockResolvedValueOnce(timed);
       const playback = await post({ ...selector, action: "saved" });
       expect(playback.status).toBe(200);
       expect(await playback.text()).toBe("synthetic-preview");

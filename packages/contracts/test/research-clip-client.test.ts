@@ -879,6 +879,29 @@ describe("digest-bound Research cut transcript", () => {
       .rejects.toMatchObject({ status });
   });
 
+  it("reads the transcript version the cut was made from, not only the video's current one", async () => {
+    const service = fakeService(url => Response.json(url.searchParams.get("transcriptVersionId") === clock.transcriptVersionId
+      ? workspace() : { ...workspace(), transcriptVersionId: researchId(998) }));
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toMatchObject({ precision: "word" });
+    expect(service.calls.map(call => call.url.search))
+      .toEqual([`?preferredLanguage=en&transcriptVersionId=${clock.transcriptVersionId}`]);
+  });
+
+  it.each([400, 404])("asks an older Research again without the version after %s, and never uses another version's words", async status => {
+    let current: object = workspace();
+    const service = fakeService(url => url.searchParams.has("transcriptVersionId") ? serviceError(status) : Response.json(current));
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toMatchObject({ precision: "word" });
+    expect(service.calls.map(call => call.url.searchParams.has("transcriptVersionId"))).toEqual([true, false]);
+    current = { ...workspace(), transcriptVersionId: researchId(998) };
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toBeNull();
+  });
+
+  it("does not repeat the read when Research is failing", async () => {
+    const service = fakeService(() => serviceError(503));
+    await expect(client(service.request).matchedCutTranscript(pin, clock)).rejects.toThrow("could not complete");
+    expect(service.calls).toHaveLength(1);
+  });
+
   it("falls back to verified cues for unaligned words or full text for a mismatched identity", () => {
     const partial = workspace();
     partial.english.tokens[0]!.alignmentStatus = "unaligned";
