@@ -167,7 +167,9 @@ def acquire_research_cut(
         credential = token()
         if retry_deadline is not None:
             _cut_retry_time_left(retry_deadline)
-        response = _request(opener, "POST", research_base + cut_path, credential, payload)
+        response = _request(
+            opener, "POST", research_base + cut_path, credential, payload
+        )
 
         busy = False
         try:
