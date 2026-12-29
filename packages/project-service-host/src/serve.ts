@@ -487,7 +487,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))))),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
-    const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
+    const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability,
+      projectId => imports?.recordingsNeedingAttention(projectId) ?? 0);
     // It publishes from its own background job, which holds no maintenance lease.
     if (infrastructure.presenterImport && config.deploymentMode === "development-qa") {
       try {

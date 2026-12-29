@@ -460,6 +460,14 @@ export class PresenterImport {
     this.start();
   }
 
+  /** Pending files are absent from the published catalogue. Their failures still qualify its coverage. */
+  recordingsNeedingAttention(projectId: string): number {
+    if (this.damaged.has(projectId)) return 1;
+    return (this.lists.get(projectId)?.files ?? []).filter(file => !file.published &&
+      (file.hold?.state === "cant_read" || file.hold?.state === "failed" ||
+        file.hold?.state === "not_matched" || file.hold?.state === "check_sync")).length;
+  }
+
   /** What the page may know: names and progress, never where a file is. */
   async view(projectId: string) {
     const files = [...this.list(projectId).files];

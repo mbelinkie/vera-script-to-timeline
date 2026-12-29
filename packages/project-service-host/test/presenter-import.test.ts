@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { presenterEdit } from "@vera/contracts/presenter-edit";
 import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1, PresenterRecordingsV1,
   ScriptDocumentV2 } from "@vera/contracts/v2";
-import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, type PresenterTakesView } from "@vera/project-documents";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { nudgedAnalysis, type PresenterImport, presenterScriptInput } from "../src/presenter-import.js";
@@ -150,6 +150,12 @@ it("lists what it finds while one file is unreadable, one matches nothing and on
     const clip = t.named(view, "A001.mov");
     expect(clip).toMatchObject({ available: true, sync: { state: "paired", soundName: "ZOOM0001.wav", frameRate: "25/1" }, published: { takes: 1 } });
     expect(clip.sync!.offsetMs).toBeCloseTo(500, 0);
+    const takesAnswer = await t.call("/presenter-recordings/takes", "viewer");
+    expect(takesAnswer.status).toBe(200);
+    const takes = await takesAnswer.json() as PresenterTakesView;
+    expect(takes.recordingsNeedingAttention).toBe(2);
+    // The second row has no imported takes yet.
+    expect(takes.edit.toFix).toEqual([]);
     expect(clip.previewProblem).toBeNull();
     expect(view.remainingBasis).toBe("this_project");
 
