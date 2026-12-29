@@ -4,6 +4,8 @@ import type { TimelineKind, TimelineSelection, TimelineState } from "./youtube-t
 export type HoldEdgeIntent = { id: string; edge: "start" | "end"; position: number;
   pointerId: number; phase: "start" | "move" | "end" | "cancel" };
 export interface YoutubeTimelineCallbacks {
+  /** Why there is no timeline, when the parent knows. */
+  unavailableText?: string;
   onSeek(sourceSeconds: number): void;
   /** Parent owns the real clock and MUST enforce endSourceSeconds even without UI updates. */
   onPlay(startSourceSeconds: number, endSourceSeconds: number): void;

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { collectUnavailable } from "./unavailable-runtime.mjs";
 import { fileURLToPath } from "node:url";
 
 export const REQUIRED_AREAS = Object.freeze([
@@ -12,6 +13,28 @@ export const REQUIRED_AREAS = Object.freeze([
   "menus-dialogs", "range-workflow", "responsive-and-role",
 ]);
 const issuePattern = /^https:\/\/github\.com\/mbelinkie\/vera-script-to-timeline\/issues\/[1-9]\d*$/u;
+
+const controlIdPattern = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
+const controlSitePattern = /^[a-z0-9][a-z0-9.-]*\.js#[A-Za-z_$][A-Za-z0-9_$]*$/u;
+
+// This schema checks ownership declarations, not remote issue state or runtime reachability.
+export function validateUnavailableControls(controls, areas) {
+  assert.ok(Array.isArray(controls), "unavailableControls inventory required");
+  const ids = new Set();
+  for (const control of controls) {
+    assert.ok(control && typeof control === "object" && !Array.isArray(control), "invalid unavailable control");
+    const { id, area, control: label, issue, sites } = control;
+    assert.ok(typeof id === "string" && controlIdPattern.test(id), "invalid unavailable control id");
+    assert.ok(!ids.has(id), "duplicate unavailable control: " + id);
+    ids.add(id);
+    assert.ok(areas.has(area), id + ": unknown composition area");
+    assert.ok(typeof label === "string" && label.trim(), id + ": control name required");
+    assert.ok(typeof issue === "string" && issuePattern.test(issue), id + ": exact owner issue required");
+    assert.ok(Array.isArray(sites) && sites.length > 0, id + ": source sites required");
+    assert.equal(new Set(sites).size, sites.length, id + ": duplicate source site");
+    for (const site of sites) assert.ok(typeof site === "string" && controlSitePattern.test(site), id + ": invalid source site");
+  }
+}
 
 export function validateCoverage(manifest, regions) {
   assert.equal(manifest.schemaVersion, 1);
@@ -52,6 +75,13 @@ export function validateCoverage(manifest, regions) {
   for (const id of ["header-navigation", "script-toolbar", "script-body", "footer-build", "sorting"]) {
     assert.equal(manifest.areas.find(area => area.id === id).coverage, "geometry", id + ": geometry coverage removed");
   }
+  validateUnavailableControls(manifest.unavailableControls, seen);
+  const debtIds = new Set(manifest.unavailableControls.map(row => row.id));
+  assert.ok(manifest.unavailableConditions && typeof manifest.unavailableConditions === "object" && !Array.isArray(manifest.unavailableConditions), "contextual exceptions required");
+  for (const [id, sites] of Object.entries(manifest.unavailableConditions)) {
+    assert.ok(controlIdPattern.test(id) && !debtIds.has(id), id + ": invalid or overlapping contextual exception");
+    assert.ok(Array.isArray(sites) && sites.length && new Set(sites).size === sites.length && sites.every(site => controlSitePattern.test(site)), id + ": exact contextual exception sites required");
+  }
   return manifest;
 }
 
@@ -59,6 +89,9 @@ export function validateCoverage(manifest, regions) {
 // drop an existing region reference or downgrade an already enforced area.
 export function assertCoverageRetained(before, after) {
   assertFindingsRetained(before, after);
+  for (const { id } of before.unavailableControls ?? []) {
+    assert.ok(!Object.hasOwn(after.unavailableConditions ?? {}, id), id + ": unavailable debt became a contextual exception");
+  }
   for (const old of before.areas) {
     const area = after.areas.find(candidate => candidate.id === old.id);
     assert.ok(area, "composition area removed: " + old.id);
@@ -137,7 +170,7 @@ export function assertComposition(snapshot) {
 }
 
 export async function measureComposition(page, mode) {
-  return page.evaluate(mode => {
+  const snapshot = await page.evaluate(mode => {
     const rect = element => {
       if (!element || getComputedStyle(element).display === "none") return null;
       const { x, y, width, height } = element.getBoundingClientRect();
@@ -155,11 +188,10 @@ export async function measureComposition(page, mode) {
       sortToolbar: rect(one("#next-sort-toolbar")),
       footer: rect(one(mode === "script" ? "#next-footer" : "#next-sort-status")),
       scroller: rect(one("#next-page-scroller")), side: rect(one("#next-side-panel")),
-      unwired: [...document.querySelectorAll("[data-next-unwired], [data-z11-unwired], [data-z56-unwired], [data-z40-unwired], [aria-disabled=true]")]
-        .filter(element => element.getClientRects().length).map(element => element.getAttribute("aria-label") || element.textContent.trim() || element.tagName),
       controls: { top: controls("[data-topline1]"), toolbar: controls("[data-topline2]") },
     };
   }, mode);
+  return { ...snapshot, unwired: await page.evaluate(collectUnavailable) };
 }
 
 export async function captureComposition(page, mode, viewport, evidence) {
