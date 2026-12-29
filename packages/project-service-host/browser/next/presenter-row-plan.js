@@ -12,6 +12,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
   const sources = new Map(recordings.map(recording => [recording.recordingId, recording]));
   const assets = new Map();
   const clock = cached?.plan;
+  const pace = clock?.pace ?? { wordsPerMinute: 150, source: "default" };
   const oldRow = clock?.rows.find(line => line.rowId === row.rowId);
   const voice = clock?.sounds.find(sound => sound.rowId === row.rowId && sound.kind === "narration" && sound.status === "available");
   const oldRate = clock ? ratio(clock.frameRate) : 0;
@@ -26,7 +27,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     const end = last ? Math.min(last.endFrame, voice?.endFrame ?? Infinity) - (voice?.startFrame ?? 0) : start;
     const narrated = span.message === "Sentence missing" && voice && end > start;
     const seconds = narrated ? (end - start) / oldRate :
-      Math.max(0.6, span.text.split(/\s+/u).length * 60 / (clock?.pace.wordsPerMinute ?? 150));
+      Math.max(0.6, span.text.split(/\s+/u).length * 60 / pace.wordsPerMinute);
     return { ...span, length: ticks(seconds), trim: 0,
       ...(narrated && { voice, audioStart: (voice.sourceStartFrame ?? 0) / oldRate + start / oldRate }) };
   });
@@ -67,7 +68,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
       ? Math.max(1, recording.pictureSize.width / width, recording.pictureSize.height / height) : 1;
     const start = recording ? piece.startFrame / piece.rate + trim / RATE : 0;
     let audio, picture, waveform;
-    const card = recording ? !available ? OFFLINE : video ? OFFLINE : "Audio only" : piece.message + " · " + piece.text;
+    const card = recording ? !available ? OFFLINE : video ? null : "Audio only" : piece.message + " · " + piece.text;
     if (available) {
       if (video) picture = { url: asset.url + "/video", startSeconds: start + ratio(asset.atFrameZero.video) };
       const audioStart = start + ratio(asset.atFrameZero.audio);
@@ -104,9 +105,12 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     const first = group[0].startFrame, length = group.at(-1).endFrame - first;
     for (const moment of group) { moment.sentenceStart = first; moment.sentenceLength = length; }
   }
+  const narration = sequence.find(piece => piece.voice)?.voice;
   const plan = { schemaVersion: "preview-plan/v2", documentId: cached?.plan.documentId ?? row.rowId,
-    frameRate: { numerator: RATE, denominator: 1 }, durationFrames: at,
-    rows: [{ rowId: row.rowId, startFrame: 0, endFrame: at, kind: "narration" }],
+    frameRate: { numerator: RATE, denominator: 1 }, durationFrames: at, pace,
+    rows: [{ rowId: row.rowId, startFrame: 0, endFrame: at, kind: "narration", section: null,
+      timing: sequence.some(piece => piece.kind === "slate" && !piece.voice) ? "estimated" : "measured",
+      wordTiming: null, narration: narration ? "current" : "missing", voice: narration?.voice ?? "silent", words: [], notices: [] }],
     pictures, shots, sounds, graphics: [], unplaced: [] };
   return { plan, files, moments };
 }
