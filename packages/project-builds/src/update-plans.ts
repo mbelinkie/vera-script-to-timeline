@@ -90,8 +90,9 @@ const APPLY_REFUSALS = ["plan_changed", "script_changed", "baseline_changed", "t
   "resolve_closed", "selection_unavailable", "write_unconfirmed"] as const;
 
 export function parseUpdateReport(raw: unknown) {
+  const hasLimitations = raw !== null && typeof raw === "object" && Object.hasOwn(raw, "notChecked");
   const value = fields(raw, ["status", "reason", "backupTimeline", "backupAvailable",
-    "updated", "kept", "moved", "outOfSync", "refused", "uncertain"]);
+    "updated", "kept", "moved", "outOfSync", "refused", "uncertain", ...(hasLimitations ? ["notChecked"] : [])]);
   const { status, reason, backupTimeline, backupAvailable } = value;
   if ((status !== "updated" && status !== "unchanged" && status !== "refused" && status !== "stopped") ||
       (status === "stopped" ? reason !== "write_unconfirmed" :
@@ -115,5 +116,6 @@ export function parseUpdateReport(raw: unknown) {
   return { status, reason: reason as typeof APPLY_REFUSALS[number] | null, backupTimeline, backupAvailable,
     updated: list(value.updated, 256), kept: list(value.kept, 4096), moved: list(value.moved, 256),
     outOfSync: reasons(value.outOfSync), refused: reasons(value.refused),
-    uncertain: list(value.uncertain, 256) };
+    uncertain: list(value.uncertain, 256),
+    ...(hasLimitations && { notChecked: list(value.notChecked, 4096) }) };
 }

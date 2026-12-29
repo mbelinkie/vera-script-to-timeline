@@ -303,6 +303,54 @@ describe("applying a reviewed Update", () => {
       .toMatchObject({ status: "waiting_reconcile", report: stopped });
     expect(await status.pollQueued(agent)).toEqual([]);
   });
+
+  it.each(["stopped", "updated"] as const)(
+    "accepts a %s report only from the cancelled attempt without renewing its write lease", async result => {
+      const h = await buildHarness();
+      const status = h.status();
+      const preview = h.intent([], { mode: "studio" });
+      const plan = await h.submissions.submit(h.projectId, h.producer, { ...preview, jobKind: "update_plan" });
+      const capabilities = ["studio_readback_v1", "update_plan_v1"] as const;
+      const agent = { ...await h.pair([...capabilities]), supportsUpdatePlan: true, supportsUpdateApply: true } as const;
+      const other = { ...await h.pair([...capabilities]), supportsUpdateApply: true } as const;
+      await status.claim(agent, plan.jobId);
+      await status.reportUpdatePlan(agent, plan.jobId, 1, {
+        baseline: { id: randomUUID(), timelineName: "Original" },
+        timelineDigest: d("original timeline"), inputDigest: d("prepared inputs"), refusal: null,
+        rows: [{ rowId: "row-1", disposition: "will_update", reason: null, moves: [] }],
+      });
+      const ready = await status.readUpdatePlan(h.projectId, h.producer, plan.jobId);
+      const job = await h.submissions.submit(h.projectId, h.producer, {
+        ...preview, idempotencyKey: randomUUID(), jobKind: "update_apply",
+        update: { planJobId: plan.jobId, planDigest: ready.plan!.planDigest, rows: "all_safe" },
+      });
+      const { leaseEpoch } = await status.claim(agent, job.jobId);
+      const check = { stageKey: "update_apply", status: "running", receiptDigest: null,
+        reasonCode: null, leaseEpoch } as const;
+      await status.appendProgress(agent, job.jobId, check);
+      expect(await status.cancel(h.projectId, h.producer, job.jobId)).toBe("waiting_reconcile");
+      const stopped = result === "stopped";
+      const report = {
+        status: result, reason: stopped ? "write_unconfirmed" : null, backupTimeline: "Original archive",
+        backupAvailable: stopped, updated: stopped ? [] : ["row-1"], kept: [], moved: [],
+        outOfSync: [], refused: [], uncertain: stopped ? ["row-1"] : [],
+        notChecked: stopped ? [] : ["Resolve did not return the colour-node count for every clip."],
+      };
+      await expect(status.reportUpdateApply(other, job.jobId, leaseEpoch, report))
+        .rejects.toMatchObject({ status: 409 });
+      await expect(status.reportUpdateApply(agent, job.jobId, leaseEpoch + 1, report))
+        .rejects.toMatchObject({ code: "lease_conflict" });
+      await expect(status.appendProgress(agent, job.jobId, check)).rejects.toMatchObject({ code: "lease_conflict" });
+      expect(await status.pollQueued(agent)).toEqual([]);
+      await expect(status.claim(agent, job.jobId)).rejects.toMatchObject({ status: 409 });
+      await status.reportUpdateApply(agent, job.jobId, leaseEpoch, report);
+      await status.reportUpdateApply(agent, job.jobId, leaseEpoch, report);
+      expect(await status.readUpdateReport(h.projectId, h.viewer, job.jobId)).toMatchObject({
+        status: stopped ? "waiting_reconcile" : "update_finished", report,
+      });
+      await expect(status.appendProgress(agent, job.jobId, check)).rejects.toMatchObject({ code: "lease_conflict" });
+    },
+  );
 });
 
 describe("saved Resolve handoff", () => {

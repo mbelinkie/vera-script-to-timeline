@@ -437,13 +437,17 @@ export class ProjectBuildStatusService {
         "SELECT result=$3::jsonb AS matches FROM stt_update_plans WHERE project_id=$1 AND job_id=$2",
         [projectId, jobId, result],
       )).rows[0];
+      const sameAttempt = dispatch.assigned_agent_id === agentId && safeNumber(dispatch.lease_epoch) === epoch;
       if (prior) {
-        if (dispatch.assigned_agent_id !== agentId || safeNumber(dispatch.lease_epoch) !== epoch)
-          throw new BuildServiceError("lease_conflict", 409);
+        if (!sameAttempt) throw new BuildServiceError("lease_conflict", 409);
         if (!prior.matches) throw new BuildServiceError("idempotency_conflict", 409);
         return;
       }
-      assertLease(dispatch, agentId, epoch, now);
+      // Cancellation ends the write lease. Only the assigned attempt can
+      // still deliver its report through this endpoint.
+      const cancelledAttempt = sameAttempt && dispatch.status === "waiting_reconcile" &&
+        dispatch.reason_code === "cancelled" && dispatch.lease_expires_at === null;
+      if (!cancelledAttempt) assertLease(dispatch, agentId, epoch, now);
       const status = report.status === "stopped" ? "waiting_reconcile" :
         report.status === "refused" ? "refused" : "update_finished";
       await db.query("INSERT INTO stt_update_plans(project_id,job_id,result) VALUES($1,$2,$3)", [projectId, jobId, result]);
@@ -947,13 +951,14 @@ export class ProjectBuildStatusService {
         }
         const status: BuildStatus = ["leased", "running"].includes(dispatch.status)
           ? "waiting_reconcile" : "cancelled";
+        const reason = status === "waiting_reconcile" && frozen.row.job_kind === "update_apply" ? "cancelled" : null;
         const now = checkedNow(this.clock);
         await db.query(
-          "UPDATE stt_build_dispatches SET status=$3,reason_code=NULL," +
-            "lease_expires_at=NULL,updated_at=$4 WHERE project_id=$1 AND job_id=$2",
-          [projectId, jobId, status, now],
+          "UPDATE stt_build_dispatches SET status=$3,reason_code=$4," +
+            "lease_expires_at=NULL,updated_at=$5 WHERE project_id=$1 AND job_id=$2",
+          [projectId, jobId, status, reason, now],
         );
-        await appendEvent(db, projectId, jobId, status, safeNumber(dispatch.lease_epoch), now);
+        await appendEvent(db, projectId, jobId, status, safeNumber(dispatch.lease_epoch), now, reason);
         return status;
       }));
   }
