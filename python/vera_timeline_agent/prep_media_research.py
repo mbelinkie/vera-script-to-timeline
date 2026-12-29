@@ -26,7 +26,8 @@ DEFAULT_CATALOG_ORIGIN = "http://127.0.0.1:43111"
 REQUEST_TIMEOUT_SECONDS = 35 * 60
 MAX_RESPONSE_BYTES = 256 * 1024
 DEFAULT_CUT_RETRY_SECONDS = 30
-MAX_CUT_RETRY_WAIT_SECONDS = 60
+# Allow two normal Retry-After waits plus time for the catalog rechecks.
+MAX_CUT_RETRY_WAIT_SECONDS = 75
 
 Json = dict[str, Any]
 

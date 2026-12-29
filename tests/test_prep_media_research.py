@@ -1014,7 +1014,9 @@ def test_timeout_is_a_transport_error_not_a_typed_download_failure(
     ("code", "headers", "expected_waits", "error"),
     [
         ("clip_cuts_busy", ["30", "20"], [30, 20], None),
+        ("clip_cuts_busy", ["30", "30"], [30, 30], None),
         ("clip_cuts_busy", ["30", "20", "30"], [30, 20], "Research is busy"),
+        ("clip_cuts_busy", ["30", "30", "30"], [30, 30], "Research is busy"),
         ("clip_cuts_busy", [None], [30], None),
         ("clip_cuts_busy", ["not a delay"], [30], None),
         ("clip_cuts_busy", ["9" * 5000], [], "Research is busy"),
@@ -1041,7 +1043,9 @@ def test_cut_busy_waits_only_within_budget(
         cut_refusals=[(code, header) for header in headers],
     )
     waits: list[float] = []
-    monkeypatch.setattr(adapter, "monotonic", lambda: sum(waits))
+    monkeypatch.setattr(
+        adapter, "monotonic", lambda: sum(waits) + len(state.requests) / 10
+    )
     monkeypatch.setattr(adapter, "sleep", waits.append)
 
     with _serve(state) as origin:
@@ -1082,6 +1086,7 @@ def test_slow_catalog_rechecks_count_against_cut_retry_deadline(
         cut_refusals=[("clip_cuts_busy", "30")] * 3,
     )
     now = 0.0
+    catalog_seconds = 23
     cut_times: list[float] = []
 
     def advance(seconds: float) -> None:
@@ -1094,8 +1099,8 @@ def test_slow_catalog_rechecks_count_against_cut_retry_deadline(
 
         def open(self, request: Any, timeout: float) -> Any:
             if request.get_method() == "GET":
-                advance(min(20, timeout))
-                if timeout < 20:
+                advance(min(catalog_seconds, timeout))
+                if timeout < catalog_seconds:
                     raise TimeoutError
             else:
                 assert timeout == adapter.REQUEST_TIMEOUT_SECONDS
@@ -1114,8 +1119,8 @@ def test_slow_catalog_rechecks_count_against_cut_retry_deadline(
             bearer="fake-token",
         )
 
-    assert cut_times == [20, 70]
-    assert now == 20 + adapter.MAX_CUT_RETRY_WAIT_SECONDS
+    assert cut_times == [23, 76]
+    assert now == catalog_seconds + adapter.MAX_CUT_RETRY_WAIT_SECONDS
 
 
 def test_stop_during_cut_busy_wait_does_not_retry(
