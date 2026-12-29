@@ -77,7 +77,7 @@ export function mountPrompter(ctx) {
   const retryPreview = button("Retry preview", () => { create.focus(); void prepare(false); }, "z77-quiet");
   create.setAttribute("aria-describedby", "s04-create-note");
   const noteText = span("", "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
-  const note = span("z77-note-line", noteText);
+  const lastMade = span(""), note = span("z77-note-line", noteText);
   note.id = "s04-create-note";
   const createdText = span(""), createdScope = span("z77-created-scope"),
     created = span("z77-created", span("z77-created-when", hidden(span("", "✓")), " ", createdText), createdScope);
@@ -246,10 +246,13 @@ export function mountPrompter(ctx) {
     const actionNote = empty ? "Nothing to record." : pickupsMode() && shownPickups && nothingChosen(shownPickups) ?
       "Choose at least one passage to read." :
       "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.";
-    const guidance = !last || empty || nothingChosen(shownPickups) ? actionNote : "";
-    const lastMade = last ? "The last one was made " + createdAt(new Date(last.createdAt)) + "." +
-      (last.count ? " " + prompterChanges(last.count) + " since then." : "") : "";
-    noteText.textContent = [guidance, lastMade].filter(Boolean).join(" ");
+    noteText.textContent = !last || empty || nothingChosen(shownPickups) ? actionNote : "";
+    if (last) {
+      lastMade.textContent = (noteText.textContent ? " " : "") +
+        "The last one was made " + createdAt(new Date(last.createdAt)) + "." +
+        (last.count ? " " + prompterChanges(last.count) + " since then." : "");
+      note.append(lastMade);
+    } else lastMade.remove();
   }
 
   /** The control to focus once a choice has been drawn: its own successor, or the next best. */
