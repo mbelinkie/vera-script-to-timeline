@@ -407,11 +407,11 @@ jobs:
     # generated markup no longer reproduces the design. Regions listed in
     # scripts/df-lift/ci-skip.json are not regenerated here (their bytes came
     # from another platform); their file ownership is still checked.
-    # Sharded by whole region, six ways (GitHub Pro, 2026-12-15); every shard
-    # still checks the full inventory and ownership.
+    # Sharded three ways by whole region. Shard i contains the former shards i
+    # and i+3 and still checks the full inventory and ownership.
     # Pull requests skip it when no changed path can affect a recipe's output
     # (scripts/ci-areas.mjs); main always runs it.
-    name: Design lift drift (${{ matrix.shard }}/6)
+    name: Design lift drift (${{ matrix.shard }}/3)
     needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}
     runs-on: ubuntu-24.04
@@ -421,7 +421,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -439,7 +439,7 @@ jobs:
       - name: Generated output matches its recipes
         env:
           SHARD: ${{ matrix.shard }}
-        run: node scripts/df-lift/regenerate.mjs --check --ci --shard "$SHARD/6"
+        run: node scripts/df-lift/regenerate.mjs --check --ci --shard "$SHARD/3"
 
   fidelity-r30-r36:
     # DF-02 (#1110): r30 and r36 rendered in the same states, compared region
