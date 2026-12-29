@@ -63,10 +63,11 @@ def apply_reviewed_update(
     document_id = json.loads(manifest["documentJson"])["id"]
     try:
         saved = _read_json(plan_root / "plan.json")
-        script = plan_root / "document.json"
+        frozen_script = plan_root / "document.json"
+        script = frozen_script
         evidence = saved["evidence"]
         plan = saved["result"]
-        script_digest = "sha256:" + hash_file(script)
+        script_digest = "sha256:" + hash_file(frozen_script)
         if script_digest != manifest["documentDigest"]:
             return report("refused", "script_changed")
         if (
@@ -82,9 +83,10 @@ def apply_reviewed_update(
             != update["planDigest"]
         ):
             return report("refused", "plan_changed")
-        if "buildDocumentDigest" in evidence:
+        build_document_digest = evidence.get("buildDocumentDigest")
+        if build_document_digest is not None:
             script = plan_root / "build-document.json"
-            if hash_file(script) != evidence["buildDocumentDigest"]:
+            if hash_file(script) != build_document_digest:
                 return report("refused", "plan_changed")
     except (*_PLAN_ERRORS, KeyError, TypeError):
         return report("refused", "plan_changed")
@@ -168,8 +170,13 @@ def apply_reviewed_update(
         if any(row["rowId"] not in shown_moves for row in moved):
             raise UpdateRefusal("selection_unavailable")
         authorize()
-        if "sha256:" + hash_file(script) != script_digest:
+        if "sha256:" + hash_file(frozen_script) != script_digest:
             raise UpdateRefusal("script_changed")
+        if (
+            build_document_digest is not None
+            and hash_file(script) != build_document_digest
+        ):
+            raise UpdateRefusal("plan_changed")
         latest = planner.baselines.get(project_id, document_id)
         if latest is None or latest.id != remembered.id:
             raise UpdateRefusal("baseline_changed")

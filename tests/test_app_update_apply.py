@@ -203,9 +203,12 @@ def test_app_apply_reports_partial_refusal(update: Harness) -> None:
     assert update.case.clip("row-2").properties["ZoomX"] == 1.25
 
 
-@pytest.mark.parametrize("tampered", [False, True])
+@pytest.mark.parametrize("tampered_at", [None, "before apply", "before write"])
 def test_app_apply_reuses_the_frozen_build_document(
-    update: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tampered: bool
+    update: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tampered_at: str | None,
 ) -> None:
     original = update.transport.data["documentJson"]
     projected = json.dumps({**json.loads(original), "title": "Prepared script"})
@@ -222,8 +225,15 @@ def test_app_apply_reuses_the_frozen_build_document(
     update.review(["row-1"], build_document=build_document)
     plan_root = update.root / "update-plans" / update.plan_id
     assert (plan_root / "document.json").read_text() == original
-    if tampered:
+
+    def tamper() -> None:
         (plan_root / "build-document.json").write_text(original)
+
+    if tampered_at == "before apply":
+        tamper()
+    elif tampered_at == "before write":
+        update.transport.on_write_check = tamper
+    if tampered_at is not None:
         assert update.run() == "refused"
         assert update.result["reason"] == "plan_changed"
         assert update.case.resolve.saves == 0
