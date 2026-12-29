@@ -29,7 +29,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_P
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
-import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { resolveResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
 import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
@@ -417,7 +417,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         const { role } = await auth.authorizeInTransaction(db, projectId,
           { principalKind: "user", principalId: actor }, "view_document");
         if (role === "producer") await takeBackForProducerEdit(db, projectId, actor);
-      }, (db, projectId) => readRenderPresetInventory(db, projectId, auth));
+      }, (db, projectId) => readRenderPresetInventory(db, projectId, auth), liveCommentAnchorResolver);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const presenterImage = createPresenterImageHandler(auth, identity, documents, countdownStore.projectMediaRoot);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
@@ -507,6 +507,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
+      resolveStashTrimBinding: async (projectId, pin, rowId, payloadId, signal) => {
+        const media = researchMedia?.projectId === projectId ? researchMedia : infrastructure.accountResearchMedia?.(projectId);
+        if (!media || media.projectId !== projectId) return undefined;
+        const verified = await resolveResearchMedia(media, pin, rowId, payloadId, true, false, signal).catch(() => undefined);
+        return verified?.binding;
+      },
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
@@ -600,6 +606,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       };
       const catalog = await accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        prepareStashWordPlacements: (projectId, writeSessionId, placements) =>
+          documents.prepareStashWordPlacements(projectId, principal, writeSessionId, placements),
         readReplacementReceipt: request => documents.readFootageReplacementReceipt(principal, request),
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
@@ -618,7 +626,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
           researchProjects: () => research.catalog.projects() }), speech, undefined,
         async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request),
-        async () => (await enrolledPrincipal()).principalId);
+        async () => (await enrolledPrincipal()).principalId,
+        async (projectId, writeSessionId, placements) =>
+          documents.prepareStashWordPlacements(projectId, await enrolledPrincipal(), writeSessionId, placements));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },

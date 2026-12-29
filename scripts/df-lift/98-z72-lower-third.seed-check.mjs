@@ -1,5 +1,6 @@
 /* global document */
 import assert from "node:assert/strict";
+import { URL } from "node:url";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { seedId } from "../seed-design-script.mjs";
 import { verifyTemplate } from "./measure-region.mjs";
@@ -30,8 +31,8 @@ function expectedOverlay(saved, report) {
   assert.deepEqual(event, overlays[0]);
   assert.equal(event.payload.payloadId, seedId("payload", "c3", "c3ov"));
   assert.equal(event.payload.source.kind, "graphic_revision");
-  assert.equal(event.lowerThird.values.country, "otis");
-  assert.equal(event.lowerThird.values.year, undefined);
+  assert.equal(event.lowerThird.values.country, "switzerland");
+  assert.equal(event.lowerThird.values.year, 2024);
   assert.equal(event.lowerThird.values.topLineOverride, null);
   assert.equal(event.lowerThird.values.bottomLineOverride, null);
   assert.equal(event.lowerThird.values.badgeOverrideAssetId, null);
@@ -82,7 +83,8 @@ async function assertPanel(next, viewport, expected) {
       editable: !!element.querySelector("form, [contenteditable], a[href]"),
       parent: element.parentElement.id, width: bounds.width, height: bounds.height,
       pinned: { revision: pinned.revision, options: pinned.values.properties.country.enum,
-        top: pinned.automatic?.top?.otis, bottom: pinned.automatic?.bottom?.otis },
+        top: pinned.automatic?.top?.entries["2024|Switzerland"],
+        bottom: pinned.automatic?.bottom?.entries["2024|Switzerland"] },
     };
   });
   assert.equal(actual.id, event.id);
@@ -94,13 +96,13 @@ async function assertPanel(next, viewport, expected) {
   assert.equal(actual.pinned.revision, actual.templateRevision);
   assert.equal(actual.schemaStatus, "matched");
   assert.equal(actual.lookupStatus, "available");
-  assert.equal(actual.country, "otis");
-  assert.equal(actual.year, "");
+  assert.equal(actual.country, "switzerland");
+  assert.equal(actual.year, "2024");
   assert.equal(actual.badge, "");
   assert.equal(actual.topOverride, false);
   assert.equal(actual.bottomOverride, false);
-  assert.ok(actual.pinned.top && actual.pinned.bottom, "pinned host contains actual Otis automatic text");
-  assert.equal(actual.top, actual.pinned.top);
+  assert.ok(actual.pinned.top && actual.pinned.bottom, "pinned host contains Switzerland 2024 automatic text");
+  assert.equal(actual.top, "“" + actual.pinned.top + "”");
   assert.equal(actual.bottom, actual.pinned.bottom);
   assert.deepEqual(actual.options, actual.pinned.options);
   assert.ok(actual.text.includes(range));

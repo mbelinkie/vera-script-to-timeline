@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { capturePlacement, renameFor, captureStashCard, stashFor } from "../../packages/project-service-host/browser/next/z51-card-action-model.js";
+import { capturePlacement, renameFor, captureStashCard, stashFor, captureGraphicOverlay, removeGraphicOverlayFor } from "../../packages/project-service-host/browser/next/z51-card-action-model.js";
 import { visualOf, cardMenu, menuAction } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
@@ -90,11 +90,11 @@ test("the exact captured row, slot, payload and Draft basis is required; duplica
   assert.equal(capturePlacement(unresolved, "row", "waiting", "waiting-p"), null);
 });
 
-function writerFor(initial = fixture(), { failSave = false } = {}) {
+function writerFor(initial = fixture(), { failSave = false, refuseCommand = false, noopCommand = false, live = null } = {}) {
   const calls = [];
   let revision = 3;
   const writer = createScriptWriter({ projectId: initial.projectId,
-    head: { document: initial, revision, digest: "sha256:" + "0".repeat(64) }, headers: {},
+    head: { document: initial, revision, digest: "sha256:" + "0".repeat(64) }, headers: {}, live,
     request: async (path, options) => {
       const body = JSON.parse(options.body);
       calls.push({ path, body });
@@ -102,7 +102,15 @@ function writerFor(initial = fixture(), { failSave = false } = {}) {
         if (failSave) return { ok: false, status: 422, json: async () => ({ error: "refused" }) };
         return { ok: true, status: 200, json: async () => ({ revision: ++revision, digest: "sha256:" + "1".repeat(64) }) };
       }
+      if (refuseCommand) return { ok: false, status: 422, json: async () => ({ error: "Timing refused" }) };
       const next = structuredClone(body.document);
+      if (noopCommand) return { ok: true, status: 200, json: async () => ({ ok: true, document: next }) };
+      if (body.command.kind === "edit_row") {
+        const index = next.activeDraft.blocks.findIndex(r => r.id === body.command.rowId);
+        next.activeDraft.blocks[index] = structuredClone(body.command.row);
+        next.rowEditRevision++;
+        return { ok: true, status: 200, json: async () => ({ ok: true, document: next }) };
+      }
       const row = next.activeDraft.blocks.find(r => r.id === body.command.rowId);
       const payload = row.type === "visual_only" ? [row.payload, ...row.additionalVisuals.map(v => v.payload)].find(p => p.payloadId === body.command.payloadId)
         : [...row.primaryVisualSequence.slots, ...row.unattachedVisuals].find(v => v.payload?.payloadId === body.command.payloadId).payload;
@@ -196,6 +204,21 @@ test("#2343 a Research still on words offers Stash and captures its exact placem
   assert.equal(stashFor(doc, basis, () => "new")?.kind, "stash_visual");
 });
 
+test("#2397 a captured page can be stashed unless it has word-bound cues", () => {
+  const doc = fixture(), slot = doc.activeDraft.blocks[0].primaryVisualSequence.slots[0];
+  slot.payload = { kind: "visual", pictureKind: "capture", payloadId: "placed-p", audioPolicy: "mute",
+    sourceUsage: null, source: { kind: "research_page_revision" }, pagePin: { cuedGroupIds: [] },
+    pageFraming: { startPercent: 30, endPercent: 90 } };
+  const stashItem = () => cardMenu(visualOf(doc, "row", "placed")).items.find(item => item.label === "Stash");
+  assert.equal(stashItem()?.action, "stash");
+  const basis = captureStashCard(doc, "row", "placed", "placed-p");
+  assert.equal(stashFor(doc, basis, () => "new")?.kind, "stash_visual");
+  slot.payload.pageCues = [{ id: "cue-on-words" }];
+  assert.equal(stashItem()?.action, null);
+  assert.match(stashItem()?.meta, /Stash the whole row/u);
+  assert.equal(stashFor(doc, basis, () => assert.fail("stale action allocated an ID")), null);
+});
+
 test("#2226 Stash captures only the exact transferable occurrence, never an entire multi-card row", () => {
   const doc = fixture(), row = doc.activeDraft.blocks[0], owner = row.primaryVisualSequence.slots[0];
   owner.payload.sourceUsage = { sourceInFrame: 12 };
@@ -261,4 +284,111 @@ test("real V2 Drafts have no separate ID; document and exact saved row identity 
   changed.id = "different-document";
   assert.equal(renameFor(changed, rename, "New"), null);
   assert.equal(stashFor(changed, stash, () => assert.fail("stale ID")), null);
+});
+
+function overlayFixture() {
+  const doc = fixture();
+  const row = doc.activeDraft.blocks[0];
+  const event = id => ({ id, version: 1, timing: { kind: "timed", durationMs: 1000 },
+    payload: { kind: "visual", pictureKind: "graphic", payloadId: "payload-" + id,
+      source: { kind: "graphic_revision", graphicId: "shared", revisionId: "shared-revision" } } });
+  row.overlayEvents = [event("a"), { ...event("b"), quoteBox: { backgroundPayloadId: "placed-p" } }];
+  return doc;
+}
+
+test("graphic overlay delete is occurrence-local and refuses ambiguity, stale events and timing dependents", () => {
+  const doc = overlayFixture(), row = doc.activeDraft.blocks[0];
+  const before = structuredClone(doc);
+  const basis = captureGraphicOverlay(doc, row.id, "b", "payload-b");
+  assert.ok(Object.isFrozen(basis));
+  assert.equal(captureGraphicOverlay(doc, row.id, "b", "payload-a"), null);
+  const visual = visualOf(doc, row.id, "b");
+  assert.deepEqual(cardMenu(visual).items.map(item => item.action), ["delete"]);
+  assert.deepEqual(menuAction("delete", { visual }), { command: { kind: "graphic_delete_intent", basis }, label: "Delete Graphic" });
+  for (const action of ["stash", "change:still", "trim"]) assert.equal(menuAction(action, { visual }), null);
+  assert.deepEqual(removeGraphicOverlayFor(doc, basis), { kind: "edit_row", rowId: row.id,
+    row: { ...row, overlayEvents: [row.overlayEvents[0]] } });
+  assert.deepEqual(doc, before);
+  const typed = structuredClone(doc);
+  typed.activeDraft.blocks[0].text += " more";
+  typed.activeDraft.blocks[0].version++;
+  assert.equal(removeGraphicOverlayFor(typed, basis).row.text, "one more");
+  for (const mutate of [
+    d => d.projectId = "other", d => d.id = "other", d => d.activeDraft.id = "other",
+    d => d.activeDraft.blocks.push(structuredClone(d.activeDraft.blocks[0])),
+    d => d.activeDraft.blocks[0].state = "excluded",
+    d => d.activeDraft.blocks[0].plainDirection = true,
+    d => d.activeDraft.blocks[0].overlayEvents[1].version++,
+    d => d.activeDraft.blocks[0].overlayEvents[1].payload.displayName = "changed without version bump",
+    d => d.activeDraft.blocks[0].overlayEvents[1].payload.payloadId = "replacement",
+    d => d.activeDraft.blocks[0].overlayEvents.push(structuredClone(d.activeDraft.blocks[0].overlayEvents[1])),
+    d => d.activeDraft.blocks[0].primaryVisualSequence.slots.push({ id: "b", kind: "return" }),
+    d => d.activeDraft.blocks[0].unattachedVisuals.push({ slotId: "b" }),
+    d => d.activeDraft.blocks[0].overlayEvents[0].timing.start = { kind: "event_edge", eventId: "b", edge: "end" },
+  ]) {
+    const changed = structuredClone(doc);
+    mutate(changed);
+    assert.equal(removeGraphicOverlayFor(changed, basis), null, String(mutate));
+  }
+  const linked = structuredClone(doc);
+  linked.activeDraft.blocks[0].overlayEvents[0].timing.start = { kind: "event_edge", eventId: "b", edge: "end" };
+  assert.equal(menuAction("delete", { visual: visualOf(linked, row.id, "b") }), null);
+  const collided = structuredClone(doc);
+  collided.activeDraft.blocks[0].primaryVisualSequence.slots.push({ id: "b", kind: "return" });
+  assert.equal(visualOf(collided, row.id, "b"), null);
+});
+
+test("queued graphic delete snapshots the exact basis, saves once, refuses stale picks and undoes", async () => {
+  const initial = overlayFixture(), { writer, calls } = writerFor(initial);
+  const basis = captureGraphicOverlay(initial, "row", "b", "payload-b");
+  const intent = { kind: "graphic_delete_intent", basis: structuredClone(basis) };
+  assert.equal((await writer.visual("wordless", intent, "Delete Graphic")).ok, false);
+  const first = writer.visual("row", intent, "Delete Graphic");
+  const duplicate = writer.visual("row", intent, "Delete Graphic");
+  intent.basis.occurrenceId = "a";
+  assert.equal((await first).ok, true);
+  assert.equal((await duplicate).ok, false);
+  await writer.settled();
+  assert.deepEqual(calls[0], { path: "/authoring/command", body: { document: initial,
+    command: removeGraphicOverlayFor(initial, basis) } });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(writer.read().document.activeDraft.blocks[0].overlayEvents.map(e => e.id), ["a"]);
+  assert.deepEqual(writer.read().document.activeDraft.blocks[0].primaryVisualSequence, initial.activeDraft.blocks[0].primaryVisualSequence);
+  assert.deepEqual(writer.read().undo, [{ label: "Delete Graphic" }]);
+  await writer.undo();
+  await writer.settled();
+  assert.deepEqual(writer.read().document, initial);
+});
+
+test("graphic delete refuses read-only, canonical refusal and unacknowledged save without another write", async () => {
+  const initial = overlayFixture();
+  const basis = captureGraphicOverlay(initial, "row", "b", "payload-b");
+  const intent = { kind: "graphic_delete_intent", basis };
+  for (const options of [
+    { live: { document: () => initial, labels: () => [], state: () => ({ writable: false, save: "saved", settled: true }), acknowledged: async () => true } },
+    { refuseCommand: true },
+    { noopCommand: true },
+  ]) {
+    const { writer, calls } = writerFor(initial, options);
+    assert.equal((await writer.visual("row", intent, "Delete Graphic")).ok, false);
+    assert.equal(calls.length, options.refuseCommand || options.noopCommand ? 1 : 0);
+    assert.deepEqual(writer.read().document, initial);
+    assert.deepEqual(writer.read().undo, []);
+  }
+  const { writer, calls } = writerFor(initial, { failSave: true });
+  assert.equal((await writer.visual("row", intent, "Delete Graphic")).ok, false);
+  assert.equal(calls.length, 2);
+  const fresh = captureGraphicOverlay(writer.read().document, "row", "a", "payload-a");
+  assert.equal((await writer.visual("row", { kind: "graphic_delete_intent", basis: fresh }, "Delete Graphic")).ok, false);
+  assert.equal(calls.length, 2);
+});
+
+
+test("graphic delete admits the real V2 active Draft shape without an invented Draft ID", () => {
+  const doc = overlayFixture();
+  delete doc.activeDraft.id;
+  const basis = captureGraphicOverlay(doc, "row", "b", "payload-b");
+  assert.equal(basis.draftId, null);
+  assert.ok(removeGraphicOverlayFor(doc, basis));
+  assert.equal(removeGraphicOverlayFor({ ...doc, id: "another-document" }, basis), null);
 });

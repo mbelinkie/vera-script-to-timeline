@@ -42,10 +42,14 @@ function sameControl(document) {
 
 /** The caret's offset in the row's saved text. Caps and other non-text marks have no text. */
 export function caretOffset(prose, selection) {
-  if (!selection?.rangeCount || !prose.contains(selection.focusNode)) return null;
+  return selection?.rangeCount ? textOffset(prose, selection.focusNode, selection.focusOffset) : null;
+}
+
+function textOffset(prose, node, offset) {
+  if (!prose.contains(node)) return null;
   const range = prose.ownerDocument.createRange();
   range.selectNodeContents(prose);
-  range.setEnd(selection.focusNode, selection.focusOffset);
+  range.setEnd(node, offset);
   return range.toString().length;
 }
 
@@ -107,22 +111,28 @@ export function replayText(text, offset, input) {
   return { text: text.slice(0, start) + inserted + text.slice(end), offset: start + inserted.length };
 }
 
-/** Put a collapsed caret at a saved-text offset. */
-export function placeCaret(prose, offset) {
-  const document = prose.ownerDocument;
-  const walker = document.createTreeWalker(prose, 4 /* NodeFilter.SHOW_TEXT */);
-  let node, rest = offset, last = null;
-  while ((node = walker.nextNode())) {
+function textPoint(prose, offset) {
+  const walker = prose.ownerDocument.createTreeWalker(prose, 4 /* NodeFilter.SHOW_TEXT */);
+  let last = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (offset <= node.data.length) return [node, offset];
+    offset -= node.data.length;
     last = node;
-    if (rest <= node.data.length) break;
-    rest -= node.data.length;
+  }
+  return last ? [last, last.data.length] : [prose, 0];
+}
+
+/** Put back a caret or a directed selection at saved-text offsets. */
+export function placeCaret(prose, offset, anchor = offset) {
+  const document = prose.ownerDocument, selection = document.getSelection();
+  const to = textPoint(prose, offset);
+  if (anchor !== offset) {
+    selection.setBaseAndExtent(...textPoint(prose, anchor), ...to);
+    return;
   }
   const range = document.createRange();
-  if (node) range.setStart(node, rest);
-  else if (last) range.setStart(last, last.data.length);
-  else range.setStart(prose, 0);
+  range.setStart(...to);
   range.collapse(true);
-  const selection = document.getSelection();
   selection.removeAllRanges();
   selection.addRange(range);
 }
@@ -306,7 +316,7 @@ export function createEdits({ document, status, remount }) {
           const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
           if (prose?.isContentEditable) {
             if (handoff) handoff.target = prose;
-            prose.focus(focusOptions); placeCaret(prose, focus.offset); return;
+            prose.focus(focusOptions); placeCaret(prose, focus.offset, focus.anchor); return;
           }
         }
         // A control taking focus back never takes it from where the writer has gone since.
@@ -387,7 +397,10 @@ export function createEdits({ document, status, remount }) {
       if (!writer || writing || composing || redraws) return false;
       // As in refresh(): a locked script keeps nothing typed for later.
       const prose = edits.writable ? editableProse(document.activeElement) : null;
-      const focus = prose ? { rowId: activeRow(), offset: caretOffset(prose, document.getSelection()) ?? 0 } : null;
+      const selection = prose && document.getSelection();
+      const offset = prose && caretOffset(prose, selection);
+      const anchor = offset == null ? null : textOffset(prose, selection.anchorNode, selection.anchorOffset);
+      const focus = prose ? { rowId: activeRow(), offset: offset ?? 0, anchor: anchor ?? offset ?? 0 } : null;
       await runWriting(focus?.rowId ?? null, async () => {
         await redraw(focus, { preventScroll: true });
         return { ok: true, focus };
@@ -750,6 +763,7 @@ export function createEdits({ document, status, remount }) {
     stageStash: (...args) => writer?.stageStash(...args),
     stashProjection: current => writer?.stashProjection(current),
     stashClip: pin => writer?.stashClip(pin),
+    stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
     async stashCommand(resolve, label, focus, basis, research = false, after = focus) {
       if (!edits.writable) return { ok: false };
