@@ -189,12 +189,15 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
   const native = () => {
     return readSelection(root, document.getSelection(), { caret: true });
   };
+  // The picker keeps its words while someone switches between quotes, clicks
+  // elsewhere or is refused. Only cancelling or placing a quote lets them go.
+  const letGo = info => { if (info?.picker && quotePick() === info.picker) cancelVisualPicker(edits, document); };
+  const cancelPlacement = () => { letGo(active); close(true); };
   function close(restore = true) {
     const old = active, d = drag;
     active = drag = null;
     clearCues();
     old?.dialog?.remove();
-    if (old?.picker && quotePick() === old.picker) cancelVisualPicker(edits, document);
     if (d) {
       stopEdge(d);
       d.cardRoot.removeAttribute("data-z54-dragging");
@@ -221,8 +224,9 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
     if (info.cancel) info.cancel.disabled = true;
     const undoFocus = snapshot.rowId ? { rowId: snapshot.rowId, offset: snapshot.selection.start } : null;
     try {
-      await edits.placeQuote(info.card, snapshot, { undoFocus,
+      const result = await edits.placeQuote(info.card, snapshot, { undoFocus,
         current: () => active === info && live() && info.cardRoot.isConnected && info.current() && (!info.picker || quotePick() === info.picker) });
+      if (result?.ok || result?.committed) letGo(info);
     } finally {
       if (active === info) close(true);
     }
@@ -261,7 +265,7 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
     destination.append(element(document, "span", "data-q30destlabel", title), element(document, "span", null, sub));
     const actions = element(document, "div", "data-z54-actions");
     const cancel = info.cancel = element(document, "button", "data-q30cancel", valid ? "Cancel" : "Close");
-    cancel.type = "button"; cancel.addEventListener("click", () => close(true)); actions.append(cancel);
+    cancel.type = "button"; cancel.addEventListener("click", cancelPlacement); actions.append(cancel);
     if (valid) {
       const go = info.go = element(document, "button", "data-q30go", attach ? "Attach quote" : "Insert quote");
       go.type = "button"; go.addEventListener("click", () => void commit(info, valid)); actions.append(go);
@@ -440,7 +444,7 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
   };
   const keyboard = event => {
     if (event.key === "Escape" && (active || drag)) {
-      event.preventDefault(); event.stopImmediatePropagation(); if (!active?.submitted) close(true);
+      event.preventDefault(); event.stopImmediatePropagation(); if (!active?.submitted) cancelPlacement();
     }
   };
   const compositionstart = () => { composing = true; remembered = undefined; if (!active?.submitted) close(false); };

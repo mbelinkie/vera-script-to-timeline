@@ -700,3 +700,39 @@ test("#2249 the real placement controller confirms only the menu picker anchors 
     f.controller.dispose();
   }
 });
+
+test("#2249 dismissing or refusing a confirmation keeps the picker's words; cancelling or a committed placement lets them go", async () => {
+  const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
+  const { beginVisualPicker, currentVisualPicker } = await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  const go = f => f.click(f.doc.body.querySelector("[data-q30go]"));
+  const answer = result => f => { f.edits.placeQuote = async () => result; return go(f); };
+  const keeps = [
+    f => f.fire(f.doc, "pointerdown", { target: f.prose }),
+    f => f.fire(f.doc.defaultView, "blur"),
+    f => scriptScroll(f),
+    f => f.controller.close(false),
+    answer({ ok: false }),
+  ];
+  const releases = [
+    f => f.fire(f.doc, "keydown", { key: "Escape" }),
+    f => f.click(f.doc.body.querySelector("[data-q30cancel]")),
+    answer({ ok: true }),
+    // Saved in this page, but the host has not answered yet: placing again would duplicate it.
+    answer({ ok: false, committed: true }),
+  ];
+  for (const leave of [...keeps, ...releases]) {
+    const f = domFixture();
+    assert.equal(beginVisualPicker({ edits: f.edits, document: f.doc, savedProject: {} }, "quote", row.id,
+      captureSelection(model, at(1, 10))), true);
+    const pick = currentVisualPicker(f.edits);
+    f.choose(12); // the caret is now at another place
+    await f.click(f.button);
+    await leave(f); await f.tick();
+    assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+    assert.equal(f.holds, 0);
+    assert.equal(currentVisualPicker(f.edits), keeps.includes(leave) ? pick : null);
+    await f.click(f.button);
+    assert.equal(f.doc.body.querySelector("[data-q30go]").textContent, keeps.includes(leave) ? "Attach quote" : "Insert quote");
+    f.controller.dispose();
+  }
+});
