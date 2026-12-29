@@ -184,8 +184,9 @@ describe("shared Research loopback", () => {
         req.setEncoding("utf8").on("data", (part: string) => { body += part; }).on("end", () => {
           const claims = JSON.parse(body) as { personId: string; admissionGeneration: string; issuedAt: number };
           const proof = createHmac("sha256", secret).update("vera-authoring-research/v1\n").update(body).digest("base64url");
+          const age = Date.now() - claims.issuedAt;
           if (bearer || proof !== req.headers["x-vera-authoring-proof"] ||
-              Math.abs(Date.now() - claims.issuedAt) > 5_000 || generation.get(claims.personId) !== claims.admissionGeneration ||
+              age < 0 || age > 5_000 || generation.get(claims.personId) !== claims.admissionGeneration ||
               usedProofs.has(proof)) {
             res.writeHead(403).end();
             return;
@@ -243,16 +244,11 @@ describe("shared Research loopback", () => {
 
     const secondAccess = createSharedResearchAccess({ connect: () => Promise.resolve(db) }, url, secret);
     const secondCatalog = await secondAccess.researchFor(editor);
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    try {
-      const results = await Promise.allSettled(Array.from({ length: 50 }, (_, index) =>
-        (index % 2 ? secondCatalog : catalog).projects()));
-      expect(results).toEqual(Array.from({ length: 50 }, () => ({
-        status: "fulfilled", value: [{ id: latest.projectId, name: "Synthetic Research" }],
-      })));
-    } finally {
-      clock.mockRestore();
-    }
+    const results = await Promise.allSettled(Array.from({ length: 50 }, (_, index) =>
+      (index % 2 ? secondCatalog : catalog).projects()));
+    expect(results).toEqual(Array.from({ length: 50 }, () => ({
+      status: "fulfilled", value: [{ id: latest.projectId, name: "Synthetic Research" }],
+    })));
 
     const dir = await mkdtemp(join(tmpdir(), "vera-shared-research-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));

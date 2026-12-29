@@ -21,9 +21,16 @@ async function nextIssuedAt(personId: string, admissionGeneration: string): Prom
     const waitMs = issuedAt - now - proofWindowMs;
     if (waitMs <= 0) {
       lastIssuedAt.set(key, issuedAt);
-      return issuedAt;
+      // Research also rejects proofs dated after its current clock.
+      let untilIssued = issuedAt - Date.now();
+      while (untilIssued > 0) {
+        await delay(Math.min(untilIssued, proofWindowMs));
+        untilIssued = issuedAt - Date.now();
+      }
+      if (untilIssued >= -proofWindowMs) return issuedAt;
+    } else {
+      await delay(Math.min(waitMs, proofWindowMs));
     }
-    await delay(Math.min(waitMs, proofWindowMs));
   }
 }
 
