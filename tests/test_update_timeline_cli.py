@@ -649,7 +649,11 @@ def _build(
             }
         ]
     view = {
-        "timeline": {"startFrame": 0, "durationFrames": start},
+        "timeline": {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "startFrame": 0,
+            "durationFrames": start,
+        },
         "tracks": [
             {"id": "v", "kind": "video", "index": 1, "name": "Video"},
             *(
@@ -853,6 +857,28 @@ def _attach_music_warning_marker(
 
 
 SWAP = {"row-2": ("new-picture", 10)}
+
+
+@pytest.mark.parametrize("side", ["baseline", "current", "both"])
+def test_update_refuses_unverified_2997_before_connecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    rate = {"numerator": 30000, "denominator": 1001}
+    if side in {"baseline", "both"}:
+        case.package.view["timeline"]["frameRate"] = rate
+    if side in {"current", "both"}:
+        case.view["timeline"]["frameRate"] = rate
+
+    with pytest.raises(
+        NeedsAction, match=r"29\.97 fps in-place Update has not been checked in Resolve"
+    ):
+        cli.update_once(
+            cli.UpdateOptions(case.baseline, case.script, case.output),
+            lambda _: pytest.fail("Update must refuse before asking about edits"),
+            resolve_factory=lambda: pytest.fail("Update must refuse before connecting"),
+            prepare=case.prepare,
+        )
 
 
 @pytest.mark.parametrize("side", ["baseline", "current"])
@@ -1585,13 +1611,41 @@ def test_row_left_out_stays_out_of_sync_and_keeps_the_earlier_baseline(
     )
 
 
-def test_other_resolve_version_is_refused_before_any_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("version", "build", "allowed"),
+    [
+        ("21.1.0", 14, False),
+        ("21.1.1", 10, True),
+        ("21.1.2", 3, False),
+        ("21.2.0", 6, True),
+        ("21.2.1", 7, False),
+    ],
+)
+def test_update_studio_admission_before_any_timeline_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    build: int,
+    allowed: bool,
 ) -> None:
     case = Case(tmp_path, monkeypatch, SWAP)
-    case.resolve.version = [21, 1, 2, 3, ""]
-    with pytest.raises(NeedsAction, match="only been measured"):
+    case.resolve.version = [*map(int, version.split(".")), build, ""]
+    if allowed:
+        assert case.run(None)["status"] == "unchanged"
+        assert "Safe to update" in case.said[0]
+        return
+
+    def unexpected_read() -> Any:
+        pytest.fail("Update read the project manager before verifying Studio support")
+
+    monkeypatch.setattr(case.resolve, "GetProjectManager", unexpected_read)
+    with pytest.raises(NeedsAction) as refused:
         case.run("safe")
+    assert str(refused.value) == (
+        "unsupported connected Resolve edition or build. "
+        f"Found Resolve Studio {version} build {build}. "
+        "VERA accepts Resolve Studio 21.1.1 build 10, 21.2.0 build 6."
+    )
 
 
 def test_non_picture_change_is_refused() -> None:

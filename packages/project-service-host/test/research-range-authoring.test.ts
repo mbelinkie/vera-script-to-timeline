@@ -8,7 +8,7 @@ import type { OccurrenceMediaResolutionV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
-import { handleResearchRange, isResearchRangeRoute, soundStartsTooEarlyForBuild } from "../src/research-range-authoring.js";
+import { handleResearchRange, isResearchRangeRoute, savedResearchUse, soundStartsTooEarlyForBuild } from "../src/research-range-authoring.js";
 import { accountFixture } from "./account-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { changedRange, loggedRange, researchRangeFixture } from "./research-range-fixture.js";
@@ -96,6 +96,48 @@ describe("changed Research range routes", () => {
     expect(await json(await f.browser(`${f.path}/undo`, undo))).toMatchObject({ revision: 3, digest: before.digest });
     expect((await f.head()).document).toEqual(before.document);
     await json(await f.browser(`${f.path}/undo`, { ...undo, expectedRevision: 3, clientMutationId: randomUUID() }), 409);
+  });
+
+  it("signs a choice saved with its next move separately, and undoes it around a later save", async () => {
+    f.change();
+    const start = await f.head(), owner = f.host.actors.owner!, other = `${f.path}/${f.otherId}`;
+    const put = async (document: typeof start.document) => await f.host.documents.putDocument(f.host.projectId, owner,
+      { expectedRevision: (await f.head()).revision, clientMutationId: randomUUID(), document });
+    const parked = structuredClone(start.document), clip = parked.activeDraft.blocks.pop()!;
+    if (clip.type === "section") throw new Error("Expected the clip row");
+    parked.stash = [{ id: randomUUID(), rows: [clip], supportingItems: [] }];
+    await put(parked);
+    const before = await f.head();
+    const followUp = { choices: [], operations: [{ kind: "command", command: { kind: "place_stash_rows", rowIds: [clip.id],
+      destination: { sectionId: null, afterRowId: parked.activeDraft.blocks.at(-1)!.id, beforeRowId: null } } }] };
+    const used = await json<{ revision: number; digest: string; undoProof: string }>(
+      await f.browser(other, { ...choice("update", before.revision), followUp }));
+    const typed = structuredClone((await f.head()).document);
+    Object.assign(typed.activeDraft.blocks[0]!, { notes: ["Someone else's note"] });
+    await put(typed);
+    const head = await f.head();
+    const undo = { expectedRevision: head.revision, expectedDigest: head.digest, originalRevision: before.revision,
+      undoProof: used.undoProof, clientMutationId: randomUUID() };
+    // Its proof is for that saved digest only, and never works as a plain range Undo.
+    await json(await f.browser(`${f.path}/undo`, undo), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, expectedDigest: used.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: head.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: "x" }), 400);
+    expect(await f.head()).toEqual(head);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: used.digest }));
+    const undone = (await f.head()).document;
+    expect(undone.stash).toEqual(before.document.stash);
+    expect(undone.activeDraft.blocks[0]).toEqual(typed.activeDraft.blocks[0]);
+    expect(undone.activeDraft.blocks).toHaveLength(before.document.activeDraft.blocks.length);
+
+    // A plain choice's proof (#84) cannot be passed off as one saved with a move.
+    await put(start.document);
+    const { revision } = await f.head();
+    const plain = await json<typeof used>(await f.browser(other, choice("update", revision)));
+    const plainUndo = { expectedRevision: plain.revision, expectedDigest: plain.digest, originalRevision: revision,
+      undoProof: plain.undoProof, clientMutationId: randomUUID() };
+    await json(await f.browser(`${f.path}/undo`, { ...plainUndo, savedDigest: plain.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, plainUndo));
   });
 
   it("prepares only the chosen version, without a revision, and names a cut a build refuses", async () => {
@@ -279,4 +321,19 @@ it("previews both versions and prepares the new one through the real media worke
     const prepared = await send("prepare", { clipVersion: 4 });
     expect([prepared.status, await prepared.json()]).toEqual([200, { clipVersion: 4, buildable: true }]);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("finds a stashed Research use's exact saved frame binding and trim", async () => {
+  const row = researchOccurrence(865000);
+  const seed = JSON.parse(await readFile(new URL(
+    "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as {
+      document: import("@vera/contracts/v2").ScriptDocumentV2;
+    };
+  const document = seed.document;
+  document.activeDraft.blocks = [];
+  document.stash = [{ id: randomUUID(), rows: [row], supportingItems: [] }];
+  expect(savedResearchUse(document, row.id)).toEqual({
+    binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange,
+  });
+  expect(savedResearchUse(document, randomUUID())).toBeNull();
 });

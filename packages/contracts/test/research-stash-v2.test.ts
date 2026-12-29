@@ -111,6 +111,13 @@ describe("saved compact Research Stash", () => {
       still().id, q.quote.spokenText, null);
     expect(refused.ok).toBe(false);
     expect(refused.document).toBe(placed.document);
+    const deleted = apply(placed.document, { kind: "edit_row", rowId: row.id,
+      row: { ...row, overlayEvents: [] } });
+    const deletedRow = deleted.activeDraft.blocks[0]!;
+    if (deletedRow.type !== "narration") throw new Error("Missing quote row");
+    expect(deletedRow.primaryVisualSequence).toEqual(row.primaryVisualSequence);
+    expect(deletedRow.tokens).toEqual(row.tokens);
+    expect(deletedRow.overlayEvents).toEqual([]);
     const captured = captureResearchQuoteBoxV2(placed.document, recapture, { sectionId: null, noteRowId: note.id },
       id(910013), q.quote.spokenText, null);
     expect(captured.ok, JSON.stringify(captured.diagnostics)).toBe(true);
@@ -139,6 +146,18 @@ describe("saved compact Research Stash", () => {
       expectedRowVersion: row.version, overlayId: event.id, expectedOverlayVersion: event.version };
     const location = { sectionId: null, noteRowId: null };
     const snapshot = structuredClone(placed.document);
+    // A plain title Delete is also one canonical row edit: no Stash item,
+    // no orphaned generated picture, and no lost attributed narration.
+    const deleted = apply(placed.document, { kind: "edit_row", rowId: row.id,
+      row: { ...row, overlayEvents: [] } });
+    const deletedRow = deleted.activeDraft.blocks[0]!;
+    if (deletedRow.type !== "narration") throw new Error("Missing quote row");
+    expect(deletedRow.overlayEvents).toEqual([]);
+    expect(deletedRow.tokens).toEqual(row.tokens);
+    expect(deletedRow.text).toBe(row.text);
+    expect(deletedRow.primaryVisualSequence?.slots.some(slot => slot.kind === "content" &&
+      slot.payload.kind === "visual" && slot.payload.pictureKind === "unresolved_visual")).toBe(false);
+    expect(deleted.stashResearchItems).toEqual(placed.document.stashResearchItems);
     const savedBox = captureResearchQuoteBoxV2(placed.document, request, location, id(910015), null, null);
     expect(savedBox.ok, JSON.stringify(savedBox.diagnostics)).toBe(true);
     expect(savedBox.document.rowEditRevision).toBe(placed.document.rowEditRevision! + 1);
@@ -163,6 +182,12 @@ describe("saved compact Research Stash", () => {
     const sharedRow = appended.document.activeDraft.blocks[0]!;
     if (sharedRow.type !== "narration") throw new Error("Missing quote row");
     expect(sharedRow.overlayEvents[1]?.quoteBox?.backgroundPayloadId).toBe(event.quoteBox?.backgroundPayloadId);
+    const deletedShared = apply(appended.document, { kind: "edit_row", rowId: sharedRow.id,
+      row: { ...sharedRow, overlayEvents: [sharedRow.overlayEvents[1]!] } });
+    const deletedSharedRow = deletedShared.activeDraft.blocks[0]!;
+    if (deletedSharedRow.type !== "narration") throw new Error("Missing quote row");
+    expect(deletedSharedRow.primaryVisualSequence).toEqual(sharedRow.primaryVisualSequence);
+    expect(deletedSharedRow.overlayEvents).toEqual([sharedRow.overlayEvents[1]]);
     const shared = captureResearchQuoteBoxV2(appended.document, {
       ...request, expectedDocumentRevision: appended.document.rowEditRevision!, expectedRowVersion: sharedRow.version,
       expectedOverlayVersion: sharedRow.overlayEvents[0]!.version,

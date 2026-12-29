@@ -74,6 +74,17 @@ it.each(sizes)("floats in the corner while the sidebar is closed at $width", asy
   } finally { await stop(); }
 }, 60_000);
 
+it.each(sizes)("shrinks with Escape after clicking the enlarged picture at $width", async size => {
+  const { page, stop } = await openScript(size);
+  try {
+    await openPanel(page);
+    await named(page, "Enlarge preview").click();
+    await panel(page).locator(".preview-picture").click();
+    await page.keyboard.press("Escape");
+    expect(await named(page, "Enlarge preview").isVisible()).toBe(true);
+  } finally { await stop(); }
+}, 60_000);
+
 it("plays from the writer's row, follows the script, and gives back the place it scrolled away from", async () => {
   const { page, rows, errors, stop } = await openScript(sizes[1], { voice: toneVoice() });
   try {

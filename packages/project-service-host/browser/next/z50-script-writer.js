@@ -8,10 +8,11 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { footageCatalogCards } from "./z41-library-data.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveLibraryPlacement, preparedLibraryUse, resolvePickerTarget, resolveStillCard, resolveMoveRow, captureNarratedCard, captureReplacement } from "./z53-card-drag-model.js";
-import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
+import { documentStashSnapshot, captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
@@ -59,8 +60,8 @@ function presentationOf(doc, card) {
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
-import { renameFor, stashFor } from "./z51-card-action-model.js";
-import { captureSelection, selectionAction, rowAddAction } from "./z51-selection-model.js";
+import { renameFor, stashFor, removeGraphicOverlayFor } from "./z51-card-action-model.js";
+import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -76,6 +77,7 @@ const refusedStatuses = new Set([400, 413, 422]);
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
 const uncertainPlacement = "The Stash save outcome is unknown. Reload the saved script before editing again.";
 const uncertainRange = "The range change could not be confirmed. Reload the saved script before editing again.";
+const uncertainWallCopy = "Couldn’t read the saved Wall of Text. Reload the saved script before editing again.";
 // #1979: a live command prepared on a script someone else has since changed is
 // prepared again on the newer script. The browser never merges its result.
 const scriptMoved = new Error("The script changed while this edit was being prepared.");
@@ -238,6 +240,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
+  const recordedReattachments = new Set();
   let labelRefresh = 0;
   // A confirmed inverse restores the metadata at an earlier version. Only
   // versions linked by our own exact inverse may be used in older history.
@@ -280,10 +283,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // the shared script moves on to the restored one before its receipt is checked.
   let restoring = null;
   const readLive = () => {
-    if (restoreLock) return { ...restoring, writable: false, draftReadRetry: false, restoreLocked: true, restoreVerified };
+    if (restoreLock) return { ...restoring, writable: false, commentUndo: false, commentRedo: false, draftReadRetry: false, restoreLocked: true, restoreVerified };
     const state = live.state();
     return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
+      commentUndo: !disposed && !sortingOwner && state.commentUndo === true,
+      commentRedo: !disposed && !sortingOwner && state.commentRedo === true,
       save: queued && state.save === "saved" ? "saving" : state.save,
       restoreDraftReadState: state.restoreDraftReadState, draftReadWarning: state.draftReadWarning,
       draftReadRetry: !disposed && !sortingOwner && state.draftReadRetry === true,
@@ -356,8 +361,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!disposed && pending === mutation && failure === "failed") void save();
     });
   }
-  function discardRefusedWallCopy(rowId) {
-    if (!pendingWallCopy || !saveRefused || saving || rowId && pendingWallCopy.command.rowId !== rowId) return;
+  function discardRefusedWallCopy() {
+    if (!pendingWallCopy || !saveRefused || saving) return;
     pending = undefined;
     pendingWallCopy = null;
     failure = null;
@@ -367,7 +372,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   function save(explicitRetry = false) {
     if (live) return Promise.resolve();
-    if (blocked()) return saving ?? Promise.resolve();
+    if (blocked() || pendingWallCopy?.cancelling) return saving ?? Promise.resolve();
     if (saving) {
       // Try again can join an already-running background replay.
       if (explicitRetry && failure === "failed") {
@@ -393,8 +398,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       let acknowledgedMutation = null;
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
-        if (response.status === 409) { pendingTrim = null; failure = "conflict"; return; }
+        if (response.status === 409) { pendingTrim = null; saveRefused = false; failure = "conflict"; return; }
         const receipt = response.ok ? await response.json() : null;
+        if (pendingWallCopy?.cancelling) return;
         if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") {
           failure = "failed";
           saveRefused = refusedStatuses.has(response.status);
@@ -420,12 +426,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         saveRefused = false;
         retryable = true;
       } finally {
-        if (pendingWallCopy && failure === "conflict") {
-          pending = undefined;
-          pendingWallCopy = null;
-        }
         saving = null;
-        if (retryable) retryLater();
+        // Wall copy has explicit Save and Cancel. Leave replay up to the person editing it.
+        if (retryable && !pendingWallCopy) retryLater();
         changed();
       }
       // Only the exact retried trim may receive a delayed action receipt.
@@ -452,8 +455,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     }
     return refuse(movedMessage);
   }
-  const run = (task, isEdit = false, wallCopy = null) => {
-    if (live && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
+  const enqueue = (task, isEdit, besideScript = false) => {
+    if (disposed || live && !besideScript && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
     if (!isEdit) {
@@ -463,20 +466,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // A command can still be applying after the preceding PUT finishes.
     // Do not announce a saved revision until the entire command queue drains.
     queued += 1;
-    const result = queue.then(live ? () => onLatestScript(task) : async () => {
-      if (pendingWallCopy) {
-        if (saving) await saving;
-        if (pendingWallCopy && same(wallCopy, pendingWallCopy.command)) {
-          const mutation = pending;
-          await save(true);
-          return pending || document !== mutation.document ? { ok: false, message: read().message }
-            : { ok: true, undoToken: undoEpoch };
-        }
-        discardRefusedWallCopy();
-        if (pendingWallCopy) return refuse("Confirm the Wall of Text save before editing the script.");
-      }
-      return task();
-    }).finally(() => {
+    const result = queue.then(live ? () => onLatestScript(task) : task).finally(() => {
       queued -= 1;
       if (live) document = latest();
       changed();
@@ -485,6 +475,85 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     changed();
     return result;
   };
+  const run = (task, isEdit = false, wallCopy = null, besideScript = false) => enqueue(live ? task : async () => {
+    if (pendingWallCopy) {
+      if (saving) await saving;
+      if (pendingWallCopy?.cancelling) return { ok: false, message: "Reading the saved Wall of Text." };
+      if (pendingWallCopy && same(wallCopy, pendingWallCopy.command) && !blocked()) {
+        const mutation = pending;
+        await save(true);
+        return pending || document !== mutation.document ? { ok: false, message: read().message }
+          : { ok: true, undoToken: undoEpoch };
+      }
+      discardRefusedWallCopy();
+      if (pendingWallCopy) return refuse(blocked() ? blockedMessage() : "Confirm the Wall of Text save before editing the script.");
+    }
+    return task();
+  }, isEdit, besideScript);
+
+  function cancelWallCopy(rowId) {
+    if (pendingWallCopy?.command.rowId !== rowId || pendingWallCopy.cancelling) return;
+    const copy = pendingWallCopy, mutation = pending;
+    copy.cancelling = true;
+    return enqueue(async () => {
+      if (saving) await saving;
+      // From this point even a failed read leaves no mutation that Retry can send.
+      pending = undefined;
+      pendingWallCopy = null;
+      const path = `/authoring/projects/${projectId}`;
+      const readSaved = async (suffix) => {
+        const response = await request(path + suffix, { method: "GET", credentials: "same-origin",
+          cache: "no-store", redirect: "error", headers, signal: answerDeadline(12_000) });
+        const saved = response.ok && await response.json();
+        if (saved?.projectId !== projectId || saved.document?.projectId !== projectId ||
+            saved.document.id !== document.id || !Array.isArray(saved.document.activeDraft?.blocks) ||
+            !Number.isSafeInteger(saved.revision) || !savedDigest.test(saved.digest)) throw new Error(uncertainWallCopy);
+        return saved;
+      };
+      try {
+        let saved = await readSaved("/document");
+        if (saved.revision < revision || saved.revision === revision && saved.digest !== digest)
+          return refuse(uncertainWallCopy, true);
+        const attemptedRevision = mutation.expectedRevision + 1;
+        let fenceId;
+        if (saved.revision === mutation.expectedRevision) {
+          // The original PUT can still be on its way to the host. Compete for
+          // the same revision with the exact saved document and a fresh ID.
+          // Once either PUT wins, the original can never commit another write.
+          fenceId = newId();
+          try {
+            await send(path + "/document", "PUT", { expectedRevision: saved.revision,
+              document: saved.document, clientMutationId: fenceId });
+          } catch { /* A lost reply here also requires reading the saved head. */ }
+          saved = await readSaved("/document");
+        }
+        if (saved.revision < attemptedRevision) return refuse(uncertainWallCopy, true);
+        let first;
+        try {
+          const candidate = await readSaved("/history/" + attemptedRevision);
+          if (candidate.revision === attemptedRevision && typeof candidate.attribution?.clientMutationId === "string" &&
+              (candidate.revision < saved.revision || candidate.digest === saved.digest)) first = candidate;
+        } catch { /* The head has advanced, even if attribution is unavailable. */ }
+        const landed = first?.attribution.clientMutationId === mutation.clientMutationId;
+        const onlyFence = !!fenceId && first?.attribution.clientMutationId === fenceId && saved.revision === attemptedRevision;
+        if (!onlyFence) {
+          // Snapshot undo from before someone else's save would overwrite their work.
+          redo.length = 0;
+          if (landed && saved.revision === attemptedRevision) undo.push(copy.entry);
+          else undo.length = 0;
+          historyChanged();
+        }
+        document = saved.document;
+        revision = saved.revision;
+        digest = saved.digest;
+        group = null;
+        failure = null;
+        saveRefused = false;
+        refusal = landed ? "Your Wall of Text copy was already saved. The card shows the latest saved text."
+          : first ? "" : "The card shows the saved text. The original Wall of Text save could not be confirmed.";
+      } catch { return refuse(uncertainWallCopy, true); }
+    });
+  }
 
   function captureQueuedTarget(target, capture) {
     if (!target || sortingOwner || restoreLock || blocked()) return Promise.resolve(null);
@@ -806,7 +875,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       } catch { continue; }
       if (response.ok) return { ok: true, value };
       const message = limited(response, value);
-      return { ok: false, failure: rangeFailure(response.status, value), ...(message && { message }) };
+      return { ok: false, failure: rangeFailure(response.status, value), ...(message && { message }),
+        ...(value?.operationCode === "EXTRAS_HISTORY_INCOMPATIBLE" && { edited: true }) };
     }
     return { ok: false, failure: "uncertain" };
   }
@@ -824,19 +894,29 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return true;
     } catch { return false; }
   }
-  async function rangeChoice(choice, view) {
+  // `follow` (#2229) saves an updated Stash item's next move in the same revision, so it is one
+  // Undo: `views` are its other changed clips, `build(script)` the moves on the script as it is now.
+  const followUp = follow => {
+    try { return { value: follow && { views: follow.views, operations: follow.build(document) } }; }
+    catch (error) { return { refused: { ok: false, failure: "stale", message: error.message } }; }
+  };
+  const rangeOf = (view, originalRevision, value, next) => ({ view: structuredClone(view), originalRevision, digest: value.digest,
+    undoProof: value.undoProof, ...(next ? { follow: { views: structuredClone(next.views), build: () => next.operations } } : {}) });
+  async function rangeChoice(choice, view, follow) {
     group = null;
     refusal = "";
     if (blocked() || !await acknowledged()) return { ok: false, failure: "unconfirmed" };
     if (savedRangeUse(document, view.occurrenceId)?.pin.clipVersion !== view.saved.clipVersion) return { ok: false, failure: "stale" };
+    const next = followUp(follow);
+    if (next.refused) return next.refused;
     trustedPending = true; changed();
     try {
       const originalRevision = revision;
-      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId));
+      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId, next.value));
       if (result.failure === "uncertain" && choice === "update") refuse(uncertainRange, true);
       if (!result.ok || choice !== "update") return result;
       if (!await adoptRange(result.value)) { refuse(uncertainRange, true); return { ok: false, failure: "uncertain" }; }
-      return { ok: true, range: { view: structuredClone(view), originalRevision, undoProof: result.value.undoProof } };
+      return { ok: true, range: rangeOf(view, originalRevision, result.value, next.value) };
     } finally { trustedPending = false; changed(); }
   }
   /** Whether the host still offers the two reviewed versions, so only the script had moved on. */
@@ -853,49 +933,71 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   // #1979: the same choice in a signed-in session. Someone else's words do not change
   // the two reviewed versions, so it is asked again on the newest saved script.
-  async function liveRangeChoice(choice, view) {
+  async function liveRangeChoice(choice, view, follow) {
     group = null;
     refusal = "";
     for (let attempt = 0; attempt < savedAttempts; attempt++) {
       if (!await takeSettledHead()) return { ok: false, failure: "unconfirmed" };
       if (savedRangeUse(document, view.occurrenceId)?.pin.clipVersion !== view.saved.clipVersion) return { ok: false, failure: "stale" };
+      const next = followUp(follow);
+      if (next.refused) return next.refused;
       const originalRevision = revision;
-      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId));
+      const result = await rangeWrite(view.occurrenceId, rangeChoiceBody(choice, view, revision, newId, next.value));
       if (result.failure === "stale" && await sameRange(view)) continue;
       if (result.failure === "uncertain" && choice === "update") refuse(uncertainRange);
       if (!result.ok || choice !== "update") return result;
-      const { revision: saved, digest: savedAs, undoProof } = result.value;
+      const { revision: saved, digest: savedAs } = result.value;
       if (saved !== originalRevision + 1 || !savedDigest.test(savedAs)) { refuse(uncertainRange); return { ok: false, failure: "uncertain" }; }
       // Already committed by the host, which brings it here through the shared script.
       await live.arrived(saved);
       document = latest();
-      return { ok: true, range: { view: structuredClone(view), originalRevision, digest: savedAs, undoProof } };
+      return { ok: true, range: rangeOf(view, originalRevision, result.value, next.value) };
     }
     return { ok: false, failure: "stale" };
   }
-  /** Undo puts back the exact script from before, so only while nothing else has been saved since. */
+  // Undo of a choice saved with its Restore (`follow`) names that save, so the host can reverse only
+  // it and keep later edits. Any other puts back the exact script from before, so nothing may have been saved since.
+  const undoRange = range => rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
+    originalRevision: range.originalRevision, undoProof: range.undoProof, ...(range.follow && { savedDigest: range.digest }) });
   async function replayRange(entry) {
     const { range } = entry;
     if (!range.undoProof) {
-      const result = await liveRangeChoice("update", range.view);
+      const result = await liveRangeChoice("update", range.view, range.follow);
       if (result.ok) entry.range = result.range;
       return result.ok ? result : { ...refuse(result.message ?? rangeRefusal(result.failure)), incompatible: result.failure === "stale" };
     }
-    if (!await takeSettledHead()) return refuse("Finish saving before undoing this range.");
-    if (digest !== range.digest) return { ok: false, incompatible: true };
-    const result = await rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
-      originalRevision: range.originalRevision, undoProof: range.undoProof });
+    let result, moved = false;
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      if (!await takeSettledHead()) return refuse("Finish saving before undoing this range.");
+      if (!range.follow && digest !== range.digest) return { ok: false, incompatible: true };
+      result = await undoRange(range);
+      // Someone else's save got in first: try again on it, unless the host says this very change was edited.
+      moved = !!range.follow && result.failure === "stale" && !result.edited;
+      if (!moved) break;
+    }
+    if (moved) return refuse("Someone else is still changing the script. Try Undo again.");
     if (result.failure === "uncertain") return refuse(uncertainRange);
     if (!result.ok) return { ...refuse(result.message ?? "Couldn’t undo the range change. The script stays as it is."), incompatible: result.failure === "stale" };
     await live.arrived(result.value.revision);
-    entry.range = { view: range.view };
+    entry.range = { view: range.view, follow: range.follow };
     return { ok: true };
+  }
+  /** One Undo step for a range update the host has saved, with anything saved along with it. */
+  function recordRange(label, range, focus, reverseFocus = focus) {
+    if (live) {
+      const entry = { focus, reverseFocus, range, replay: () => replayRange(entry) };
+      live.recordSaved(label, entry);
+    } else {
+      undo.push({ label, focus, reverseFocus, range });
+      redo.length = 0;
+    }
+    historyChanged();
   }
   async function rangeHistory(from, to, entry) {
     const { range } = entry;
     if (!range.undoProof) {
       // Redo is a new choice: access and the exact reviewed range are checked again.
-      const result = await rangeChoice("update", range.view);
+      const result = await rangeChoice("update", range.view, range.follow);
       if (!result.ok) return result.failure === "uncertain" ? result : refuse(result.message ?? rangeRefusal(result.failure));
       from.pop();
       to.push({ ...entry, range: result.range });
@@ -907,13 +1009,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!await acknowledged()) return refuse("Finish saving before undoing this range.");
     trustedPending = true; changed();
     try {
-      const result = await rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
-        originalRevision: range.originalRevision, undoProof: range.undoProof });
+      const result = await undoRange(range);
       if (result.failure === "uncertain") return refuse(uncertainRange, true);
       if (!result.ok) return refuse(result.message ?? "Couldn’t undo the range change. The script stays as it is.");
       if (!await adoptRange(result.value)) return refuse(uncertainRange, true);
       from.pop();
-      to.push({ ...entry, range: { view: range.view } });
+      to.push({ ...entry, range: { view: range.view, follow: range.follow } });
       return { ok: true, document, focus: entry.focus };
     } finally { trustedPending = false; changed(); }
   }
@@ -1205,10 +1306,48 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const priorRefresh = labelRefresh;
     const result = await live.step(direction, steps);
     if (result.ok || result.partial) historyChanged();
-    if (result.message) refusal = result.message;
+    if (result.message || result.notice) refusal = result.message || result.notice;
     document = latest();
     changed();
     return { ...result, ...(labelRefresh !== priorRefresh ? { refreshCatalog: true } : {}) };
+  }
+
+  function savedStashTrim(script, operation) {
+    const row = script.stash?.find(bundle => bundle.id === operation.bundleId)?.rows.find(row => row.id === operation.rowId);
+    const range = row?.visualOnlyTiming?.selectedSourceRange;
+    const binding = row?.frameBinding;
+    return row?.version === operation.rowVersion + 1 && row.researchClip?.clipVersion === operation.clipVersion &&
+      row.researchClip.clipId === operation.clipId && row.researchClip.researchProjectId === operation.researchProjectId &&
+      row.payload.pictureKind === "clip" && binding?.clipId === operation.clipId && binding.clipVersion === operation.clipVersion &&
+      (!operation.binding || same(binding, operation.binding) && row.payload.source?.mediaReferenceId === binding.mediaReferenceId) &&
+      range?.startFrame === operation.startFrame && range.durationFrames === operation.endFrame - operation.startFrame;
+  }
+
+  // The exact same snapshot guard protects direct group Restore and ordinary
+  // saved placement. The group command is atomic, not a series of row moves.
+  function placementCommand(script, intent, refreshDraft = false, head) {
+    if (intent?.kind === "trim_stash_clip") {
+      const { expectedRevision, ...operation } = intent;
+      if (expectedRevision !== head.revision || operation.expectedDigest !== head.digest)
+        throw Error("The saved script changed. Reopen the clip player.");
+      return operation;
+    }
+    if (intent?.kind === "duplicate_within_stash") {
+      if (script.projectId !== intent.projectId || script.id !== intent.documentId ||
+          documentStashSnapshot(script) !== intent.stashSnapshot ||
+          !Array.isArray(intent.rowIds) || !intent.rowIds.length)
+        throw Error("The saved item changed. Choose it again.");
+      return { kind: intent.kind, rowIds: [...intent.rowIds] };
+    }
+    if (intent?.kind === "place_stash_group") {
+      const groupIntent = { ...intent };
+      delete groupIntent.kind;
+      if (refreshDraft) groupIntent.draftSnapshot =
+        captureStashGroupPlacement(script, groupIntent.groupId, groupIntent.destination)?.draftSnapshot;
+      return stashGroupPlacementCommand(script, groupIntent);
+    }
+    return savedPlacementCommand(script, refreshDraft ? { ...intent, draftSnapshot: captureSavedPlacement(script,
+      intent?.kind, intent?.rowIds, intent?.destination, intent?.includeDescendants)?.draftSnapshot } : intent);
   }
 
   // #1979: the same Stash endpoint in a signed-in session. The result comes back
@@ -1217,9 +1356,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     let saved;
     // The Stash and the chosen place must still be as they were. What someone else
     // types in the script meanwhile does not make this a different choice.
-    const command = script => savedPlacementCommand(script, { ...intent, draftSnapshot: captureSavedPlacement(script,
-      intent.kind, intent.rowIds, intent.destination, intent.includeDescendants)?.draftSnapshot });
-    try { saved = await live.saveExtras(command, { recordHistory: true }); }
+    const command = (script, head) => placementCommand(script, intent, true, head);
+    const verify = intent.kind === "trim_stash_clip" ? script => savedStashTrim(script, intent) : undefined;
+    try { saved = await live.saveExtras(command, { recordHistory: true }, verify); }
     catch (error) { return refuse(error.message || "Choose the Stash material again."); }
     if (!saved.ok) return refuse(saved.message);
     const { clientMutationId: originalMutationId, operation: originalOperation } = saved;
@@ -1353,6 +1492,23 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           document = latest();
           return true;
         },
+        /**
+         * #2229: Accept with ranges chosen in Sorting. The host updates them and makes the moves
+         * in one revision. `moved`: the script is no longer the trial's basis, so follow it first.
+         */
+        async acceptRanges(at, views, operations) {
+          let moved = false;
+          const [first, ...others] = views;
+          const result = await (live ? liveRangeChoice : rangeChoice)("update", first, { views: others, build() {
+            moved = digest !== at.digest;
+            if (moved) throw new Error("The script changed. Try again.");
+            return operations;
+          } });
+          if (!result.ok) return { ok: false, moved, message: result.message ?? rangeRefusal(result.failure) };
+          recordRange("Sort rows", result.range, null);
+          changed();
+          return { ok: true, head: { projectId, ...headNow() } };
+        },
         adopt(saved) {
           if (!current() || revision !== basis.revision || digest !== basis.digest) return false;
           undo.push({ document, label: "Sort rows", focus: null });
@@ -1408,6 +1564,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return result;
       });
     },
+    /** A separately authorized comment write belongs in the same chronological history.
+     * This does not grant script editing authority (comments can be changed beside a locked script). */
+    reattachDiscussion(submit, replay) {
+      if (!live || disposed) return Promise.resolve({changed:false});
+      return run(async () => {
+        if (disposed) return {changed:false};
+        const result = await submit();
+        const receipt = result.changed && result.receipt;
+        if (receipt?.projectId === projectId && !recordedReattachments.has(receipt.clientMutationId)) {
+          recordedReattachments.add(receipt.clientMutationId);
+          live.recordSaved("Reattach discussion", { commentHistory: true, replay: direction => replay(receipt.clientMutationId, direction) });
+          historyChanged();
+        }
+        return result;
+      }, false, null, true);
+    },
     pageCapture(occurrenceId, command, expectedPayload) {
       const route = ["job", "preview", "current"].includes(command.kind) ? command.kind : "acquire";
       return captureRequest(route, occurrenceId, command, expectedPayload);
@@ -1440,16 +1612,21 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return run(async () => {
         const result = live ? await liveRangeChoice(choice, view) : await rangeChoice(choice, view);
         if (!result.ok || choice !== "update") return result;
-        if (live) {
-          const entry = { focus, range: result.range, replay: () => replayRange(entry) };
-          live.recordSaved("Use changed range", entry);
-          historyChanged();
-          return { ok: true, undoToken: undoEpoch };
-        }
-        undo.push({ label: "Use changed range", focus, range: result.range });
-        redo.length = 0;
-        historyChanged();
+        recordRange("Use changed range", result.range, focus);
         return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /** #2229: Restore with Use current. The reviewed ranges and the placement are one saved revision and one Undo. */
+    rangePlacement(views, intent, label, { undoFocus = null, redoFocus = null } = {}) {
+      return run(async () => {
+        if (!read().writable) return refuse("The script is not editable.");
+        const [first, ...others] = views;
+        const result = await (live ? liveRangeChoice : rangeChoice)("update", first, { views: others,
+          build: script => [{ kind: "command", command: placementCommand(script, intent, !!live) }] });
+        if (!result.ok) return refuse(result.message ?? rangeRefusal(result.failure));
+        recordRange(label, result.range, undoFocus, redoFocus);
+        changed();
+        return { ok: true, document, focus: redoFocus };
       });
     },
     bindFootage(basis, owner, focus) {
@@ -1650,6 +1827,122 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, focus };
       }).finally(() => words?.close());
     },
+    /** Selection-driven split/join/Stash is one canonical row command and Undo step. */
+    selectedRowTransform(intent) {
+      const captured = structuredClone(intent);
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (blocked() || !await acknowledged() || !read().writable)
+          return refuse("Finish saving the script before moving selected words.");
+        if (live && latest() !== document) throw scriptMoved;
+        const before = document;
+        const plan = captured?.kind === "stash" ? resolveStashSelection(before, captured, newId) : resolveRowTransform(before, captured, newId);
+        if (!plan) return refuse("These selected words or their destination changed. Choose them again.");
+        const { command, label, undoFocus, focus } = plan;
+        let next;
+        try {
+          // Same host command path as Tab / Backspace; model owns visual,
+          // comment and recorded-word preservation and all timing refusals.
+          next = await apply(before, command);
+        } catch (error) { return refuse(error.message || "The selected words could not be moved."); }
+        if (blocked() || !read().writable || next.id !== before.id || same(next, before))
+          return refuse("The script changed or the row edit made no change.");
+        commit({ document: before, label, focus: undoFocus, reverseFocus: focus }, next);
+        changed();
+        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        return { ok: true, focus, label, undoToken: undoEpoch };
+      });
+    },
+    // Private staged transforms are never saved until the captured Stash
+    // command is admitted through the same serialized edit/history queue.
+    async stageStash(current, command, splitProof, expectedSequenceVersion) {
+      if (!read().writable || current.projectId !== projectId) return { ok: false };
+      const response = await send("/authoring/command", "POST", { document: current, command,
+        ...(splitProof ? { splitProof } : {}),
+        ...(expectedSequenceVersion === undefined ? {} : { expectedSequenceVersion }),
+        ...(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy", "reorder_visual_only",
+          "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition",
+          "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+          "edit_presenter_choices", "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"].includes(command.kind)
+          ? { expectedRowEditRevision: current.rowEditRevision ?? 0 } : {}) });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw Error(result.diagnostics?.[0]?.message || "Saved row edit was refused.");
+      return result;
+    },
+    async stashProjection(current) {
+      if (!read().writable || current.projectId !== projectId) throw Error("The script is not editable.");
+      const response = await send("/authoring/projection", "POST", { document: current });
+      const result = await response.json();
+      if (!response.ok || !Array.isArray(result.projection?.rows)) throw Error("Saved row projection unavailable.");
+      return result.projection;
+    },
+    stashCommand(resolve, label, focus, basis, research = false, after = focus) {
+      const snapshot = documentStashSnapshot(basis);
+      return run(async () => {
+        group = null;
+        if (!read().writable || !basis || document.id !== basis.id ||
+            document.projectId !== basis.projectId || documentStashSnapshot(document) !== snapshot)
+          return refuse("The saved Stash changed. Choose the item again.");
+        try {
+          const prior = document;
+          const command = resolve(prior);
+          const next = research ? await applyDocument("/authoring/research-insert", {
+            timelineProjectId: projectId, document: prior, expectedDocumentRevision: prior.rowEditRevision ?? 0,
+            ...command,
+          }) : await apply(prior, command);
+          if (!read().writable) return refuse("The script is no longer editable.");
+          if (live && latest() !== prior) throw scriptMoved;
+          if (document !== prior || next.id !== prior.id || same(next, prior))
+            return refuse("The Stash edit did not change the current saved item.");
+          commit({ document: prior, label, focus, reverseFocus: after }, next);
+          changed();
+          if (!await acknowledged()) return { ok: false, committed: true, focus: after, message: read().message };
+          return { ok: true, focus: after, undoToken: undoEpoch };
+        } catch (error) {
+          if (error === scriptMoved) throw error;
+          return refuse(error.message || "The Stash edit could not be applied.");
+        }
+      });
+    },
+    async stashCatalog(researchProjectId, clipId) {
+      const valid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
+      if (!(read().writable || sortingOwner && !blocked() && !restoreLock && (!live || live.state().writable)) || !valid(projectId) || researchProjectId !== undefined && !valid(researchProjectId) ||
+          clipId !== undefined && (!researchProjectId || !valid(clipId))) throw Error("Choose a current Research project.");
+      const path = "/authoring/research/" + projectId + "/projects" +
+        (researchProjectId ? "/" + researchProjectId + "/clips" + (clipId ? "/" + clipId : "") : "");
+      const response = await request(path, { method: "GET", credentials: "same-origin", cache: "no-store",
+        redirect: "error", headers, signal: answerDeadline(12_000) });
+      if (!response.ok) throw Error("Research footage is unavailable or no longer authorized.");
+      const result = await response.json();
+      if (!researchProjectId) {
+        if (!Array.isArray(result.projects) || !result.projects.every(project => valid(project?.id)) ||
+            new Set(result.projects.map(project => project.id)).size !== result.projects.length)
+          throw Error("Research projects are unavailable.");
+        return result.projects.map(project => ({ id: project.id, title: project.title || project.name || "Research project" }));
+      }
+      if (clipId) return result.clip;
+      const cards = footageCatalogCards(researchProjectId, result.clips);
+      if (!cards) throw Error("Research clips are unavailable.");
+      return cards;
+    },
+    async stashClip(pin) {
+      if (!Number.isSafeInteger(pin?.clipVersion) || pin.clipVersion < 1) return null;
+      const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
+      return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
+    },
+    async stashTrimBinding(state, row) {
+      const response = await send("/authoring/research-media", "POST", {
+        timelineProjectId: projectId, expectedRevision: state.revision, expectedDigest: state.digest,
+        expectedRowEditRevision: state.document.rowEditRevision ?? 0, stashClipRowId: row.id, action: "describe",
+      }, undefined, 125_000);
+      if (!response.ok) return null;
+      const receipt = await response.json(), binding = receipt.binding;
+      return receipt.revision === state.revision && receipt.digest === state.digest &&
+        binding?.clipId === row.researchClip.clipId && binding.clipVersion === row.researchClip.clipVersion &&
+        Number.isSafeInteger(binding.loggedStartFrame) && binding.loggedStartFrame >= 0 &&
+        Number.isSafeInteger(binding.loggedEndFrame) && binding.loggedEndFrame > binding.loggedStartFrame ? binding : null;
+    },
     /**
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
      * saved as one Undo step named `label`. Undo returns focus to `focus`.
@@ -1761,8 +2054,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * preview or retry an uncertain POST with a different ID.
      */
     placement(intent, label, { undoFocus = null, redoFocus = null } = {}) {
-      if (placementPending || blocked()) return Promise.resolve({ ok: false, message: blocked() ?
-        blockedMessage() : "A Stash action is already saving." });
+      if (placementPending || !read().writable) return Promise.resolve({ ok: false, message: blocked() ?
+        blockedMessage() : placementPending ? "A Stash action is already saving." : "The script is not editable." });
       placementPending = true;
       const result = run(async () => {
         group = null;
@@ -1771,6 +2064,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           refusal = message;
           return { ok: false, message };
         };
+        if (!read().writable) return refuse("The script is not editable.");
         if (live) return livePlacement(intent, label, undoFocus, redoFocus);
         // Do not await settled(): it waits on this very queued task.
         while (saving) await saving;
@@ -1781,7 +2075,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const prior = document, basisRevision = revision, basisDigest = digest;
         let operation;
         try {
-          operation = savedPlacementCommand(prior, intent);
+          operation = placementCommand(prior, intent, false, { revision: basisRevision, digest: basisDigest });
         } catch (error) {
           return refuse(error.message || "Choose the Stash material again.");
         }
@@ -1792,19 +2086,29 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message: uncertainPlacement };
         };
         try {
-          const response = await send(path + "/extras-operations", "POST", body);
+          const trimming = operation.kind === "trim_stash_clip";
+          const matchesReceipt = receipt => receipt?.projectId === projectId && receipt.clientMutationId === body.clientMutationId &&
+            receipt.revision === basisRevision + 1 && typeof receipt.digest === "string" && savedDigest.test(receipt.digest);
+          let response, receipt;
+          for (let delivery = 0; delivery < (trimming ? 2 : 1); delivery++) {
+            response = await send(path + "/extras-operations", "POST", body, undefined, operation.binding ? 125_000 : 12_000)
+              .catch(() => null);
+            if (!response || response.status >= 500 || response.status === 408) continue;
+            if (!response.ok) break;
+            receipt = await response.json().catch(() => null);
+            if (matchesReceipt(receipt)) break;
+          }
+          if (!response) return uncertain();
           if (response.status === 409) {
             failure = "conflict";
-            return { ok: false, message: conflictSave };
+            return refuse(trimming ? "The saved clip or script changed. Reload the saved script before trimming again." : conflictSave);
           }
           if ([400, 401, 403, 404, 422].includes(response.status) && !response.ok) {
             const error = await response.json().catch(() => null);
             return refuse(error?.diagnostics?.[0]?.message || error?.message || (error?.operationCode ? "The saved Stash action was refused (" + error.operationCode + "). Choose again." : "The saved Stash action was refused. Choose again."));
           }
           if (!response.ok) return uncertain();
-          const receipt = await response.json();
-          if (receipt?.projectId !== projectId || receipt.clientMutationId !== body.clientMutationId ||
-              receipt.revision !== basisRevision + 1 || typeof receipt.digest !== "string" || !savedDigest.test(receipt.digest)) return uncertain();
+          if (!matchesReceipt(receipt)) return uncertain();
           const readback = await send(path, "GET");
           if (!readback.ok) return uncertain();
           const saved = await readback.json();
@@ -1812,7 +2116,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               saving || dirty || pending || saved?.projectId !== projectId || saved.document?.projectId !== projectId ||
               saved.document.id !== prior.id || saved.document.schemaVersion !== "script-document/v2" ||
               !Array.isArray(saved.document.activeDraft?.blocks) || !Array.isArray(saved.document.activeDraft?.supportingItems) ||
-              saved.revision !== receipt.revision || saved.digest !== receipt.digest) {
+              saved.revision !== receipt.revision || saved.digest !== receipt.digest ||
+              trimming && !savedStashTrim(saved.document, operation)) {
             return uncertain();
           }
           undo.push({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus });
@@ -1930,37 +2235,65 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     async placeAudio(source, target, { confirmed = false, current = () => true } = {}) {
       if (audioPending || !read().writable || !target) return { ok: false, message: "Choose audio and current spoken words." };
       const selection = structuredClone(target), chosen = structuredClone(source), cueId = newId();
+      const loggedClip = chosen?.kind === "clip";
+      const clipRefusal = (reason, detail) => {
+        const message = {
+          denied: "Permission to acquire logged clip audio was denied.",
+          "stale-selection": "The selected words changed. Choose the words again.",
+          "unavailable-audio": detail || "Logged clip audio is unavailable.",
+        }[reason];
+        return { ...refuse(message), clipAudioRefusal: true };
+      };
+      const stale = () => loggedClip ? clipRefusal("stale-selection") : refuse("The audio selection changed. Choose again.");
+      const acquisitionRefusal = error => {
+        if (!loggedClip) return refuse(error?.message || "Audio preparation failed.");
+        if ([401, 403].includes(error?.status)) return clipRefusal("denied");
+        if (error?.code === "stale-selection") return stale();
+        return clipRefusal("unavailable-audio", error?.detail);
+      };
       const active = () => current() && read().writable && !blocked();
       const make = doc => active() && audioIntent(chosen, doc, selection, cueId, confirmed);
       const post = async (path, doc, body, timeout) => {
         const response = await send("/authoring/" + path, "POST", {
           timelineProjectId: projectId, document: doc, expectedDocumentRevision: doc.rowEditRevision ?? 0, ...body,
         }, undefined, timeout);
-        const result = await response.json();
-        if (!response.ok || !result?.ok) throw new Error(result?.diagnostics?.[0]?.message || result?.error || "Audio placement refused.");
+        let result;
+        try { result = await response.json(); }
+        catch (error) {
+          if (loggedClip && [401, 403].includes(response.status))
+            throw Object.assign(new Error("Audio placement refused."), { status: response.status });
+          throw error;
+        }
+        if (!response.ok || !result?.ok) {
+          const detail = result?.diagnostics?.[0]?.message || result?.error;
+          throw Object.assign(new Error(detail || "Audio placement refused."), { status: response.status, code: result?.code, detail });
+        }
         return result;
       };
       audioPending = true;
       try {
         await settled();
         const basis = latest(), intent = make(basis);
-        if (!intent) return refuse("The audio selection changed. Choose again.");
+        if (!intent) return stale();
         let preparedReceipt;
         if (intent.prepare) {
-          const prepared = await post(intent.prepare, basis, intent.body, 1_200_000);
+          let prepared;
+          try { prepared = await post(intent.prepare, basis, intent.body, 1_200_000); }
+          catch (error) { return acquisitionRefusal(error); }
           preparedReceipt = prepared.preparedReceipt;
-          if (typeof preparedReceipt !== "string" || !preparedReceipt) return refuse("Audio preparation could not be confirmed.");
+          if (typeof preparedReceipt !== "string" || !preparedReceipt) return loggedClip
+            ? clipRefusal("unavailable-audio") : refuse("Audio preparation could not be confirmed.");
         }
         return await run(async () => {
           group = null;
           if (!active() || !await acknowledged()) return refuse("Finish saving before placing audio.");
           const prior = document, nextIntent = make(prior);
-          if (!nextIntent || !same(intent, nextIntent)) return refuse("The audio selection changed. Choose again.");
+          if (!nextIntent || !same(intent, nextIntent)) return stale();
           let result;
           try {
             result = await post(intent.path, prior, { ...intent.body,
               ...(preparedReceipt ? { preparedReceipt } : {}) }, intent.prepare ? 12_000 : 250_000);
-          } catch (error) { return refuse(error.message); }
+          } catch (error) { return acquisitionRefusal(error); }
           if (!active() || !matchesAudioPlacement(prior, result.document, chosen, cueId, intent.body.placement))
             return refuse("The prepared audio did not match the requested placement.");
           const focus = { rowId: selection.rowId, offset: selection.startOffset };
@@ -1968,7 +2301,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
           return { ok: true, document, focus, cueId, undoToken: undoEpoch };
         });
-      } catch (error) { return refuse(error.message || "Audio preparation failed."); }
+      } catch (error) { return refuse(error?.message || "Audio preparation failed."); }
       finally { audioPending = false; changed(); }
     },
     /** DF-54: protected quote preparation, then the ordinary revisioned PUT.
@@ -2040,7 +2373,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
-      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent"].includes(command?.kind)
+      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent"].includes(command?.kind)
         ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
@@ -2065,6 +2398,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           let edit;
           if (cardIntent.kind === "stash_card_intent" && cardIntent.basis?.rowId === rowId)
             edit = stashFor(before, cardIntent.basis, newId);
+          else if (cardIntent.kind === "graphic_delete_intent" && cardIntent.basis?.rowId === rowId)
+            edit = removeGraphicOverlayFor(before, cardIntent.basis);
           else if (cardIntent.kind === "stash_insert_intent" && cardIntent.destination?.rowId === rowId)
             edit = stashInsertFor(before, cardIntent, newId);
           else if (cardIntent.kind === "camera_framing_intent" && cardIntent.basis?.rowId === rowId)
@@ -2074,11 +2409,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!edit) return refuse("This card or destination changed. Choose it again.");
           let next;
           try {
-            next = await apply(before, edit, edit.blockId === undefined
+            next = await apply(before, edit, edit.kind === "edit_row" ? {} : edit.blockId === undefined
               ? { expectedRowEditRevision: before.rowEditRevision ?? 0 }
               : { expectedSequenceVersion: cardIntent.basis.sequenceVersion });
           } catch (error) { return refuse(error.message || "This card edit was refused."); }
           if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          if (cardIntent.kind === "graphic_delete_intent" && (next.id !== before.id || same(next, before)))
+            return refuse("This graphic was not deleted.");
           commit({ document: before, label, focus }, next);
           if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
           return { ok: true, focus, undoToken: undoEpoch };
@@ -2380,7 +2717,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
         }
         return { ...result, refreshCatalog: labelRefresh !== priorRefresh };
-      });
+      }, false, null, steps === 1 && read().commentUndo === true);
     },
     // A receipt targets only the action that was newest when it was issued.
     undoAction(token) {
@@ -2409,7 +2746,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (remaining > 1) redo.push({ label, batch: redo.splice(start) });
         changed();
         return { ...result, partial: !result.ok && remaining < batch.length, refreshCatalog: labelRefresh !== priorRefresh };
-      });
+      }, false, null, read().commentRedo === true);
     },
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
@@ -2421,7 +2758,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
       return save(true);
     },
-    discardRefusedWallCopy,
+    cancelWallCopy,
     dispose() { disposed = true; pendingTrim = null; clearRetry(); live?.close(); },
     /** The shared script or its save state changed without a command here. */
     refresh() { if (!queued) document = latest(); changed(); },

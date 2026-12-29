@@ -7,6 +7,10 @@ import { createRegionRuntime } from "../../packages/project-service-host/browser
 import z70 from "../../packages/project-service-host/browser/next/96-z70-dark-panel.region.js";
 import z71 from "../../packages/project-service-host/browser/next/97-z71-music-cue.region.js";
 import { createFloatingPanel } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";
+import { trimModel } from "../../packages/project-service-host/browser/next/z71-trim-model.js";
+import { loadFidelityInputs } from "../visual-fidelity.mjs";
+import { MUSIC_CUE_ID, musicScene } from "./z71-music-cue-fixture.mjs";
+import { answerTiming, stateHook } from "./z71-music-cue.measure-state.mjs";
 
 const walk = el => [el, ...(el.children ?? []).flatMap(walk)];
 const text = el => el.text ?? el.children.map(text).join("");
@@ -207,4 +211,47 @@ test("#1124 three-pin controls do not misrepresent a calculated fourth edge as a
       if (omitted.startsWith("timeline")) assert.match(text(find(root, "tsentence")), /Calculated/u);
     }
   }
+});
+
+// #2303: S17 r10 2d, on its own words and timing. The parts that match at both sizes are locked.
+test("the panel's matching parts are locked, and compare the same part on both sides", async () => {
+  const { regions, exceptions } = await loadFidelityInputs();
+  const owned = regions.regions.filter(region => region.id.startsWith("s17.dfz-z71-music-body."));
+  const whole = "s17.dfz-z71-music-body.measured-shortfall";
+  assert.deepEqual(owned.filter(region => region.status === "locked").map(region => region.id.slice(whole.length + 1)).sort(),
+    ["bridge", "level", "mix-note", "mode", "remove", "script-heading", "script-points", "sentence", "source-heading", "warning", "zoom"]);
+  assert.deepEqual(exceptions.exceptions.filter(item => item.region.startsWith("s17.dfz-z71-")), [], "nothing is masked");
+  for (const region of owned) {
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    assert.equal(region.authority, "s17-r10");
+    assert.equal(region.app.selector.replace("[data-z70-dark-panel] > [data-z71-music-body]", '[data-f="float"][role="dialog"] > :nth-child(2)'),
+      region.design.selector, region.id);
+    assert.equal(Boolean(stateHook.plan(region)), region.app.unreachable === undefined, region.id);
+  }
+});
+
+test("the fidelity fixture says the design's words, and answers only this sound's timing", async () => {
+  const model = name => {
+    const { document, timing } = musicScene(name);
+    return trimModel(document, document.rowAudioSpans[0], timing);
+  };
+  const short = model("measured-shortfall"), range = model("range-to-end");
+  assert.equal(short.sentence, "Plays from “In” to after “out.”, 12 s 14 f of audio ending at End of file.");
+  assert.deepEqual(short.warning, { head: "⚠ 50 f (2.1s) at the start has no audio", text: "The file is 10 s 12 f; the cue is 12 s 14 f." });
+  assert.equal(range.sentence, "Plays from “The scoreboard…” to End of video, 12 s of audio ending at End of file.");
+  assert.equal(range.sources[0].value, "2:48:00");
+  const { timing } = musicScene("measured-shortfall");
+  const ask = async (command, method = "POST") => {
+    const done = [];
+    await answerTiming({ request: () => ({ method: () => method, postDataJSON: () => ({ command }) }),
+      fulfill: async value => { done.push(value); }, abort: async () => { done.push("refused"); } }, timing);
+    assert.equal(done.length, 1);
+    return done[0];
+  };
+  assert.deepEqual(await ask({ kind: "get_row_audio_settings", cueId: MUSIC_CUE_ID }), { json: { ok: true, settings: timing } });
+  assert.equal((await ask({ kind: "get_row_audio_waveform", cueId: MUSIC_CUE_ID })).status, 503);
+  for (const command of [{ kind: "get_row_audio_settings", cueId: "another" }, { kind: "set_row_audio_settings", cueId: MUSIC_CUE_ID }]) {
+    assert.equal(await ask(command), "refused");
+  }
+  assert.equal(await ask({ kind: "get_row_audio_settings", cueId: MUSIC_CUE_ID }, "GET"), "refused");
 });

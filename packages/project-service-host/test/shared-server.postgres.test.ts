@@ -5,12 +5,13 @@ import { request as nodeRequest } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
-import { AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService,
+import { type BuildRequestEmail, type BuildRequestEmailOptions, AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService,
   ProjectBuildStatusService, ProjectBuildSubmissionService } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, PresenterRecordingsService, ProjectCommentService, ProjectDocumentService,
+  type CommentView } from "@vera/project-documents";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
@@ -42,7 +43,7 @@ type Person = (typeof people)[number];
 describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted PostgreSQL login", () => {
   let postgres: DisposablePostgres, admin: pg.Client, runtime: QaPgPool, server: QaRunningServer, root: string, origin: string;
   let config: SharedCatalogConfig;
-  let start: () => Promise<QaRunningServer>;
+  let start: (buildRequestEmail?: BuildRequestEmailOptions) => Promise<QaRunningServer>;
   let archive: Record<string, string>, legacyProject: string, legacyActor: string;
   const ids = {} as Record<Person, string>;
   const sessions = new Map<string, { sessionId: string; authorization: string; csrfToken: string }>();
@@ -182,7 +183,8 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const admissionIdentity = { deployment: randomUUID(), database: identity, epoch: 1 };
     await gate.openVerified(await gate.initializeClosed(admissionIdentity, randomUUID()), () => Promise.resolve("b".repeat(64)));
     origin = `http://127.0.0.1:${config.port}`;
-    start = () => startSharedCatalogServer(config, {
+    start = (buildRequestEmail) => startSharedCatalogServer(config, {
+      ...(buildRequestEmail && { buildRequestEmail }),
       countdownRoot, admission: { root: admission, identity: admissionIdentity }, collaborationMaterializeDelayMs: 50,
       verifiedIdentity: { verifyCatalogPerson: request => {
         const personId = bearers.get(request.headers.get("authorization") ?? "");
@@ -1015,6 +1017,11 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const opened = await call("owner", requests, "POST", { requestId, editorId: ids.editor,
       kind: "rough_cut", note: "Synthetic handoff", sourceRevision: head.revision, sourceDigest: head.digest });
     expect(opened.status).toBe(201);
+    const unread = await call("editor", "/account?build-requests=unread");
+    expect(unread.status).toBe(200);
+    expect(await unread.json()).toEqual({ sharedCatalog: true, requests: [
+      { projectId: rolesId, id: requestId, kind: "rough_cut", ready: false, producerName: "Synthetic owner" },
+    ] });
     const path = requests + "/" + requestId;
     const [takenBack, started] = await Promise.all([
       call("owner", path + "/take-back", "POST"),
@@ -1031,6 +1038,45 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       expect(started.status).toBe(202);
       expect(current.request).toMatchObject({ status: "building",
         jobId: (await started.json() as { jobId: string }).jobId });
+    }
+  });
+
+  it("addresses the fake request email to the assigned Editor's verified catalog account", async () => {
+    await admin.query("ALTER TABLE public.verified_member_emails ADD COLUMN observed_at timestamptz NOT NULL");
+    const addresses = { owner: "account-132@example.invalid", editor: "account-697@example.invalid" };
+    await admin.query("INSERT INTO public.verified_member_emails VALUES($1,$2,now()),($3,$4,now())",
+      [ids.owner, addresses.owner, ids.editor, addresses.editor]);
+    await admin.query("CREATE ROLE synthetic_handoff_directory LOGIN");
+    await admin.query(`GRANT CONNECT ON DATABASE ${CATALOG} TO synthetic_handoff_directory;
+      GRANT USAGE ON SCHEMA public TO synthetic_handoff_directory;
+      GRANT SELECT (user_id,email,observed_at) ON public.verified_member_emails TO synthetic_handoff_directory`);
+    const directory = createQaPgPool({ databaseUrl: postgres.url("synthetic_handoff_directory", CATALOG) });
+
+    const emails: BuildRequestEmail[] = [];
+    const auth = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    await auth.resolveActor({ issuer: "vera-catalog", subject: ids.editor });
+    const docs = new ProjectDocumentService(runtime, auth);
+    const head = await docs.getDocument(otherId, { principalKind: "user", principalId: ids.outsider });
+    const requestId = randomUUID();
+    const requests = `/projects/${otherId}/build-requests`;
+    await member(otherId, "owner", "administrator");
+    await member(otherId, "editor", "editor");
+    await server.stop();
+    try {
+      server = await start({ origin, accountDirectory: directory, sender: { send(message) {
+        emails.push(message);
+        return Promise.resolve();
+      } } });
+      expect((await call("owner", requests, "POST", { requestId, editorId: ids.editor, kind: "rough_cut",
+        note: "Check the ending", sourceRevision: head.revision, sourceDigest: head.digest })).status).toBe(201);
+      await expect.poll(() => emails.map(email => email.to)).toEqual([addresses.editor]);
+      expect(emails[0]!.text).toContain(`/p/${otherId}/authoring?buildRequest=${requestId}`);
+      expect((await call("owner", requests + "/" + requestId + "/take-back", "POST")).status).toBe(200);
+    } finally {
+      await server.stop();
+      await directory.close();
+      await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=ANY($2)", [otherId, [ids.owner, ids.editor]]);
+      server = await start();
     }
   });
 
@@ -1083,8 +1129,18 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const edit = { kind: "edit", threadId, messageId, body: "Better words", mentionActorIds: [ids.owner] };
     await expect(apply("owner", edit)).rejects.toMatchObject({ status: 403 });
     await apply("researcher", edit);
-    expect((await comments.getComments(projectId, by("viewer"))).threads.find(thread => thread.id === threadId)!.messages)
-      .toMatchObject([{ body: "Better words", versions: [{ body: "First words" }] }]);
+    await apply("editor", { kind: "resolve", threadId });
+    const response = await call("viewer", `/projects/${projectId}/comments`);
+    expect(response.status).toBe(200);
+    const view = await response.json() as CommentView;
+    const discussion = view.threads.find(thread => thread.id === threadId);
+    expect(discussion).toMatchObject({
+      messages: [{ body: "Better words", authorLabel: "Synthetic researcher", versions: [{ body: "First words" }] }],
+      history: [{ kind: "create" }, { kind: "resolve", authorLabel: "Synthetic editor" }],
+    });
+    expect(discussion?.history[1]?.actedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
+    expect(JSON.stringify(discussion)).not.toContain("Synthetic owner");
+    await apply("editor", { kind: "reopen", threadId });
     const remove = { kind: "delete", threadId, messageId };
     await expect(apply("owner", remove)).rejects.toMatchObject({ status: 403 });
     await apply("researcher", remove);

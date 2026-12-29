@@ -64,6 +64,12 @@ export function tableBasis(document, rowId, overlayId) {
   return { rowId, overlayId, rowVersion: found.row.version, event: structuredClone(found.event),
     projectId: document.projectId, documentId: document.id, draftId: document.activeDraft.id };
 }
+// The rendered card identifies a placement, not just a reusable graphic.
+export function tableCardOpenBasis(document, { rowId, overlayId, payloadId }, schema) {
+  const basis = tableBasis(document, rowId, overlayId);
+  return basis && schema && basis.event.payload?.payloadId === payloadId &&
+    basis.event.table.templateRevision === schema.revision ? basis : null;
+}
 export function rangeTokens(row, timing) {
   const start = timing?.start, end = timing?.end;
   if (!["word", "audible_word_end"].includes(start?.kind) || !["word", "audible_word_end"].includes(end?.kind)) return [];

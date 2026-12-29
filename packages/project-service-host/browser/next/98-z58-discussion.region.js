@@ -1,12 +1,15 @@
+import { rowCommentAnchor } from "./z20-model.js";
+import { proseRange } from "./z51-selection-toolbar.js";
 import { cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";
 import { sameCommentAnchor } from "../comment-model.js";
 import { matchingCommentView } from "./z22-data.js";
-import { commentTargets } from "./z45-comments-model.js";
+import { canEditAuthoring } from "./authoring-role.js";
+import { commentTargets, firstLast } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { canSaveEdit, commentToast, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
 import { TYPE_ORDER, typeOf } from "./comment-types.js";
-import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
-import { postReply, postStatus, postCreate, readDiscussions, saveEdit, deleteOwn, discussionWork } from "./z58-discussion-state.js";
+import { commentDestination, discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes, beginReattach, reattachCurrent, reattachCards } from "./z58-discussion-model.js";
+import { postReply, postStatus, postCreate, postReattach, readDiscussions, saveEdit, deleteOwn, discussionWork, reattachReplay } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
@@ -57,8 +60,9 @@ function mountDiscussion(ctx) {
   // What the reader has written outlives a redraw of the page around it. `work.editing` is their own
   // message being changed, `work.deleting` the one they are deleting; `versions` the messages whose earlier versions are open.
   const work = discussionWork(saved.commentAccount), {drafts, failedReplies, versions, unsaved} = work;
-  let openId = null, node = null, place = null, alive = true;
-  let statusRetry = null, statusNotice = "", refreshRequired = false;
+  let openId = work.reattach?.threadId ?? null, node = null, place = null, alive = true;
+  let statusRetry = null, statusNotice = "", refreshRequired = !!work.reattachRefreshRequired;
+  let reattachPicking = false;
   // An unsent comment keeps its words while another panel is showing (#1982).
   let {createCapture = null, createRetry = null, createNotice = "", createStale = false, createType = "ordinary"} = work.creating ?? {};
   ctx.defer(() => { work.creating = {createCapture, createRetry, createNotice, createStale, createType}; });
@@ -73,9 +77,9 @@ function mountDiscussion(ctx) {
   // An answer is checked against the script as the page has it when the answer comes.
   const page = Object.defineProperties({}, Object.fromEntries(["head", "commentDiscussions", "commentAccount", "requestHeaders", "showsRevision", "keepComments"]
     .map(key => [key, { get: () => saved[key] }])));
-  ctx.defer(() => { alive = false; });
+  ctx.defer(() => { alive = false; if (!work.reattach?.retry && !work.sending) work.reattach = null; });
   const statusAvailable = () => saved.commentAccount?.canStatus === true;
-  const statusBlocked = () => work.sending || !!createRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length ||
+  const statusBlocked = () => work.sending || !!work.reattach || !!createRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length ||
     (!!statusRetry && statusRetry.operation.threadId !== openId);
   const panel = () => ctx.requireSlot("sidePanel");
   const list = () => panel().querySelector(':scope > [data-df-lift="z45-comments-list"]');
@@ -127,7 +131,46 @@ function mountDiscussion(ctx) {
   const openView = () => openId === newId && createCapture
     ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view, readBasis())
     : openId && viewOf(openId);
+  const navigation = () => !!saved.commentAccount?.active && !!saved.showCommentDestination &&
+    !!commentDestination(saved.commentDiscussions.view, saved.head, openId, saved.headerContext?.role);
+  const canReattach = () => statusAvailable() && canEditAuthoring(saved.headerContext?.role) && !refreshRequired && !statusRetry && !createRetry &&
+    !saved.commentDiscussions.confirmed?.length && !!saved.captureReattachment && !!saved.submitReattachment;
+  const paintReattach = () => {
+    const highlights = document.defaultView?.CSS?.highlights;
+    const Highlight = document.defaultView?.Highlight;
+    highlights?.delete("vera-reattach-selection");
+    const anchor = work.reattach?.capture?.anchor;
+    if (!highlights || !Highlight || anchor?.kind !== "text") return;
+    const row = saved.head.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
+    const prose = ctx.frame.querySelector(`[data-prose="${CSS.escape(anchor.blockId)}"]`);
+    const first = row?.tokens?.find(token => token.id === anchor.startTokenId);
+    const last = row?.tokens?.find(token => token.id === anchor.endTokenId);
+    if (!prose || !first || !last || first.startOffset >= last.endOffset) return;
+    const range = proseRange(prose, {startOffset:first.startOffset, endOffset:last.endOffset});
+    if (range?.toString() === row.text.slice(first.startOffset,last.endOffset))
+      highlights.set("vera-reattach-selection", new Highlight(range));
+  };
+  ctx.defer(() => document.defaultView?.CSS?.highlights?.delete("vera-reattach-selection"));
+  const cancelReattach = () => {
+    if (!work.reattach?.retry && !work.sending) {
+      if (work.reattach?.mode === "text") document.getSelection()?.removeAllRanges();
+      work.reattach = null; paintReattach();
+    }
+  };
+  const validReattach = () => {
+    const intent = work.reattach;
+    if (!intent || work.sending) return;
+    if (!canReattach() || intent.threadId !== openId ||
+        !intent.retry && !reattachCurrent(intent, saved.commentDiscussions.view, saved.head)) {
+      if (intent.retry) { refreshRequired = true; knownThen = saved.commentDiscussions; }
+      work.reattach = null;
+      reattachPicking = false;
+      statusNotice = "The discussion or script changed. Review it before choosing a new target.";
+    }
+  };
   const render = () => {
+    validReattach();
+    paintReattach();
     clear();
     const view = openView();
     if (work.editing?.threadId === openId) {
@@ -141,18 +184,27 @@ function mountDiscussion(ctx) {
       else work.deleting.unseen = false;
     }
     drawnView = shownOf(view);
-    if (!view) { openId = null; place = null; showOpen(); return; }
+    if (!view) {
+      if (work.reattach?.retry) { work.reattach = null; refreshRequired = true; work.reattachRefreshRequired = true; }
+      else cancelReattach();
+      openId = null; place = null; showOpen(); return;
+    }
     showOpen();
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
     for (const reply of confirmed) view.entries.push({ system: false, body: reply.body });
     const draft = drafts.get(openId);
     node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "", {
       status: statusAvailable(), statusBlocked: statusBlocked(),
+      navigation: navigation(),
+      canReattach: canReattach() && (openId === work.reattach?.threadId || !!beginReattach(saved.commentDiscussions.view, saved.head, openId)),
+      reattach: work.reattach,
+      reattachBusy: work.sending, cards: work.reattach?.mode === "card" ? reattachCards(saved.head) : [],
+      stashNavigation: canEditAuthoring(saved.headerContext?.role),
       hideStatus: !!saved.commentAccount?.active && !saved.commentAccount.canStatus,
-      postBlocked: work.sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
+      postBlocked: work.sending || !!work.reattach || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
       readOnly: saved.commentAccount?.readOnly === true,
       lockDraft: openId === newId && (work.sending || !!createRetry || refreshRequired),
-      own: {editing: work.editing, deleting: work.deleting, versions, canChange: !!saved.commentAccount?.canComment && !refreshRequired},
+      own: {editing: work.editing, deleting: work.deleting, versions, canChange: !!saved.commentAccount?.canComment && !refreshRequired && !work.reattach},
     });
     const notify = text => {
       const alert = document.createElement("div");
@@ -162,6 +214,14 @@ function mountDiscussion(ctx) {
       return alert;
     };
     if (statusNotice) notify(statusNotice);
+    if (work.reattach?.retry && (!view.location || view.resolved)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-cmt-act", "attach");
+      button.textContent = "Confirm previous reattachment";
+      button.disabled = work.sending || !canReattach();
+      notify("The previous reattachment was not confirmed. Check the same request.").append(button);
+    }
     if (openId === newId && createNotice) notify(createNotice);
     if (saved.commentDiscussions.confirmed?.length) notify("Reply saved. Couldn’t refresh the discussion. Reload to see the latest comments.");
     const failed = failedReplies.get(openId);
@@ -187,14 +247,14 @@ function mountDiscussion(ctx) {
   // What a view shows, with the replies known only from their receipt and what the panel says.
   // "Just now" becoming a time is no reason to draw again under someone who is writing.
   const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
-    work.sending, saved.commentAccount?.active, saved.commentAccount?.readOnly, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
+    work.sending, work.reattach, saved.commentAccount?.active, saved.commentAccount?.readOnly, statusAvailable(), navigation(), [...versions], failedReplies.get(openId)?.text,
     ...[work.editing, work.deleting].map(own => own && [own.messageId, own.status, own.denied])],
-    (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
+    (key, value) => ["statusTimeLabel", "timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
   // Ordinary redraws instead retain the active control and caret.
   // Opened by a click in words being edited, the discussion leaves focus and caret there.
   const open = (id, keepCaret = false) => {
-    if (openId !== id) leave();
+    if (openId !== id) { if (work.reattach?.retry || work.sending && work.reattach) return; cancelReattach(); leave(); }
     openId = id;
     resumeEdit();
     place = null;
@@ -234,6 +294,8 @@ function mountDiscussion(ctx) {
   };
   const back = () => {
     const id = openId;
+    if (work.reattach?.retry || work.sending && work.reattach) return;
+    cancelReattach();
     if (id === newId && (work.sending || createRetry || refreshRequired)) return;
     openId = null;
     leave();
@@ -252,9 +314,10 @@ function mountDiscussion(ctx) {
   };
   const openCapture = event => {
     const capture = event.detail;
-    if (!alive || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.canComment ||
+    if (!alive || work.reattach || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.canComment ||
         capture?.projectId !== saved.head.projectId || capture.documentRevision !== saved.head.revision ||
-        !(capture.anchor?.kind === "text" && capture.liveText || capture.anchor?.kind === "card" && !capture.liveText)) return;
+        !(capture.anchor?.kind === "text" && capture.liveText || capture.anchor?.kind === "card" && !capture.liveText ||
+          capture.anchor?.kind === "block" && !capture.liveText && rowCommentAnchor(saved.head.document, capture.anchor.blockId))) return;
     if (createCapture && (createRetry || drafts.get(newId)?.text.trim()) &&
         !sameCommentAnchor(createCapture.anchor,capture.anchor)) {
       createNotice = "Finish or discard this draft before starting another discussion.";
@@ -282,7 +345,7 @@ function mountDiscussion(ctx) {
     if (cardAnchor && !cardCommentThreads(cardCommentEvidence(saved.commentDiscussions.view, saved.head), saved.head, cardAnchor).includes(id)) return;
     if (!alive || !saved.commentDiscussions.openable.has(id) || openId === newId && (work.sending || createRetry || refreshRequired)) return;
     // While a message here is being edited, a click in words that can be edited only places the caret.
-    if (keepCaret && openId && work.editing?.threadId === openId) return;
+    if (work.reattach || keepCaret && openId && work.editing?.threadId === openId) return;
     // A second click on the open thread's words closes it (r2), unless it is moving the caret.
     if (openId !== id) open(id, keepCaret);
     else if (!keepCaret && !cardAnchor) back();
@@ -323,9 +386,9 @@ function mountDiscussion(ctx) {
       if (refreshRequired) knownThen = saved.commentDiscussions;
       createStale = !!result.stale;
       createNotice = result.denied ? "Comment access changed. Reload before trying again." :
-        result.stale && result.refreshRequired ? "The script changed. Copy your draft, reload and select the words again." :
+        result.stale && result.refreshRequired ? (createCapture.anchor.kind === "block" ? "The script changed. Copy your draft, reload and choose the row again." : "The script changed. Copy your draft, reload and select the words again.") :
         result.refreshRequired ? (result.posted ? "Comment saved. Reload to see it." : "Couldn’t refresh comments. Reload before trying again.") :
-        result.stale ? (createCapture.anchor.kind === "card" ? "This visual changed. Copy your draft and select the visual again." : "These words changed. Copy your draft and select the words again.") :
+        result.stale ? (createCapture.anchor.kind === "block" ? "This row is no longer available. Copy your draft and choose a row again." : createCapture.anchor.kind === "card" ? "This visual changed. Copy your draft and select the visual again." : "These words changed. Copy your draft and select the words again.") :
         createRetry ? "Couldn’t confirm your comment. Try the same Post again." :
         result.keepsChanging ? "The script kept changing while this was posted. Post it again." :
         result.posted ? "" : "Comments changed. Review the latest discussion before trying again.";
@@ -342,8 +405,10 @@ function mountDiscussion(ctx) {
         // Never silently send this text as a reply. Keep it in the new draft.
         const full = taken().length === TYPE_ORDER.length;
         createStale = full;
-        createNotice = full ? "These words already have a comment, a citation and a production note. Copy your draft and open one of them." :
-          "Someone just added this type on these words. Choose another type.";
+        const wholeRow = createCapture.anchor.kind === "block";
+        createNotice = full ? (wholeRow ? "This row already has" : "These words already have") +
+          " a comment, a citation and a production note. Copy your draft and open one of them." :
+          "Someone just added this type on " + (wholeRow ? "this row" : "these words") + ". Choose another type.";
       }
     } finally {
       work.sending = false;
@@ -355,7 +420,7 @@ function mountDiscussion(ctx) {
     if (openId === newId) return create();
     const id = openId;
     const draft = drafts.get(id);
-    if (work.sending || refreshRequired || statusRetry || createRetry || !id || !draft?.text.trim()) return;
+    if (work.reattach || work.sending || refreshRequired || statusRetry || createRetry || !id || !draft?.text.trim()) return;
     work.sending = true;
     try {
       const result = await postReply(page, id, draft.text, { retry: draft.retry });
@@ -421,7 +486,7 @@ function mountDiscussion(ctx) {
   const startEdit = messageId => {
     const message = saved.commentDiscussions.view.threads.find(thread => thread.id === openId)?.messages.find(item => item.id === messageId);
     // A deletion on its way must still be able to say that it failed.
-    if (!message || work.editing?.status === "saving" || work.deleting?.status === "deleting") return;
+    if (work.reattach || !message || work.editing?.status === "saving" || work.deleting?.status === "deleting") return;
     setAsideEdit();
     work.deleting = null;
     work.editing = {threadId: openId, messageId, text: unsaved.get(messageId) ?? message.body, status: "editing"};
@@ -437,7 +502,7 @@ function mountDiscussion(ctx) {
   const saveOwnEdit = async () => {
     const edit = work.editing;
     const body = saved.commentDiscussions.view.threads.find(thread => thread.id === edit?.threadId)?.messages.find(item => item.id === edit.messageId)?.body;
-    if (!edit || edit.denied || work.sending || refreshRequired || !canSaveEdit(edit, body)) return;
+    if (work.reattach || !edit || edit.denied || work.sending || refreshRequired || !canSaveEdit(edit, body)) return;
     edit.status = "saving";
     work.sending = true;
     redraw(at("data-cmt-editsave", edit.messageId));
@@ -459,7 +524,7 @@ function mountDiscussion(ctx) {
     }
   };
   const startDelete = messageId => {
-    if (work.sending || work.editing?.status === "saving") return;
+    if (work.reattach || work.sending || work.editing?.status === "saving") return;
     setAsideEdit();
     work.deleting = {threadId: openId, messageId, status: "asking"};
     redraw(at("data-cmt-delcancel", messageId));
@@ -472,7 +537,7 @@ function mountDiscussion(ctx) {
   };
   const confirmDeletion = async () => {
     const target = work.deleting;
-    if (!target || target.denied || work.sending || refreshRequired) return;
+    if (work.reattach || !target || target.denied || work.sending || refreshRequired) return;
     target.status = "deleting";
     work.sending = true;
     redraw(at("data-cmt-delok", target.messageId));
@@ -525,6 +590,81 @@ function mountDiscussion(ctx) {
     ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
   };
 
+  const pickReattach = async (intent, anchor, preview = false) => {
+    if (!alive || !intent || work.reattach !== intent || !canReattach() || work.sending || intent.retry ||
+        anchor?.kind !== intent.mode && (preview || anchor?.kind !== "text") || !reattachCurrent(intent, saved.commentDiscussions.view, saved.head)) return;
+    // Live selection previews are read-only. Only an explicit toolbar click
+    // attaches words; the panel button can confirm the same captured proof.
+    const same = sameCommentAnchor(intent.selectionAnchor, anchor);
+    if (preview && same && (intent.capture || reattachPicking)) return;
+    if (!preview && anchor.kind === "text" && same && intent.capture && !reattachPicking) {
+      await confirmReattach();
+      return;
+    }
+    // A second selection supersedes the first even while its capture is pending.
+    const staged = {...intent, mode:anchor.kind, capture:null, preview:null, selectionAnchor:anchor};
+    work.reattach = staged;
+    reattachPicking = true;
+    render();
+    try {
+      const capture = await saved.captureReattachment(anchor, staged);
+      if (!alive || work.reattach !== staged) return;
+      if (!capture || !reattachCurrent(staged, saved.commentDiscussions.view, saved.head) ||
+          !sameCommentAnchor(capture.anchor, anchor)) {
+        statusNotice = "Couldn’t capture that target. Select it again.";
+      } else {
+        const card = anchor.kind === "card" && reattachCards(saved.head).find(item => sameCommentAnchor(item.anchor, anchor));
+        if (anchor.kind === "card" && !card) return;
+        staged.capture = capture;
+        const row = saved.head.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
+        staged.preview = card ? card.label : "“" + capture.liveText.quote + "” in “" + firstLast(row?.text ?? "") + "”";
+        statusNotice = "";
+      }
+    } catch {
+      if (alive && work.reattach === staged) statusNotice = "Couldn’t capture that target. Select it again.";
+    } finally {
+      if (alive && work.reattach === staged) {
+        reattachPicking = false;
+        render();
+        if (!preview && anchor.kind === "text" && staged.capture) await confirmReattach();
+        else if (!preview) focus('data-cmt-act="attach"');
+      }
+    }
+  };
+  const receivePick = event => void pickReattach(event.detail.intent, event.detail.anchor, event.detail.preview);
+  ctx.frame.addEventListener("vera-reattach-pick", receivePick);
+  ctx.defer(() => ctx.frame.removeEventListener("vera-reattach-pick", receivePick));
+  const confirmReattach = async () => {
+    const intent = work.reattach;
+    if (!intent?.capture || reattachPicking || !canReattach() || work.sending ||
+        !intent.retry && !reattachCurrent(intent, saved.commentDiscussions.view, saved.head)) return;
+    work.sending = true;
+    statusNotice = "";
+    redraw('data-cmt-act="attach"');
+    let attached = false;
+    try {
+      const result = await saved.submitReattachment(intent, () => postReattach(page, intent, intent.capture, {retry:intent.retry}), reattachReplay);
+      work.reattach = result.retry ? {...intent, retry:result.retry} : null;
+      if (!alive) {
+        if (result.refreshRequired || result.denied) work.reattachRefreshRequired = true;
+        return;
+      }
+      refreshRequired = !!result.refreshRequired || !!result.denied;
+      denied ||= !!result.denied;
+      if (refreshRequired) knownThen = saved.commentDiscussions;
+      statusNotice = result.retry ? "Couldn’t confirm reattachment. Try the same Attach again." :
+        result.denied ? "Comment editing access changed. Reload before trying again." :
+        result.refreshRequired ? (result.changed ? "Discussion attached. Reload to see it." : "Couldn’t refresh the discussion. Reload before trying again.") :
+        result.changed ? "" : "The discussion or selection changed. Review it and choose again.";
+      attached = result.changed && !result.refreshRequired && !result.denied && !result.retry;
+      showComments(result);
+    } finally {
+      work.sending = false;
+      if (alive && openId) redraw(work.reattach ? 'data-cmt-act="attach"' : attached ? "data-cmt-composer" : "data-cmt-close");
+      else if (!alive) ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+    }
+  };
+
   const chooseType = type => {
     if (openId !== newId || work.sending || createRetry || refreshRequired || taken().includes(type)) return;
     createType = type;
@@ -536,6 +676,42 @@ function mountDiscussion(ctx) {
     const item = event.target.closest?.("[data-cmt-item]");
     if (item && panel().contains(item) && saved.commentDiscussions.openable.has(item.getAttribute("data-cmt-item"))) {
       open(item.getAttribute("data-cmt-item"));
+      return;
+    }
+    const jump = event.target.closest?.("[data-cmt-act]");
+    const action = jump?.getAttribute("data-cmt-act");
+    if (jump && node?.contains(jump) && ["reattach","choose-text","choose-card","attach","cancel"].includes(action)) {
+      if (jump.getAttribute("aria-disabled") === "true") return;
+      if (action === "reattach" && canReattach() && !work.sending) {
+        if (work.reattach) cancelReattach();
+        else work.reattach = beginReattach(saved.commentDiscussions.view, saved.head, openId);
+        reattachPicking = false;
+        redraw('data-cmt-act="reattach"');
+      } else if (action === "cancel") {
+        cancelReattach(); reattachPicking = false; redraw('data-cmt-act="reattach"');
+      } else if (action === "attach") void confirmReattach();
+      else if (work.reattach && !work.reattach.retry && !work.sending && canReattach()) {
+        if (work.reattach.mode === "text") document.getSelection()?.removeAllRanges();
+        work.reattach = {...work.reattach, mode:action === "choose-card" ? "card" : "text", capture:null, preview:null, selectionAnchor:null};
+        reattachPicking = false;
+        redraw('data-cmt-act="' + action + '"');
+      }
+      return;
+    }
+    const option = event.target.closest?.("[data-cmt-reat-opt]");
+    if (option && node?.contains(option)) {
+      const card = reattachCards(saved.head)[Number(option.getAttribute("data-cmt-reat-opt"))];
+      if (card && option.getAttribute("aria-disabled") !== "true") void pickReattach(work.reattach, card.anchor);
+      return;
+    }
+    if (jump && node?.contains(jump) && ["show-row", "show-stash"].includes(action)) {
+      if (work.reattach?.retry || work.sending && work.reattach) return;
+      const destination = commentDestination(saved.commentDiscussions.view, saved.head, openId, saved.headerContext?.role);
+      if (!saved.commentAccount?.active || !destination || "show-" + destination.kind !== action ||
+          !saved.showCommentDestination) toast("The original location is no longer available.");
+      else void saved.showCommentDestination(destination, saved.commentDiscussions.view, commentDestination).then(shown => {
+        if (!shown && alive) toast("The original location is no longer available.");
+      }).catch(() => { if (alive) toast("The original location is no longer available."); });
       return;
     }
     const own = keyed(event.target);
@@ -588,6 +764,10 @@ function mountDiscussion(ctx) {
     if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
   };
   const keydown = event => {
+    if (event.key === "Escape" && work.reattach && !work.reattach.retry && !work.sending) {
+      event.preventDefault(); event.stopPropagation(); cancelReattach(); reattachPicking = false;
+      redraw('data-cmt-act="reattach"'); return;
+    }
     // Esc answers the open question from anywhere in the discussion. While a deletion is on its way it only stays put.
     if (work.deleting && event.key === "Escape" && node?.contains(event.target) &&
         (work.deleting.status !== "deleting" || event.target.closest("[data-cmt-delconfirm]"))) {
@@ -680,10 +860,12 @@ function mountDiscussion(ctx) {
       drafts.delete(newId); createCapture = null; createdUnseen = false;
       if (openId === newId) openId = created.id;
     }
-    if (!createdUnseen && !createStale) { refreshRequired = false; statusNotice = createNotice = ""; }
+    if (!createdUnseen && !createStale) { refreshRequired = false; work.reattachRefreshRequired = false; statusNotice = createNotice = ""; }
   };
   const again = () => {
     caughtUp();
+    validReattach();
+    paintReattach();
     if (openId && node && shownOf(openView()) === drawnView) {
       list()?.setAttribute("data-z58-hidden", "");
       // The redrawn script has not been told which words are open.
@@ -694,5 +876,6 @@ function mountDiscussion(ctx) {
   ctx.frame.addEventListener("vera-comments-changed", again);
   ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", again));
   ctx.defer(clear);
+  if (openId) render();
   return follow;
 }

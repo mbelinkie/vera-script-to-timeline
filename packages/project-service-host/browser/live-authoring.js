@@ -1,3 +1,5 @@
+import { commentCardOwner } from "./comment-model.js";
+
 const recentEditMs = 5000;
 
 /** One browser collaboration client for one project and account access epoch. */
@@ -303,7 +305,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     },
     editRow: module.applyRowEditV2,
     sameCommentRow: module.sameJson,
-    watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
+    watchRowText: (rowId, text, field) => module.watchDraftRowText(client, rowId, text, field),
+    watchStoredChange: () => client.watchStoredChange(),
     async captureCommentAnchor(basis, anchor) {
       const status = client.status;
       const synchronized = () => !socketSignal.aborted && !held && client.hasAcknowledgedDocument &&
@@ -419,6 +422,10 @@ export async function captureSavedCommentAnchor(access, head, anchor, signal) {
     const row = head.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
     const liveRow = client.read().document?.activeDraft.blocks.find(block => block.id === anchor.blockId);
     if (!row || !liveRow || !module.sameJson(row, liveRow)) return null;
+    if (anchor.kind === "card") {
+      if (head.document.activeDraft.blocks.filter(block => block.id === row.id).length !== 1 ||
+          !commentCardOwner(row, anchor.cardId)) return null;
+    }
     const result = await module.captureLiveCommentAnchor(client.doc, status, anchor);
     return exact() ? result : null;
   } finally {

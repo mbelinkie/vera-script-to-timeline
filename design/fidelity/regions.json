@@ -1380,7 +1380,7 @@
         "entry": "default"
       },
       "state": "s16-youtube.default",
-      "note": "Capture extent and End framing. Whole screen for the reference book; S16 YouTube composite is measured only on its own feature.",
+      "note": "The r2 reference documents capture extent and End framing. The app comparison opens the live editor with overlapping synthetic highlights and a box mid-draw.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -1388,7 +1388,77 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": {
+        "state": "youtube-presentation",
+        "selector": ".yt-editor",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-z31-row][data-z31-placement][data-z31-payload]" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Edit presentation" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": ".youtube-timeline__toolbar button:has-text(\"Add highlight\")" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Today" }
+          },
+          {
+            "action": "pointer-preview",
+            "target": { "selector": ".yt-viewport__canvas[data-mode=\"draw\"]" },
+            "x": 0.46,
+            "y": 0.46,
+            "dx": 30,
+            "dy": 34
+          }
+        ]
+      }
+    },
+    {
+      "id": "s16-youtube.highlight-fades",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s16-youtube-r2",
+      "reference": {
+        "design": "s16-youtube-r2",
+        "entry": "default"
+      },
+      "state": "s16-youtube.default",
+      "note": "Companion app capture with highlight A selected and its saved fade controls in view.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": {
+        "state": "youtube-presentation",
+        "selector": ".yt-editor",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-z31-row][data-z31-placement][data-z31-payload]" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Edit presentation" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[aria-label=\"Highlight lane\"] [data-item-id]:text-is(\"A\")" }
+          },
+          {
+            "action": "focus",
+            "target": { "role": "button", "name": "Increase fade out" }
+          }
+        ]
+      }
     },
     {
       "id": "s17.1a",
@@ -3512,12 +3582,13 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
         "setup": [
-          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
+          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } },
           { "action": "hover", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"left\"]" } },
+          { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
           { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }
         ]
       },
-      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: the still gets the same focus, but after a mouse click and with the pointer moved off the cards. Keyboard focus shows the still's \"Not available yet\" note, which hangs over this card; the design has no such note."
+      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: a mouse click, then the pointer moves off the cards, then the graphic and the still are focused in turn; focusing the still last opens its Reselect button, as in the design. Keyboard focus would show the still's \"Not available yet\" note, which hangs over this card; the design has no such note. The graphic card itself is not clicked: that opens its Lower Third panel (#1176), whose shadow falls on the card."
     },
     {
       "id": "s03.dfz-z33-graphic.role-viewer",

@@ -622,7 +622,7 @@
       ]
     },
     "MusicEventV2": {
-      "description": "Verified music bed treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.",
+      "description": "Verified row audio treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.",
       "type": "object",
       "additionalProperties": false,
       "required": ["spanId", "startRowId", "endRowId", "audioHash", "gainDb", "fadeInFrames", "fadeOutFrames", "requestedEndFrame"],
@@ -632,9 +632,29 @@
         "endRowId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
         "audioHash": { "$ref": "#/$defs/ContentHash" },
         "gainDb": { "type": "number", "minimum": -60, "maximum": 0 },
+        "levelPoints": {
+          "description": "Music and ambience only. Strictly ordered by frame offset from the cue's record start, including its end boundary when needed. Interpolate linearly in dB and use gainDb outside the points.",
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "#/$defs/RowAudioLevelPointV2" }
+        },
         "fadeInFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
         "fadeOutFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
         "requestedEndFrame": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger" }
+      }
+    },
+    "RowAudioLevelPointV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frameOffset", "gainMilliDb"],
+      "properties": {
+        "frameOffset": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
+        "gainMilliDb": {
+          "description": "Gain in thousandths of a decibel, rounded to the nearest integer with ties toward the higher gain.",
+          "type": "integer",
+          "minimum": -60000,
+          "maximum": 0
+        }
       }
     },
     "WallOfTextTitleV2": {
@@ -975,15 +995,7 @@
           "then": {
             "required": ["lowerThird"],
             "properties": {
-              "lowerThird": {
-                "type": "object",
-                "properties": {
-                  "values": {
-                    "type": "object",
-                    "properties": { "badgeOverrideAssetId": { "type": "null" } }
-                  }
-                }
-              },
+              "lowerThird": {},
               "trackRole": { "const": "overlay" },
               "provenance": { "type": "object", "properties": { "sourceId": { "type": "null" }, "payloadId": { "type": "null" } } },
               "sourceRange": { "type": "null" },

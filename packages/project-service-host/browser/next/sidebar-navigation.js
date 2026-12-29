@@ -5,7 +5,7 @@ import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 // Never use this state as an authorization role.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
-  return value === "viewer-closed" || value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
+  return value === "viewer-closed" || value === "viewer-stash" || value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
 }
 
 /** What an address asks for. VERA's own address names the project in its path (Research #287); /next/ keeps the query. */
@@ -28,12 +28,11 @@ export function sidebarPanel(params) {
   return params?.get("z56-state") === "sorting" ? "stash" : "library";
 }
 
-// Verified read-only members may read Comments and Recording but never Stash. Unknown
+// Verified read-only members may read Stash, Comments and Recording. Unknown
 // receipts render the conservative Library chrome, without granting a tab.
 export function row2Selected(role, requested) {
   if (isAuthoringReadOnly(role)) {
-    if (isAuthoringRole(role) && requested === "closed") return "viewer-closed";
-    return isAuthoringRole(role) && (requested === "comments" || requested === "recording") ? "viewer-" + requested : "role-viewer";
+    return isAuthoringRole(role) && (["stash", "comments", "recording", "closed"].includes(requested)) ? "viewer-" + requested : "role-viewer";
   }
   if (["stash", "comments", "recording", "closed"].includes(requested)) return requested;
   return role === "producer" ? "role-producer" : "default";
@@ -55,7 +54,7 @@ export function prompterAddress(href) {
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
   if (state === "closed" || state === "viewer-closed") return null;
-  if (state === "viewer-comments" || state === "viewer-recording") return state.slice("viewer-".length);
+  if (["viewer-stash", "viewer-comments", "viewer-recording"].includes(state)) return state.slice("viewer-".length);
   return state === "stash" || state === "comments" || state === "recording" ? state : "library";
 }
 
@@ -65,6 +64,13 @@ export function tabAddress(href, tab) {
   if (tab === "library") url.searchParams.delete("panel");
   else if (tab === "stash" || tab === "comments" || tab === "recording") url.searchParams.set("panel", tab);
   else throw new RangeError("Unknown sidebar tab: " + tab);
+  return url.href;
+}
+
+// An explicit jump to a Stash item must not reopen From the script.
+export function stashItemAddress(href) {
+  const url = new URL(tabAddress(href, "stash"));
+  url.searchParams.delete("stash-view");
   return url.href;
 }
 

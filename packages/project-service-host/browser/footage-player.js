@@ -112,7 +112,7 @@ export function savedYoutubeRange(clip) {
 }
 
 /** An iframe exists only between the writer's Play and a close/switch/teardown. */
-export function mountFootagePlayer(root, { onClose, prefix = "footage" } = {}) {
+export function mountFootagePlayer(root, { onClose, onTime, prefix = "footage" } = {}) {
   const doc = root.ownerDocument;
   const title = root.querySelector(`[data-${prefix}-preview-title]`);
   const rangeText = root.querySelector(`[data-${prefix}-preview-range]`);
@@ -211,6 +211,7 @@ export function mountFootagePlayer(root, { onClose, prefix = "footage" } = {}) {
       playRange();
     }
     if (!ready || message.event !== "infoDelivery") return;
+    if (range && typeof message.info?.currentTime === "number" && Number.isFinite(message.info.currentTime)) onTime?.(message.info.currentTime);
     if (message.info?.playerState === 1) {
       play.disabled = false;
       replay.hidden = false;

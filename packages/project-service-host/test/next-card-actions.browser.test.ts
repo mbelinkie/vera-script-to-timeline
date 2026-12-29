@@ -5,7 +5,9 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
-import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
+import { createPage } from "@vera/contracts/page-revision";
+import type { VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { researchClipTitleV2, transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -145,6 +147,147 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
     await undo(page);
     await expect.poll(parked, poll).toMatchObject(parkedExpected);
     await expect.poll(returned, poll).toBeUndefined();
+  });
+}, 120_000);
+
+it("#2343 a Research still on words is stashed and placed again with its Research record, reload and one Undo", async () => {
+  await withClip(async ({ h, rows, open }) => {
+    const rowId = rows[0]!, destinationId = rows.at(-1)!, before = await saved(h);
+    const document = structuredClone(before.document), row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Missing row");
+    const slot = row.primaryVisualSequence!.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing visual");
+    const payload = slot.payload = { kind: "visual" as const, payloadId: slot.payload.payloadId, pictureKind: "image" as const,
+      source: { kind: "media_reference" as const, mediaReferenceId: randomUUID() }, sourceUsage: null, audioPolicy: "mute" as const,
+      researchStill: { researchProjectId: randomUUID(), itemId: randomUUID(), itemVersion: 3, sourceId: randomUUID(),
+        title: "Harbor at dawn", credit: "Synthetic archive", licence: "CC BY",
+        provenance: { kind: "url" as const, sourceUrl: "https://offline.example.invalid/still.webp", inputSha256: "a".repeat(64) },
+        original: { versionId: "original-v1", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp" as const, width: 1, height: 1 } } };
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: before.revision, clientMutationId: randomUUID(), document });
+    const current = clip(h, rowId);
+    const page = await openCard(open, "editor", "&panel=stash");
+    const card = (id: string) => page.locator(`[data-z32-row="${id}"][data-z32-kind="still"]`).filter({ hasText: "Harbor at dawn" });
+    const stashIt = async () => {
+      await card(rowId).hover();
+      await card(rowId).locator("[data-vmore]").click();
+      await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    };
+    const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
+      .find(item => item.type === "narration" && item.primaryVisualSequence?.slots.some(entry =>
+        entry.kind === "content" && entry.payload.kind === "visual" && entry.payload.payloadId === payload.payloadId));
+    await stashIt();
+    await expect.poll(current, poll).toBeUndefined();
+    await expect.poll(parked, poll).toMatchObject({ primaryVisualSequence: { slots: [{ payload }] } });
+    await expect.poll(() => card(rowId).count(), poll).toBe(0);
+    await undo(page);
+    await expect.poll(current, poll).toMatchObject({ payload });
+    await expect.poll(parked, poll).toBeUndefined();
+    await stashIt();
+    await expect.poll(parked, poll).toBeTruthy();
+    await reload(page);
+    const more = page.locator(`[data-more="${(await parked())!.id}"]`);
+    await expect.poll(() => more.getAttribute("aria-label"), poll).toContain("Harbor at dawn");
+    await more.click();
+    await page.locator('[data-sact="place"]').click();
+    await page.locator("[data-place] [data-gap=" + JSON.stringify(JSON.stringify(["visual", destinationId])) + "]").click();
+    // It only goes back onto a row with words: a row of its own could not be built.
+    expect(await page.locator("[data-place] [data-gap]").count()).toBe(rows.length);
+    await page.locator("[data-placego]").click();
+    const returned = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === destinationId);
+      return row?.type === "narration" ? row.unattachedVisuals?.[0]?.payload : undefined;
+    };
+    await expect.poll(returned, poll).toEqual(payload);
+    await expect.poll(parked, poll).toBeUndefined();
+    await expect.poll(() => card(destinationId).count(), poll).toBe(1);
+    await undo(page);
+    await expect.poll(returned, poll).toBeUndefined();
+    await expect.poll(parked, poll).toMatchObject({ primaryVisualSequence: { slots: [{ payload }] } });
+  });
+}, 120_000);
+
+it("#2397 stashes and places a captured page with its pinned revision and framing", async () => {
+  await studio(["Read this page", "Place it here"], async ({ h, rows, open }) => {
+    const [rowId, destinationId] = [rows[0]!, rows[1]!];
+    const owner = h.actors.owner!, head = await saved(h);
+    const document = structuredClone(head.document), row = document.activeDraft.blocks[0];
+    const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+    if (slot?.kind !== "content") throw new Error("Missing page slot");
+    const occurrenceId = randomUUID();
+    slot.payload = { kind: "visual", pictureKind: "capture", payloadId: occurrenceId, sourceUsage: null,
+      source: { kind: "url", url: "https://example.com/harbor-archive" }, audioPolicy: "mute", framingPolicy: "contain" };
+    const prepared = await h.documents.putDocument(h.projectId, owner, {
+      expectedRevision: head.revision, clientMutationId: randomUUID(), document });
+    const revision = createPage({ pageId: randomUUID(), sourceId: randomUUID(), savedAt: "2026-12-15T01:00:00.000Z",
+      capture: { captureId: randomUUID(), width: 800, height: 1200, rasterDigest: "sha256:" + "a".repeat(64) } }).revisions[0]!;
+    const basis = { occurrenceId, expectedRevision: prepared.revision, expectedDigest: prepared.digest, clientMutationId: randomUUID() };
+    await h.documents.applyPageOperation(h.projectId, owner, { ...basis,
+      command: { kind: "insert_research", target: { researchProjectId: randomUUID(), sourceId: revision.sourceId,
+        pageId: revision.pageId, revision: revision.revision, revisionHash: revision.revisionHash },
+        framing: { startPercent: 25, endPercent: 80, target: { kind: "box", rect: { x: 30, y: 400, width: 340, height: 200 } } } },
+    }, { target: revision });
+    const pinned = await saved(h), current = clip(h, rowId), original = await current();
+    if (original?.kind !== "content" || original.payload.kind !== "visual") throw new Error("Missing pinned page");
+    const payload = original.payload;
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const denied = await h.request("/authoring/command", "viewer", {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ document: pinned.document, expectedRowEditRevision: pinned.document.rowEditRevision ?? 0,
+        command: { kind: "stash_visual", rowId, slotId: slot.id, bundleId: randomUUID(), stashRowId: randomUUID(),
+          sectionId: null, parentRowId: null, afterRowId: null } }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    expect(await saved(h)).toEqual(pinned);
+    const page = await openCard(open, "editor", "&panel=stash");
+    const card = page.locator(`[data-z32-row="${rowId}"][data-z32-kind="web-capture"]`);
+    const stashIt = async () => {
+      await card.hover();
+      await card.locator("[data-vmore]").click();
+      await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    };
+    const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
+      .find(item => item.type === "visual_only" && item.payload.payloadId === occurrenceId);
+    await stashIt();
+    await expect.poll(current, poll).toBeUndefined();
+    await expect.poll(parked, poll).toMatchObject({ payload: { source: payload.source } });
+    await undo(page);
+    await expect.poll(current, poll).toEqual(original);
+    await expect.poll(parked, poll).toBeUndefined();
+    await stashIt();
+    await expect.poll(parked, poll).toBeDefined();
+    await reload(page);
+    const stashed = await parked();
+    const placeIt = async () => {
+      await page.locator(`[data-more="${stashed!.id}"]`).click();
+      const menu = page.locator(`[data-smenu="${stashed!.id}"]`);
+      await menu.waitFor();
+      expect(await menu.locator('[data-sact="copy"]').count()).toBe(0);
+      await menu.locator('[data-sact="place"]').click();
+      await page.locator("[data-place] [data-gap=" + JSON.stringify(JSON.stringify(["visual", destinationId])) + "]").click();
+      await page.locator("[data-placego]").click();
+    };
+    const returned = async () => {
+      const to = (await saved(h)).document.activeDraft.blocks.find(block => block.id === destinationId);
+      return to?.type === "narration" ? to.unattachedVisuals?.[0]?.payload : undefined;
+    };
+    await placeIt();
+    await expect.poll(returned, poll).toEqual(payload);
+    await expect.poll(parked, poll).toBeUndefined();
+    await undo(page);
+    await expect.poll(returned, poll).toBeUndefined();
+    await expect.poll(parked, poll).toEqual(stashed);
+    await placeIt();
+    await expect.poll(returned, poll).toEqual(payload);
+    const destinationCard = page.locator(`[data-z32-row="${destinationId}"][data-z32-kind="web-capture"]`);
+    await caret(page, destinationId, 0, "Place it".length);
+    await destinationCard.getByRole("button", { name: "Attach to words", exact: true }).click();
+    const placed = clip(h, destinationId);
+    await expect.poll(placed, poll).toMatchObject({ payload });
+    await expect.poll(returned, poll).toBeUndefined();
+    await reload(page);
+    await destinationCard.waitFor();
+    await expect.poll(placed, poll).toMatchObject({ payload });
   });
 }, 120_000);
 
@@ -346,6 +489,89 @@ it("#2226 Viewer cannot change a card or framing, even with a forged valid Renam
   });
 }, 120_000);
 
+it("#2248 edits only the chosen visual-only hold, refuses invalid values, saves, undoes and reloads", async () => {
+  const h = await accountFixture();
+  const rowId = randomUUID(), firstId = randomUUID(), secondId = randomUUID();
+  try {
+    const before = await saved(h);
+    const document = structuredClone(before.document);
+    const picture = (payloadId: string, description: string) => ({
+      kind: "visual" as const, payloadId, pictureKind: "unresolved_visual" as const,
+      source: { kind: "unresolved_visual" as const, wantedPictureKind: "image" as const, description },
+      audioPolicy: "mute" as const, framingPolicy: "contain" as const,
+    });
+    const row: VisualOnlyBlockV2 = {
+      type: "visual_only", id: rowId, orderKey: "row-" + rowId, version: 1,
+      payload: picture(firstId, "First still"),
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      additionalVisuals: [{ payload: picture(secondId, "Second still"),
+        visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 2500 } }],
+    };
+    document.activeDraft.blocks.push(row);
+    const validation = validateScriptDocumentV2(document);
+    expect(validation.valid, JSON.stringify(validation.diagnostics)).toBe(true);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document,
+    });
+  } catch (error) { await h.stop(); throw error; }
+  await opened(h, async ({ open }) => {
+    const page = await open("editor");
+    const card = (p: Page, id: string) => p.locator(`[data-z32-row="${rowId}"][data-z32-payload="${id}"]`);
+    const field = (p: Page, id: string) => card(p, id).locator("[data-holdin]");
+    const target = field(page, secondId);
+    const holds = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === rowId);
+      if (row?.type !== "visual_only") throw new Error("Missing synthetic visual-only row");
+      return [row, ...(row.additionalVisuals ?? [])].map(item =>
+        [item.payload.payloadId, item.visualOnlyTiming.durationOverrideMs]);
+    };
+    const expected = (ms: number) => [[firstId, 4000], [secondId, ms]];
+    expect(await target.inputValue()).toBe("2.5");
+    await target.click();
+    expect(await target.getAttribute("data-z32-unwired")).toBeNull();
+    expect(await target.isEditable()).toBe(true);
+    await target.hover();
+    expect(await card(page, secondId).evaluate(node => getComputedStyle(node, "::after").display)).toBe("none");
+    const untouched = await saved(h);
+    for (const invalid of ["0", "-1", "1.0009", "1e2"]) {
+      await target.fill(invalid);
+      await target.press("Enter");
+      expect(await target.inputValue()).toBe("2.5");
+    }
+    await target.fill("6");
+    await target.press("Escape");
+    expect(await target.inputValue()).toBe("2.5");
+    expect(await saved(h)).toEqual(untouched);
+    await target.fill("1.001");
+    await target.press("Enter");
+    await expect.poll(holds, poll).toEqual(expected(1001));
+    await expect.poll(() => target.inputValue(), poll).toBe("1.001");
+    await undo(page);
+    await expect.poll(holds, poll).toEqual(expected(2500));
+    await expect.poll(() => target.inputValue(), poll).toBe("2.5");
+    await target.fill("3.125");
+    await target.press("Tab");
+    await expect.poll(holds, poll).toEqual(expected(3125));
+    await reload(page);
+    expect(await target.inputValue()).toBe("3.125");
+    expect(await field(page, firstId).inputValue()).toBe("4.0");
+    const viewer = await open("viewer");
+    await card(viewer, secondId).waitFor();
+    expect(await field(viewer, secondId).count()).toBe(0);
+    expect(await card(viewer, secondId).innerText()).toContain("3.125");
+    const before = await saved(h);
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const denied = await h.request("/authoring/command", "viewer", {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ document: before.document, expectedRowEditRevision: before.document.rowEditRevision ?? 0,
+        command: { kind: "set_visual_only_hold", rowId, payloadId: secondId, holdSeconds: 5 } }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    expect(await saved(h)).toEqual(before);
+  });
+}, 120_000);
+
 
 it("#2226 Add visual opens the authorized Library picker, cancel is inert and choose saves one waiting placement", async () => {
   const root = await mkdtemp(join(tmpdir(), "vera-card-picker-"));
@@ -383,6 +609,17 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       const add = page.locator('[data-addvisual="' + rowId + '"]');
       const menu = page.locator("[data-menu-pop]");
       const picker = page.locator("[data-z51-library-picker]");
+      // #2227: + Visual opened the Library, so closing it goes back to + Visual and drops the picker.
+      const close = page.locator("#next-side-panel [data-cmt-side-close]");
+      await close.click();
+      await close.waitFor({ state: "hidden" });
+      await add.click();
+      await menu.locator('[data-z51-action="pick:clip"]').click();
+      await picker.waitFor();
+      await close.press("Enter");
+      await close.waitFor({ state: "hidden" });
+      await expect.poll(() => add.evaluate(node => node === document.activeElement), poll).toBe(true);
+      expect(await picker.count()).toBe(0);
       await add.click();
       await menu.waitFor();
       await capture(page, "09-row-add");
@@ -477,14 +714,15 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     const seed = await createPresentationSeed(root);
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
     const original = seed.document.activeDraft.blocks[1];
-    if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !original.researchClip || !original.frameBinding ||
-        !original.visualOnlyTiming.selectedSourceRange || !("video" in original.researchClip)) throw Error("Missing verified clip");
-    const sourceTitle = researchClipTitleV2(original.researchClip);
+    const researchClip = original?.type === "visual_only" ? transcriptResearchClipV2(original.researchClip) : undefined;
+    if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !researchClip || !original.frameBinding ||
+        !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
+    const sourceTitle = researchClipTitleV2(researchClip);
     const row = { ...narration("Here is the verified footage"), id: original.id };
     const slot = row.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw Error("Missing base slot");
     const range = original.visualOnlyTiming.selectedSourceRange;
-    slot.payload = { ...original.payload, pictureKind: "clip", source: original.payload.source, audioPolicy: "mute", researchClip: original.researchClip, frameBinding: original.frameBinding,
+    slot.payload = { ...original.payload, pictureKind: "clip", source: original.payload.source, audioPolicy: "mute", researchClip, frameBinding: original.frameBinding,
       selectedSourceRange: range, sourceUsage: { sourceInFrame: range.startFrame } };
     seed.document.activeDraft.blocks = [row, narration("A separate destination")];
     const validation = validateScriptDocumentV2(seed.document);
@@ -531,7 +769,7 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
         .find(item => item.type === "visual_only" && item.payload.payloadId === original.payload.payloadId);
       await expect.poll(parked, poll).toMatchObject({ payload: { displayName: "Harbor placement" },
-        researchClip: original.researchClip, frameBinding: original.frameBinding, visualOnlyTiming: { selectedSourceRange: range } });
+        researchClip, frameBinding: original.frameBinding, visualOnlyTiming: { selectedSourceRange: range } });
       await page.locator(`[data-more="${(await parked())!.id}"]`).waitFor();
       await capture(page, "04-verified-stashed");
       await undo(page);
@@ -633,6 +871,55 @@ it("#2226 Add a visual saves each source-free type on the selected words and fro
   });
 }, 180_000);
 
+it("#2330 On Camera on words in the middle of a visual: the footage resumes, with reload, one Undo and Delete", async () => {
+  await withClip(async ({ h, open }) => {
+    const before = await saved(h), document = structuredClone(before.document), first = document.activeDraft.blocks[0];
+    if (first?.type !== "narration") throw new Error("Missing row");
+    const own = first.primaryVisualSequence!.slots[0]!, text = "One two three four five six seven eight";
+    const line = narration(text);
+    line.primaryVisualSequence!.slots = [own];
+    document.activeDraft.blocks[0] = line;
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: before.revision, clientMutationId: randomUUID(), document });
+    const page = await openCard(open, "editor"), rowId = line.id;
+    const slots = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === rowId);
+      return row?.type === "narration" ? row.primaryVisualSequence!.slots : [];
+    };
+    const kinds = async () => (await slots()).map(slot => [slot.kind === "content" ? slot.payload.kind : slot.kind,
+      slot.kind === "return" ? slot.inpoint?.quotedWord : slot.boundaryBefore.kind === "spoken_word" ? slot.boundaryBefore.anchor.quotedWord : null]);
+    const middle = [["visual", null], ["on_camera", "four"], ["return", "six"]];
+    const camera = page.locator(`[data-rowid="${rowId}"] [data-z30-card]`);
+    const chooseCamera = async () => {
+      await caret(page, rowId, "One two three ".length, "One two three four five".length);
+      await prose(page, rowId).dispatchEvent("mouseup");
+      await page.locator('[data-cmt-selbtn="visual"]').click();
+      await page.locator('[data-menu-pop] [data-z51-action="select:oc"]').click();
+      await expect.poll(kinds, poll).toEqual(middle);
+    };
+    expect(await camera.count()).toBe(0);
+    await chooseCamera();
+    // The same source, trim and timing: the footage's own slot is untouched.
+    expect((await slots())[0]).toEqual(own);
+    await expect.poll(() => camera.count(), poll).toBe(1);
+    await expect.poll(() => page.locator(`[data-rowid="${rowId}"] [data-z35-return]`).count(), poll).toBe(1);
+    await capture(page, "12-on-camera-mid-visual");
+    await undo(page);
+    await expect.poll(slots, poll).toEqual([own]);
+    await expect.poll(() => camera.count(), poll).toBe(0);
+    await chooseCamera();
+    await reload(page);
+    expect(await kinds()).toEqual(middle);
+    expect(await camera.count()).toBe(1);
+    await camera.getByRole("button", { name: "Tight", exact: true }).click();
+    await expect.poll(async () => (await slots())[1], poll).toMatchObject({ payload: { kind: "on_camera", framing: "tight" } });
+    await camera.hover();
+    await camera.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="delete"]').click();
+    await expect.poll(slots, poll).toEqual([own]);
+    await expect.poll(() => camera.count(), poll).toBe(0);
+  });
+}, 120_000);
+
 it("#2226 a visuals-only card can be renamed, commented on and stashed, each saved and undone in one step", async () => {
   const root = await mkdtemp(join(tmpdir(), "vera-card-wordless-"));
   try {
@@ -664,6 +951,13 @@ it("#2226 a visuals-only card can be renamed, commented on and stashed, each sav
       await undo(page);
       await expect.poll(row, poll).toMatchObject({ payload: { displayName: "Wordless alias" } });
 
+      // #2227: closed without posting, the card has no marker yet, so focus goes back to its ⋯.
+      await action(page, rowId, "comment");
+      await page.locator("[data-cmt-composer]").waitFor();
+      const close = page.locator("#next-side-panel [data-cmt-side-close]");
+      await close.click();
+      await close.waitFor({ state: "hidden" });
+      await expect.poll(() => card.locator("[data-vmore]").evaluate(node => node === document.activeElement), poll).toBe(true);
       await action(page, rowId, "comment");
       await page.locator("[data-cmt-composer]").fill("About this picture");
       await page.locator("[data-cmt-post]").click();

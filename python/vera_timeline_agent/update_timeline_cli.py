@@ -41,6 +41,11 @@ from .production_notes import (
     split_markers,
     without_notes,
 )
+from .resolve_studio_versions import (
+    RETIME_IDENTITIES,
+    UPDATE_IN_PLACE_IDENTITIES,
+    unsupported_resolve_message,
+)
 from .three_way_compare import _document_rows, compare_three_way_rows
 from .timeline_baseline import (
     Baseline,
@@ -81,8 +86,10 @@ from .timeline_update_baseline import (
 )
 from .transition_delivery_v2 import is_edge_wipe
 from .workflow_v2 import (
+    _UNVERIFIED_2997_RATE,
     VerifiedPackageV2,
     _current_readback_target,
+    _frame_rate,
     _marker_stamp,
     _package_path,
     _stamp,
@@ -227,6 +234,11 @@ def update_once(
     current_document = _read_json(options.script)
     current = prepare(options, StageTimings(emit=lambda _: None))
     if any(
+        _frame_rate(view["timeline"]) == _UNVERIFIED_2997_RATE
+        for view in (baseline.view, current.view)
+    ):
+        raise NeedsAction("29.97 fps in-place Update has not been checked in Resolve.")
+    if any(
         is_edge_wipe(plan) and plan["disposition"] == "apply"
         for manifest in (baseline.manifest, current.manifest)
         for plan in manifest.get("transitions", ())
@@ -242,17 +254,23 @@ def update_once(
             if resolve_factory
             else _external_resolve(options.resolve_app)
         )
-        version = resolve.GetVersion()[:4]
-        if not resolve.IsStudio() or version not in (
-            native.MEASURED_VERSION,
-            retime.RETIME_VERSION,
+        fields = resolve.GetVersion()[:4]
+        version = ".".join(map(str, fields[:3]))
+        build = str(fields[3]) if len(fields) == 4 else ""
+        edition = "studio" if resolve.IsStudio() else "free"
+        identity = (version, build)
+        if (
+            edition != "studio"
+            or not isinstance(fields, list)
+            or any(type(field) is not int for field in fields)
+            or identity not in UPDATE_IN_PLACE_IDENTITIES
         ):
             raise NeedsAction(
-                "updating in place has only been measured on Resolve Studio "
-                "21.1.1 build 10 and 21.2.0 build 6; this Resolve is a "
-                "different version"
+                unsupported_resolve_message(
+                    edition, version, build, UPDATE_IN_PLACE_IDENTITIES
+                )
             )
-        can_retime = version == retime.RETIME_VERSION
+        can_retime = identity in RETIME_IDENTITIES
 
         def read(
             *, first: bool = False
