@@ -35,7 +35,7 @@ it("shows plain Research metadata and reports missing or changed local previews 
     page.on("pageerror", (error) => errors.push(error.message));
     await page.evaluate(async (source) => {
       const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-      try { Object.assign(window, { fixture: await import(url) }); }
+      try { Object.assign(window, { fixture: await import(url) as unknown }); }
       finally { URL.revokeObjectURL(url); }
     }, bundle.outputFiles[0]!.text);
     const plain = plainOccurrence(800000);
