@@ -2020,7 +2020,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** #1853: one captured divider gesture, resolved inside the writer queue.
      * The transition command uses the row revision, never the storage revision. */
     async transitionContext(capture, current = () => true) {
-      await settled();
+      // In a shared script the host saves typing after a pause; wait for that head, as audio does.
+      await settleAudioHead();
       const state = read();
       if (!current() || !state.writable || !state.settled) return null;
       const bound = capture && resolveGap(state.document, capture);
