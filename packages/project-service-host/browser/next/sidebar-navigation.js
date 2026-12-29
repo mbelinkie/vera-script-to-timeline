@@ -51,6 +51,13 @@ export function prompterAddress(href) {
   return url.href;
 }
 
+// Keep each shortcut with its own tab history entry, including through reload.
+export function openRecordingPrompter(saved, view, selection) {
+  const { filters } = selection;
+  view.history.replaceState({ ...view.history.state, recordingFilters: filters }, "");
+  openAddress(saved, view, prompterAddress(view.location.href), { recordingPrompter: selection });
+}
+
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
   if (state === "closed" || state === "viewer-closed") return null;
@@ -117,10 +124,27 @@ export function shouldMountLibrary(ctx) {
 }
 
 /** Show another view of this project: in place (#1982) when the page can, else by loading it. */
-export function openAddress(saved, view, destination) {
-  if (saved?.openView) return saved.openView(destination);
+export function openAddress(saved, view, destination, state) {
+  if (saved?.openView) return saved.openView(destination, { state });
+  rememberViewState(view, destination, state);
   view.location.assign(destination);
   return undefined;
+}
+
+// The full-navigation fallback transfers state once to the exact arriving view.
+const viewStateKey = "vera.next.view-state";
+export function rememberViewState(view, destination, state) {
+  if (!state) return;
+  try { view.sessionStorage.setItem(viewStateKey, JSON.stringify({ destination, state })); } catch { /* Navigation still works. */ }
+}
+export function takeViewState(view) {
+  try {
+    const raw = view.sessionStorage.getItem(viewStateKey);
+    if (!raw) return;
+    view.sessionStorage.removeItem(viewStateKey);
+    const { destination, state } = JSON.parse(raw);
+    if (destination === view.location.href) return state;
+  } catch { /* Missing or inaccessible tab state. */ }
 }
 
 // Opening a tab or History from the keyboard changes the address. The arriving

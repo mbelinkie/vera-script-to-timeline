@@ -12,7 +12,13 @@ export interface SavedPrompterSourceV2 {
   recording: PresenterRecordingStatusV2;
 }
 
-export interface LastPrompterExportV2 extends SavedPrompterSourceV2 {
+export interface LastPrompterExportV2 {
+  document: ScriptDocumentV2;
+  recording: {
+    unreadableRowIds: readonly string[];
+    sentences: readonly Range[];
+    entries: readonly (Range & Pick<PresenterRecordingEntryV2, "kind" | "pickups">)[];
+  };
   /** Exact inclusive spoken ranges from the successful Create, including any “Read this too”
    * additions. Exclude directions, grey BEFORE/AFTER and omitted passages. */
   lines: readonly Range[];
@@ -24,7 +30,7 @@ export interface PrompterStalenessV2 {
   passageIdsNotInLastExport: string[];
 }
 
-function indexWords({ document, recording }: SavedPrompterSourceV2) {
+function indexWords({ document, recording }: Pick<LastPrompterExportV2, "document" | "recording">) {
   const unreadable = new Set(recording.unreadableRowIds);
   const rows = new Map<string, PresenterWord[]>();
   const positions = new Map<string, number>();
@@ -92,7 +98,7 @@ export function compareLastPrompterExportV2(
 
   const restored = new Map<string, string>();
   const replacements = new Map<string, string>();
-  const sentenceEnds = (source: SavedPrompterSourceV2) => new Map(
+  const sentenceEnds = (source: Pick<LastPrompterExportV2, "recording">) => new Map(
     source.recording.sentences.map(({ startTokenId, endTokenId }) => [startTokenId, endTokenId]),
   );
   const oldEnds = sentenceEnds(last);
@@ -189,7 +195,7 @@ export function compareLastPrompterExportV2(
     affected.forEach((id) => alreadyCounted.add(id));
   }
 
-  const needKeys = ({ kind, pickups }: PresenterRecordingEntryV2, wordId: string) =>
+  const needKeys = ({ kind, pickups }: Pick<PresenterRecordingEntryV2, "kind" | "pickups">, wordId: string) =>
     kind === "pickup" && pickups.length > 0
       ? pickups.map(({ id }) => `${kind}:${wordId}:${id}`)
       : [`${kind}:${wordId}`];

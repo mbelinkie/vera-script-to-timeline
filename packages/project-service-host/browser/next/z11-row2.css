@@ -32,6 +32,24 @@
   outline: 2px solid #c49b50;
   outline-offset: -1px;
 }
+/* r3 picture 11. Keep the count in the toolbar flow and the explanation below it. */
+#next-z11-row2 [data-prompter-btn]:has([data-prompter-count]) { position: relative; }
+#next-z11-row2 [data-prompter-count] {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding-inline: 3px;
+  border-radius: 999px; background: #c17d1e; color: #17120a; font: 700 11px/1 Inter, sans-serif;
+}
+#next-z11-row2 [data-prompter-btn] [role=tooltip] {
+  display: none; position: absolute; z-index: 90; top: calc(100% + 8px); right: -57px;
+  width: 290px; box-sizing: border-box; padding: 11px 14px 13px;
+  border: 1px solid #292e38; border-radius: 9px; background: #161920;
+  box-shadow: 0 12px 28px rgb(0 0 0 / 30%); color: #c3c8d0;
+  text-align: left; white-space: normal; font: 400 12px/1.55 Inter, sans-serif; cursor: default;
+}
+#next-z11-row2 [data-prompter-btn] [role=tooltip]::before {
+  content: ""; position: absolute; inset: -9px 0 auto; height: 9px;
+}
+#next-z11-row2 [data-prompter-btn]:is(:hover, :focus-visible) [role=tooltip] { display: block; }
+#next-z11-row2 [data-prompter-btn] [role=tooltip] strong { display: block; margin-bottom: 3px; color: #f2efe8; font-size: 13px; }
 #next-z11-row2 [data-r33side] > button:focus-visible {
   outline: 2px solid #f4e1b9;
   outline-offset: -2px;

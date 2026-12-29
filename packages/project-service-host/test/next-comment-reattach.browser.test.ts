@@ -3,7 +3,7 @@ import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 import { chromium, type Browser, type Page, type Locator } from "playwright";
 import { expect, it } from "vitest";
 import { commentDesignFixture, openThread, ready, SIZES, type Size } from "./comment-design.js";
-import { caret } from "./next-live-studio.js";
+import { caret, narration } from "./next-live-studio.js";
 
 // #2230: real account host and persisted orphaned attachments, not route mocks.
 async function inFixture(work: (f: Awaited<ReturnType<typeof commentDesignFixture>>, browser: Browser) => Promise<void>) {
@@ -146,6 +146,66 @@ it.each([false, true])("Show in Stash unfolds only the folds that hold the parke
       }
       expect(await item(other.rowId).count()).toBe(0);
       expect(await page.getByText("The original location is no longer available.").count()).toBe(0);
+      expect(await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!)).toEqual(before);
+    } finally { await page.context().close(); }
+  });
+}, 120_000);
+
+it("#2429 Show in Stash opens every note ancestor, its group and section, but not other folds", async () => {
+  await inFixture(async (f, browser) => {
+    const head = await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!);
+    const sectionId = randomUUID(), groupId = randomUUID(), otherGroupId = randomUUID();
+    const outer = narration("Outer note"), inner = narration("Inner note");
+    const other = narration("Other note"), otherLeaf = narration("Other leaf");
+    const target = f.rows.s04!.id, first = f.rows.s03!.id;
+    let edited = head.document;
+    const apply = (command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      edited = result.document;
+    };
+    apply({ kind: "create_stash_section", sectionId, title: "Parked rows" });
+    const note = (row: ReturnType<typeof narration>, parentRowId: string | null, afterRowId: string | null) =>
+      apply({ kind: "create_stash_note", row, bundleId: randomUUID(), sectionId, parentRowId, afterRowId });
+    note(outer, null, null);
+    note(inner, outer.id, null);
+    apply({ kind: "stash_group_rows", rowIds: [first, target], bundleId: randomUUID(),
+      groupId, sectionId, parentRowId: inner.id, afterRowId: null });
+    note(other, null, outer.id);
+    note(otherLeaf, other.id, null);
+    apply({ kind: "stash_group_rows", rowIds: [f.rows.s01!.id, f.rows.s02!.id], bundleId: randomUUID(),
+      groupId: otherGroupId, sectionId, parentRowId: null, afterRowId: other.id });
+    await f.h.documents.putDocument(f.h.projectId, f.h.actors.owner!, {
+      expectedRevision: head.revision, clientMutationId: randomUUID(), document: edited });
+    const before = await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!), comments = await f.read();
+    const page = await f.open(browser, "editor", "1280x800", "&panel=stash");
+    try {
+      const fold = (kind: "note" | "group" | "section", id: string) =>
+        page.locator(`#next-side-panel [data-z44-${kind}-fold="${id}"]`);
+      const item = (id: string) => page.locator(`#next-side-panel [data-sitem="${id}"]`);
+      for (const control of [fold("group", groupId), fold("note", inner.id), fold("note", outer.id),
+        fold("note", other.id), fold("group", otherGroupId), fold("section", sectionId)]) {
+        await control.click();
+        await expect.poll(() => control.getAttribute("aria-expanded")).toBe("false");
+      }
+      expect(await item(target).count()).toBe(0);
+      await page.getByRole("button", { name: /^Comments/u }).first().click();
+      await ready(page);
+      const panel = await openThread(page, f.threads.t12!);
+      await panel.getByRole("button", { name: "Show in Stash" }).click();
+      await focused(item(target));
+      expect(await marked(page).count()).toBe(1);
+      expect(await marked(page).getAttribute("data-sitem")).toBe(target);
+      expect(await usefulView(item(target), "#next-side-panel")).toBe(true);
+      for (const control of [fold("section", sectionId), fold("note", outer.id),
+        fold("note", inner.id), fold("group", groupId)])
+        expect(await control.getAttribute("aria-expanded")).toBe("true");
+      expect(await fold("note", other.id).getAttribute("aria-expanded")).toBe("false");
+      expect(await fold("group", otherGroupId).getAttribute("aria-expanded")).toBe("false");
+      expect(await item(otherLeaf.id).count()).toBe(0);
+      expect(await item(f.rows.s02!.id).count()).toBe(0);
+      expect(await page.getByText("The original location is no longer available.").count()).toBe(0);
+      expect(await f.read()).toEqual(comments);
       expect(await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!)).toEqual(before);
     } finally { await page.context().close(); }
   });
