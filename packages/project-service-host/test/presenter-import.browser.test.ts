@@ -107,8 +107,8 @@ function assertFits(page: Page) {
 
 it("plays a recorded picture through the private preview route in Chromium", async () => {
   const name = "NTSC.mov";
-  ffmpeg("-f", "lavfi", "-i", "color=s=64x36:r=30000/1001:d=19",
-    "-ss", "0.5", "-i", join(media, names.sound), "-t", "19", ...encode,
+  ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x36:r=30000/1001:d=19",
+    "-ss", "0.5", "-i", join(media, names.sound), "-vf", "drawbox=c=white:t=fill:enable='gte(n,30)'", ...encode,
     "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
     join(media, name));
   const h = await host();
@@ -116,14 +116,16 @@ it("plays a recorded picture through the private preview route in Chromium", asy
   try {
     h.setSelection(name, names.sound);
     await addRecordings(page);
-    const recording = async () => (await h.status()).files.find(file => file.name === name);
-    await expect.poll(async () => (await recording())?.status, { timeout: 30_000 }).toBe("done");
-    const { recordingId } = (await recording())!.published!;
+    const files = async () => (await h.status()).files;
+    await expect.poll(async () => (await files()).map(file => file.status), { timeout: 30_000 }).toEqual(["done", "done"]);
+    const recording = (await files()).find(file => file.name === name)!;
+    expect(recording.previewProblem).toBeNull();
+    const { recordingId } = recording.published!;
     const mediaPath = `/authoring/projects/${h.projectId}/presenter-recordings/${recordingId}/preview`;
     const csrfToken = h.sessions.get(h.cookies.editor!)!.csrfToken;
     const width = await page.evaluate(async ({ mediaPath, csrfToken }) => {
       const metadata = await fetch(mediaPath, { headers: { "x-vera-csrf": csrfToken, "x-vera-authoring": "1" } });
-      if (!metadata.ok) throw new Error("Could not read presenter metadata (" + metadata.status + ")");
+      if (!metadata.ok) throw new Error(`Could not read presenter metadata (${metadata.status}): ${await metadata.text()}`);
       await metadata.json();
       const clip = window.document.createElement("video");
       clip.muted = true;
