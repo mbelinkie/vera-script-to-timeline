@@ -221,6 +221,7 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
   // The ⋯ on each heading.
   function wireHeading(trigger) {
     const id = trigger.getAttribute("data-secmore");
+    trigger.setAttribute("data-audit-controller", "true");
     trigger.removeAttribute("data-z20-unwired");
     listen(trigger, "click", () => {
       if (menu?.trigger === trigger) { closeMenu(true); return; }

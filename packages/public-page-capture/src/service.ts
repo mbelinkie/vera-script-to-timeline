@@ -1935,7 +1935,7 @@ export class CaptureService {
    * Saved presentations use the original selection for their exact pin. The
    * ordinary artifact readers still authorize that original reference. */
   async findYouTubeWatchSelection(reference: DraftOccurrenceReference, principal: PrincipalRef,
-    target: { videoId: string } | { pin: YouTubePresentationCapturePinV2 }) {
+    target: { videoId: string } | { pin: YouTubePresentationCapturePinV2; videoId?: string }) {
     const { projectId } = reference;
     await this.validateAuthoringReference(projectId, reference, principal);
     const pin = "pin" in target ? target.pin : undefined;
@@ -1956,7 +1956,7 @@ export class CaptureService {
     ));
     if (!row || digestString(row.profile_digest) !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest) return undefined;
     const selectedReference = { ...reference, resourceVersionDigest: digestString(row.target_version_digest) };
-    if ("videoId" in target) {
+    if (target.videoId !== undefined) {
       const { bytes } = await this.readRestrictedProvenance(projectId, row.revision_id, selectedReference, principal);
       if (qualifiedWatchVideoId(this.parseProvenance(bytes).request.requestedUrl) !== target.videoId) return undefined;
     }
@@ -1979,6 +1979,16 @@ export class CaptureService {
       requestId,
       "capture_raster",
     );
+  }
+
+  /** Read the exact watch revision previously selected for this occurrence.
+   * A later script save may have a new stamp, so use the historical selection
+   * for the actual artifact read after authorizing the current reference. */
+  async readSavedWatchPage(reference: DraftOccurrenceReference, principal: PrincipalRef,
+    pin: YouTubePresentationCapturePinV2, videoId: string): Promise<Buffer> {
+    const selected = await this.findYouTubeWatchSelection(reference, principal, { pin, videoId });
+    if (!selected) this.notFound();
+    return (await this.readRasterArtifact(reference.projectId, pin.revisionId, selected.reference, principal)).bytes;
   }
 
   async readRestrictedProvenance(

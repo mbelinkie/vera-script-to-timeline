@@ -1,12 +1,14 @@
+import { condition } from "./unavailable-control.js";
 import { catalogProducer, catalogUnavailable } from "./catalog-settings-client.js";
 import { button, card, cardTitle, note, unwired } from "./settings-dom.js";
 
 export function mountCatalogDescription({ h, add, settings, readOnly, drafts }) {
   const client = settings.catalogSettings;
-  const field = h("textarea", "ps-textarea", { rows: "3", maxlength: "2000" });
+  const field = h("textarea", "ps-textarea", { rows: "3", maxlength: "2000", "data-catalog-control": "description" });
   const row = add(card(h, "desc",
-    h("label", "ps-field ps-field-title", null, cardTitle(h, "Description"), client ? field : unwired(field, readOnly)),
+    h("label", "ps-field ps-field-title", null, cardTitle(h, "Description"), client ? field : unwired(field, readOnly, condition("settings.catalog.description.no-client"))),
     note(h, "A few lines on what the video is for. Shown under the name on the home page.")));
+  row.setAttribute("data-audit-catalog-client", String(!!client));
   if (!client) {
     row.append(note(h, catalogUnavailable));
     return;
