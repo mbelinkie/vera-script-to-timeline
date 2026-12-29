@@ -13,8 +13,12 @@ let browser: Browser, video: Buffer, audio: Buffer;
 beforeAll(async () => {
   browser = await chromium.launch({ args: ["--autoplay-policy=document-user-activation-required"] });
   // Wide and reverse angles are different colors in one recording. The cuts should land inside them.
+  const bars = Array.from({ length: 9 }, (_, bit) => {
+    const box = `drawbox=x=${bit * 16}:y=0:w=16:h=16:t=fill:color=`;
+    return box + "black," + box + `white:enable='mod(floor(n/${2 ** bit}),2)'`;
+  }).join(",");
   video = execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=24000/1001:d=20",
-    "-vf", "drawbox=color=blue:t=fill:enable='gte(t,8)*lt(t,15)'", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+    "-vf", "drawbox=color=blue:t=fill:enable='gte(t,8)*lt(t,15)'," + bars, "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
     "-threads", "1", "-g", "12", "-bf", "0", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"]);
   // A ramp makes a sample's level identify the part of the sound the engine is hearing.
   audio = Buffer.alloc(44 + 48000 * 20 * 2);
@@ -104,11 +108,14 @@ async function probeFrame(page: Page) {
     const visible = [...document.querySelectorAll<HTMLVideoElement>(".takes-player video")].find(node => node.style.zIndex === "1");
     if (!visible || visible.readyState < 2) return null;
     const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 1;
+    canvas.width = visible.videoWidth;
+    canvas.height = visible.videoHeight;
     const context = canvas.getContext("2d")!;
-    context.drawImage(visible, 0, 0, 1, 1);
-    const [red, , blue] = context.getImageData(0, 0, 1, 1).data;
-    return { color: red! > blue! ? "red" : "blue", video: visible.currentTime,
+    context.drawImage(visible, 0, 0);
+    const [red, , blue] = context.getImageData(160, 90, 1, 1).data;
+    let frame = 0;
+    for (let bit = 0; bit < 9; bit++) if (context.getImageData(bit * 16 + 8, 8, 1, 1).data[0]! > 128) frame += 2 ** bit;
+    return { color: red! > blue! ? "red" : "blue", frame, video: visible.currentTime,
       audio: probe.sample(probe.contexts.at(-1)!), zoom: visible.style.transform };
   });
 }
@@ -158,6 +165,12 @@ it("plays the saved row and auditions an alternate in step, with steppers, Cance
       }
       return [...seen].sort();
     }, { timeout: 12_000, interval: 35 }).toEqual(["after", "alternate", "before"]);
+    await exact(p, "Replay").click();
+    await exact(p, "Pause").click();
+    for (const frame of [204, 232, 108]) {
+      await exact(p, "Next sentence").click();
+      await expect.poll(async () => (await probeFrame(p))?.frame).toBe(frame);
+    }
     await exact(p, "Cancel").click();
     expect((await h.saved()).revision).toBe(original.revision);
 
