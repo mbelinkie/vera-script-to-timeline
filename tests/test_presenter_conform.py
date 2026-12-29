@@ -630,9 +630,15 @@ def test_presenter_build_delivers_a_2997_package_and_replaces_its_stand_ins(
         _v2_tracks: tuple[dict[str, Any], ...]
 
         def preflight_existing_project(
-            self, name: str, settings: dict[str, str], timeline: str
+            self,
+            name: str,
+            settings: dict[str, str],
+            timeline: str,
+            *,
+            expected_project_id: str,
         ) -> None:
             assert name == project.name and settings["timelineFrameRate"] == "29.97"
+            assert expected_project_id == project.GetUniqueId()
             assert timeline not in {item.name for item in project.timelines}
 
         def create_timeline(self, name: str) -> None:
