@@ -22,6 +22,10 @@ class Element {
   addEventListener(name, fn) { this.events.set(name, fn); }
   fire(name) { this.events.get(name)?.({ preventDefault() {}, stopPropagation() {} }); }
   focus() { dom.activeElement = this; }
+  get ownerDocument() { return dom; }
+  get isConnected() { return Boolean(this.parent); }
+  getClientRects() { return this.isConnected ? [{}] : []; }
+  scrollIntoView() { this.scrolledIntoView = true; }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
   prepend(node) { node.remove(); node.parent = this; this.nodes.unshift(node); }
   before(node) { node.remove(); node.parent = this.parent; this.parent.nodes.splice(this.parent.nodes.indexOf(this), 0, node); }
@@ -310,4 +314,101 @@ test("All Stash overlays verified pending rows without increasing durable count 
   }
   assert.deepEqual(calls, ["p", "p"]);
   assert.deepEqual(saved.head.document.stash[0].rows, rows);
+});
+
+test("#2429 note disclosure is personal, read-only, retains nested folds and reveals comment ancestors", async () => {
+  const outline = [
+    ["parent", "note", null, "s"], ["child", "note", "parent", "s"],
+    ["grandchild", "note", "child", "s"], ["target", "row", "grandchild", "s"],
+    ["member", "row", "grandchild", "s"], ["sibling", "note", "parent", "s"],
+    ["other", "note", null, "s"], ["other-child", "note", "other", "s"],
+    ["outside", "note", null, null],
+  ];
+  const saved = receipt(outline.map(([id]) => ({ id, text: "Same note" })));
+  Object.assign(saved.head.document, {
+    id: "d", projectId: "p",
+    stashSections: [{ id: "s", title: "Section", rowIds: [] }],
+    stashOutline: outline.map(([rowId, kind, parentRowId, sectionId]) => ({ rowId, kind, parentRowId, sectionId })),
+    stashGroups: [{ id: "g", rowIds: ["target", "member"] }],
+  });
+  const original = JSON.stringify(saved);
+  const mount = async (savedProject, edits) => {
+    const slot = new Element("aside");
+    let viewport = sizes[0], resize, cleanup;
+    const ctx = { document: dom, savedProject, edits, params: new URLSearchParams("panel=stash"),
+      viewport: () => viewport, requireSlot: () => slot, onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
+    await region.mount(ctx);
+    const find = (marker, id) => slot.querySelectorAll("[" + marker + "]").find(node => node.getAttribute(marker) === id);
+    return { slot, ctx, find, fold: id => find("data-z44-note-fold", id),
+      ids: () => slot.querySelectorAll("[data-sitem]").map(node => node.getAttribute("data-sitem")),
+      resize: () => { viewport = sizes[1]; resize(); }, dispose: () => cleanup() };
+  };
+  const owner = { writable: true }, editor = await mount(saved, owner);
+  const viewerSaved = JSON.parse(original);
+  viewerSaved.headerContext.role = "viewer";
+  const viewerBefore = JSON.stringify(viewerSaved);
+  const viewer = await mount(viewerSaved, { writable: false });
+  const all = ["outside", "parent", "child", "grandchild", "target", "member", "sibling", "other", "other-child"];
+  assert.deepEqual(editor.ids(), all);
+  assert.deepEqual(viewer.ids(), all);
+  const assertState = (h, id, expanded) => {
+    const button = h.fold(id), item = h.find("data-sitem", id);
+    assert.ok(button);
+    assert.equal(button.localName, "button");
+    assert.equal(button.getAttribute("type"), "button");
+    assert.equal(button.hasAttribute("data-z44-unwired"), false);
+    assert.equal(button.getAttribute("aria-expanded"), String(expanded));
+    assert.equal(item.getAttribute("aria-expanded"), String(expanded));
+    assert.equal(button.getAttribute("aria-label"), (expanded ? "Collapse" : "Expand") + " items under “Same note”");
+    assert.equal(button.textContent, expanded ? "▾" : "▸");
+  };
+  assertState(editor, "parent", true);
+  editor.find("data-z44-group-fold", "g").fire("click");
+  editor.fold("grandchild").fire("click");
+  editor.fold("child").fire("click");
+  editor.fold("parent").fire("click");
+  assert.deepEqual(editor.ids(), ["outside", "parent", "other", "other-child"]);
+  assertState(editor, "parent", false);
+  assert.equal(dom.activeElement, editor.fold("parent"));
+  editor.resize();
+  assert.equal(dom.activeElement, editor.fold("parent"));
+  assertState(editor, "parent", false);
+  assert.deepEqual(viewer.ids(), all);
+  viewer.fold("other").fire("click");
+  assertState(viewer, "other", false);
+  assert.equal(viewer.slot.querySelectorAll("[data-more]").length, 0);
+  assert.deepEqual(editor.ids(), ["outside", "parent", "other", "other-child"]);
+  editor.fold("parent").fire("click");
+  assertState(editor, "child", false);
+  assert.deepEqual(editor.ids(), ["outside", "parent", "child", "sibling", "other", "other-child"]);
+  editor.fold("child").fire("click");
+  assertState(editor, "grandchild", false);
+  editor.fold("grandchild").fire("click");
+  assert.equal(editor.find("data-z44-group-fold", "g").getAttribute("aria-expanded"), "false");
+  editor.fold("other").fire("click");
+  editor.fold("grandchild").fire("click");
+  editor.fold("child").fire("click");
+  editor.fold("parent").fire("click");
+  editor.find("data-z44-section-fold", "s").fire("click");
+  assert.deepEqual(editor.ids(), ["outside"]);
+  assert.equal(saved.revealCommentStash("member"), true);
+  assert.deepEqual(editor.ids(), all.slice(0, -1));
+  assertState(editor, "other", false);
+  for (const id of ["parent", "child", "grandchild"]) assertState(editor, id, true);
+  assert.equal(editor.find("data-z44-group-fold", "g").getAttribute("aria-expanded"), "true");
+  assert.equal(dom.activeElement, editor.find("data-sitem", "member"));
+  assert.ok(dom.activeElement.hasAttribute("data-comment-destination"));
+  assert.ok(dom.activeElement.scrolledIntoView);
+  editor.dispose();
+  await region.mount(editor.ctx);
+  assertState(editor, "other", false);
+  editor.dispose();
+  const switched = JSON.parse(original);
+  switched.head.document.projectId = "new-project";
+  const different = await mount(switched, owner);
+  assertState(different, "other", true);
+  different.dispose();
+  viewer.dispose();
+  assert.equal(JSON.stringify(saved), original);
+  assert.equal(JSON.stringify(viewerSaved), viewerBefore);
 });
