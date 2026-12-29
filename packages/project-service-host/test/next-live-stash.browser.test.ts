@@ -689,3 +689,134 @@ it("#2429 folds only a note's descendants with click, Enter and Space, independe
     expect(await saved()).toEqual(before);
   });
 }, 120_000);
+
+// #2268: named Stash sections use the real saved writer, not a local-only heading.
+it("#2268 creates, renames and removes empty Stash sections with cancellation and one Undo each", async () => {
+  await studio(["Script stays"], async ({ h, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const sections = async () => (await saved()).document.stashSections ?? [];
+    const page = await open("owner", "&panel=stash");
+    const add = page.locator("[data-addsec]"), draft = page.locator("[data-secnew]");
+    const before = await saved();
+    await add.click();
+    await draft.fill("Discard this");
+    await draft.press("Escape");
+    await draft.waitFor({ state: "detached" });
+    expect(await saved()).toEqual(before);
+    await add.click();
+    await draft.fill("  ");
+    await draft.press("Enter");
+    await draft.waitFor({ state: "detached" });
+    expect(await saved()).toEqual(before);
+
+    await add.click();
+    await draft.fill("  Ideas  ");
+    await draft.press("Enter");
+    await expect.poll(async () => (await sections()).map(s => s.title)).toEqual(["Ideas"]);
+    const id = (await sections())[0]!.id;
+    const heading = page.locator(`[data-sechead="${id}"]`);
+    const menu = page.locator(`[data-secmorest="${id}"]`);
+    await heading.waitFor();
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([]);
+    await heading.waitFor({ state: "detached" });
+
+    await add.click();
+    await draft.fill("Ideas");
+    await draft.press("Enter");
+    await expect.poll(async () => (await sections()).map(s => s.title)).toEqual(["Ideas"]);
+    const renamedId = (await sections())[0]!.id;
+    const act = async (action: string) => {
+      await page.locator(`[data-secmorest="${renamedId}"]`).click();
+      await page.locator(`[data-secact="${action}"]`).click();
+    };
+    const title = page.locator(`[data-secren="${renamedId}"]`);
+    await act("rename");
+    await title.fill("Discard rename");
+    await title.press("Escape");
+    await title.waitFor({ state: "detached" });
+    expect((await sections())[0]!.title).toBe("Ideas");
+    await act("rename");
+    await title.fill("Next steps");
+    await title.press("Enter");
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Next steps", rowIds: [] }]);
+    await title.waitFor({ state: "detached" });
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
+    await page.locator(`[data-sechead="${renamedId}"]`).filter({ hasText: "Ideas" }).waitFor();
+    await act("delete");
+    await expect.poll(sections).toEqual([]);
+    expect(await page.locator("[data-z44-section-confirm]").count()).toBe(0);
+    await undoFocused(page);
+    await page.locator("[data-undo]").click();
+    await expect.poll(sections).toEqual([{ id: renamedId, title: "Ideas", rowIds: [] }]);
+    await page.reload({ waitUntil: "commit" });
+    await page.locator(`[data-secmorest="${renamedId}"]`).waitFor();
+    expect(await menu.count()).toBe(0);
+  });
+}, 90_000);
+
+it("#2268 confirms populated deletion even when folded, preserves nesting and IDs, and refuses Viewer commands", async () => {
+  await studio(["Script stays"], async ({ h, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved(), sectionId = randomUUID();
+    const loose = narration("Loose"), parent = narration("Parent"), child = narration("Child");
+    let edited = start.document;
+    const apply = (command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      edited = result.document;
+    };
+    apply({ kind: "create_stash_section", sectionId, title: "Later" });
+    apply({ kind: "create_stash_note", row: loose, bundleId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null });
+    apply({ kind: "create_stash_note", row: parent, bundleId: randomUUID(), sectionId, parentRowId: null, afterRowId: null });
+    apply({ kind: "create_stash_note", row: child, bundleId: randomUUID(), sectionId, parentRowId: parent.id, afterRowId: null });
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: edited });
+    const before = await saved();
+    const page = await open("owner", "&panel=stash");
+    const viewer = await open("viewer", "&panel=stash");
+    expect(await viewer.locator("[data-addsec], [data-secmorest]").count()).toBe(0);
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    for (const command of [
+      { kind: "create_stash_section", sectionId: randomUUID(), title: "Not allowed" },
+      { kind: "rename_stash_section", sectionId, title: "Not allowed" },
+      { kind: "delete_stash_section", sectionId },
+    ]) {
+      const denied = await h.request("/authoring/command", "viewer", {
+        method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+        body: JSON.stringify({ document: before.document, command }),
+      });
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    }
+    expect(await saved()).toEqual(before);
+    await page.locator(`[data-sechead="${sectionId}"]`).click();
+    await page.locator(`[data-sitem="${parent.id}"]`).waitFor({ state: "detached" });
+    const remove = async () => {
+      await page.locator(`[data-secmorest="${sectionId}"]`).click();
+      await page.locator('[data-secact="delete"]').click();
+    };
+    const confirm = page.locator("[data-z44-section-confirm]");
+    await remove();
+    await confirm.waitFor();
+    expect(await confirm.innerText()).toContain("2 items will move to the top of Stash");
+    await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+    await confirm.waitFor({ state: "detached" });
+    expect(await saved()).toEqual(before);
+
+    await remove();
+    await confirm.locator("[data-z44-confirm-delete]").click();
+    await expect.poll(async () => (await saved()).document.stashSections ?? []).toEqual([]);
+    const after = (await saved()).document;
+    expect(after.stash).toEqual(before.document.stash);
+    expect(after.stashOutline?.map(e => [e.rowId, e.parentRowId, e.sectionId])).toEqual([
+      [parent.id, null, null], [child.id, parent.id, null], [loose.id, null, null],
+    ]);
+    await undoFocused(page);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await saved()).document.stashOutline).toEqual(before.document.stashOutline);
+    expect((await saved()).document.stashSections).toEqual(before.document.stashSections);
+    expect((await saved()).document.stash).toEqual(before.document.stash);
+  });
+}, 90_000);
