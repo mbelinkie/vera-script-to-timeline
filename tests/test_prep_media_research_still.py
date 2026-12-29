@@ -112,7 +112,8 @@ def test_kept_webp_materializes_without_following_dead_origin(tmp_path: Path) ->
 
 @pytest.mark.slow
 def test_wordless_kept_still_build_holds_silently_and_requires_the_pin(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
     fixtures = Path(__file__).parent / "data/authoring_v2/issue_173/compiler"
