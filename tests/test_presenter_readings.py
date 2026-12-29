@@ -386,6 +386,14 @@ def test_words_in_place_of_others_are_tied_only_when_the_counts_agree() -> None:
     assert changed["heard"] == {"first": 3, "last": 3} and changed["startMs"] == 2900
 
 
+def test_whole_take_speech_includes_words_outside_the_sentence_reading() -> None:
+    text = "Okay so The harbor gate opened at dawn over there today"
+    ((take,), _) = _find(SCRIPT, _said(text, 2.0))
+    (reading,) = take["readings"]
+    assert reading["said"]["words"] == FIRST.lower().rstrip(".").split()
+    assert take["said"] == {"firstHeard": 0, "words": text.lower().split()}
+
+
 def test_one_changed_edge_word_is_claimed_but_a_different_ending_is_not() -> None:
     ((take,), _) = _find(SCRIPT, _said("The harbor gate opened at noon", 2.0))
     (reading,) = take["readings"]
@@ -616,6 +624,7 @@ def test_the_finder_reproduces_the_shared_example() -> None:
         mine, wide = ours.pop("span"), theirs.pop("span")
         assert wide["startFrame"] <= mine["startFrame"]
         assert mine["endFrame"] <= wide["endFrame"]
+        theirs["said"]["words"] = [w.lower() for w in theirs["said"]["words"]]
         for reading in theirs["readings"]:
             reading["said"]["words"] = [w.lower() for w in reading["said"]["words"]]
         if theirs["order"] == 1 and len(theirs["readings"]) == 2:

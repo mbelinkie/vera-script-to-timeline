@@ -310,6 +310,31 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
   return op as unknown as CommentRecordV2;
 }
 
+/** Resolve the exact saved card and its full evidence, not a shared source or payload alias. */
+export function commentCardOccurrenceV2(
+  row: ScriptDocumentV2["activeDraft"]["blocks"][number], cardId: string,
+) {
+  if (row.type === "narration") {
+    const slots = (row.primaryVisualSequence?.slots ?? []).filter(slot => slot.id === cardId);
+    const waiting = (row.unattachedVisuals ?? []).filter(item => item.slotId === cardId);
+    const overlays = row.overlayEvents.filter(event => event.id === cardId);
+    if (slots.length + waiting.length + overlays.length !== 1) return undefined;
+    const slot = slots[0];
+    if (slot?.kind === "content") return { placement: "primary" as const, payload: slot.payload, evidence: slot };
+    const item = waiting[0];
+    if (item) return { placement: "unattached" as const, payload: item.payload, evidence: item };
+    const event = overlays[0];
+    if (event?.payload.kind === "visual" && event.payload.pictureKind === "graphic")
+      return { placement: "overlay" as const, payload: event.payload, evidence: event };
+  } else if (row.type === "visual_only") {
+    const matches = [row, ...(row.additionalVisuals ?? [])].filter(item => item.payload.payloadId === cardId);
+    const item = matches[0];
+    if (matches.length === 1 && item)
+      return { placement: "visual_only" as const, payload: item.payload, evidence: item === row ? row.payload : item, researchClip: item.researchClip };
+  }
+  return undefined;
+}
+
 function attachment(document: ScriptDocumentV2, anchor: CommentAnchorV2): CommentAttachmentV2 | null {
   const blocks = document.activeDraft.blocks;
   if (anchor.kind === "between_blocks") {
@@ -327,12 +352,8 @@ function attachment(document: ScriptDocumentV2, anchor: CommentAnchorV2): Commen
       quotedText: commentQuoteV2(block, range.start, range.end) };
   }
   if (anchor.kind === "card") {
-    const exists = block.type === "narration" ? (
-      block.primaryVisualSequence?.slots.some((slot) => slot.kind === "content" && slot.id === anchor.cardId) ||
-      block.unattachedVisuals?.some((visual) => visual.slotId === anchor.cardId)
-    ) : block.type === "visual_only" && (block.payload.payloadId === anchor.cardId ||
-      block.additionalVisuals?.some((visual) => visual.payload.payloadId === anchor.cardId));
-    if (!exists) return null;
+    if (blocks.filter(row => row.id === anchor.blockId).length !== 1 ||
+        !commentCardOccurrenceV2(block, anchor.cardId)) return null;
   }
   return { anchor: structuredClone(anchor), status: "attached", tokens: [], quotedText: null };
 }
@@ -623,15 +644,9 @@ function cardEvidence(document: ScriptDocumentV2, anchor: CommentAnchorV2): stri
   const rows = document.activeDraft.blocks.filter(row => row.id === anchor.blockId);
   const row = rows[0];
   if (rows.length !== 1 || !row) return undefined;
-  const cards = row.type === "narration" ? [
-    ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content" && slot.id === anchor.cardId),
-    ...(row.unattachedVisuals ?? []).filter(item => item.slotId === anchor.cardId),
-  ] : row.type === "visual_only" ? [
-    ...(row.payload.payloadId === anchor.cardId ? [row.payload] : []),
-    ...(row.additionalVisuals ?? []).filter(item => item.payload.payloadId === anchor.cardId),
-  ] : [];
-  if (cards.length !== 1) return undefined;
-  const canonical = JSON.stringify(cards[0], (_key, value: unknown) =>
+  const card = commentCardOccurrenceV2(row, anchor.cardId);
+  if (!card) return undefined;
+  const canonical = JSON.stringify(card.evidence, (_key, value: unknown) =>
     value && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
       : value);
@@ -703,11 +718,17 @@ function followedAnchor(before: ScriptDocumentV2, document: ScriptDocumentV2, an
       if (placement) return { ...anchor, cardId: previous.type === "narration" ? placement.payload.payloadId : placement.slotId };
     }
   }
+  const previous = anchor.kind === "card" ? before.activeDraft.blocks.find(block => block.id === anchor.blockId) : undefined;
+  const oldCard = anchor.kind === "card" && previous ? commentCardOccurrenceV2(previous, anchor.cardId) : undefined;
   const holders = document.activeDraft.blocks.filter((block) => block.type === "narration" && block.id !== anchor.blockId && (
     anchor.kind === "text"
       ? block.tokens.some((token) => token.id === anchor.startTokenId)
-      : block.primaryVisualSequence?.slots.some((slot) => slot.kind === "content" && slot.id === anchor.cardId) ||
-        block.unattachedVisuals?.some((visual) => visual.slotId === anchor.cardId)));
+      : (() => {
+        const card = commentCardOccurrenceV2(block, anchor.cardId);
+        return !!card && (oldCard?.placement === "overlay"
+          ? card.placement === "overlay" && sameAuthoringJsonV2(card.payload, oldCard.payload)
+          : card.placement !== "overlay");
+      })()));
   return holders.length === 1 ? { ...anchor, blockId: holders[0]!.id } : null;
 }
 

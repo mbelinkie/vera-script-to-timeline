@@ -1,3 +1,4 @@
+import { commentCardOwner } from "../comment-model.js";
 import { matchingCommentView, readCommentReply, textAttachmentRange } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
 import { projectZ44 } from "./z44-stash-model.js";
@@ -20,15 +21,8 @@ export function firstLast(text) {
 
 // r36's cmVis: a card is one of the row's own saved visuals.
 export function savedCard(row, cardId) {
-  if (!row || !nonempty(cardId)) return undefined;
-  let matches = [];
-  if (row.type === "narration") {
-    matches = [...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.id === cardId),
-      ...(row.unattachedVisuals ?? []).filter(visual => visual.slotId === cardId)];
-  } else if (row.type === "visual_only") {
-    matches = [row, ...(row.additionalVisuals ?? [])].filter(item => item.payload?.payloadId === cardId);
-  }
-  return matches.length === 1 && matches[0].kind !== "return" && cardPayloadIdentity(matches[0].payload) ? matches[0].payload : undefined;
+  const payload = commentCardOwner(row, cardId)?.payload;
+  return cardPayloadIdentity(payload) ? payload : undefined;
 }
 
 // Camera slots have no payload ID in the contract; their own slot is their identity.

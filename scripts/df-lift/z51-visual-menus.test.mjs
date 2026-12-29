@@ -736,13 +736,13 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
     get active() { return focusState.active; }, get holds() { return holds; }, holdEvents, Element };
 }
 
-test("a saved placed Graphic names its opened menu and an overlay keeps the design label", () => {
+test("a saved placed Graphic and exact overlay each name their applicable menu", () => {
   const payload = { kind: "visual", pictureKind: "graphic", payloadId: "placed-payload" };
   const saved = { activeDraft: { blocks: [{
     ...row, version: 1, primaryVisualSequence: { ...row.primaryVisualSequence, slots: [
       { id: "placed", version: 1, kind: "content", payload, boundaryBefore: { kind: "row_start" } },
     ] },
-    overlayEvents: [{ id: "overlay", payload: { ...payload, payloadId: "overlay-payload" } }],
+    overlayEvents: [{ id: "overlay", version: 1, payload: { ...payload, payloadId: "overlay-payload" } }],
   }] }, id: "doc", projectId: "project" };
   const f = mountMenuFixture(saved, savedGraphics(saved).map(graphic => ({ rowId: row.id, graphic })), { commentable: () => true });
   try {
@@ -750,14 +750,48 @@ test("a saved placed Graphic names its opened menu and an overlay keeps the desi
     const [placed, overlay] = f.buttons;
     const click = target => f.listeners.get("click")({ target, detail: 1 });
     click(overlay);
-    assert.equal(f.frame.children.length, 0);
-    assert.equal(overlay.getAttribute("aria-label"), "Visual actions: Trim, Change type, Stash, Comment, Delete");
+    const overlayMenu = f.frame.querySelector("[data-menu-pop]");
+    assert.ok(overlayMenu, "the exact saved overlay opens its own menu");
+    assert.deepEqual(overlayMenu.querySelectorAll("[role=menuitem]").map(item => item.textContent), ["Comment", "Delete"]);
+    assert.equal(overlay.getAttribute("aria-label"), "Visual actions: Comment, Delete");
+    assert.equal(overlay.hasAttribute("data-z33-unwired"), false);
+    assert.equal(overlay.closest("[data-z33-card]").hasAttribute("data-z33-unwired"), true);
+    click(overlay);
     click(placed);
     const menu = f.frame.querySelector("[data-menu-pop]");
     assert.ok(menu, "the saved placed Graphic opens its menu");
     const labels = menu.querySelectorAll("[role=menuitem]").map(item => item.textContent.replace(/…$/u, ""));
     assert.deepEqual(labels, ["Change type", "Stash", "Comment", "Delete"]);
     assert.equal(placed.getAttribute("aria-label"), "Visual actions: " + labels.join(", "));
+  } finally { f.owner(); }
+});
+
+test("graphic overlay picks retain the event snapshot captured when opening the menu", async () => {
+  globalThis.CSS ??= { escape: String };
+  const payload = { kind: "visual", pictureKind: "graphic", payloadId: "overlay-payload" };
+  const saved = { id: "doc", projectId: "project", activeDraft: { blocks: [{ ...row,
+    version: 1, overlayEvents: [{ id: "overlay", version: 1, payload }],
+  }] } };
+  const f = mountMenuFixture(saved, savedGraphics(saved).map(graphic => ({ rowId: row.id, graphic })));
+  try {
+    const [button] = f.buttons;
+    const click = target => f.listeners.get("click")({ target, detail: 1 });
+    click(button);
+    const pick = () => f.frame.querySelector("[data-z51-action=delete]");
+    assert.ok(pick());
+    const changed = structuredClone(saved);
+    changed.activeDraft.blocks[0].overlayEvents[0].payload.displayName = "Collaborator changed the title";
+    f.edits.savedDocument = changed;
+    click(pick());
+    await Promise.resolve();
+    assert.deepEqual(f.calls, [], "a previously opened menu cannot edit a changed event");
+    assert.equal(f.frame.children.length, 0);
+    click(button);
+    click(pick());
+    await Promise.resolve();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0][1].kind, "graphic_delete_intent");
+    assert.equal(JSON.parse(f.calls[0][1].basis.eventSnapshot).payload.displayName, "Collaborator changed the title");
   } finally { f.owner(); }
 });
 

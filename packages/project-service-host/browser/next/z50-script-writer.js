@@ -60,7 +60,7 @@ function presentationOf(doc, card) {
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
-import { renameFor, stashFor } from "./z51-card-action-model.js";
+import { renameFor, stashFor, removeGraphicOverlayFor } from "./z51-card-action-model.js";
 import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
@@ -2465,7 +2465,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
-      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent"].includes(command?.kind)
+      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent"].includes(command?.kind)
         ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
@@ -2496,6 +2496,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           let edit;
           if (cardIntent.kind === "stash_card_intent" && cardIntent.basis?.rowId === rowId)
             edit = stashFor(before, cardIntent.basis, newId);
+          else if (cardIntent.kind === "graphic_delete_intent" && cardIntent.basis?.rowId === rowId)
+            edit = removeGraphicOverlayFor(before, cardIntent.basis);
           else if (cardIntent.kind === "stash_insert_intent" && cardIntent.destination?.rowId === rowId)
             edit = stashInsertFor(before, cardIntent, newId);
           else if (cardIntent.kind === "camera_framing_intent" && cardIntent.basis?.rowId === rowId)
@@ -2505,11 +2507,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!edit) return refuse("This card or destination changed. Choose it again.");
           let next;
           try {
-            next = await apply(before, edit, edit.blockId === undefined
+            next = await apply(before, edit, edit.kind === "edit_row" ? {} : edit.blockId === undefined
               ? { expectedRowEditRevision: before.rowEditRevision ?? 0 }
               : { expectedSequenceVersion: cardIntent.basis.sequenceVersion });
           } catch (error) { return refuse(error.message || "This card edit was refused."); }
           if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          if (cardIntent.kind === "graphic_delete_intent" && (next.id !== before.id || same(next, before)))
+            return refuse("This graphic was not deleted.");
           commit({ document: before, label, focus }, next);
           if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
           return { ok: true, focus, undoToken: undoEpoch };

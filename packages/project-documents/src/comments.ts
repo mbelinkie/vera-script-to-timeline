@@ -9,6 +9,7 @@ import {
   commentTextRangeV2,
   isStashReturnCurrentV1,
   commentAnchorInDocumentV2,
+  commentCardOccurrenceV2,
   commentOperationCountV2,
   commentStatePartsV2,
   compactCommentStateV2,
@@ -597,16 +598,11 @@ function savedCardLabel(document: ScriptDocumentV2, { blockId, cardId }: Extract
   // Match the occurrence, including cards that share a source or payload.
   const rows = document.activeDraft.blocks.filter(block => block.id === blockId);
   const row = rows[0];
-  const matches = row?.type === "narration" ? [
-    ...(row.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.id === cardId ? [slot.payload] : []),
-    ...(row.unattachedVisuals ?? []).filter(item => item.slotId === cardId).map(item => item.payload),
-  ].map(payload => ({ payload, clip: payload.kind === "visual" ? payload.researchClip : undefined,
-    stillTitle: payload.kind === "visual" ? payload.researchStill?.title : undefined }))
-    : row?.type === "visual_only" ? [row, ...(row.additionalVisuals ?? [])].filter(item => item.payload.payloadId === cardId)
-      .map(item => ({ payload: item.payload, clip: item.researchClip, stillTitle: undefined })) : [];
-  const match = matches[0];
-  if (rows.length !== 1 || matches.length !== 1 || !match) throw anchorConflict();
-  const { payload: card, clip, stillTitle } = match;
+  const match = rows.length === 1 && row ? commentCardOccurrenceV2(row, cardId) : undefined;
+  if (!match) throw anchorConflict();
+  const card = match.payload;
+  const clip = match.placement === "visual_only" ? match.researchClip : match.payload.kind === "visual" ? match.payload.researchClip : undefined;
+  const stillTitle = match.placement !== "visual_only" && match.payload.kind === "visual" ? match.payload.researchStill?.title : undefined;
   if (card.kind === "on_camera") return "On Camera" + (card.framing ? (card.framing === "tight" ? " · Tight" : " · Wide") : "");
   if (card.kind === "undefined") return card.description.trim() || "Visual";
   const labels: Record<string, string> = { clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic" };

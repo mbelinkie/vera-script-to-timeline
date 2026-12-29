@@ -290,10 +290,12 @@ export function reattachCards(head) {
     const cards = row.type === "narration" ? [
       ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => [slot.id, slot.payload]),
       ...(row.unattachedVisuals ?? []).map(item => [item.slotId, item.payload]),
+      ...(row.overlayEvents ?? []).map(event => [event.id, event.payload]),
     ] : row.type === "visual_only" ? [[row.payload.payloadId, row.payload],
       ...(row.additionalVisuals ?? []).map(item => [item.payload.payloadId, item.payload])] : [];
     return cards.filter(([id]) => id && cards.filter(([other]) => other === id).length === 1)
       .map(([cardId]) => ({kind: "card", blockId: row.id, cardId}))
+      .filter(anchor => cardAnchorPayload(head.document, anchor))
       .map(anchor => ({anchor, label: (cardDiscussionTitle(head.document, anchor) ?? "Visual") +
         " · in " + quote(firstLast(row.text) || "visual row")}));
   });
