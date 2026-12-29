@@ -53,16 +53,16 @@ class Run {
   private async attempt(kind: string, actor: Person, row: string | undefined,
     run: (action: Action, dispatch: (intent: Intent) => void) => Promise<void>): Promise<Trial> {
     const action = this.action(kind, actor, row);
-    let intent: Intent | undefined, modelError: unknown;
+    let intent: Intent | undefined, modelRejected = false;
     try {
       await run(action, input => {
         try { this.model.apply({ actor, action: action.id, ms: this.report.now(), intent: input }); }
-        catch (error) { modelError = error; throw error; }
+        catch (error) { modelRejected = true; throw error; }
         intent = input;
         if (input.kind === "type") this.typed.set(input.text.trim(), action);
       });
     } catch (error) {
-      if (modelError) throw new Error("The input model rejected a planned action", { cause: modelError });
+      if (modelRejected) throw new Error("The input model rejected a planned action", { cause: error });
       this.report.error("browser action", error, action);
       await this.pages[actor].keyboard.press("Escape").catch((problem: unknown) => this.report.error("Escape", problem, action));
     }
@@ -210,8 +210,11 @@ class Run {
       block.id === row && block.type === "visual_only" && block.payload.payloadId === this.host.clipRow.payload.payloadId);
     let placed = false;
     const place = await this.attempt("place clip", actor, row, async action => {
-      await useStash(page, true);
-      await page.locator(`[data-xrestore="${row}"]`).click();
+      await useStash(page, false);
+      await page.locator(`[data-more="${row}"]`).click();
+      await page.locator('[data-sact="place"]').click();
+      await page.locator("[data-place] [data-gap]").filter({ hasText: /^At the start/u }).click();
+      await page.locator("[data-placego]").click();
       placed = (await observe(read, Boolean, initialWait)).matched;
       this.report.timing("save", action, action.ms, placed);
       if (!placed) throw new Error("The synthetic clip did not appear in the saved Draft");

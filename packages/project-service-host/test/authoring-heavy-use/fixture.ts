@@ -66,17 +66,25 @@ async function seed(projectId: string, documentId: string) {
   }
   const clipRow = (visual.activeDraft.blocks[0] as VisualOnlyBlockV2);
   clipRow.payload = payload;
-  const parkedNote = narration("The deck log records a second crossing as the fog begins to lift.");
+  const extra = narration("The deck log records a second crossing as the fog begins to lift.");
+  const noteRow = narration("Check whether the bell can be heard from the far side of the harbor.");
   full.projectId = projectId;
   full.id = documentId;
-  full.activeDraft.blocks = [...rows, parkedNote, clipRow];
-  // The implemented Extras storage is Stash. The reserved `extras` array must remain empty.
-  for (const row of [parkedNote, clipRow]) {
-    const parked = applyRowEditV2(full, 0, { kind: "stash_rows", rowIds: [row.id], bundleId: randomUUID() });
-    if (!parked.ok) throw new Error(`Invalid heavy-use fixture: ${JSON.stringify(parked.diagnostics)}`);
-    Object.assign(full, parked.document);
+  full.activeDraft.blocks = [...rows, extra];
+  const top = { sectionId: null, parentRowId: null, bundleId: randomUUID() };
+  // Authoring stores Extras as Stash rows with an original Draft position.
+  const commands: Parameters<typeof applyRowEditV2>[2][] = [
+    { kind: "stash_rows", rowIds: [extra.id], bundleId: randomUUID() },
+    { kind: "create_stash_note", ...top, row: noteRow, afterRowId: null },
+    { kind: "create_stash_clip", ...top, bundleId: randomUUID(), row: clipRow, afterRowId: noteRow.id },
+  ];
+  let document = full;
+  for (const command of commands) {
+    const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
+    if (!result.ok) throw new Error(`Invalid heavy-use fixture: ${JSON.stringify(result.diagnostics)}`);
+    document = result.document;
   }
-  return { document: full, clipRow, rows };
+  return { document, clipRow, rows };
 }
 
 const appName = "vera-authoring-heavy-use";
