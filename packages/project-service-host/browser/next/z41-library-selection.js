@@ -11,7 +11,10 @@ const wordsIdentity = held => held && JSON.stringify([held.target.row.rowId, hel
 export function setLibraryTrimOwner(document, actorId, model) {
   const key = JSON.stringify([actorId, model?.projectId, model?.id]);
   const previous = trimOwners.get(document);
-  if (previous?.key !== key) trimOwners.set(document, { key, clips: new Map() });
+  if (previous?.key !== key) {
+    if (previous) kept.delete(document);
+    trimOwners.set(document, { key, clips: new Map() });
+  }
 }
 
 function trimEntry(document, model, source, create = false) {
@@ -64,7 +67,7 @@ const tokensIn = (row, range) => row.tokens.filter(t => t.spoken !== false &&
 
 export function captureLibraryWords(model, raw) {
   const row = model?.activeDraft?.blocks.find(block => block.id === raw?.rowId);
-  if (!row || raw.selection.start === raw.selection.end) return null;
+  if (!row || !Array.isArray(row.tokens) || !raw?.selection || raw.selection.start === raw.selection.end) return null;
   const target = captureWordDrop(model, { ...raw, selected: true, rowVersion: row.version,
     sequenceVersion: row.primaryVisualSequence?.version });
   return target ? { target, tokens: tokensIn(row, target.range) } : null;
@@ -105,7 +108,7 @@ export function trackLibraryWords(document, root, model, { clear = false, readNa
           for (const entry of trimOwners.get(document)?.clips.values() ?? []) delete entry.selected;
         }
         kept.set(document, held);
-      } else if (hit.bad) kept.delete(document);
+      } else if (hit.bad || hit.target?.rowId !== kept.get(document)?.target.row.rowId) kept.delete(document);
     }
   }
   const held = libraryWords(document, model);
@@ -120,6 +123,9 @@ export function trackLibraryWords(document, root, model, { clear = false, readNa
 }
 
 export function refreshLibraryButtons(document, model, wpm) {
+  const owner = trimOwners.get(document);
+  if (owner && Number.isFinite(wpm) && wpm > 0) owner.wpm = wpm;
+  else wpm = owner?.wpm;
   const held = libraryWords(document, model), stale = libraryWordsStale(document, model);
   for (const button of document.querySelectorAll('#next-side-panel [data-fplace], #next-side-panel [data-q30place]:not([aria-disabled="true"])')) {
     let text = held || stale ? "Add to selected words" : "Place in script…";
@@ -127,7 +133,8 @@ export function refreshLibraryButtons(document, model, wpm) {
     if (held && clip && Number.isFinite(wpm) && wpm > 0) {
       // Only display the precise warning once the clip geometry has been verified.
       for (const [key, entry] of trimOwners.get(document)?.clips ?? []) {
-        if (JSON.parse(key)[3] !== clip.getAttribute("data-z41-card") || !entry.description) continue;
+        const [project, doc, research, id] = JSON.parse(key);
+        if (project !== model.projectId || doc !== model.id || research !== clip.getAttribute("data-z41-project") || id !== clip.getAttribute("data-z41-card") || !entry.description) continue;
         const { totalFrames, frameRate } = entry.description;
         const { shortfall } = selectedInRange(entry.selected?.start ?? entry.normal.start, totalFrames, held.tokens.length, wpm, frameRate);
         if (shortfall) text = "⚠ Add · " + (shortfall * frameRate.denominator / frameRate.numerator).toFixed(1) + "s too short";
@@ -135,7 +142,8 @@ export function refreshLibraryButtons(document, model, wpm) {
       }
     }
     if (button.textContent !== text) button.textContent = text;
-    button.setAttribute("aria-label", text);
+    if (!button.dataset.libraryPlaceAria) button.dataset.libraryPlaceAria = button.getAttribute("aria-label") || "Place in script";
+    button.setAttribute("aria-label", held || stale ? text : button.dataset.libraryPlaceAria);
   }
   document.dispatchEvent(new document.defaultView.CustomEvent("vera:library-words"));
 }

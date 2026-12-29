@@ -44,6 +44,33 @@ function words(row: ReturnType<typeof fixture>["first"]): Extract<ResearchClipBr
 
 describe("Research clip browser insertion: one atomic script edit", () => {
 
+  it("#2476 pins a verified in point to the selected narration, refusing changed media or out-of-range frames", () => {
+    const { doc, first } = fixture();
+    const candidate = researchCandidate();
+    const binding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: researchId(999888), loggedStartFrame: 0, loggedEndFrame: 96 };
+    const req = { ...request(words(first)), trim: { mediaReferenceId: binding.mediaReferenceId, startFrame: 12, endFrame: 96 } };
+    const result = insertResearchClipBrowserV2(doc, candidate, req, newIds(999000), binding);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const row = result.document.activeDraft.blocks.find(item => item.id === first.id);
+    const slot = row?.type === "narration" && row.primaryVisualSequence?.slots.find(item =>
+      item.kind === "content" && item.payload.kind === "visual" && item.payload.researchClip?.clipId === candidate.id);
+    expect(slot && slot.kind === "content" && slot.payload).toMatchObject({
+      sourceUsage: { sourceInFrame: 12 }, selectedSourceRange: { startFrame: 12, durationFrames: 84 }, frameBinding: binding,
+    });
+    for (const [trim, proof] of [
+      [req.trim, undefined],
+      [req.trim, { ...binding, mediaReferenceId: researchId(999889) }],
+      [{ ...req.trim, startFrame: 96 }, binding],
+      [{ ...req.trim, endFrame: 97 }, binding],
+    ] as const) {
+      const refused = insertResearchClipBrowserV2(doc, candidate, { ...req, trim }, newIds(999100), proof);
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toBe(doc);
+    }
+  });
+
+
   it("#2267 inserts new top notes and clips first, but appends in the named section", () => {
     const { doc, anchor, note } = researchStashFixture(false);
     const sectionId = researchId(910000);

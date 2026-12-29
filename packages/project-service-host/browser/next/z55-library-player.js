@@ -454,14 +454,14 @@ export function mountLibraryPlayer(ctx) {
       () => { if (!pending) fail(); });
     function seek(frame) {
       if (!alive() || !state.model || pending || gesture) return;
-      const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
+      const range = expanded ? { start: 0, end: description.totalFrames } : displayedRange();
       position = Math.max(range.start, Math.min(range.end - 1, frame));
       draw();
       void state.transport.load("frame", { start: position, end: position + 1 }, description.frameRate, position).catch(fail);
     }
     function togglePlayback() {
       if (!state.model || pending || gesture || state.transport.toggle()) return;
-      const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
+      const range = expanded ? { start: 0, end: description.totalFrames } : displayedRange();
       const playbackBounds = { start: position >= range.start && position < range.end - 1 ? position : range.start, end: range.end };
       void state.transport.load("segment", playbackBounds, description.frameRate).catch(fail);
     }

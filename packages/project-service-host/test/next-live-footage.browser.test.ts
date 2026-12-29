@@ -623,9 +623,12 @@ for (const edge of ["in", "out"] as const) {
       await card.locator("[data-ftitle]").click();
       const player = page.getByRole("dialog", { name: "Clip player" });
       await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
-      const slider = player.getByRole("slider", { name: edge === "in" ? "Trim in" : "Trim out" });
-      await slider.press(edge === "in" ? "ArrowRight" : "ArrowLeft");
       const point = edge === "in" ? 1 : 7;
+      for (let frame = 1; frame <= (edge === "in" ? point : point - 1); frame++) {
+        await player.press("ArrowRight");
+        await expect.poll(() => player.getAttribute("data-z55-frame")).toBe(String(frame));
+      }
+      await player.getByRole("button", { name: edge === "in" ? "Set in" : "Set out", exact: true }).click();
       await expect.poll(() => player.getAttribute(`data-z55-${edge === "in" ? "start" : "end"}-frame`)).toBe(String(point));
       await player.getByRole("button", { name: "Close the clip player" }).click();
       await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
@@ -739,7 +742,8 @@ it("places Library footage at exact destinations and jumps to each saved use (#2
     expect(waiting?.type === "narration" && waiting.unattachedVisuals?.length).toBe(1);
     await undo();
     await caret(page, rows[2]!, 0, 7);
-    await choose(/Attach to selected words.*Another/);
+    await place.click();
+    expect(await dialog.count()).toBe(0);
     await expect.poll(async () => (await uses()).length, { timeout: 15_000 }).toBe(2);
     const attached = (await documentNow()).activeDraft.blocks.find(row => row.id === rows[2]);
     expect(attached?.type === "narration" && attached.text).toBe("Another row");
@@ -819,7 +823,7 @@ it("matches the five Library screenshot verdict corrections (#2227 verdict)", as
       await page.keyboard.press("Escape");
       await picker.waitFor({ state: "hidden" });
 
-      await caret(page, rows[2]!, 0, 7);
+      await caret(page, rows[2]!, 0, 0);
       await place.focus();
       await page.keyboard.press("Enter");
       await dialog.waitFor();
@@ -833,8 +837,7 @@ it("matches the five Library screenshot verdict corrections (#2227 verdict)", as
       expect(await summary.innerText()).toBe(gapCopy);
       await dialog.getByRole("radio", { name: "In “Another row”, waiting for words" }).check();
       expect(await summary.innerText()).toBe("Places footage in this row, waiting for words, using the logged range.");
-      await dialog.getByRole("radio", { name: /Attach to selected words.*Another/ }).check();
-      expect(await summary.innerText()).toBe("Attaches footage to the selected words, using the logged range.");
+      expect(await dialog.getByRole("radio", { name: /Attach to selected words.*Another/ }).count()).toBe(0);
       if ((await used()).length === 1) {
         await before.check();
         await dialog.locator("[data-placego]").click();
@@ -963,10 +966,10 @@ it("attaches a quote to words while the other person types in another row", asyn
     await card.waitFor({ state: "attached", timeout: 20_000 });
     const before = (await prose(a, rows[0]!).textContent())!, first = before.split(" ")[0]!;
     await caret(a, rows[0]!, 0, first.length);
-    await card.locator("[data-q30place]").click();
+    const adding = card.locator("[data-q30place]").click();
     await caret(b, rows[2]!, 11);
     const typing = b.keyboard.type(" and B types on", { delay: 40 });
-    await a.locator("[data-q30go]").click();
+    await adding;
     await typing;
     const boxes = async () => {
       const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks[0]!;
@@ -1247,7 +1250,6 @@ it("navigates every Library quote use with keyboard and read-only access (#2245)
       const first = (await prose(page, rowId).textContent())!.split(" ")[0]!;
       await caret(page, rowId, 0, first.length);
       await card.locator("[data-q30place]").click();
-      await page.locator("[data-q30go]").click();
     };
     // Observe the actual landing animation, without replacing scrolling or animation.
     const observe = (target: Page) => target.evaluate(() => {
@@ -1315,7 +1317,6 @@ it("spell checks the narration around a quote, never the quote (#1888)", async (
     await card.waitFor({ state: "attached", timeout: 20_000 });
     await caret(page, rows[0]!, 0, (await prose(page, rows[0]!).textContent())!.split(" ")[0]!.length);
     await card.locator("[data-q30place]").click();
-    await page.locator("[data-q30go]").click();
     // The quote is drawn in the script with its slip as it was spoken.
     const spoken = page.locator("#z20-script").getByText("surfacedd").first();
     await spoken.waitFor({ timeout: 15_000 });
