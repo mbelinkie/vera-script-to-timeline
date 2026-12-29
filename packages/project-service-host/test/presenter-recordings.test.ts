@@ -36,7 +36,12 @@ it("is mounted on the real host: editors publish, members read in the page, and 
       recordings: [{ file: { name: "A001.mov" }, latestAnalysisId: analysis.analysisId }], analyses: [{ sequence: 1 }] });
     expect(await (await h.request(`${page}/analyses/${analysis.analysisId}`, "viewer")).json()).toEqual(analysis);
     expect((await h.request(page, "outsider")).status).toBe(403);
+    expect(await (await h.request(page + "/pace-samples", "viewer")).json()).toEqual({ projectId: h.projectId, samples: [] });
+    expect((await h.request(page + "/pace-samples", "outsider")).status).toBe(403);
     const session = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    expect((await h.request(page + "/pace-samples", "editor", {
+      method: "POST", body: "{}", headers: { "content-type": "application/json", "x-vera-write-session": session },
+    })).status).toBe(404);
     expect((await h.request(page + "/analyses", "editor", { method: "POST", body: JSON.stringify(submission),
       headers: { "content-type": "application/json", "x-vera-write-session": session } })).status).toBe(404);
   } finally { await h.stop(); }

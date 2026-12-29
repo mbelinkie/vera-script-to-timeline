@@ -1,5 +1,5 @@
 /** Compact Research occurrences are saved independently of row/footage ownership. */
-import type { ScriptDocumentV2 } from "./generated/contracts-v2.js";
+import type { ScriptDocumentV2, NarrationBlockV2, QuoteBoxV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2 } from "./authoring-v2.js";
 import { applyRowEditV2, serializeAuthoringDocumentV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
 import { placeResearchQuoteV2, type ResearchQuotePlacementV2 } from "./research-quote-placement.js";
@@ -277,6 +277,31 @@ export function researchQuoteBoxForStashV2(document: ScriptDocumentV2, request: 
   return { row, event, box, background, spokenText };
 }
 
+/** Retire a generated quote-only slate after its last overlay has gone.
+ * Use the existing coverage operation; never remove a real/shared picture.
+ * The caller owns a private row copy and validates the final row edit.
+ */
+export function retireUnusedQuoteBackgroundV2(row: NarrationBlockV2, backgroundPayloadId: QuoteBoxV2["backgroundPayloadId"]) {
+  // A real or author-replaced background is an independent visual. Only the
+  // automatically generated, no-longer-shared Need to Find is retired, since
+  // its quote-specific build-slate exception disappears with the overlay.
+  if (!row.overlayEvents.some(({ quoteBox }) => quoteBox?.backgroundPayloadId === backgroundPayloadId)) {
+    const slot = row.primaryVisualSequence?.slots.find((candidate) =>
+      candidate.kind === "content" && candidate.payload.kind === "visual" &&
+      candidate.payload.payloadId === backgroundPayloadId);
+    const waiting = row.unattachedVisuals?.find(({ payload }) => payload.kind === "visual" &&
+      payload.payloadId === backgroundPayloadId);
+    const payload = slot?.kind === "content" ? slot.payload : waiting?.payload;
+    if (payload?.kind === "visual" && payload.pictureKind === "unresolved_visual" &&
+        payload.source.kind === "unresolved_visual" && payload.source.description === "Find a picture for this Research quote." &&
+        !payload.source.wantedPictureKind) {
+      const removed = liftVisualV2(row, slot?.id ?? waiting!.slotId, "stashed");
+      if (isCoverageRefusalV2(removed)) return removed;
+    }
+  }
+  return null;
+}
+
 /** Capture the overlay and retire only its unshared generated missing-picture placeholder. */
 export function captureResearchQuoteBoxV2(
   document: ScriptDocumentV2, request: ResearchQuoteBoxCaptureV2, location: ResearchStashLocationV2,
@@ -289,23 +314,8 @@ export function captureResearchQuoteBoxV2(
   if (!frozenSpokenText) return refuseResearchStash(document, "The original quote wording is unavailable. Keep the quote box until its wording can be verified.");
   const editedRow = structuredClone(row);
   editedRow.overlayEvents = editedRow.overlayEvents.filter(({ id }) => id !== event.id);
-  // A real or author-replaced background is an independent visual. Only the
-  // automatically generated, no-longer-shared Need to Find is retired, since
-  // its quote-specific build-slate exception disappears with the overlay.
-  if (!editedRow.overlayEvents.some(({ quoteBox }) => quoteBox?.backgroundPayloadId === box.backgroundPayloadId)) {
-    const slot = editedRow.primaryVisualSequence?.slots.find((candidate) =>
-      candidate.kind === "content" && candidate.payload.kind === "visual" &&
-      candidate.payload.payloadId === box.backgroundPayloadId);
-    const waiting = editedRow.unattachedVisuals?.find(({ payload }) => payload.kind === "visual" &&
-      payload.payloadId === box.backgroundPayloadId);
-    const payload = slot?.kind === "content" ? slot.payload : waiting?.payload;
-    if (payload?.kind === "visual" && payload.pictureKind === "unresolved_visual" &&
-        payload.source.kind === "unresolved_visual" && payload.source.description === "Find a picture for this Research quote." &&
-        !payload.source.wantedPictureKind) {
-      const removed = liftVisualV2(editedRow, slot?.id ?? waiting!.slotId, "stashed");
-      if (isCoverageRefusalV2(removed)) return refuseResearchStash(document, removed.message);
-    }
-  }
+  const backgroundProblem = retireUnusedQuoteBackgroundV2(editedRow, box.backgroundPayloadId);
+  if (backgroundProblem) return refuseResearchStash(document, backgroundProblem.message);
   const fields = {
     researchQuoteId: box.researchQuoteId, displayText: box.displayText,
     speakerName: box.speakerName, speakerTitle: box.speakerTitle,

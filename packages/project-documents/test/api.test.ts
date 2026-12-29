@@ -623,6 +623,23 @@ describe("authenticated and bounded project-document API", () => {
     expect(unavailable.settings).toMatchObject({ settingsRevision: 1, settings });
     const fallback = { ...settingsFor(projectId, settings.id), schemaVersion: settings.schemaVersion };
     expect((await put("owner", 1, { ...fallback, version: 2 })).status).toBe(200);
+    const patch = (subject: string, baseSettingsRevision: number, value: string | null) =>
+      api(request(route, "PATCH", subject, { clientMutationId: randomUUID(), baseSettingsRevision,
+        setting: "quoteTemplateProjectRevisionId", value }));
+    expect((await patch("viewer", 2, choice.projectRevisionId)).status).toBe(403);
+    expect((await patch("owner", 2, choice.projectRevisionId)).status).toBe(400);
+    choices = [choice];
+    expect(await body(await patch("owner", 2, choice.projectRevisionId))).toMatchObject({
+      settingsRevision: 3, value: choice.projectRevisionId,
+    });
+    const legacy = { ...settingsFor(projectId, settings.id), version: 4, hideEncodedBars: true,
+      quoteTemplateProjectRevisionId: choice.projectRevisionId };
+    expect((await put("owner", 3, legacy)).status).toBe(200);
+    expect(await body(await patch("owner", 3, null))).toMatchObject({ settingsRevision: 5, value: null });
+    expect(await body(await patch("owner", 3, choice.projectRevisionId))).toMatchObject({
+      error: "setting_conflict", currentSettingsRevision: 5, currentValue: null,
+    });
+    expect((await service.getSettings(projectId, owner)).settings?.hideEncodedBars).toBe(true);
     expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
   });
 
