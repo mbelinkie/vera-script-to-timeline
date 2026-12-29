@@ -74,7 +74,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
   }, "primary");
 
   let closed = false, config, command, loading, player, audio, active, playing, stripCells = [], built;
-  let wanted = true, resumeFrame = 0, startSentence, currentRow, rowTrack = [];
+  let wanted = true, failed = false, resumeFrame = 0, startSentence, currentRow, rowTrack = [];
   const waveforms = new Map();
   const request = (url, init = {}) => view.fetch(url, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store",
     headers: { ...headers, ...init.headers } });
@@ -126,6 +126,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       if (wanted) { hold(); return; }
       wanted = true;
       sequence.onHold(false);
+      if (failed) { void start({ ...config, play: true }); return; }
       if (!player) { draw({ status: "loading" }); return; }
       const state = player.state();
       if (state.frame >= state.durationFrames) { sequence.move(1, true); return; }
@@ -308,6 +309,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
     command = null;
     const { row, number, result, answers, range, take, kind } = change;
     wanted = change.play !== false;
+    failed = false;
     resumeFrame = change.frame ?? 0;
     startSentence = change.sentence;
     const run = loading = new AbortController(), { signal } = run;
@@ -345,7 +347,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
     try {
       const [answer, cached] = await Promise.all([answers(scope, signal),
         read(path.replace(/\/presenter-recordings$/u, "/preview-plan/cached/from/") + row.rowId, signal).catch(() => null)]);
-      if (signal.aborted) return;
+      if (signal.aborted || (sequence && answer === null)) return;
       if (!answer?.playback) throw new Error("This reading can’t be played at these cuts.");
       const basis = result.script;
       const speech = cached?.revision === basis.revision && cached?.digest === basis.digest ? cached : null;
@@ -399,14 +401,17 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       player.load(ready.plan);
       const join = movedEdge === "from" ? ready.moments.find(moment => moment.sentence >= range.from)?.startFrame
         : movedEdge === "to" ? ready.moments.findLast(moment => moment.sentence <= range.to)?.endFrame : 0;
-      const from = sequence ? Math.min(ready.plan.durationFrames - 1,
-        startSentence ? ready.moments.find(moment => moment.sentence >= startSentence)?.startFrame ?? 0 : resumeFrame)
+      const line = change.point && row.sentences.find(item => item.startTokenId === change.point.token);
+      const anchor = line && ready.moments.find(moment => moment.sentence === line.sentence);
+      const initial = startSentence ? ready.moments.find(moment => moment.sentence >= startSentence)?.startFrame ?? 0 : resumeFrame;
+      const frame = anchor ? anchor.sentenceStart + Math.min(anchor.sentenceLength - 1, change.point.offset) : initial;
+      const from = sequence ? Math.min(ready.plan.durationFrames - 1, frame)
         : Math.max(0, (join ?? 0) - ready.plan.frameRate.numerator);
       if (wanted) void player.play({ from });
       else void player.seek(from);
     } catch (error) {
       if (!signal.aborted) {
-        if (sequence) { hold(); toggle.disabled = true; }
+        if (sequence) { failed = true; hold(); }
         setText(status, error.message);
         status.hidden = false;
       }
@@ -421,7 +426,12 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       step(event.key === "ArrowLeft" ? -1 : 1);
     }
   });
-  return { start, close: dismiss, hold, toggle: togglePlay, showSequence,
-    position: () => ({ frame: player?.state().frame ?? resumeFrame, sentence: player ? undefined : startSentence, play: wanted }),
+  function position() {
+    const frame = player?.state().frame ?? resumeFrame;
+    const line = active && config.row.sentences[active.sentence - 1];
+    const point = line ? { token: line.startTokenId, offset: Math.max(0, frame - active.sentenceStart) } : config?.point;
+    return { frame, sentence: player ? undefined : startSentence, point, play: wanted };
+  }
+  return { start, close: dismiss, hold, toggle: togglePlay, showSequence, position,
     currentMoment: () => active, focus: () => root.focus({ preventScroll: true }), root };
 }

@@ -474,16 +474,26 @@ it("starts in hand, holds the current row on click, and plays cached speech, an 
   }
 });
 
-it("uses the active sentence and supports keyboard pause, resume and stop", async () => {
+it("uses the active sentence and supports keyboard retry, pause, resume and stop", async () => {
   const h = await takesFixture(false, { choices: true });
   let page: Page | undefined;
   try {
     const { analysis } = await choosePublished(h);
     page = await open(h, analysis.recordings);
     const p = page, dialog = allPlayer(p);
+    let refused = false;
+    await p.route("**/presenter-recordings/takes?*", route => {
+      if (!refused && new URL(route.request().url()).searchParams.get("play") === "current") {
+        refused = true;
+        return route.fulfill({ status: 503 });
+      }
+      return route.continue();
+    });
     await take(p, 1, 3).press("Enter");
     const start = p.getByRole("button", { name: "Play all from row 1, sentence 3 to the end of the script" });
     await start.press("Enter");
+    await dialog.getByText("This reading can’t be played at these cuts.").waitFor();
+    await p.keyboard.press("Space");
     await expect.poll(() => dialog.locator(".takes-player-now").textContent()).toContain("Sentence 3 of 5");
     await p.keyboard.press("Space");
     await dialog.getByRole("button", { name: "Resume" }).waitFor();
@@ -494,6 +504,53 @@ it("uses the active sentence and supports keyboard pause, resume and stop", asyn
     await dialog.waitFor({ state: "detached" });
     expect(await startAll(p).evaluate(node => node === document.activeElement)).toBe(true);
   } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("keeps the playing row through two saves that supersede a takes refresh", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 320 },
+    { text: "The second camera rolled.", frames: 44 },
+  ] });
+  let page: Page | undefined, editor: Page | undefined;
+  const gate = Promise.withResolvers<void>();
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const { revision } = await h.saved();
+    page = await open(h, analysis.recordings);
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator('#next-frame[data-state="ready"]').waitFor();
+    const p = page, dialog = allPlayer(p);
+    const firstRefresh = (url: URL) => url.pathname.endsWith("/presenter-recordings/takes") &&
+      !url.searchParams.has("play") && url.searchParams.get("expectedRevision") === String(revision + 1);
+    let held = false;
+    await p.route(firstRefresh, async route => {
+      held = true;
+      await gate.promise;
+      await route.continue();
+    });
+    await startAll(p).press("Enter");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(0);
+    await caret(editor, rows[1]!, 4, 10);
+    await editor.keyboard.insertText("other");
+    await expect.poll(() => held).toBe(true);
+    await editor.keyboard.insertText(" studio");
+    await expect.poll(async () => (await h.saved()).revision).toBe(revision + 2);
+    const conflict = p.waitForResponse(response => firstRefresh(new URL(response.url())) && response.status() === 409);
+    gate.resolve();
+    await conflict;
+    await expect.poll(() => p.locator(".takes-bar-status").textContent()).toContain("Presenter takes are up to date");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
+    const at = await playhead(p);
+    await expect.poll(() => playhead(p)).toBeGreaterThan(at);
+    await dialog.getByRole("button", { name: "Pause", exact: true }).waitFor();
+  } finally {
+    gate.resolve();
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
 });
 
 it("follows only the rows in the shoot-day filter", async () => {

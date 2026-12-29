@@ -88,9 +88,10 @@ export default {
       return state ? { ...state, ready: state.settled === true && state.save === "saved" && !state.restoreLocked }
         : { ...(ctx.savedProject?.head ?? saved.head), ready: true };
     };
+    const sameHead = (left, right) => left.revision === right.revision && left.digest === right.digest;
     const stillCurrent = () => {
       const current = script();
-      return openedAt && current.ready && current.revision === openedAt.revision && current.digest === openedAt.digest;
+      return openedAt && current.ready && sameHead(current, openedAt);
     };
     const matches = (head, stamp) => stamp?.revision === head.revision && stamp?.digest === head.digest &&
       stamp?.documentId === head.document.id;
@@ -297,12 +298,13 @@ export default {
       const basis = openedAt;
       async function answers(scope, signal) {
         const response = await read(basis, scope, signal);
+        if (signal.aborted) return;
         if (response.status === 409) {
           // Keep the requested place while the saved-head subscription catches up.
-          await reload(UPDATED, true);
-          return;
+          void reload(UPDATED, true);
+          return null;
         }
-        if (!response.ok || signal.aborted) return;
+        if (!response.ok) return;
         const answer = await response.json();
         if (matches(basis, answer.script) && !signal.aborted) return answer;
       }
@@ -312,7 +314,7 @@ export default {
     function moveAll(direction, ended) {
       if (!all) return;
       if (ended && !all.player.position().play) return;
-      if (ended && (refreshing || !stillCurrent())) {
+      if (ended && (refreshing || ctx.scriptRemountToken || !stillCurrent() || !matches(openedAt, result?.script))) {
         all.atEnd = true;
         return;
       }
@@ -697,14 +699,15 @@ export default {
       recordingsChanged = false;
       request?.abort();
       const pending = request = new AbortController();
+      const stale = () => { if (!all) notice(STALE); };
       try {
         const response = await read(basis, {}, pending.signal);
         if (pending.signal.aborted) return;
-        if (response.status === 409) { notice(STALE); return; }
+        if (response.status === 409) { stale(); return; }
         if (!response.ok) throw new Error("Takes unavailable");
         const answer = await response.json();
         if (pending.signal.aborted) return;
-        if (!stillCurrent() || !matches(basis, answer.script)) { notice(STALE); return; }
+        if (!stillCurrent() || !matches(basis, answer.script)) { stale(); return; }
         if (answer.projectId !== saved.project.projectId) throw new Error("Wrong project");
         const failures = answer.recordingsNeedingAttention;
         recordings?.setTakesAttention(failures);
@@ -744,21 +747,25 @@ export default {
     async function reload(message, catchUp = false, restoreFocus) {
       if (!openedAt || refreshing) return;
       const opening = openedAt;
+      let attempted = opening;
       refreshing = true;
       content.setAttribute("aria-busy", "true");
       try {
         if (catchUp && !await ctx.edits?.refreshPresenterHead()) {
-          if (openedAt === opening) notice(STALE);
+          if (openedAt === opening && !all) notice(STALE);
           return;
         }
         if (openedAt !== opening) return;
         const basis = script();
-        if (!basis.ready) { notice(STALE); return; }
+        if (!basis.ready) { if (!all) notice(STALE); return; }
+        attempted = basis;
         await load(basis, message, restoreFocus);
       } finally {
         refreshing = false;
         if (!writing) content.removeAttribute("aria-busy");
-        if (all?.atEnd && stillCurrent()) moveAll(1, true);
+        const current = script();
+        if (all && current.ready && !sameHead(current, attempted)) followSavedHead();
+        else if (all?.atEnd && stillCurrent()) moveAll(1, true);
         refreshRecordings();
       }
     }
@@ -993,7 +1000,7 @@ export default {
         deferredRefresh = () => refreshRows(keepFocus);
         return;
       }
-      if (!stillCurrent()) {
+      if (!stillCurrent() || (all && !matches(openedAt, result.script))) {
         if (!editor() && !all) notice(STALE);
         return;
       }
@@ -1038,7 +1045,7 @@ export default {
       }
       // A script redraw replaces the rows, but the view's status and Done keep their place.
       if (!writing && !refreshing) {
-        if (all && !stillCurrent()) followSavedHead();
+        if (all && (!stillCurrent() || !matches(openedAt, result?.script))) followSavedHead();
         else refreshRows();
       }
     });
@@ -1047,9 +1054,10 @@ export default {
       if (!editor() && !all && !stillCurrent()) { notice(STALE); return; }
       const current = script();
       if (!current.ready) return;
-      if (!stillCurrent()) {
+      if (!stillCurrent() || (all && !matches(current, result.script))) {
         void reload(current.undoEpoch !== openedAt.undoEpoch ? "" : UPDATED);
       } else if (frame.hasAttribute("data-takes-editable") !== !!writable()) refreshRows();
+      else if (all?.atEnd) moveAll(1, true);
     }
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(followSavedHead));
     ctx.defer(() => { listeners.abort(); close(false); });
