@@ -18,6 +18,41 @@ const viewerPanels = ["viewer-stash", "viewer-comments", "viewer-recording", "vi
 // The live mount's template, so the region loads exactly the delta it will render.
 export function row2StyleStates(state) { return [templates.get(row2State(state))]; }
 
+export function syncPresenterTakesToolbar(frame) {
+  const toolbar = frame.querySelector("#next-z11-row2");
+  const opener = toolbar?.querySelector("[data-takesbtn]");
+  const bar = frame.querySelector("#next-presenter-takes");
+  if (opener) {
+    const { takesImportBadge: badge, takesImportTitle: importing } = frame.dataset;
+    const label = "Presenter takes" + (badge ? " · " + badge : "");
+    let visible = label;
+    if (badge && opener.closest('[data-df-variant="1024x768"]')) {
+      if (!importing) visible = badge;
+      else if (badge === "Importing") visible = "Importing takes";
+      else visible = "Takes · " + (badge === "Less than a minute" ? "<1 min" : badge);
+    }
+    if (opener.textContent !== visible) opener.textContent = visible;
+    if (visible !== label) opener.setAttribute("aria-label", label);
+    else opener.removeAttribute("aria-label");
+    if (importing) opener.title = importing;
+    else opener.removeAttribute("title");
+  }
+  opener?.setAttribute("aria-pressed", String(!!bar));
+  if (bar) opener?.setAttribute("aria-controls", bar.id);
+  else opener?.removeAttribute("aria-controls");
+  if (frame.hasAttribute("data-takes-rows")) {
+    for (const button of toolbar?.querySelectorAll("button:not([data-takesbtn], [inert])") ?? []) {
+      button.inert = true;
+      button.dataset.takesInert = "";
+    }
+  } else {
+    for (const button of toolbar?.querySelectorAll("[data-takes-inert]") ?? []) {
+      button.inert = false;
+      delete button.dataset.takesInert;
+    }
+  }
+}
+
 // Opening History or another sidebar tab is wired; other controls look as designed
 // and say "Not available yet" on hover or focus (z11-row2.css), doing nothing.
 export function renderRow2(document, viewport, state, counts) {
@@ -28,6 +63,13 @@ export function renderRow2(document, viewport, state, counts) {
   }
   addRecordingTab(root, document, viewport, selected, counts);
   addPrompterButton(root, document, viewport, selected, counts);
+  const takes = document.createElementNS("http://www.w3.org/1999/xhtml", "button");
+  takes.setAttribute("type", "button");
+  takes.setAttribute("data-takesbtn", "1");
+  takes.setAttribute("aria-pressed", "false");
+  takes.append(document.createTextNode("Presenter takes"));
+  const controls = [...root.children];
+  controls[controls.findIndex(control => control.hasAttribute("data-cxbtn")) + 1].before(takes);
   const open = row2Tab(selected);
   root.setAttribute("data-audit-current-tab", open ?? "");
   for (const button of root.querySelectorAll("button")) {
@@ -40,7 +82,7 @@ export function renderRow2(document, viewport, state, counts) {
     if (tab && (viewerPanels.includes(selected) || selected === "closed" || selected === "recording" || tab === "data-rec-btn")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
     if (tab && tabMarkers[tab] !== open && (tab === "data-rec-btn" || selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library"))) button.setAttribute("data-z11-tab", tabMarkers[tab]);
-    else if (!button.hasAttribute("data-r32hist-btn") && !button.hasAttribute("data-prompter-btn")) markUnavailable(button, "data-z11-unwired", controlDescriptor(button, {
+    else if (!["data-r32hist-btn", "data-prompter-btn", "data-takesbtn"].some(marker => button.hasAttribute(marker))) markUnavailable(button, "data-z11-unwired", controlDescriptor(button, {
       "data-undo": condition("header.toolbar.undo.no-controller"),
       "data-undomenu": condition("header.toolbar.undo-menu.no-controller"),
       "data-otosort": condition("header.toolbar.sort.no-controller"),
