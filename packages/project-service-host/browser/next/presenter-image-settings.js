@@ -37,8 +37,7 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     status.textContent = message;
     status.hidden = !message;
   }
-  async function read(readSignal) {
-    const view = await presenter.read(readSignal);
+  function showView(view) {
     if (signal.aborted) return;
     revision = view.settingsRevision;
     const still = view.settings?.presenterStill;
@@ -51,10 +50,9 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     crops.style.visibility = !still || presenter.current() ? "" : "hidden";
     emptyNote.style.visibility = "";
     if (still && !presenter.current()) report("The saved presenter image couldn’t be shown.");
-    return still;
   }
 
-  async function choose(file) {
+  function choose(file) {
     if (upload.disabled || !settings.writable) return;
     if (file.size > maxImageBytes) {
       showStatus("");
@@ -63,41 +61,28 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     }
     focus.before();
     upload.disabled = true;
+    void observeUpload(presenter.upload(file, revision, savedId));
+  }
+
+  async function observeUpload(pending) {
     report("");
     showStatus("Uploading…");
-    const previousId = savedId;
     try {
-      const response = await presenter.upload(file, revision).catch(() => null);
-      if (!response || response.status >= 500) {
-        const saved = await read();
-        if (signal.aborted) return;
-        if (saved && saved.artifactId !== previousId && saved.provenance.originalFilename === file.name) {
-          const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
-          const hex = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-          if (signal.aborted) return;
-          if (saved.contentHash === "sha256:" + hex) {
-            showStatus("Saved.");
-            return;
-          }
-        }
-        report("The upload couldn’t be confirmed. Choose the image again to retry.");
-        return;
-      }
-      const conflict = response.status === 409 && (await response.json()).error === "setting_conflict";
-      if (response.ok || conflict) {
-        await read();
-        if (signal.aborted) return;
-        if (response.ok) showStatus("Saved.");
-        else report("The presenter image changed while you had settings open. Choose your image again to replace it.");
-      } else if (!signal.aborted) {
-        report(refusals[response.status] ?? "The presenter image couldn’t be saved. Choose the image again.");
-      }
+      const { view, refusal, saved, conflict } = await pending;
+      if (signal.aborted) return;
+      if (view) showView(view);
+      else if (revision === undefined) showView(await presenter.read(signal));
+      if (signal.aborted) return;
+      if (saved) showStatus("Saved.");
+      else if (conflict) report("The presenter image changed while you had settings open. Choose your image again to replace it.");
+      else if (refusal) report(refusals[refusal] ?? "The presenter image couldn’t be saved. Choose the image again.");
+      else report("The upload couldn’t be confirmed. Choose the image again to retry.");
     } catch {
       if (!signal.aborted) report("VERA couldn’t confirm the upload. Reopen Project settings to check which image was saved.");
     } finally {
       if (!signal.aborted) {
         if (status.textContent !== "Saved.") showStatus("");
-        upload.disabled = !settings.writable;
+        upload.disabled = revision === undefined || !settings.writable;
         focus.after(false);
       }
     }
@@ -107,9 +92,11 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
   picker?.addEventListener("change", () => {
     const file = picker.files?.[0];
     picker.value = "";
-    if (file) void choose(file);
+    if (file) choose(file);
   });
-  void read(signal).then(() => {
+  if (upload && presenter.pendingUpload) void observeUpload(presenter.pendingUpload);
+  else void presenter.read(signal).then(view => {
+    showView(view);
     if (!signal.aborted && upload) upload.disabled = !settings.writable;
   }).catch(() => {
     if (!signal.aborted) report("The presenter image setting couldn’t be read. Reopen Project settings to try again.");

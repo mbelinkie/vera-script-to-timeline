@@ -1,3 +1,7 @@
+import { sameJson } from "./setting-controller.js";
+
+const refreshMs = 5_000;
+
 // The settings previews and script cards share one authorized image per project page.
 export function createPresenterImage(access) {
   const lifetime = new AbortController();
@@ -8,15 +12,14 @@ export function createPresenterImage(access) {
     signal: AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(12_000)]), ...init,
     headers: { ...access.headers, ...init.headers },
   });
-  // An upload belongs to the project even after its settings panel closes.
-  const upload = (file, revision) => request("/presenter-image", lifetime.signal, {
+  const post = (file, revision) => request("/presenter-image", lifetime.signal, {
     method: "POST", body: file, headers: {
       "Content-Type": file.type || "application/octet-stream",
       "X-VERA-Image-Name": encodeURIComponent(file.name),
       "X-VERA-Settings-Revision": String(revision),
     },
   });
-  let started = false, revision = -1, key, loading, url, picture = null;
+  let started = false, latest, key, loading, url, picture = null, pendingUpload;
   function publish(next) {
     if (picture === next) return;
     picture = next;
@@ -32,12 +35,12 @@ export function createPresenterImage(access) {
     return blob;
   }
   async function read(signal = lifetime.signal) {
-    started = true;
     const response = await request("/settings", signal);
-    if (!response.ok) throw new Error("Settings unavailable");
+    if (!response.ok) throw Object.assign(new Error("Settings unavailable"), { status: response.status });
     const view = await response.json();
-    if (lifetime.signal.aborted || signal.aborted || view.settingsRevision < revision) return view;
-    revision = view.settingsRevision;
+    if (lifetime.signal.aborted || signal.aborted) return view;
+    if (latest && view.settingsRevision < latest.settingsRevision) return latest;
+    latest = view;
     const still = view.settings?.presenterStill;
     const nextKey = still && still.artifactId + ":" + still.contentHash;
     if (key !== nextKey) {
@@ -47,24 +50,67 @@ export function createPresenterImage(access) {
       url = loading = undefined;
     }
     if (still) {
-      loading ??= load(still).catch(() => null);
-      const blob = await loading;
+      const decode = loading ??= load(still).catch(() => null);
+      const blob = await decode;
       // An older read can finish decoding after a new upload has been confirmed.
-      if (!lifetime.signal.aborted && view.settingsRevision === revision && key === nextKey) {
+      if (!lifetime.signal.aborted && view.settingsRevision === latest.settingsRevision && loading === decode) {
         if (blob) {
           url ??= URL.createObjectURL(blob);
-          publish({ url, framing: view.effective.framingProfile });
+          const framing = view.effective.framingProfile;
+          if (picture?.url !== url || !sameJson(picture.framing, framing)) publish({ url, framing });
         } else {
           loading = undefined;
         }
       }
     }
-    return view;
+    return latest;
   }
+  async function confirmUpload(file, revision, previousId) {
+    const response = await post(file, revision).catch(() => null);
+    const uncertain = !response || response.status >= 500;
+    const conflict = response?.status === 409 && (await response.json()).error === "setting_conflict";
+    if (!uncertain && !response.ok && !conflict) return { refusal: response.status };
+    // A successful POST can outlive its panel, and its first readback can fail.
+    const view = response?.ok ? await read().catch(() => {
+      lifetime.signal.throwIfAborted();
+      return read();
+    }) : await read();
+    if (!uncertain) return { view, saved: response.ok, conflict };
+
+    const still = view.settings?.presenterStill;
+    if (!still || still.artifactId === previousId || still.provenance.originalFilename !== file.name) return { view };
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+    const hex = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+    return { view, saved: still.contentHash === "sha256:" + hex };
+  }
+
   return {
-    upload, read,
+    read,
+    // The active panel and any replacement panel observe the same write and readback.
+    upload(file, revision, previousId) {
+      pendingUpload ??= confirmUpload(file, revision, previousId).finally(() => { pendingUpload = undefined; });
+      return pendingUpload;
+    },
+    get pendingUpload() { return pendingUpload; },
     current: () => picture,
-    start() { if (!started) void read().catch(() => {}); },
+    start(document) {
+      if (started) return;
+      started = true;
+      let refreshing, refused;
+      function refresh() {
+        const headers = access.headers;
+        if (refreshing || pendingUpload || (refused && headers === refused)) return;
+        refreshing = read().catch(error => {
+          if (error.status === 401 || error.status === 403) refused = headers;
+        }).finally(() => { refreshing = undefined; });
+      }
+      // Use the current project-session headers on each visible-page refresh.
+      const visible = () => { if (!document.hidden && listeners.size) refresh(); };
+      const timer = setInterval(visible, refreshMs);
+      document.addEventListener("visibilitychange", visible, { signal: lifetime.signal });
+      lifetime.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+      refresh();
+    },
     subscribe(listener) { listeners.add(listener); listener(picture); return () => listeners.delete(listener); },
     dispose() {
       lifetime.abort();
@@ -124,6 +170,6 @@ export function showPresenterOnCards(presenter, frames) {
       if (view?.CustomEvent) frame.dispatchEvent(new view.CustomEvent("vera-thumbnail-painted", { bubbles: true }));
     };
   });
-  presenter.start();
+  presenter.start(frames[0].frame.ownerDocument);
   return presenter.subscribe(picture => { for (const show of render) show(picture); });
 }

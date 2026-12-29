@@ -25,6 +25,10 @@ async function signInPage(browser: Browser, h: Fixture, who: string, errors?: st
 async function open(h: Fixture, page: Page) {
   await page.goto(h.origin + "/next/?project=" + h.projectId);
   await page.locator('#next-frame[data-state="ready"]').waitFor();
+  return openScriptSettings(page);
+}
+
+async function openScriptSettings(page: Page) {
   await page.locator("[data-gear]").click();
   await page.locator('[data-set-nav="script"]').click();
   return page.locator('[data-sub="presenter"]');
@@ -335,44 +339,120 @@ it("describes the effect of saving on the two settings previews", async () => {
   }
 }, 30_000);
 
+async function seedCameraRows(h: Fixture) {
+  const sequence = h.document.activeDraft.blocks.find(row => row.type === "narration");
+  if (sequence?.type !== "narration") throw new Error("Expected a narration row");
+  const document = structuredClone(h.document);
+  document.activeDraft.blocks = (["wide", "tight"] as const).map(framing => {
+    const id = randomUUID();
+    const text = "One two three";
+    const tokens = [...text.matchAll(/\S+/gu)].map(word => ({
+      id: randomUUID(), value: word[0], startOffset: word.index, endOffset: word.index + word[0].length,
+    }));
+    const camera = { kind: "on_camera", presenterChoiceId: null, framing } as const;
+    const anchor = (index: number) => ({ blockId: id, tokenId: tokens[index]!.id,
+      affinity: "before" as const, quotedWord: tokens[index]!.value, anchorVersion: 1 });
+    return { ...sequence, id, text, tokens, orderKey: framing === "wide" ? "a" : "b",
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+        id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, payload: camera, playoutPolicy: "match_structural_interval",
+      }, {
+        id: randomUUID(), version: 1, kind: "content", relation: { kind: "sequential" },
+        boundaryBefore: { kind: "spoken_word", anchor: anchor(1) },
+        payload: { kind: "undefined", payloadId: randomUUID(), description: "Unselected cutaway" },
+        playoutPolicy: "match_structural_interval",
+      }, {
+        id: randomUUID(), version: 1, kind: "content", relation: { kind: "sequential" },
+        boundaryBefore: { kind: "spoken_word", anchor: anchor(2) },
+        payload: camera, playoutPolicy: "match_structural_interval",
+      }] },
+    };
+  });
+  delete document.rowAudioSpans;
+  delete document.rowTransitions;
+  await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document });
+}
+
+it("reopened Script settings finish a pending upload and can replace the saved photo", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await launch();
+    const page = await signInPage(browser, h, "owner");
+    const settings = await open(h, page);
+    const uploadUrl = h.origin + "/authoring/projects/" + h.projectId + "/presenter-image";
+    let releaseUpload!: () => void;
+    const held = new Promise<void>(resolve => { releaseUpload = resolve; });
+    await page.route(uploadUrl, async route => { await held; await route.continue(); }, { times: 1 });
+    try {
+      const posting = page.waitForRequest(uploadUrl);
+      await pick(page, photo(100));
+      await posting;
+      await page.locator("[data-set-close]").click();
+      await openScriptSettings(page);
+      await settings.getByText("Uploading…", { exact: true }).waitFor();
+      expect(await pickerButton(page, "Upload image…").isDisabled()).toBe(true);
+    } finally {
+      releaseUpload();
+    }
+    await settings.getByText("Saved.", { exact: true }).waitFor();
+    expect(await settings.getByText("The previews show neutral silhouettes until you add a photo.").isHidden()).toBe(true);
+    await pickerButton(page, "Replace image…").waitFor();
+    const replacement = page.waitForResponse(uploadUrl);
+    await pick(page, photo(200));
+    expect((await replacement).status()).toBe(200);
+    await settings.getByText("Saved.", { exact: true }).waitFor();
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 30_000);
+
+it("updates open On Camera cards when the first settings read after a successful upload fails", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    await seedCameraRows(h);
+    browser = await launch();
+    const page = await signInPage(browser, h, "owner");
+    const settings = await open(h, page);
+    const pictures = page.locator("[data-z30-card] img[data-presenter-image]");
+    expect(await pictures.count()).toBe(0);
+    const path = h.origin + "/authoring/projects/" + h.projectId;
+    let saved = false;
+    let readsAfterSave = 0;
+    page.on("response", response => {
+      if (response.url() === path + "/presenter-image" && response.status() === 200) saved = true;
+    });
+    await page.route(path + "/settings", route => {
+      if (saved && ++readsAfterSave === 1) return route.abort("failed");
+      return route.continue();
+    });
+
+    await pick(page, photo(100));
+    await settings.getByText("Saved.", { exact: true }).waitFor();
+    expect(readsAfterSave).toBe(2);
+    expect(await pictures.count()).toBe(2);
+    for (const image of await pictures.all()) {
+      expect(await image.evaluate(async (node: HTMLImageElement) => {
+        await node.decode();
+        return node.naturalWidth;
+      })).toBe(160);
+    }
+    expect(await settings.getByRole("alert").count()).toBe(0);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 30_000);
+
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
   "shows the saved reference picture on Wide and Tight On Camera cards at $width",
   async size => {
     const h = await accountFixture();
     let browser: Browser | undefined;
     try {
-      const sequence = h.document.activeDraft.blocks.find(row => row.type === "narration");
-      if (sequence?.type !== "narration") throw new Error("Expected a narration row");
-      const document = structuredClone(h.document);
-      document.activeDraft.blocks = (["wide", "tight"] as const).map(framing => {
-        const id = randomUUID();
-        const text = "One two three";
-        const tokens = [...text.matchAll(/\S+/gu)].map(word => ({
-          id: randomUUID(), value: word[0], startOffset: word.index, endOffset: word.index + word[0].length,
-        }));
-        const camera = { kind: "on_camera", presenterChoiceId: null, framing } as const;
-        const anchor = (index: number) => ({ blockId: id, tokenId: tokens[index]!.id,
-          affinity: "before" as const, quotedWord: tokens[index]!.value, anchorVersion: 1 });
-        return { ...sequence, id, text, tokens, orderKey: framing === "wide" ? "a" : "b",
-          primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
-            id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
-            boundaryBefore: { kind: "row_start" }, payload: camera, playoutPolicy: "match_structural_interval",
-          }, {
-            id: randomUUID(), version: 1, kind: "content", relation: { kind: "sequential" },
-            boundaryBefore: { kind: "spoken_word", anchor: anchor(1) },
-            payload: { kind: "undefined", payloadId: randomUUID(), description: "Unselected cutaway" },
-            playoutPolicy: "match_structural_interval",
-          }, {
-            id: randomUUID(), version: 1, kind: "content", relation: { kind: "sequential" },
-            boundaryBefore: { kind: "spoken_word", anchor: anchor(2) },
-            payload: camera, playoutPolicy: "match_structural_interval",
-          }] },
-        };
-      });
-      delete document.rowAudioSpans;
-      delete document.rowTransitions;
-      await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document });
-
+      await seedCameraRows(h);
       browser = await launch();
       const page = await signInPage(browser, h, "owner");
       await page.setViewportSize(size);
@@ -406,6 +486,18 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       const originalLayout = await layout();
       const originalCards = await cards(page).elementHandles();
 
+      const viewer = await signInPage(browser, h, "viewer");
+      await viewer.setViewportSize(size);
+      // The footer reads settings before the cards mount and read the presenter image.
+      const settingsUrl = h.origin + "/authoring/projects/" + h.projectId + "/settings";
+      let viewerReads = 0;
+      const initialRead = viewer.waitForResponse(response => response.url() === settingsUrl && ++viewerReads === 2);
+      await viewer.goto(h.origin + "/next/?project=" + h.projectId);
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      const initialSettings = await (await initialRead).json() as SettingsView;
+      expect(initialSettings.settings?.presenterStill).toBeUndefined();
+      expect(await pictures(viewer).locator("img").count()).toBe(0);
+
       await page.locator("[data-gear]").click();
       await pick(page, photo(100));
       await settings.getByText("Saved.", { exact: true }).waitFor();
@@ -414,6 +506,10 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(firstCrops[0]!.crop).not.toEqual(firstCrops[1]!.crop);
       expect(await crops(thumbnails(page).locator("img"), 100)).toEqual(firstCrops);
       expect(await crops(returns(page).locator("img"), 100)).toEqual(firstCrops);
+      for (const frames of [thumbnails(viewer), returns(viewer)]) {
+        await frames.locator("img").last().waitFor({ state: "attached" });
+        expect(await crops(frames.locator("img"), 100)).toEqual(firstCrops);
+      }
       await page.locator("[data-set-close]").click();
       expect(await layout()).toEqual(originalLayout);
       expect(await Promise.all(originalCards.map(card => card.evaluate(node => node.isConnected)))).toEqual([true, true]);
@@ -460,9 +556,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       await expect.poll(() => layout()).toEqual(originalLayout);
       expect(await crops(thumbnails(page).locator("img"), 150)).toEqual(secondCrops);
 
-      const viewer = await signInPage(browser, h, "viewer");
-      await viewer.setViewportSize(size);
-      const viewerSettings = await open(h, viewer);
+      const viewerSettings = await openScriptSettings(viewer);
       expect(await crops(thumbnails(viewer).locator("img"), 150)).toEqual(secondCrops);
       expect(await crops(returns(viewer).locator("img"), 150)).toEqual(secondCrops);
       expect(await viewerSettings.locator("button, input").count()).toBe(0);
