@@ -2,6 +2,7 @@ import { renderTakesGrid, takesElement } from "./presenter-takes-grid.js";
 import { wordElement } from "./narration-region.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
+import { createPresenterRowPlayer } from "./presenter-row-player.js";
 
 const BUTTON = "[data-takesbtn]";
 const ROW = '[data-rowband][data-z20-row-kind="narration"]';
@@ -45,7 +46,7 @@ export default {
     panel.append(divider, content);
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
-    let rowLifetime, endSelection, writing = false, refreshing = false;
+    let rowLifetime, endSelection, player, passage, writing = false, refreshing = false;
     const controls = new Map();
     const inert = new Set();
     const restoreProse = [];
@@ -74,19 +75,30 @@ export default {
     function highlight(node, row, range) {
       view.CSS.highlights?.delete(HIGHLIGHT);
       for (const undo of selectionSplits.splice(0).reverse()) undo();
+      passage = null;
       const prose = node?.querySelector("[data-prose]");
       if (!range || !prose || !view.Highlight) return;
       const first = wordElement(prose, row.sentences[range.from - 1].startTokenId, selectionSplits);
       const last = wordElement(prose, row.sentences[range.to - 1].endTokenId, selectionSplits);
       if (!first || !last) return;
-      const passage = document.createRange();
+      passage = document.createRange();
       passage.setStartBefore(first);
       passage.setEndAfter(last);
       view.CSS.highlights.set(HIGHLIGHT, new view.Highlight(passage));
     }
+    function revealPassage() {
+      if (!passage) return;
+      const scroll = scroller(), floating = body().querySelector(".takes-player");
+      const words = passage.getBoundingClientRect();
+      const top = scroll.getBoundingClientRect().top + 12;
+      const bottom = floating.getBoundingClientRect().top - 12;
+      if (words.top < top) scroll.scrollTop += words.top - top;
+      else if (words.bottom > bottom) scroll.scrollTop += Math.min(words.top - top, words.bottom - bottom);
+    }
     function clearSelection() {
+      player?.close(false);
       rowLifetime?.abort();
-      endSelection?.();
+      endSelection?.dispose();
       endSelection = null;
       highlight();
     }
@@ -172,21 +184,81 @@ export default {
       }
       const lifetime = rowLifetime = new AbortController();
       const basis = openedAt;
-      endSelection = renderTakesGrid(content, result, row, number, writable() ? {
-        signal: lifetime.signal,
-        highlight: range => highlight(node, row, range),
-        async options(scope, signal = lifetime.signal) {
-          try {
-            const response = await read(basis, scope, AbortSignal.any([signal, lifetime.signal]));
-            if (signal.aborted || lifetime.signal.aborted) return;
-            if (response.status === 409) { void reload(UPDATED, true); return; }
-            if (!response.ok) return;
-            const answer = await response.json();
-            if (matches(basis, answer.script) && stillCurrent() && !lifetime.signal.aborted) return answer.options;
-          } catch { /* The menu explains when the cuts couldn't be checked. */ }
-        },
-        save: (command, label, focus) => saveChoice(basis, command, label, focus),
-      } : null);
+      async function answers(scope, signal = lifetime.signal) {
+        try {
+          const response = await read(basis, scope, AbortSignal.any([signal, lifetime.signal]));
+          if (signal.aborted || lifetime.signal.aborted) return;
+          if (response.status === 409) { void reload(UPDATED, true); return; }
+          if (!response.ok) return;
+          const answer = await response.json();
+          if (matches(basis, answer.script) && stillCurrent() && !lifetime.signal.aborted) return answer;
+        } catch { /* The menu explains when the cuts couldn't be checked. */ }
+      }
+      const save = (command, label, focus) => saveChoice(basis, command, label, focus);
+      let playRow, lastSentence, lastTake, ring, head;
+      const playLabel = "Play row " + number;
+      function position(moment, fraction, range, take) {
+        if (!moment && range) {
+          endSelection?.audition({ ...range, takeId: take.takeId });
+          revealPassage();
+        }
+        if (moment?.sentence !== lastSentence || moment?.takeId !== lastTake || !moment) {
+          ring?.removeAttribute("data-takes-playing");
+          head?.style.removeProperty("--takes-playhead");
+          head = ring = null;
+          lastSentence = moment?.sentence;
+          lastTake = moment?.takeId;
+          if (moment && !range) {
+            highlight(node, row, { from: lastSentence, to: lastSentence });
+            revealPassage();
+          }
+          if (moment && lastTake) {
+            ring = [...content.querySelectorAll("td[data-takes-take]")].find(cell =>
+              cell.dataset.takesTake === lastTake && Number(cell.dataset.takesSentence) === lastSentence);
+            ring?.setAttribute("data-takes-playing", "");
+          }
+          if (moment && !range) head = [...content.querySelectorAll(".takes-strip td")].find(cell => {
+            const from = Number(cell.dataset.takesSentence);
+            return from <= lastSentence && lastSentence < from + cell.colSpan;
+          });
+        }
+        if (head) {
+          const offset = (lastSentence - Number(head.dataset.takesSentence) + fraction) / head.colSpan;
+          head.style.setProperty("--takes-playhead", offset * 100 + "%");
+        }
+      }
+      function play(change) {
+        if (change.kind === "current" && playRow.hasAttribute("data-stopping")) { player?.close(); return; }
+        if (!player) {
+          player = createPresenterRowPlayer({ host: body(), path: path.replace(/\/takes$/u, ""),
+            headers: saved.requestHeaders, row, number, result, answers, save, onPosition: position,
+            onClose(source) {
+              player = null;
+              position(null);
+              endSelection?.audition(null);
+              highlight();
+              playRow.removeAttribute("data-stopping");
+              playRow.textContent = "▶ " + playLabel;
+              playRow.setAttribute("aria-label", playLabel);
+              (source?.isConnected ? source : source ? playRow : null)?.focus({ preventScroll: true });
+            },
+          });
+        }
+        if (!change.range) { endSelection?.audition(null); highlight(); }
+        playRow.toggleAttribute("data-stopping", change.kind === "current");
+        playRow.textContent = change.kind === "current" ? "■ Stop" : "▶ " + playLabel;
+        playRow.setAttribute("aria-label", change.kind === "current" ? "Stop row " + number : playLabel);
+        node.scrollIntoView({ block: "start", inline: "nearest" });
+        void player.start(change);
+        player.focus();
+      }
+      const grid = renderTakesGrid(content, result, row, number, {
+        signal: lifetime.signal, highlight: range => highlight(node, row, range),
+        options: async (scope, signal) => (await answers(scope, signal))?.options,
+        save: writable() ? save : null, play,
+      });
+      playRow = grid.playRow;
+      endSelection = grid.selection;
     }
 
     function showFraming(prose, row) {
@@ -355,7 +427,7 @@ export default {
     frame.addEventListener("keydown", event => {
       if (!openedAt || event.defaultPrevented || event.key !== "Escape") return;
       event.preventDefault();
-      close();
+      if (player) player.close(); else close();
     }, { signal: listeners.signal });
     function refreshRows(keepFocus) {
       if (!result) return;

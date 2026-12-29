@@ -1236,11 +1236,12 @@ function unmeasuredEdges(document: ScriptDocumentV2, { lines, rowsNotRead }: Rea
 export function presenterEditWithSource(
   document: ScriptDocumentV2, takes: PresenterTakes,
   onSourceClock: (recordingId: string, analysisId: string, reading: PublishedReading) => PublishedReading,
+  options: PresenterEditOptions = {},
 ) {
   const catalogue = readCatalogue(takes);
   const sources = new WeakMap<PresenterPiece, Piece>();
   return {
-    edit: editFromCatalogue(document, catalogue, {}, sources),
+    edit: editFromCatalogue(document, catalogue, options, sources),
     sourceFor: (piece: PresenterPiece) => {
       const source = sources.get(piece)!;
       const { reading } = source;

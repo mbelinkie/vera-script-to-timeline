@@ -8,6 +8,8 @@ export interface PreviewMediaFile {
    * clock; the player then uses the plan's in point, and keeps the file when an edit makes the clip longer. Give 0 for a copy already trimmed to the in point.
    */
   startSeconds?: number;
+  /** Centered picture zoom, applied after fitting the recording to the player. */
+  zoom?: number;
   /** Called once the player no longer needs the file, for example to revoke a blob address. */
   release?: () => void;
 }

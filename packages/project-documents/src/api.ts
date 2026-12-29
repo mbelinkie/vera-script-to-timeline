@@ -370,7 +370,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
           return response(404, { error: "not_found" });
         }
-        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to"] : []);
+        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to", "play"] : []);
         if (!deps.presenterRecordings) throw new ProjectDocumentError("service_unavailable", 503);
         if (publishes) {
           const lease = request.headers.get("x-vera-write-session");
@@ -382,6 +382,9 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (resource === "takes") {
           const expected = query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision);
           const range = [query.takeId, query.from, query.to];
+          const play = query.play;
+          if (play !== undefined && (!query.rowId || (play !== "current" && play !== "proposed") ||
+            play === "current" && range.some(Boolean))) throw new ProjectDocumentInputError("Choose what to play.");
           if (range.some(Boolean) && (!query.rowId || !range.every(Boolean)) || query.rowId && expected === undefined) {
             throw new ProjectDocumentInputError("Choose a row and name its saved revision. A take needs both sentence numbers.");
           }
@@ -391,7 +394,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           const rowId = requireUuid(query.rowId);
           const scope = query.takeId ? { rowId, takeId: requireUuid(query.takeId),
             from: numericParam(query.from!), to: numericParam(query.to!) } : { rowId };
-          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope));
+          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope, play));
         }
         if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "export-sequence") {

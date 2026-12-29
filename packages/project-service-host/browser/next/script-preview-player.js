@@ -262,6 +262,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     const signal = surface.controller.signal;
     void (async () => {
       const file = await locate(surface, options => media.picture({ picture: segment.picture, offsetSeconds: segment.offset, durationSeconds: segment.end - segment.start, attempt: surface.attempts, ...options }));
+      element.style.transform = file.zoom ? `scale(${file.zoom})` : "";
       if (segment.kind === "image") {
         element.src = file.url;
         await element.decode();
@@ -390,7 +391,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     const isUp = surface && surface.state === "ready" && !over && (surface.ended || segment.kind === "image" || surface.running || status !== "playing");
     if (isUp) { waitingSince = null; surface.margin = 0.15; show(surface.element, ""); return; }
     if (over) { waitingSince = null; show(card, `Clip ends here: ${segment.text}`); return; }
-    if (surface?.state === "failed") { waitingSince = null; show(card, `Could not load: ${segment.text}`); return; }
+    if (surface?.state === "failed") { waitingSince = null; show(card, segment.picture?.card ?? `Could not load: ${segment.text}`); return; }
     waitingSince ??= win.performance.now();
     const patience = surface && shown === surface.element ? STALLED_MS : LATE_MS;
     if (win.performance.now() - waitingSince >= patience) show(card, `Loading: ${segment.text}`);

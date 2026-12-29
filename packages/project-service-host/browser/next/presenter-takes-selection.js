@@ -31,7 +31,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
   menu.hidden = true;
   panel.append(menu);
 
-  let selected, pointer, pending;
+  let selected, pointer, pending, trying = false;
   let selectedLine;
   const numberOf = cell => Number(cell.dataset.takesSentence);
   const cellAt = (takeId, sentence) => cells.find(cell => cell.dataset.takesTake === takeId && numberOf(cell) === sentence);
@@ -73,6 +73,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
       const picked = Boolean(selected && cell.dataset.takesTake === selected.takeId && first <= last);
       button.setAttribute("aria-pressed", String(picked));
       cell.toggleAttribute("data-takes-picked", picked);
+      cell.toggleAttribute("data-takes-trying", picked && trying);
       cell.toggleAttribute("data-takes-first", picked && start === from);
       cell.toggleAttribute("data-takes-last", picked && start === to);
     }
@@ -80,6 +81,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
   }
 
   function select(cell, extend) {
+    trying = false;
     const takeId = cell.dataset.takesTake, target = numberOf(cell);
     if (extend && selected) {
       if (takeId !== selected.takeId) return false;
@@ -145,6 +147,13 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     }
     const wholePrevious = replacements(row, take.reads, takeId);
     offer(options.whole, "Use whole take", (wholePrevious ? "Replaces " + wholePrevious : "Uses " + scopeName(take.reads)), false);
+    if (options.use?.command) {
+      const preview = add("button", "takes-action", "▶ Play in row");
+      preview.type = "button";
+      preview.setAttribute("aria-label", "Play in row");
+      preview.addEventListener("click", () => actions.play({ kind: "reading", range: { from, to }, take, source: activeBox() }));
+      menu.append(preview);
+    }
     if (!menu.childElementCount) menu.append(add("div", "takes-choice-note", "This reading is unavailable."));
     placeMenu();
   }
@@ -201,5 +210,14 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     activeBox()?.focus();
     void showMenu();
   });
-  return () => pending?.abort();
+  return {
+    dispose: () => pending?.abort(),
+    audition(range) {
+      pending?.abort();
+      menu.hidden = true;
+      trying = Boolean(range);
+      selected = range ? { takeId: range.takeId, start: range.from, edge: range.to } : null;
+      paint();
+    },
+  };
 }

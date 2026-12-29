@@ -1,0 +1,112 @@
+// A sample-resolution timeline preserves exact source cuts even when a row uses mixed frame rates.
+const RATE = 48000;
+const ticks = seconds => Math.round(seconds * RATE);
+const ratio = time => Number(time.numerator) / Number(time.denominator);
+const sourceRate = recording => {
+  const [n, d] = recording.frameRate.split("/").map(Number);
+  return n / d;
+};
+const OFFLINE = "Recording not on this computer";
+
+export async function planPresenterRow({ playback, recordings, read, path, row, range, cached, timeline, signal }) {
+  const sources = new Map(recordings.map(recording => [recording.recordingId, recording]));
+  const assets = new Map();
+  const clock = cached?.plan;
+  const oldRow = clock?.rows.find(line => line.rowId === row.rowId);
+  const voice = clock?.sounds.find(sound => sound.rowId === row.rowId && sound.kind === "narration" && sound.status === "available");
+  const oldRate = clock ? ratio(clock.frameRate) : 0;
+  const pieces = playback.spans.map(span => {
+    if (span.kind === "take") {
+      const recording = sources.get(span.recordingId), rate = sourceRate(recording);
+      return { ...span, recording, rate, length: ticks((span.endFrame - span.startFrame) / rate), trim: 0 };
+    }
+    const first = oldRow?.words.find(word => word.tokenId === span.startTokenId);
+    const last = oldRow?.words.find(word => word.tokenId === span.endTokenId);
+    const start = first ? Math.max(0, first.startFrame - (voice?.startFrame ?? 0)) : 0;
+    const end = last ? Math.min(last.endFrame, voice?.endFrame ?? Infinity) - (voice?.startFrame ?? 0) : start;
+    const narrated = span.message === "Sentence missing" && voice && end > start;
+    const seconds = narrated ? (end - start) / oldRate :
+      Math.max(0.6, span.text.split(/\s+/u).length * 60 / (clock?.pace.wordsPerMinute ?? 150));
+    return { ...span, length: ticks(seconds), trim: 0,
+      ...(narrated && { voice, audioStart: (voice.sourceStartFrame ?? 0) / oldRate + start / oldRate }) };
+  });
+  const selected = range ? pieces.filter(piece => piece.sentence >= range.from && piece.sentence <= range.to) : pieces;
+  const context = (candidates, before) => {
+    let room = ticks(3);
+    const nearby = [];
+    for (const piece of candidates) {
+      if (room <= 0) break;
+      const length = Math.min(piece.length, room);
+      nearby.push({ ...piece, length, trim: before ? piece.length - length : 0 });
+      room -= length;
+    }
+    return before ? nearby.reverse() : nearby;
+  };
+  const sequence = range ? [
+    ...context(pieces.filter(piece => piece.sentence < range.from).reverse(), true),
+    ...selected, ...context(pieces.filter(piece => piece.sentence > range.to), false),
+  ] : selected;
+
+  const mediaRoot = id => path + "/" + id + "/preview";
+  await Promise.all([...new Set(sequence.flatMap(piece => piece.recordingId ?? []))].map(async id => {
+    const url = mediaRoot(id);
+    try { assets.set(id, { ...await read(url, signal), url }); } catch { /* The cut still has its original time. */ }
+  }));
+
+  const pictures = [], sounds = [], shots = [], files = new Map(), moments = [];
+  const { width, height } = timeline;
+  let at = 0;
+  for (const piece of sequence) {
+    const { recording, framing, length, trim } = piece;
+    const id = "presenter-" + pictures.length;
+    const entry = { id, rowId: row.rowId, startFrame: at, endFrame: at + length, timing: piece.kind === "take" ? "measured" : "estimated" };
+    const asset = assets.get(piece.recordingId);
+    const available = asset && piece.endFrame <= asset.frameCount && ratio(asset.frameRate) === piece.rate;
+    const video = available && recording.hasPicture;
+    const zoom = framing === "tight" && recording?.pictureSize
+      ? Math.max(1, recording.pictureSize.width / width, recording.pictureSize.height / height) : 1;
+    const start = recording ? piece.startFrame / piece.rate + trim / RATE : 0;
+    let audio, picture, waveform;
+    const card = recording ? !available ? OFFLINE : video ? OFFLINE : "Audio only" : piece.message + " · " + piece.text;
+    if (available) {
+      if (video) picture = { url: asset.url + "/video", startSeconds: start + ratio(asset.atFrameZero.video), zoom };
+      const audioStart = start + ratio(asset.atFrameZero.audio);
+      const useCamera = audioStart < -1e-6 || audioStart + length / RATE > ratio(asset.audioDuration) + 1e-6;
+      const audioTime = useCamera && asset.atFrameZero.cameraAudio ? start + ratio(asset.atFrameZero.cameraAudio) : audioStart;
+      if (!useCamera || asset.atFrameZero.cameraAudio) {
+        audio = { url: asset.url + (useCamera ? "/camera-audio" : "/audio"), startSeconds: Math.max(0, audioTime) };
+      }
+      if (!video) waveform = { url: asset.url + "/waveform", start, length: length / RATE };
+    } else if (piece.voice) {
+      audio = { url: path.replace(/\/presenter-recordings$/u, "/preview-narration") +
+        "/" + piece.voice.voice + "/" + piece.voice.audioId, startSeconds: piece.audioStart + trim / RATE };
+    }
+    files.set(id, { audio, picture });
+    pictures.push({ ...entry, layer: "main", payloadId: null, source: null, mediaReferenceId: recording?.recordingId ?? id,
+      kind: video ? "clip" : "none", name: recording?.name ?? piece.message, status: video ? "available" : "missing", card,
+      ...(video && { clip: { sourceInFrame: ticks(start), sourceOutFrame: null, frameRate: { numerator: RATE, denominator: 1 } } }) });
+    const previous = moments.at(-1);
+    const continuous = available && previous?.available && previous.group === piece.group;
+    shots.push({ ...entry, pictureId: id, pictureOffsetFrames: 0, continuesPrevious: Boolean(continuous && video && previous.framing === framing) });
+    if (audio) {
+      const prior = sounds.at(-1), file = files.get(prior?.pictureId)?.audio;
+      if (continuous && file && file.url === audio.url && prior.endFrame === at &&
+        Math.abs(file.startSeconds + (at - prior.startFrame) / RATE - audio.startSeconds) < 1 / RATE) {
+        prior.endFrame = at + length;
+      } else {
+        sounds.push({ ...entry, kind: "clip", level: "full", pictureId: id, status: "available", name: recording?.name ?? "Temp narration", card: null });
+      }
+    }
+    moments.push({ ...piece, ...entry, available, waveform });
+    at += length;
+  }
+  for (const group of Map.groupBy(moments, moment => moment.sentence).values()) {
+    const first = group[0].startFrame, length = group.at(-1).endFrame - first;
+    for (const moment of group) { moment.sentenceStart = first; moment.sentenceLength = length; }
+  }
+  const plan = { schemaVersion: "preview-plan/v2", documentId: cached?.plan.documentId ?? row.rowId,
+    frameRate: { numerator: RATE, denominator: 1 }, durationFrames: at,
+    rows: [{ rowId: row.rowId, startFrame: 0, endFrame: at, kind: "narration" }],
+    pictures, shots, sounds, graphics: [], unplaced: [] };
+  return { plan, files, moments };
+}

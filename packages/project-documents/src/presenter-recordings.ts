@@ -28,6 +28,7 @@ import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.
 
 import { fingerprint, ProjectDocumentError, requireUuid, sha256 } from "./model.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, type OpenedVersion, type StoredVersion } from "./version-storage.js";
+import { presenterPlayback } from "./presenter-playback.js";
 
 /** A whole shoot day of word times; far larger than an ordinary request. */
 export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
@@ -99,7 +100,7 @@ export interface PresenterTakesView {
   projectId: string;
   script: PresenterStatusView["script"];
   edit: PresenterEditResult;
-  recordings: { recordingId: string; name: string; shotOn: string | null; hasPicture: boolean }[];
+  recordings: (Pick<CatalogueRecording, "recordingId" | "shotOn" | "hasPicture" | "frameRate" | "pictureSize"> & { name: string })[];
   takeLengthsMs: Record<string, number>;
 }
 
@@ -568,9 +569,16 @@ export class PresenterRecordingsService {
     });
   }
 
-  async takeChoiceOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, scope: PresenterChoiceScope) {
+  async takeChoiceOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, scope: PresenterChoiceScope,
+    play?: "current" | "proposed") {
     const snapshot = await this.takesSnapshot(requireUuid(projectIdInput), principal, expectedRevision);
-    return { script: snapshot.script, options: presenterChoiceOptions(snapshot.document, snapshot, scope, randomUUID) };
+    const { document, script } = snapshot;
+    if (play === "current") return { script, playback: presenterPlayback(document, snapshot, scope.rowId) };
+    const options = presenterChoiceOptions(document, snapshot, scope, randomUUID);
+    if (play !== "proposed") return { script, options };
+    const option = scope.takeId ? options.use : options.suggested;
+    const playback = option && "command" in option ? presenterPlayback(document, snapshot, scope.rowId, option.command) : null;
+    return { script, options, playback };
   }
 
   /** The saved edit and its evidence are read under one authorized snapshot. */
@@ -591,7 +599,8 @@ export class PresenterRecordingsService {
     }
     return {
       projectId, script, edit, takeLengthsMs,
-      recordings: recordings.map(({ recordingId, file, shotOn, hasPicture }) => ({ recordingId, name: file.name, shotOn, hasPicture })),
+      recordings: recordings.map(({ recordingId, file, shotOn, hasPicture, frameRate, pictureSize }) =>
+        ({ recordingId, name: file.name, shotOn, hasPicture, frameRate, pictureSize })),
     };
   }
 
