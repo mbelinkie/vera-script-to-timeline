@@ -137,7 +137,20 @@ async function app(resolveTarget?: TransitionEvidenceConfig["resolveTarget"], me
   const add = { kind: "add_row_transition", ...pair, ...versions };
   const stored = async () => Object.fromEntries((await send(`/projects/${h.projectId}/resolve-inventory`, "GET") as Inventory)
     .computers.map(({ name, items }) => [name, items.find(({ id }) => id === cross)?.reason?.code ?? (items.length ? "selectable" : "none")]));
-  return { document, pair, add, save, head, pairMac, readMenu, command, stored };
+  /** The project's own list, saved by its Producer through the ordinary settings route. */
+  const saveList = async (entries: { id: string; startingDurationFrames: number }[]) => {
+    const path = `/projects/${h.projectId}/settings`;
+    const read = async () => (await (account ? h.request("/authoring" + path).then(r => r.json()) : send(path, "GET"))) as { settingsRevision: number };
+    // The local launch credential is the fixture's editor, who needs the Producer role here.
+    if (!account) await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "producer");
+    const body = { baseSettingsRevision: (await read()).settingsRevision, clientMutationId: randomUUID(), setting: "transitions",
+      value: { entries, defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null } } };
+    if (!account) { await send(path, "PATCH", body); return; }
+    const saved = await h.request("/authoring" + path, "owner", { method: "PATCH",
+      headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+  };
+  return { document, pair, add, save, head, pairMac, readMenu, command, stored, saveList };
 }
 
 describe("a stored Resolve check changes nothing about choosing or saving a transition (#1317)", () => {
@@ -196,4 +209,37 @@ describe("a stored Resolve check changes nothing about choosing or saving a tran
     expect(changed.rowTransitions).toMatchObject([{ state: "active",
       ...(qualified ? { effect: "Edge Wipe" } : { id: t.pair.transitionId, settings: { durationFrames: 6 } }) }]);
   });
+});
+
+describe("Cross Dissolve needs only prepared timing on a host with no Resolve target (#1178)", () => {
+  interface Choice { placement: string; settings: { durationFrames: number; alignment: string }; availability: { available: boolean; reason?: string } }
+  interface Menu { transitionMenu: { inMenu: { id: string; choices: Choice[] }[] }; legacyTransitionDefault?: unknown }
+  const adjacent = (menu: Menu, id = cross) => menu.transitionMenu.inMenu.find(entry => entry.id === id)!.choices
+    .filter(({ placement }) => placement === "adjacent");
+
+  it.each([{ host: "a local host", account: false }, { host: "a signed-in host", account: true }])(
+    "$host still offers and saves it after the project saves its transition list", async ({ account }) => {
+      const t = await app(undefined, undefined, account);
+      // Before the list is saved, timing alone decides.
+      expect(await t.readMenu()).toMatchObject({ legacyTransitionDefault: { durationFrames: 12, alignment: "center" } });
+      expect((await t.command(t.add)).ok).toBe(true);
+
+      await t.saveList([{ id: cross, startingDurationFrames: 16 }, { id: wipe, startingDurationFrames: 24 }]);
+      const menu = await t.readMenu() as Menu;
+      const settings = { durationFrames: 16, alignment: "center" };
+      expect(adjacent(menu)[0]).toEqual({ placement: "adjacent", settings, availability: { available: true } });
+      // Edge Wipe has no timing-only route and stays unavailable.
+      expect(adjacent(menu, wipe).some(({ availability }) => availability.available)).toBe(false);
+      const added = await t.command({ ...t.add, choice: { menuId: cross, settings } });
+      expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+      expect(added.document.rowTransitions).toEqual([{ id: t.pair.transitionId, fromRowId: t.pair.fromRowId, toRowId: t.pair.toRowId,
+        effect: "Cross Dissolve", state: "active", settings }]);
+
+      const refused = async (choice: unknown) => expect(await t.command({ ...t.add, choice })).toMatchObject({ ok: false, document: t.document });
+      await refused({ menuId: cross, settings: { durationFrames: 2000, alignment: "center" } });
+      await refused({ menuId: cross, settings: { durationFrames: 24, alignment: "center", angle: 180 } });
+      await refused({ menuId: wipe, settings: { durationFrames: 24, alignment: "center", angle: 180 } });
+      await t.saveList([{ id: wipe, startingDurationFrames: 24 }]);
+      await refused({ menuId: cross, settings });
+    });
 });

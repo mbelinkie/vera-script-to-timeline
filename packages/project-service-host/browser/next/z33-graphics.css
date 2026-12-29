@@ -1,19 +1,19 @@
 /* r36 cardStyle indents every cutaway: 30 px, or 22 px at 1024 x 768. These lifts were
    captured from main-level cards, so a cutaway adds the margin here. */
-#z20-script [data-z33-cutaway] { margin-left: 30px; }
-#z20-script [data-z33-cutaway][data-df-variant="1024x768"] { margin-left: 22px; }
+:is(#z20-script, [data-z56-detail]) [data-z33-cutaway] { margin-left: 30px; }
+:is(#z20-script, [data-z56-detail]) [data-z33-cutaway][data-df-variant="1024x768"] { margin-left: 22px; }
 
 /* r36's hover and focus rules for the graphic card (S03 Integrated Authoring r36). The card's ⋯
    rests at opacity 0 and shows while the card or its row is hovered, while any card in the row
    has focus (focusCard sets hoverSlot and hoverRow) or while the ⋯ itself has focus. */
-#z20-script [data-rowband]:hover [data-z33-card] [data-vmore],
-#z20-script [data-rowband]:has([data-slot][role="button"]:focus) [data-z33-card] [data-vmore] {
+:is(#z20-script, [data-z56-detail]) [data-rowband]:hover [data-z33-card] [data-vmore],
+:is(#z20-script, [data-z56-detail]) [data-rowband]:has([data-slot][role="button"]:focus) [data-z33-card] [data-vmore] {
   opacity: 1;
 }
 /* A transparent overlay always draws its dashed theme border. A full-frame graphic draws a solid
    neutral border with its 2px theme edge on the left, and takes the theme border while hovered or
    focused (cardStyle, TYPE_THEME.graphic). */
-#z20-script [data-z33-card]:not([data-z33-kind="overlay"]) {
+:is(#z20-script, [data-z56-detail]) [data-z33-card]:not([data-z33-kind="overlay"]) {
   border-style: solid;
   border-color: #e2e5e8 #e2e5e8 #e2e5e8 #9879ad;
 }

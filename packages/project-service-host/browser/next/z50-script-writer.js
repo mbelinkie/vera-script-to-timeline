@@ -60,11 +60,13 @@ function presentationOf(doc, card) {
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
+import { resolveExtraCueRestore, matchesExtraCueRestore } from "./z68-extras-model.js";
 import { renameFor, stashFor, removeGraphicOverlayFor } from "./z51-card-action-model.js";
 import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
+import { crossDissolve, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
@@ -221,12 +223,15 @@ function matchesGapReceipt(prior, next, command) {
   const expected = structuredClone(prior);
   expected.rowEditRevision = next.rowEditRevision;
   if (command.kind === "add_row_transition") {
+    if (command.choice) return transitionReceipt(prior, next, command, same);
     const intent = next.rowTransitions?.find(item => item.id === command.transitionId);
     const duration = intent?.settings?.durationFrames;
     if (!intent || !Number.isSafeInteger(duration) || duration <= 0 || duration > 12 || duration % 2 !== 0 ||
         !same(intent, { id: command.transitionId, fromRowId: command.fromRowId, toRowId: command.toRowId,
           effect: "Cross Dissolve", state: "active", settings: { durationFrames: duration, alignment: "center" } })) return false;
     (expected.rowTransitions ??= []).push(intent);
+  } else if (command.kind === "edit_row_transition") {
+    return transitionReceipt(prior, next, command, same);
   } else {
     expected.rowTransitions = expected.rowTransitions.filter(item => item.id !== command.transitionId);
     if (!expected.rowTransitions.length) delete expected.rowTransitions;
@@ -298,6 +303,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // A reviewed choice belongs to this exact writer and opening.
   let reselectOpening = null;
   const reselectReviews = new WeakMap();
+  const transitionReviews = new WeakMap();
   const staleReselect = "The narration or visual range changed; start Reselect again.";
 
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
@@ -1546,6 +1552,14 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return entry?.kind === "set_authored" && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
   };
 
+  // The chooser's availability and the removal confirmation belong to one
+  // acknowledged saved head and one exact painted divider, not a later row.
+  const currentTransitionReview = basis => {
+    const state = read();
+    return basis && !blocked() && state.writable && same(state.document, basis.document) &&
+      state.revision === basis.revision && state.digest === basis.digest;
+  };
+
   return {
     read,
     live: !!live,
@@ -1774,6 +1788,72 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!result.ok || choice !== "update") return result;
         recordRange("Use changed range", result.range, focus);
         return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /** #2239: exact original words, one queued batch and one history entry. */
+    restoreCue(intent, views, label, { undoFocus = null, redoFocus = null } = {}) {
+      return run(async () => {
+        group = null;
+        if (!read().writable) return refuse("The script is not editable.");
+        let invalid;
+        const build = script => {
+          if (!read().writable) throw Error("The script is no longer editable.");
+          const result = resolveExtraCueRestore(script, intent, newId);
+          if (!result.ok) { invalid = result; throw Error(result.message); }
+          if (views.length) {
+            const view = views[0], use = savedRangeUse(script, view.occurrenceId);
+            if (views.length !== 1 || view.occurrenceId?.toLowerCase() !== intent.source.id.toLowerCase() ||
+                !use || use.pin.researchProjectId !== view.researchProjectId || use.pin.clipId !== view.clipId ||
+                use.pin.clipVersion !== view.saved?.clipVersion)
+              throw Error("The reviewed Research range does not belong to this saved visual.");
+          }
+          return result.batch;
+        };
+        if (views.length) {
+          const [first, ...others] = views;
+          const result = await (live ? liveRangeChoice : rangeChoice)("update", first, {
+            views: others, build: script => build(script).operations,
+          });
+          if (!result.ok) {
+            const message = result.message ?? rangeRefusal(result.failure);
+            // Nothing was saved, and Sorting asks for the words instead.
+            if (invalid?.chooseDestination || result.failure === "destination") return { ok: false, chooseDestination: true, message };
+            return refuse(message);
+          }
+          recordRange(label, result.range, undoFocus, redoFocus);
+          changed();
+          return { ok: true, document, focus: redoFocus };
+        }
+        if (!await (live ? takeSettledHead() : acknowledged()) || !read().writable)
+          return refuse("Finish saving the script before restoring the visual.");
+        const prior = document;
+        let batch;
+        try { batch = build(prior); }
+        catch (error) { return invalid ?? refuse(error.message); }
+        try {
+          // This is a stateless, authorized replay. No save happens if either
+          // the insertion or the subsequent attachment is refused.
+          const response = await send(`/authoring/projects/${projectId}/sorting-trial`, "POST", {
+            expectedRevision: revision, expectedDigest: digest, operations: [batch], action: "accept", outcome: "all",
+          });
+          if (live && latest() !== prior) throw scriptMoved;
+          if (response.status === 409 && live) throw scriptMoved;
+          const result = await response.json();
+          if (live && latest() !== prior) throw scriptMoved;
+          if (!read().writable || blocked()) return refuse("The script is no longer editable.");
+          if (result?.diagnostics?.[0]?.code === "RESTORE_CUTAWAY_CHANGED")
+            return { ok: false, chooseDestination: true, message: result.diagnostics[0].message };
+          if (!response.ok || !matchesExtraCueRestore(prior, batch, result))
+            return refuse(result?.diagnostics?.[0]?.message || "The visual restore was refused or could not be verified.");
+          commit({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus },
+            live ? savedContent(result.document) : result.document);
+          changed();
+          if (!await acknowledged()) return { ok: false, committed: true, focus: redoFocus, message: read().message };
+          return { ok: true, document, focus: redoFocus, undoToken: undoEpoch };
+        } catch (error) {
+          if (error === scriptMoved) throw error;
+          return refuse(error.message || "The visual restore could not be applied.");
+        }
       });
     },
     /** #2229: Restore with Use current. The reviewed ranges and the placement are one saved revision and one Undo. */
@@ -2166,10 +2246,34 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     /** #1853: one captured divider gesture, resolved inside the writer queue.
      * The transition command uses the row revision, never the storage revision. */
-    gapAction(capture, kind, { current = () => true } = {}) {
+    async transitionContext(capture, current = () => true) {
+      // In a shared script the host saves typing after a pause; wait for that head, as audio does.
+      await settleAudioHead();
+      const state = read();
+      if (!current() || !state.writable || !state.settled) return null;
+      const bound = capture && resolveGap(state.document, capture);
+      if (capture && !bound) return null;
+      const divider = bound && { transitionId: bound.saved?.id ?? newId(), fromRowId: bound.from.id, toRowId: bound.to.id };
+      const basis = { document: structuredClone(state.document), revision: state.revision, digest: state.digest,
+        capture: capture && structuredClone(capture), divider };
+      try {
+        const response = await send("/authoring/projection", "POST", { document: basis.document,
+          includeTransitionMenu: true, ...(divider ? { transitionDivider: divider } : {}) });
+        const projection = await response.json();
+        if (!response.ok || !current() || !currentTransitionReview(basis) || !Array.isArray(projection.transitionMenu?.inMenu) ||
+            !Array.isArray(projection.transitionMenu?.outsideMenu)) return null;
+        const review = { projection: structuredClone(projection), document: structuredClone(basis.document) };
+        transitionReviews.set(review, { ...basis, projection });
+        return review;
+      } catch { return null; }
+    },
+    gapAction(capture, kind, { current = () => true, review, menuId, settings } = {}) {
       const snapshot = capture && structuredClone(capture);
+      const basis = review && transitionReviews.get(review);
+      const requestedSettings = settings && structuredClone(settings);
       if (gapPending || !read().writable || !current() || !snapshot ||
-          !["create_row", "add_row_transition", "remove_row_transition"].includes(kind))
+          !["create_row", "add_row_transition", "edit_row_transition", "remove_row_transition"].includes(kind) ||
+          (review || kind === "edit_row_transition") && (!basis || !same(basis.capture, snapshot)))
         return Promise.resolve(refuse("Choose a current writable script divider."));
       gapPending = true;
       const result = run(async () => {
@@ -2182,9 +2286,19 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const bound = resolveGap(document, snapshot);
         if (blocked() || !current() || !bound || document.projectId !== projectId)
           return refuse("The script divider changed. Choose it again.");
+        if (basis && !currentTransitionReview(basis)) return refuse("The saved transition changed. Open the divider again.");
         const prior = document, basisRevision = revision, insert = kind === "create_row", adding = kind === "add_row_transition";
+        const editing = kind === "edit_row_transition";
+        const choice = adding && basis ? transitionChoice(basis.projection,
+          basis.projection.transitionMenu.inMenu.find(entry => entry.id === menuId)) : null;
+        if (adding && basis && !choice) return refuse("The chosen transition is not available at this divider.");
+        if (editing && ![...basis.projection.transitionMenu.inMenu, ...basis.projection.transitionMenu.outsideMenu]
+          .find(entry => entry.id === crossDissolve)?.recoveries?.some(candidate => same(candidate, requestedSettings)))
+          return refuse("The requested settings are not available at this divider.");
         const command = insert ? { kind, row: blankRow(newId(), newId), destination: bound.gap }
-          : gapTransitionCommand(prior, snapshot, kind, newId);
+          : gapTransitionCommand(prior, snapshot, kind, newId, adding && basis ? {
+            transitionId: basis.divider.transitionId, ...(choice.legacy ? {} : { choice }),
+          } : editing ? { settings: requestedSettings } : undefined);
         if (!command) return refuse("The transition is no longer available at this divider.");
         let next;
         try {
@@ -2194,10 +2308,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         } catch (error) {
           return refuse(error.message || "The divider edit was refused.");
         }
-        const label = insert ? "Add row" : adding ? "Add transition" : "Remove transition";
-        const undoFocus = gapFocus(snapshot, insert ? "add-row" : adding ? "add-transition" : "remove-transition");
+        const label = insert ? "Add row" : adding ? "Add transition" : editing ? "Edit transition" : "Remove transition";
+        const undoFocus = gapFocus(snapshot, insert ? "add-row" : adding ? "add-transition" : editing ? "edit-transition" : "remove-transition");
         const focus = insert ? { rowId: command.row.id, offset: 0 }
-          : gapFocus(snapshot, adding ? "remove-transition" : "add-transition");
+          : gapFocus(snapshot, editing ? "edit-transition" : adding ? "remove-transition" : "add-transition");
         refusal = "";
         commit({ document: prior, label, focus: undoFocus, reverseFocus: focus }, next);
         // The PUT now belongs to this writer, even if its view is replaced.
