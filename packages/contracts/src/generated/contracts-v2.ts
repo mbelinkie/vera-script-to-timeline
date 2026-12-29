@@ -275,6 +275,7 @@ export type StandaloneVisualPayloadV2 = {
         | UrlSource
       )
     | WallOfTextSource;
+  researchStill?: ResearchStillSnapshotV21;
   audioPolicy: "mute" | "quiet" | "full";
   pagePin?: PagePlacementPinV2;
   pageCues?: PageSpotlightCueV2[];
@@ -1746,6 +1747,21 @@ export interface WallOfTextSource {
   kind: "wall_of_text";
   text: string;
 }
+/**
+ * Immutable Research kept-still identity and original asset pin for this image occurrence.
+ */
+export interface ResearchStillSnapshotV21 {
+  researchProjectId: string;
+  itemId: string;
+  itemVersion: number;
+  sourceId: string;
+  title: string;
+  credit?: string;
+  licence?: string;
+  usageNote?: string;
+  provenance: ResearchStillProvenanceV2;
+  original: ResearchStillAssetV2;
+}
 export interface UnattachedVisualV2 {
   /**
    * The content slot ID the visual had while it was attached, kept so reattachment and occurrence bindings can reuse it.
@@ -2028,9 +2044,9 @@ export interface StashResearchStillV2 {
   sectionId: null | string;
   noteRowId: null | string;
   kind: "still";
-  still: ResearchStillSnapshotV21;
+  still: ResearchStillSnapshotV22;
 }
-export interface ResearchStillSnapshotV21 {
+export interface ResearchStillSnapshotV22 {
   researchProjectId: string;
   itemId: string;
   itemVersion: number;

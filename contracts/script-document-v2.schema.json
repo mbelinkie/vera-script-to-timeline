@@ -3765,6 +3765,10 @@
             { "$ref": "#/$defs/WallOfTextSource" }
           ]
         },
+        "researchStill": {
+          "$ref": "#/$defs/ResearchStillSnapshotV2",
+          "description": "Immutable Research kept-still identity and original asset pin for this image occurrence."
+        },
         "audioPolicy": {
           "type": "string",
           "enum": [
@@ -3790,6 +3794,15 @@
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "researchStill": {} }, "required": ["researchStill"] },
+          "then": {
+            "properties": {
+              "pictureKind": { "const": "image" },
+              "source": { "properties": { "kind": { "const": "media_reference" } }, "required": ["kind"] }
+            }
+          }
+        },
         {
           "if": {
             "type": "object",

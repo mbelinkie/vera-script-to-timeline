@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 
-import type { NarratedVisualPayloadV2, ResearchStillSnapshotV2 } from "../src/generated/contracts-v2.js";
+import type { NarratedVisualPayloadV2, ResearchStillSnapshotV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 import { createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import { applyVisualSequenceEditV2 } from "../src/authoring-v2-edits.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
@@ -86,6 +87,25 @@ function insertedPayload(document: ReturnType<typeof fixture>["doc"]): NarratedV
   }
   return slot.payload;
 }
+
+it("round-trips a pinned wordless image and leaves existing wordless scripts unchanged", () => {
+  const legacy = JSON.parse(readFileSync(new URL(
+    "../../../tests/data/authoring_v2/issue_173/compiler/visual-only-image-still-25fps-default.input.golden.json",
+    import.meta.url,
+  ), "utf8")) as { document: ScriptDocumentV2 };
+  const saved = serializeAuthoringDocumentV2(legacy.document);
+  const reopened = deserializeAuthoringDocumentV2(saved);
+  if (!reopened.ok) throw new Error("Expected valid legacy script");
+  expect(serializeAuthoringDocumentV2(reopened.document)).toBe(saved);
+
+  const row = legacy.document.activeDraft.blocks[0] as VisualOnlyBlockV2;
+  row.payload.researchStill = stillSnapshot();
+  row.visualOnlyTiming.durationOverrideMs = 4000;
+  expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(legacy.document)))
+    .toEqual({ ok: true, document: legacy.document });
+  row.payload.source = { kind: "url", url: "https://example.com/unpinned.jpg" };
+  expect(validateScriptDocumentV2(legacy.document).valid).toBe(false);
+});
 
 describe("Research still browser insertion: one atomic selected-words edit", () => {
   it("attaches one normal image with the exact kept pin and no thumbnail/display asset", () => {
