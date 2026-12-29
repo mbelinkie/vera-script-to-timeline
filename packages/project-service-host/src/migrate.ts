@@ -66,6 +66,8 @@ import {
   RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST,
   BUILD_REQUESTS_MIGRATION, BUILD_REQUESTS_MIGRATION_DIGEST,
   BUILD_REQUEST_EMAIL_MIGRATION, BUILD_REQUEST_EMAIL_MIGRATION_DIGEST,
+  UPDATE_PLANS_MIGRATION, UPDATE_PLANS_MIGRATION_DIGEST,
+  UPDATE_APPLY_MIGRATION, UPDATE_APPLY_MIGRATION_DIGEST,
 } from "@vera/project-builds";
 
 import {
@@ -123,6 +125,8 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_build_events",
   "stt_build_evidence",
   "stt_build_requests",
+  "stt_update_plans",
+  "stt_update_plan_observations",
   "stt_build_preflight_refusals",
   "stt_project_latest_music_warnings",
   "stt_build_bar_results",
@@ -163,6 +167,8 @@ export const EXPECTED_MIGRATIONS = [
   { name: PRODUCTION_NOTES_MIGRATION, version: 1, checksum: PRODUCTION_NOTES_MIGRATION_DIGEST },
   { name: BUILD_REQUESTS_MIGRATION, version: 1, checksum: BUILD_REQUESTS_MIGRATION_DIGEST },
   { name: BUILD_REQUEST_EMAIL_MIGRATION, version: 1, checksum: BUILD_REQUEST_EMAIL_MIGRATION_DIGEST },
+  { name: UPDATE_PLANS_MIGRATION, version: 1, checksum: UPDATE_PLANS_MIGRATION_DIGEST },
+  { name: UPDATE_APPLY_MIGRATION, version: 1, checksum: UPDATE_APPLY_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ] as const;
@@ -306,6 +312,8 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_build_events: APPEND,
   stt_build_evidence: APPEND,
   stt_build_requests: HEAD,
+  stt_update_plans: APPEND,
+  stt_update_plan_observations: HEAD,
   stt_build_preflight_refusals: APPEND,
   stt_project_latest_music_warnings: HEAD,
   stt_build_bar_results: APPEND,
@@ -480,6 +488,15 @@ async function applySharedRuntimeGrants(db: SqlClient): Promise<void> {
     await db.query("REVOKE ALL ON ALL TABLES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
     await db.query("REVOKE ALL ON ALL SEQUENCES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
     await db.query("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    // Shared catalog 003 predates Update plans. Guard fresh installs and upgrades.
+    for (const table of ["stt_update_plans", "stt_update_plan_observations"]) {
+      await db.query("CREATE OR REPLACE TRIGGER vera_shared_project_archive_guard BEFORE INSERT OR UPDATE OR DELETE " +
+        "ON stt_authoring." + table + " FOR EACH ROW " +
+        "EXECUTE FUNCTION stt_authoring.vera_shared_project_archive_guard('project_id')");
+      await db.query("CREATE OR REPLACE TRIGGER vera_shared_no_truncate BEFORE TRUNCATE " +
+        "ON stt_authoring." + table + " FOR EACH STATEMENT " +
+        "EXECUTE FUNCTION stt_authoring.vera_shared_archive_immutable()");
+    }
     await db.query("GRANT USAGE ON SCHEMA stt_authoring TO vera_authoring_runtime");
     for (const [table, grants] of Object.entries(SHARED_RUNTIME_GRANTS)) {
       await db.query("GRANT " + grants.join(",") + " ON stt_authoring." + table + " TO vera_authoring_runtime");

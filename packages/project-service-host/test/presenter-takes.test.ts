@@ -76,7 +76,7 @@ it("keeps the full length of a chosen take left out of the latest analysis", asy
 });
 
 it("keeps an older take shortlisted after replacing its last chosen sentence", async () => {
-  const h = await takesFixture(false, true);
+  const h = await takesFixture(false, { choices: true });
   try {
     const original = await h.publish(0);
     const { document } = await h.saved();
@@ -109,7 +109,7 @@ it("keeps an older take shortlisted after replacing its last chosen sentence", a
 });
 
 it("checks the proposed cuts on one saved revision before offering a reading command", async () => {
-  const h = await takesFixture(false, true);
+  const h = await takesFixture(false, { choices: true });
   try {
     const analysis = await h.publish(0);
     const { document, revision } = await h.saved();

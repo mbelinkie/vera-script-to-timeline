@@ -33,6 +33,7 @@
     "./row-audio-music": "./src/row-audio-music.ts",
     "./row-audio-cue": "./src/row-audio-cue.ts",
     "./research-clip-replacement": "./src/research-clip-replacement.ts",
+    "./research-timed-version": "./src/research-timed-version.ts",
     "./authoring-v2-local-relink": "./src/authoring-v2-local-relink.ts",
     "./prompter-export": "./src/prompter-export.ts",
     "./prompter-staleness": "./src/prompter-staleness.ts",

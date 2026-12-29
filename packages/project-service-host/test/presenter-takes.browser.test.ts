@@ -303,7 +303,7 @@ const untilSaved = async (page: Page) => {
 };
 
 it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at %i × %i", async (width, height) => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     await fixture.publish(0);
     const page = await open(width, height, "owner", "", fixture);
@@ -391,7 +391,7 @@ it.each([[1024, 768], [1280, 800]])("chooses, replaces, shortlists and undoes at
 });
 
 it("enrolls exactly one Undo when both PUT replies are lost and the revision receipt arrives later", async () => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     await fixture.publish(0);
     const page = await open(1024, 768, "owner", "", fixture);
@@ -436,7 +436,7 @@ it("enrolls exactly one Undo when both PUT replies are lost and the revision rec
 });
 
 it("undoes and redoes across a collaborator's different choice, and refuses an overlapping choice", async () => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     await fixture.publish(0);
     const [owner, editor] = await Promise.all([open(1280, 800, "owner", "", fixture), open(1280, 800, "editor", "", fixture)]);
@@ -475,7 +475,7 @@ it("undoes and redoes across a collaborator's different choice, and refuses an o
 });
 
 it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads a competing write at %i × %i", async (width, height) => {
-  const fixture = await takesFixture(false, true);
+  const fixture = await takesFixture(false, { choices: true });
   try {
     await fixture.publish(0);
     await fixture.addResearcher();

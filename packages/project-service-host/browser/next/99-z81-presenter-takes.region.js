@@ -2,6 +2,7 @@ import { renderTakesGrid, takesElement } from "./presenter-takes-grid.js";
 import { wordElement } from "./narration-region.js";
 import { syncPresenterTakesToolbar } from "./z11-row2.js";
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
+import { mountRecordings } from "./z82-recordings.js";
 
 const BUTTON = "[data-takesbtn]";
 const ROW = '[data-rowband][data-z20-row-kind="narration"]';
@@ -15,7 +16,7 @@ export default {
   id: "z81-presenter-takes",
   persistOnScriptRemount: true,
   styleOrder: 181,
-  styles: ["presenter-takes.css"],
+  styles: ["presenter-takes.css", "z82-recordings.css"],
   mount(ctx) {
     const { frame, document, savedProject: saved } = ctx;
     const view = document.defaultView;
@@ -46,6 +47,9 @@ export default {
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
     let rowLifetime, endSelection, writing = false, refreshing = false;
+    let recordingsChanged = false;
+    const recordings = mountRecordings(ctx, { bar, body, done, back: () => close(),
+      reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows });
     const controls = new Map();
     const inert = new Set();
     const restoreProse = [];
@@ -98,6 +102,7 @@ export default {
     }
     function clearRows() {
       clearSelection();
+      recordings?.clearRows();
       delete frame.dataset.takesRows;
       delete frame.dataset.takesEditable;
       panel.remove();
@@ -117,9 +122,11 @@ export default {
       if (!openedAt) return;
       request?.abort();
       openedAt = result = selected = null;
+      recordingsChanged = false;
       const hadRows = controls.size > 0;
       bar.remove();
       clearRows();
+      recordings?.close();
       frame.style.removeProperty("--takes-width");
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       if (restoreFocus) button()?.focus({ preventScroll: true });
@@ -130,6 +137,7 @@ export default {
       const hadRows = controls.size > 0;
       result = null;
       clearRows();
+      recordings?.resetRows();
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       status.textContent = message;
       if (restore) done.focus({ preventScroll: true });
@@ -210,13 +218,14 @@ export default {
     function showRows() {
       const rowsById = new Map(result.edit.rows.map(row => [row.rowId, row]));
       const rows = [...frame.querySelectorAll("[data-rowband]")];
+      const matching = recordings?.filterRows(result, rows);
       frame.dataset.takesRows = "";
       frame.toggleAttribute("data-takes-editable", !!writable());
       const visible = scroller().getBoundingClientRect();
       let first, inSight, picked;
       for (const [index, node] of rows.entries()) {
         const row = rowsById.get(node.getAttribute("data-rowband"));
-        if (!row || !node.matches(ROW)) continue;
+        if (!row || !node.matches(ROW) || (matching && !matching.has(row.rowId))) continue;
         const number = index + 1;
         const prose = node.querySelector("[data-prose]");
         const audio = row.sentences.every(sentence => sentence.pictures.every(picture => picture.shows !== "on_camera"));
@@ -262,6 +271,7 @@ export default {
 
     async function load(basis, message = "", keepFocus) {
       openedAt = basis;
+      recordingsChanged = false;
       request?.abort();
       const pending = request = new AbortController();
       try {
@@ -290,9 +300,14 @@ export default {
       body().before(bar);
       syncPresenterTakesToolbar(frame);
       done.focus({ preventScroll: true });
+      recordings?.openIfRunning();
       if (!basis.ready) { notice(STALE); return; }
       status.textContent = "Reading presenter takes…";
       await load(basis);
+    }
+
+    function refreshRecordings() {
+      if (recordingsChanged && stillCurrent() && !writing && !refreshing) void reload("");
     }
 
     async function reload(message, catchUp = false, restoreFocus) {
@@ -312,6 +327,7 @@ export default {
       } finally {
         refreshing = false;
         if (!writing) content.removeAttribute("aria-busy");
+        refreshRecordings();
       }
     }
 
@@ -344,6 +360,7 @@ export default {
         writing = false;
         if (!refreshing) content.removeAttribute("aria-busy");
         followSavedHead();
+        refreshRecordings();
       }
     }
 

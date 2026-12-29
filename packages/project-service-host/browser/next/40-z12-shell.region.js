@@ -79,14 +79,20 @@ export default {
           ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
         const selection = textCaret ? null : ctx.document.getSelection?.();
         const caret = within && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+        const overlays = [...mounted.row.children].filter(node => node.hasAttribute("data-preserve-on-resize"))
+          .map(node => ({ node, scrollTop: node.scrollTop }));
         rowMount.append(...mounted.rowMount.childNodes);
         panel.append(...mounted.panel.childNodes);
+        for (const { node } of overlays) row.append(node);
         mounted.row.replaceWith(row);
         mounted.footer.replaceWith(footer);
         root.scrollTop = scrollTop;
+        for (const { node, scrollTop } of overlays) node.scrollTop = scrollTop;
         if (textCaret && focused.isConnected) {
           if (ctx.document.activeElement !== focused) focused.focus({ preventScroll: true });
           focused.setSelectionRange(...textCaret);
+        } else if (within && overlays.some(({ node }) => node.contains(focused))) {
+          focused.focus({ preventScroll: true });
         } else if (caret && focused.isConnected && ctx.document.activeElement !== focused) {
           focused.focus({ preventScroll: true });
           selection.removeAllRanges();

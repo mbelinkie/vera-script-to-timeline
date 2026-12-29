@@ -1289,7 +1289,8 @@ export function createAuthoringHandler(
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
     const presenterTakes = isPresenterTakesRead(path, request.method) && request.body === null;
-    const allowed = presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const presenterImport = isPresenterImportRoute(path, request.method);
+    const allowed = presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -2101,13 +2102,13 @@ export function createAuthoringHandler(
                 body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion);
             } else if (body.action === "capture_clip_audio") {
               prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-                body.researchProjectId, body.clipId, body.clipVersion);
+                body.researchProjectId, body.clipId, body.clipVersion, request.signal);
             } else if (kept) {
               prepared = await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
                 kept.researchProjectId, kept.itemId, kept.itemVersion, role, kept.sourceVersion);
             } else {
               prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-                clipPin!.researchProjectId, clipPin!.clipId, clipPin!.clipVersion);
+                clipPin!.researchProjectId, clipPin!.clipId, clipPin!.clipVersion, request.signal);
             }
             if (body.action === "place_audio" && !isDeepStrictEqual(prepared.source, body.item.source)) {
               return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
@@ -2166,7 +2167,7 @@ export function createAuthoringHandler(
             ? await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
               body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion)
             : await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-              body.researchProjectId, body.clipId, body.clipVersion);
+              body.researchProjectId, body.clipId, body.clipVersion, request.signal);
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "audio", role, source: prepared.source }, body.afterItemId);
         } else if (body.action === "place_audio") {
@@ -2180,7 +2181,7 @@ export function createAuthoringHandler(
             ? await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
               pin.researchProjectId, pin.itemId, pin.itemVersion, item.role, pin.sourceVersion)
             : await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-              clip!.snapshot.researchProjectId, clip!.snapshot.clipId, clip!.snapshot.clipVersion);
+              clip!.snapshot.researchProjectId, clip!.snapshot.clipId, clip!.snapshot.clipVersion, request.signal);
           if (!isDeepStrictEqual(prepared.source, item.source)) {
             return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
           }
@@ -2491,7 +2492,7 @@ export function createAuthoringHandler(
             body.cueId, body.authorizationConfirmed, policyRequest ? body.overlapPolicy : body.acknowledgeNarrationOverlap]);
           if (isResearchClipAudioPrepare) {
             prepared = await resolveResearchClipAudioSource(research, researchMedia, projectId,
-              researchProjectId, clipId, clipVersion);
+              researchProjectId, clipId, clipVersion, request.signal);
             return researchResponse(200, { ok: true, preparedReceipt: clipAudioReceipts.seal({
               identity, selection, source: prepared.source, durationSamples: prepared.durationSamples,
             }) });
@@ -3217,8 +3218,8 @@ export function createAuthoringHandler(
     return await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
-      ...(presenterMedia && { signal: request.signal }),
       body: request.body ? await request.arrayBuffer() : null,
+      ...((presenterMedia || presenterImport) && { signal: request.signal }),
     }));
   };
   return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody, closePreview: () => preview?.close() };
