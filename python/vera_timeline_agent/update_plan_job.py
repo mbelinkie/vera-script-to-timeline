@@ -1,4 +1,4 @@
-"""Mac-only baseline memory and the read-only app Update job."""
+"""Local baseline memory and the app Update plan."""
 
 from __future__ import annotations
 
@@ -12,15 +12,19 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from . import timeline_update_native as native
 from .build_jobs import BuildJobError, NeedsAction, UncertainResult
 from .build_stage_receipt import hash_file
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
-from .timeline_baseline import RECORD_NAME, load_baseline
+from .narration.models import canonical_json_bytes
+from .timeline_baseline import BACKUP_NAME, RECORD_NAME, load_baseline
 from .workflow_v2 import WorkflowV2Error, _current_readback_target
+
+if TYPE_CHECKING:
+    from .update_timeline_cli import UpdatePreview
 
 _LOCAL_PATH = re.compile(r"(?:file://|(?:^|[\s\x27\x22(])(?:/[^\s]|[A-Za-z]:[\\/]))")
 _PLAN_ERRORS = (
@@ -59,7 +63,13 @@ class UpdateBaselines:
     def _path(self, project_id: str, document_id: str) -> Path:
         return self.root / (_key(project_id, document_id) + ".json")
 
-    def remember(self, folder: Path, *, verified_at_ns: int | None = None) -> None:
+    def remember(
+        self,
+        folder: Path,
+        *,
+        verified_at_ns: int | None = None,
+        replaces: str | None = None,
+    ) -> None:
         """Register a baseline only after a build or update verified it."""
         baseline = load_baseline(folder, allow_missing_media=True)
         project_id = baseline.document["projectId"]
@@ -68,7 +78,12 @@ class UpdateBaselines:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         files = {
             name: hash_file(baseline.root / name)
-            for name in ("row-timeline-map.json", "v2-attestation.json", RECORD_NAME)
+            for name in (
+                "row-timeline-map.json",
+                "v2-attestation.json",
+                RECORD_NAME,
+                BACKUP_NAME,
+            )
             if (baseline.root / name).exists()
         }
         when = (
@@ -82,6 +97,8 @@ class UpdateBaselines:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX)
             previous = self.get(project_id, document_id)
+            if replaces is not None and (previous is None or previous.id != replaces):
+                return
             if previous and (
                 previous.verified_at_ns > when
                 or (previous.folder == baseline.root and previous.files == files)
@@ -157,11 +174,13 @@ class UpdatePlanJob:
         self,
         baselines: UpdateBaselines | None = None,
         *,
-        resolve_factory: Callable[[], Any] = _external_resolve,
+        resolve_factory: Callable[[], Any] | None = None,
         prepared_inputs: Callable[[Mapping[str, Any]], Path] | None = None,
     ) -> None:
         self.baselines = baselines or UpdateBaselines()
-        self.resolve_factory = resolve_factory
+        self.resolve_factory = resolve_factory or _external_resolve
+        # The app apply route is qualified with an injected Resolve only.
+        self.apply_resolve_factory = resolve_factory
         self.prepared_inputs = prepared_inputs
 
     def _target(self, baseline: RememberedBaseline) -> tuple[str | None, str | None]:
@@ -217,6 +236,7 @@ class UpdatePlanJob:
         scratch: Path,
         *,
         prepare_inputs: Callable[[], Path] | None = None,
+        evidence: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         from .build_timeline_once import StageTimings, _companion, _read_json
         from .update_timeline_cli import UpdateOptions, plan_update, prepare_current
@@ -282,54 +302,72 @@ class UpdatePlanJob:
             # for app-level failures and send only the row decisions themselves.
             _, refusal = self._observe(project_id, document_id)
             return {**result, "refusal": refusal or "planning_unavailable"}
-        selected = set(preview.selected)
-        moved = {row["rowId"] for row in preview.moved}
-        rows = []
-        for row in preview.rows:
-            row_id = row["rowId"]
-            selection = row.get("selection", {})
-            reason = row.get("leftOut") or row["refusal"] or row.get("conflictReason")
-            moves = []
-            if row_id in selected:
-                disposition = "will_update"
-                reason = selection.get("reason")
-                moves = [
-                    item["rowId"]
-                    for item in selection.get("moves", [])
-                    if item["rowId"] in moved
-                ]
-            elif row_id in moved:
-                disposition = "also_moves"
-            elif reason:
-                disposition = "refused"
-            else:
-                continue
-            if reason:
-                reason = " ".join(reason.split())
-                if _LOCAL_PATH.search(reason):
-                    reason = (
-                        "Check the local preparation for this row on the Resolve Mac."
-                    )
-            rows.append(
-                {
-                    "rowId": row_id,
-                    "disposition": disposition,
-                    "reason": reason,
-                    "moves": moves,
-                }
+        if evidence is not None:
+            evidence.update(
+                inputs=str(inputs.absolute()),
+                packageDigest=preview.package_digest,
+                baselineFiles=dict(preview.baseline_files),
             )
-        included = {item["rowId"] for item in rows}
-        rows.extend(
+            result["inputDigest"] = digest(evidence)
+        return {
+            **result,
+            "rows": plan_rows(preview),
+            "timelineDigest": preview.timeline_digest,
+        }
+
+
+def digest(value: Any) -> str:
+    return "sha256:" + hashlib.sha256(canonical_json_bytes(value)).hexdigest()
+
+
+def public_reason(reason: str) -> str:
+    reason = " ".join(reason.split())
+    if _LOCAL_PATH.search(reason):
+        return "Check the local preparation for this row on the Resolve Mac."
+    return reason[:4096]
+
+
+def plan_rows(preview: UpdatePreview) -> list[dict[str, Any]]:
+    selected = set(preview.selected)
+    moved = {row["rowId"] for row in preview.moved}
+    rows = []
+    for row in preview.rows:
+        row_id = row["rowId"]
+        selection = row.get("selection", {})
+        reason = row.get("leftOut") or row["refusal"] or row.get("conflictReason")
+        moves = []
+        if row_id in selected:
+            disposition = "will_update"
+            reason = selection.get("reason")
+            moves = [item["rowId"] for item in selection.get("moves", [])]
+        elif row_id in moved:
+            disposition = "also_moves"
+        elif reason:
+            disposition = "refused"
+        else:
+            continue
+        if reason:
+            reason = public_reason(reason)
+        rows.append(
             {
-                "rowId": row["rowId"],
-                "disposition": "also_moves",
-                "reason": None,
-                "moves": [],
+                "rowId": row_id,
+                "disposition": disposition,
+                "reason": reason,
+                "moves": moves,
             }
-            for row in preview.moved
-            if row["rowId"] not in included
         )
-        return {**result, "rows": rows, "timelineDigest": preview.timeline_digest}
+    included = {item["rowId"] for item in rows}
+    rows.extend(
+        {
+            "rowId": row["rowId"],
+            "disposition": "also_moves",
+            "reason": None,
+            "moves": [],
+        }
+        for row in preview.moved
+        if row["rowId"] not in included
+    )
+    return rows
 
 
 def remember_update_baseline(folder: Path) -> None:

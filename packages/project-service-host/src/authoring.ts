@@ -2,6 +2,7 @@ import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
+import { isPresenterMediaRoute } from "./presenter-media.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -1231,6 +1232,7 @@ export function createAuthoringHandler(
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
     const imageRoute = presenterImageRoute(path, request.method);
+    const presenterMedia = isPresenterMediaRoute(path, request.method);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1283,7 +1285,7 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1295,7 +1297,7 @@ export function createAuthoringHandler(
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null :
-          url.search && !historyRoute && !isSettingsBrowserRead(path, request.method))) {
+          url.search && !historyRoute && !presenterMedia && !isSettingsBrowserRead(path, request.method))) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -3198,7 +3200,7 @@ export function createAuthoringHandler(
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
     if (historyRoute && request.headers.get(HISTORY_FIRST_NAMES) === "1") headers.set(HISTORY_FIRST_NAMES, "1");
-    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : [];
+    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : presenterMedia ? ["range"] : [];
     for (const key of assetHeaders) {
       const value = request.headers.get(key);
       if (value !== null) headers.set(key, value);
@@ -3207,10 +3209,11 @@ export function createAuthoringHandler(
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);
     }
-    const query = historyRoute || isPageAuthoring || isSettingsBrowserRead(path, request.method) ? url.search : "";
+    const query = historyRoute || isPageAuthoring || presenterMedia || isSettingsBrowserRead(path, request.method) ? url.search : "";
     return await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
+      ...(presenterMedia && { signal: request.signal }),
       body: request.body ? await request.arrayBuffer() : null,
     }));
   };

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 import vera_timeline_agent.presenter_import as pi
+from vera_timeline_agent.media_preparation_support import file_hash
 from vera_word_timing.ports import PortRefusal
 
 Json = dict[str, Any]
@@ -101,7 +102,7 @@ def test_previews_are_made_once_and_the_original_is_untouched(tmp_path: Path) ->
     made, events = _step("prepare", clip, **more)
     assert made["event"] == "result", made
     assert [e["step"] for e in events] == [1, 2, 3, 4]
-    names = [made["previews"][stage] for stage in ("audio", "waveform")]
+    names = [made["previews"][stage] for stage in ("proxy", "audio", "waveform")]
     assert all((cache / name).is_file() for name in names)
     times = {p: p.stat().st_mtime_ns for p in cache.rglob("*.wav")}
     assert _step("prepare", clip, **more)[0] == made
@@ -121,7 +122,19 @@ def test_sound_on_its_own_gets_a_preview_too(tmp_path: Path) -> None:
     assert waveform["sampleRate"] == 48000 and len(waveform["peaks"]) == 30
     # Only the small version is kept: the samples would be a copy of the original.
     kept = {p.name for p in (tmp_path / "p").rglob("*") if p.is_file()}
-    assert kept == {"audio.m4a", "waveform.json"}
+    assert kept == {"audio.m4a", "waveform.json", "receipt.json"}
+    folder = (tmp_path / "p" / made["previews"]["audio"]).parent
+    receipt = json.loads((folder / "receipt.json").read_bytes())
+    assert receipt["sourceHash"] == facts["sha256"]
+    assert receipt["sampleRate"] == 48000
+    assert receipt["sampleCount"] == waveform["frameCount"]
+    for name, artifact in receipt["artifacts"].items():
+        path = folder / name
+        assert artifact == {
+            "name": name,
+            "contentHash": file_hash(path),
+            "sizeBytes": path.stat().st_size,
+        }
 
 
 def test_a_clip_without_a_preview_still_goes_on(tmp_path: Path) -> None:

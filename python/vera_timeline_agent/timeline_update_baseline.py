@@ -15,13 +15,16 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from . import timeline_update_native as native
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .timeline_baseline import (
     _MAX_JSON,
+    BACKUP_NAME,
     MIXED_MODE,
     RECORD_NAME,
     RECORD_SCHEMA,
     Baseline,
+    baseline_evidence,
     check_chain,
     load_baseline,
 )
@@ -204,6 +207,67 @@ def write_baseline(
         },
     )
     load_baseline(output)
+
+
+def write_backup(
+    output: Path, baseline: Baseline, before: Mapping[str, Any], archive: Any
+) -> None:
+    """Rebind the earlier row map to the verified copy, preserving hand edits."""
+    copied = native.snapshot(archive)
+    if not native.same_content(before, copied):
+        raise ValueError("the backup differs from the original timeline")
+    # Resolve assigns new item IDs. Each managed clip must have a unique match
+    # among the copied clips, including at cuts with hand-added material.
+    slots: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for item in copied["items"]:
+        key = (item["kind"], item["track"], item["start"], item["type"])
+        slots.setdefault(key, []).append(item)
+    seen = {item["id"] for item in before["items"]}
+    copied_ids = {item["id"] for item in copied["items"]}
+    ids = {}
+    for item in before["items"]:
+        key = (item["kind"], item["track"], item["start"], item["type"])
+        matches = slots[key]
+        if len(matches) == 1:
+            ids[item["id"]] = native.identity(matches[0]["id"])
+
+    def copy_id(uid: str) -> str:
+        # A row already missing from Resolve is still missing from its backup.
+        if uid not in seen and uid not in copied_ids:
+            return uid
+        if uid not in ids:
+            raise ValueError("a managed clip cannot be identified in the backup")
+        return ids[uid]
+
+    saved = {
+        **baseline.saved,
+        "timelineName": archive.GetName(),
+        "timelineId": copied["timelineId"],
+        "rows": [
+            {
+                **row,
+                "timelineId": copied["timelineId"],
+                "items": [
+                    {**item, "resolveItemId": copy_id(item["resolveItemId"])}
+                    for item in row["items"]
+                ],
+            }
+            for row in baseline.saved["rows"]
+        ],
+    }
+    output.mkdir(mode=0o700)
+    publish(output / ROW_MAP_NAME, saved)
+    publish(
+        output / BACKUP_NAME,
+        {
+            "source": str(baseline.root),
+            "sourceFiles": baseline_evidence(baseline),
+            "handMusicEnds": {
+                copy_id(uid): end for uid, end in baseline.hand_music_ends.items()
+            },
+        },
+    )
+    load_baseline(output, allow_missing_media=True)
 
 
 def mark_started(

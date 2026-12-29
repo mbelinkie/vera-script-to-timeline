@@ -4,7 +4,7 @@ import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 
 import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
-import { checkedStoredSettings, effectiveSettings, fingerprint, sha256, type ProjectSettings } from "@vera/project-documents";
+import { checkedStoredSettings, effectiveSettings, fingerprint, ProjectDocumentError, sha256, type ProjectSettings } from "@vera/project-documents";
 
 import {
   ProjectAuthError, type ProjectAuthorizationService, type SqlClient, type SqlPool,
@@ -14,11 +14,11 @@ import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
   appendEvent, assertReleaseSource, assertSubmitter, authorizeSubmitter, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
-  stillCurrent, type AcceptedSourceAuthority, type BuildStatus, verifiedPins,
+  stillCurrent, type AcceptedSourceAuthority, type BuildStatus, type SavedHeadBuildGuard, verifiedPins,
   withBuildParticipants,
 } from "./submission.js";
 
-import { parsePlanObservation, parsePlanReport, type PlanObservation } from "./update-plans.js";
+import { parsePlanObservation, parsePlanReport, parseUpdateReport, type PlanObservation } from "./update-plans.js";
 
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
@@ -230,6 +230,7 @@ export class ProjectBuildStatusService {
     private readonly clock: BuildClock = () => new Date(),
     private readonly evidenceInspector?: IndependentEvidenceInspector,
     private readonly preparePageInputs?: PrepareFrozenPageInputs,
+    private readonly applySavedHead?: SavedHeadBuildGuard,
   ) {}
 
   /** Store only the music-warning projection of a local successful build report. */
@@ -421,18 +422,69 @@ export class ProjectBuildStatusService {
     });
   }
 
+  async reportUpdateApply(input: AgentCredentialInput, jobId: string, epoch: number, raw: unknown): Promise<void> {
+    if (!validId(input.projectId) || !validId(jobId) || !validEpoch(epoch) || !input.supportsUpdateApply) return invalid();
+    const report = parseUpdateReport(raw);
+    await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
+      const projectId = input.projectId as string;
+      const dispatch = await dispatchForUpdate(db, projectId, jobId);
+      const { row } = await loadFrozen(db, projectId, jobId);
+      if (row.job_kind !== "update_apply" || row.update_request?.agentId !== agentId)
+        throw new BuildServiceError("invalid_transition", 409);
+      await assertSubmitter(db, this.auth, row);
+      const result = JSON.stringify(report);
+      const prior = (await db.query<{ matches: boolean }>(
+        "SELECT result=$3::jsonb AS matches FROM stt_update_plans WHERE project_id=$1 AND job_id=$2",
+        [projectId, jobId, result],
+      )).rows[0];
+      const sameAttempt = dispatch.assigned_agent_id === agentId && safeNumber(dispatch.lease_epoch) === epoch;
+      if (prior) {
+        if (!sameAttempt) throw new BuildServiceError("lease_conflict", 409);
+        if (!prior.matches) throw new BuildServiceError("idempotency_conflict", 409);
+        return;
+      }
+      // Cancellation ends the write lease. Only the assigned attempt can
+      // still deliver its report through this endpoint.
+      const cancelledAttempt = sameAttempt && dispatch.status === "waiting_reconcile" &&
+        dispatch.reason_code === "cancelled" && dispatch.lease_expires_at === null;
+      if (!cancelledAttempt) assertLease(dispatch, agentId, epoch, now);
+      const status = report.status === "stopped" ? "waiting_reconcile" :
+        report.status === "refused" ? "refused" : "update_finished";
+      await db.query("INSERT INTO stt_update_plans(project_id,job_id,result) VALUES($1,$2,$3)", [projectId, jobId, result]);
+      await db.query("UPDATE stt_build_dispatches SET status=$3,reason_code=$4,lease_expires_at=NULL,updated_at=$5 " +
+        "WHERE project_id=$1 AND job_id=$2", [projectId, jobId, status, report.reason, now]);
+      await appendEvent(db, projectId, jobId, status, epoch, now, report.reason, agentId, "update_apply");
+    }, { jobId });
+  }
+
+  async readUpdateReport(projectId: string, viewer: UserPrincipal, jobId: string) {
+    if (!validId(projectId) || !validId(jobId)) return invalid();
+    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async db => {
+      const { row } = await loadFrozen(db, projectId, jobId);
+      if (row.job_kind !== "update_apply") throw new BuildServiceError("not_found", 404);
+      const dispatch = await dispatchForUpdate(db, projectId, jobId);
+      const report = (await db.query<{ result: ReturnType<typeof parseUpdateReport> }>(
+        "SELECT result FROM stt_update_plans WHERE project_id=$1 AND job_id=$2", [projectId, jobId],
+      )).rows[0]?.result ?? null;
+      return { status: dispatch.status, reasonCode: dispatch.reason_code, report };
+    });
+  }
+
   async pollQueued(input: AgentCredentialInput): Promise<readonly string[]> {
     return await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const plans = input.supportsUpdatePlan && await this.agentSupports(db, input.projectId as string, agentId, "update_plan_v1");
+      const applies = input.supportsUpdateApply &&
+        await this.agentSupports(db, input.projectId as string, agentId, "studio_readback_v1");
       const rows = await db.query<{ job_id: string }>(
         // An old Release without a recorded approval can never be claimed.
         "SELECT d.job_id FROM stt_build_dispatches d " +
           "JOIN stt_build_submissions s ON s.project_id=d.project_id AND s.id=d.job_id " +
           "WHERE d.project_id=$1 AND (s.build_class='preview' OR s.source_kind='approved_checkpoint') " +
-          (plans ? "AND ((d.status='queued' AND d.assigned_agent_id IS NULL AND d.lease_expires_at IS NULL) " +
-            "OR (s.job_kind='update_plan' AND d.assigned_agent_id=$2 AND d.status IN ('leased','running') " +
-            "AND d.lease_expires_at<=$3)) " :
-            "AND s.job_kind='build' AND d.status='queued' AND d.assigned_agent_id IS NULL AND d.lease_expires_at IS NULL ") +
+          "AND (s.job_kind='build' OR (s.job_kind='update_plan' AND $4) OR " +
+            "(s.job_kind='update_apply' AND $5 AND s.update_request->>'agentId'=($2::uuid)::text)) " +
+          "AND ((d.status='queued' AND d.assigned_agent_id IS NULL AND d.lease_expires_at IS NULL) " +
+            "OR (s.job_kind<>'build' AND d.assigned_agent_id=$2::uuid AND d.status IN ('leased','running') " +
+            "AND d.lease_expires_at<=$3)) " +
           // Nor can a build whose submitter's membership has changed. Listing one
           // would hide newer work behind it.
           (this.auth.sharedCatalog
@@ -445,7 +497,7 @@ export class ProjectBuildStatusService {
               "AND a.disabled_at IS NULL " +
               "AND (s.submitter_membership_version IS NULL OR m.version=s.submitter_membership_version)) ") +
           "ORDER BY d.updated_at,d.job_id LIMIT 50",
-        [input.projectId, ...(plans ? [agentId, now] : [])],
+        [input.projectId, agentId, now, Boolean(plans), Boolean(applies)],
       );
       return rows.rows.map(({ job_id }) => job_id);
     });
@@ -529,7 +581,7 @@ export class ProjectBuildStatusService {
       )).rows[0] ?? null : null;
       return {
         jobId, targetId: frozen.row.target_id, buildClass: frozen.row.build_class,
-        ...(frozen.row.job_kind === "update_plan" && { jobKind: frozen.row.job_kind }),
+        ...(frozen.row.job_kind !== "build" && { jobKind: frozen.row.job_kind }),
         mode: frozen.row.mode, revision: safeNumber(frozen.row.expected_revision),
         documentDigest: frozen.row.document_digest,
         source: frozenSource(frozen.row),
@@ -555,7 +607,10 @@ export class ProjectBuildStatusService {
       const frozen = await loadFrozen(db, projectId, jobId);
       const dispatch = await dispatchForUpdate(db, projectId, jobId);
       const plan = frozen.row.job_kind === "update_plan";
-      const restart = plan && dispatch.assigned_agent_id === agentId &&
+      const apply = frozen.row.job_kind === "update_apply";
+      if (apply && (!input.supportsUpdateApply || frozen.row.update_request?.agentId !== agentId))
+        throw new BuildServiceError("invalid_transition", 409);
+      const restart = (plan || apply) && dispatch.assigned_agent_id === agentId &&
         ["leased", "running"].includes(dispatch.status) && dispatch.lease_expires_at !== null &&
         Date.parse(new Date(dispatch.lease_expires_at).toISOString()) <= Date.parse(now);
       if (!restart && (dispatch.status !== "queued" || dispatch.assigned_agent_id !== null ||
@@ -568,8 +623,8 @@ export class ProjectBuildStatusService {
         throw new BuildServiceError("invalid_transition", 409);
       }
       await assertSubmitter(db, this.auth, frozen.row);
-      const available = plan || await stillCurrent(db, frozen.row);
-      const sourcesVerified = available && await verifiedPins(db, projectId, frozen.pins, this.sources);
+      const available = plan || apply || await stillCurrent(db, frozen.row);
+      const sourcesVerified = available && (apply || await verifiedPins(db, projectId, frozen.pins, this.sources));
       if (!available || !sourcesVerified) {
         const status = available ? "blocked" : "stale_snapshot";
         const reason = available ? "source_unverified" : "stale_snapshot";
@@ -605,7 +660,8 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      if (frozen.row.job_kind === "update_plan" && !input.supportsUpdatePlan) {
+      if ((frozen.row.job_kind === "update_plan" && !input.supportsUpdatePlan) ||
+          (frozen.row.job_kind === "update_apply" && !input.supportsUpdateApply)) {
         throw new BuildServiceError("invalid_transition", 409);
       }
       await assertSubmitter(db, this.auth, frozen.row);
@@ -640,7 +696,8 @@ export class ProjectBuildStatusService {
           settingsRevision: safeNumber(frozen.row.settings_revision),
           selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
           buildClass: frozen.row.build_class, mode: frozen.row.mode,
-          ...(frozen.row.job_kind === "update_plan" && { jobKind: frozen.row.job_kind }),
+          ...(frozen.row.job_kind !== "build" && { jobKind: frozen.row.job_kind }),
+          ...(frozen.row.update_request && { update: frozen.row.update_request }),
           ...(frozen.row.production_notes_json !== null && {
             productionNotesJson: frozen.row.production_notes_json,
             productionNotesDigest: sha256(frozen.row.production_notes_json),
@@ -652,6 +709,9 @@ export class ProjectBuildStatusService {
   }
 
   private async frozenInputIsCurrent(db: SqlClient, frozen: Awaited<ReturnType<typeof loadFrozen>>, lock = false) {
+    // The apply agent can read frozen inputs to report an interruption even
+    // after the head changes. The live check for new writes is separate.
+    if (frozen.row.job_kind === "update_apply") return true;
     return (frozen.row.job_kind === "update_plan" || await stillCurrent(db, frozen.row, lock)) &&
       await verifiedPins(db, frozen.row.project_id, frozen.pins, this.sources);
   }
@@ -662,7 +722,8 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      if (frozen.row.job_kind === "update_plan" && !input.supportsUpdatePlan) {
+      if ((frozen.row.job_kind === "update_plan" && !input.supportsUpdatePlan) ||
+          (frozen.row.job_kind === "update_apply" && !input.supportsUpdateApply)) {
         throw new BuildServiceError("invalid_transition", 409);
       }
       await assertSubmitter(db, this.auth, frozen.row);
@@ -717,6 +778,24 @@ export class ProjectBuildStatusService {
         await assertSubmitter(db, this.auth, frozen.row);
         await assertReleaseSource(db, frozen.row);
       } else await authorizeSubmitter(db, this.auth, frozen.row);
+      if (frozen.row.job_kind === "update_apply") {
+        if (!input.supportsUpdateApply || report.status !== "running" || report.receiptDigest !== null ||
+            (report.stageKey !== "transport" && report.stageKey !== "update_apply"))
+          throw new BuildServiceError("invalid_transition", 409);
+        if (report.stageKey === "update_apply") {
+          try {
+            await this.applySavedHead?.(db, projectId);
+          } catch (error) {
+            if (error instanceof ProjectDocumentError && error.status === 409)
+              throw new BuildServiceError("stale_snapshot", 409);
+            throw error;
+          }
+          if (!await stillCurrent(db, frozen.row, true) ||
+              !await verifiedPins(db, projectId, frozen.pins, this.sources))
+            throw new BuildServiceError("stale_snapshot", 409);
+          assertLease(dispatch, agentId, report.leaseEpoch, checkedNow(this.clock));
+        }
+      }
       let status: BuildStatus = report.status;
       if (status === "needs_action" && report.stageKey === "transport" &&
           report.receiptDigest === null && report.reasonCode === "countdown_unavailable") {
@@ -872,13 +951,14 @@ export class ProjectBuildStatusService {
         }
         const status: BuildStatus = ["leased", "running"].includes(dispatch.status)
           ? "waiting_reconcile" : "cancelled";
+        const reason = status === "waiting_reconcile" && frozen.row.job_kind === "update_apply" ? "cancelled" : null;
         const now = checkedNow(this.clock);
         await db.query(
-          "UPDATE stt_build_dispatches SET status=$3,reason_code=NULL," +
-            "lease_expires_at=NULL,updated_at=$4 WHERE project_id=$1 AND job_id=$2",
-          [projectId, jobId, status, now],
+          "UPDATE stt_build_dispatches SET status=$3,reason_code=$4," +
+            "lease_expires_at=NULL,updated_at=$5 WHERE project_id=$1 AND job_id=$2",
+          [projectId, jobId, status, reason, now],
         );
-        await appendEvent(db, projectId, jobId, status, safeNumber(dispatch.lease_epoch), now);
+        await appendEvent(db, projectId, jobId, status, safeNumber(dispatch.lease_epoch), now, reason);
         return status;
       }));
   }

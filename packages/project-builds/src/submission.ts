@@ -9,20 +9,21 @@ import {
   readCheckpointSource, readProductionNotes, sha256,
 } from "@vera/project-documents";
 
-import { buildIntentFingerprint, parseBuildIntent, type BuildIntent, type SourcePin } from "./model.js";
+import { buildIntentFingerprint, parseBuildIntent, type BuildIntent, type SourcePin, type UpdateSelection } from "./model.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
+import { parsePlanReport } from "./update-plans.js";
 
 type Decision = Awaited<ReturnType<ProjectAuthorizationService["authorizeInTransaction"]>>;
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
 export type BuildStatus = "blocked" | "queued" | "leased" | "running" | "needs_action" |
   "stale_snapshot" | "waiting_reconcile" | "ready_to_import" | "import_confirmed" |
-  "verified_package" | "verified_native" | "plan_ready" | "refused" | "failed" | "cancelled";
+  "verified_package" | "verified_native" | "plan_ready" | "update_finished" | "refused" | "failed" | "cancelled";
 
 export class BuildServiceError extends Error {
   override readonly name = "BuildServiceError";
   constructor(
     readonly code: "invalid_build_request" | "not_found" | "idempotency_conflict" |
-      "build_request_open" | "timeline_update_unavailable" |
+      "build_request_open" | "timeline_update_unavailable" | "update_plan_changed" |
       "stale_snapshot" | "tampered_snapshot" | "settings_unavailable" |
       "saved_head_pending" | "saved_head_unstorable" | "checkpoint_not_found" |
       "checkpoint_unapproved" | "checkpoint_mismatch" | "release_unapproved" |
@@ -72,7 +73,8 @@ export interface FrozenRow {
   submitted_by: string;
   request_digest: string;
   build_class: BuildIntent["buildClass"];
-  job_kind: "build" | "update_plan";
+  job_kind: "build" | "update_plan" | "update_apply";
+  update_request: (UpdateSelection & { agentId: string }) | null;
   mode: BuildIntent["mode"];
   expected_revision: number | string;
   document_id: string;
@@ -176,7 +178,7 @@ export function snapshotFingerprint(
   row: Pick<FrozenRow, "project_id" | "target_id" | "submitted_by" |
     "build_class" | "mode" | "expected_revision" | "document_id" |
     "document_json" | "document_digest" | "settings_revision" |
-    "settings_json" | "settings_digest" | "job_kind" | "source_kind" | "checkpoint_id" | "production_notes_json">,
+    "settings_json" | "settings_digest" | "job_kind" | "update_request" | "source_kind" | "checkpoint_id" | "production_notes_json">,
   pins: readonly SourcePin[],
 ): string {
   return fingerprint({
@@ -186,7 +188,8 @@ export function snapshotFingerprint(
     documentDigest: row.document_digest, settingsRevision: safeNumber(row.settings_revision),
     settingsJson: row.settings_json, settingsDigest: row.settings_digest,
     selectedSources: pins,
-    ...(row.job_kind === "update_plan" && { jobKind: row.job_kind }),
+    ...(row.job_kind !== "build" && { jobKind: row.job_kind }),
+    ...(row.update_request && { update: row.update_request }),
     // Rows older than migration 006 keep the digest they were stored with.
     ...(row.source_kind === null ? {} : { sourceKind: row.source_kind, checkpointId: row.checkpoint_id }),
     // A build without production notes keeps the digest it always had.
@@ -198,7 +201,7 @@ export async function loadFrozen(db: SqlClient, projectId: string, jobId: string
   row: FrozenRow; pins: SourcePin[];
 }> {
   const result = await db.query<FrozenRow>(
-    "SELECT id,project_id,target_id,submitted_by,request_digest,build_class,mode,job_kind," +
+    "SELECT id,project_id,target_id,submitted_by,request_digest,build_class,mode,job_kind,update_request," +
       "expected_revision,document_id,document_json,document_digest,settings_revision," +
       "settings_json,settings_digest,snapshot_digest,source_kind,checkpoint_id,production_notes_json," +
       "submitter_membership_version,submitter_admission_generation::text FROM stt_build_submissions " +
@@ -350,6 +353,41 @@ export async function stillCurrent(db: SqlClient, row: FrozenRow, lock = false):
   return head.document_id === row.document_id &&
     safeNumber(head.revision) === safeNumber(row.expected_revision) &&
     head.content_digest === row.document_digest;
+}
+
+async function reviewedUpdate(
+  db: SqlClient, projectId: string, update: UpdateSelection,
+  script: Pick<FrozenRow, "document_id" | "document_digest" | "expected_revision" |
+    "settings_digest" | "settings_revision" | "production_notes_json">,
+  pins: readonly SourcePin[],
+): Promise<NonNullable<FrozenRow["update_request"]>> {
+  const saved = (await db.query<{ result: ReturnType<typeof parsePlanReport> &
+    { scriptDigest: string; planDigest: string }; agent_id: string }>(
+    "SELECT p.result,d.assigned_agent_id AS agent_id FROM stt_update_plans p " +
+    "JOIN stt_build_dispatches d ON d.project_id=p.project_id AND d.job_id=p.job_id " +
+    "JOIN stt_project_build_agents a ON a.project_id=d.project_id AND a.id=d.assigned_agent_id " +
+    "WHERE p.project_id=$1 AND p.job_id=$2 AND d.status='plan_ready' AND a.revoked_at IS NULL",
+    [projectId, update.planJobId],
+  )).rows[0];
+  if (!saved || saved.result.planDigest !== update.planDigest) {
+    throw new BuildServiceError("update_plan_changed", 409);
+  }
+  const plan = await loadFrozen(db, projectId, update.planJobId);
+  const { planDigest, ...content } = saved.result;
+  if (plan.row.job_kind !== "update_plan" || content.refusal !== null ||
+      fingerprint({ ...content, snapshotDigest: plan.row.snapshot_digest }) !== planDigest ||
+      (update.rows !== "all_safe" && update.rows.some(id => !content.rows.some(row => row.rowId === id)))) {
+    throw new BuildServiceError("update_plan_changed", 409);
+  }
+  if (script.document_id !== plan.row.document_id || script.document_digest !== plan.row.document_digest ||
+      safeNumber(script.expected_revision) !== safeNumber(plan.row.expected_revision) ||
+      script.settings_digest !== plan.row.settings_digest ||
+      safeNumber(script.settings_revision) !== safeNumber(plan.row.settings_revision) ||
+      script.production_notes_json !== plan.row.production_notes_json ||
+      fingerprint(pins) !== fingerprint(plan.pins)) {
+    throw new BuildServiceError("stale_snapshot", 409);
+  }
+  return { ...update, agentId: saved.agent_id };
 }
 
 function pgCode(error: unknown): string | undefined {
@@ -538,7 +576,7 @@ export class ProjectBuildSubmissionService {
         const jobId = randomUUID();
         const targetId = randomUUID();
         const now = checkedNow(this.clock);
-        const row = {
+        const sourceRow = {
           project_id: projectId, target_id: targetId, submitted_by: actorId,
           build_class: intent.buildClass, mode: intent.mode,
           job_kind: intent.buildClass === "preview" ? intent.jobKind ?? "build" : "build" as const,
@@ -551,19 +589,23 @@ export class ProjectBuildSubmissionService {
             : { source_kind: "saved_head" as const, checkpoint_id: null }),
           production_notes_json: await frozenProductionNotes(db, projectId, source, this.resolveAnchors),
         };
+        const update = intent.buildClass === "preview" && intent.update;
+        const row = { ...sourceRow,
+          update_request: update ? await reviewedUpdate(db, projectId, update, sourceRow, intent.selectedSources) : null };
         const snapshotDigest = snapshotFingerprint(row, intent.selectedSources);
         await db.query(
           "INSERT INTO stt_build_submissions(id,project_id,target_id,submitted_by,idempotency_key," +
             "request_digest,build_class,mode,expected_revision,document_id,document_json," +
             "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at,source_kind,checkpoint_id," +
-            "production_notes_json,submitter_membership_version,submitter_admission_generation,job_kind) " +
-            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)",
+            "production_notes_json,submitter_membership_version,submitter_admission_generation,job_kind,update_request) " +
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)",
           [jobId, projectId, targetId, actorId, intent.idempotencyKey, requestDigest,
             row.build_class, row.mode, row.expected_revision, row.document_id, row.document_json,
             row.document_digest, row.settings_revision, row.settings_json,
             row.settings_digest, snapshotDigest, now, row.source_kind, row.checkpoint_id, row.production_notes_json,
             // The column refuses 0, so an unversioned decision can never be stored.
-            decision.membershipVersion ?? 0, decision.admissionGeneration ?? null, row.job_kind],
+            decision.membershipVersion ?? 0, decision.admissionGeneration ?? null, row.job_kind,
+            row.update_request && JSON.stringify(row.update_request)],
         );
         for (const pin of intent.selectedSources) {
           await db.query(
@@ -587,7 +629,7 @@ export class ProjectBuildSubmissionService {
         return { jobId, targetId, status, reasonCode, duplicateDelivery: false, snapshotDigest };
       }));
     const outcome = await attempt().catch(async (error: unknown) => {
-      if (!this.saveForPreview || intent.buildClass !== "preview" ||
+      if (!this.saveForPreview || intent.buildClass !== "preview" || intent.jobKind === "update_apply" ||
           !(error instanceof BuildServiceError) || error.code !== "saved_head_pending") throw error;
       const result = await this.saveForPreview(projectId, intent);
       if (result !== "saved") throw new BuildServiceError(result, 409);

@@ -345,7 +345,14 @@ class Timeline:
                 twin.uid = f"{item.uid}-copy{number}"
                 twin.markers = copy.deepcopy(item.markers)
                 # Resolve omits default-valued audio settings on a fresh copy.
-                twin.properties = {k: v for k, v in item.properties.items() if v}
+                twin.properties = {
+                    key: value
+                    for key, value in item.properties.items()
+                    if value
+                    or not key.startswith(
+                        ("AudioVoiceIsolation", "AudioDialogueLeveler")
+                    )
+                }
                 twin.takes = list(item.takes)
                 twin.timeline = clone
                 clone.tracks[slot].append(twin)

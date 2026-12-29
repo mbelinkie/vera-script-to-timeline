@@ -28,6 +28,7 @@ export interface PlanReport {
   timelineDigest: string | null;
   refusal: PlanRefusal | null;
   rows: PlanRow[];
+  inputDigest?: string;
 }
 
 function invalid(): never { throw new BuildServiceError("invalid_build_request", 400); }
@@ -59,7 +60,10 @@ export function parsePlanObservation(raw: unknown): PlanObservation {
 }
 
 export function parsePlanReport(raw: unknown): PlanReport {
-  const value = fields(raw, ["baseline", "timelineDigest", "refusal", "rows"]);
+  const hasInputs = raw !== null && typeof raw === "object" && Object.hasOwn(raw, "inputDigest");
+  const value = fields(raw, ["baseline", "timelineDigest", "refusal", "rows", ...(hasInputs ? ["inputDigest"] : [])]);
+  const inputDigest = value.inputDigest;
+  if (hasInputs && (typeof inputDigest !== "string" || !DIGEST.test(inputDigest))) return invalid();
   const target = planTarget(value.baseline, value.timelineDigest);
   const refusal = value.refusal;
   if (refusal !== null && !REFUSALS.includes(refusal as PlanRefusal)) return invalid();
@@ -78,5 +82,40 @@ export function parsePlanReport(raw: unknown): PlanReport {
     return { rowId: row.rowId, disposition: row.disposition, reason: row.reason as string | null,
       moves: row.moves };
   });
-  return { ...target, refusal: refusal as PlanRefusal | null, rows };
+  return { ...target, refusal: refusal as PlanRefusal | null, rows,
+    ...(typeof inputDigest === "string" && { inputDigest }) };
+}
+
+const APPLY_REFUSALS = ["plan_changed", "script_changed", "baseline_changed", "timeline_changed",
+  "resolve_closed", "selection_unavailable", "write_unconfirmed"] as const;
+
+export function parseUpdateReport(raw: unknown) {
+  const hasLimitations = raw !== null && typeof raw === "object" && Object.hasOwn(raw, "notChecked");
+  const value = fields(raw, ["status", "reason", "backupTimeline", "backupAvailable",
+    "updated", "kept", "moved", "outOfSync", "refused", "uncertain", ...(hasLimitations ? ["notChecked"] : [])]);
+  const { status, reason, backupTimeline, backupAvailable } = value;
+  if ((status !== "updated" && status !== "unchanged" && status !== "refused" && status !== "stopped") ||
+      (status === "stopped" ? reason !== "write_unconfirmed" :
+        status === "refused" ? !APPLY_REFUSALS.includes(reason as typeof APPLY_REFUSALS[number]) ||
+          reason === "write_unconfirmed" : reason !== null) ||
+      (backupTimeline !== null && !text(backupTimeline, 512)) ||
+      typeof backupAvailable !== "boolean" || (backupAvailable && backupTimeline === null)) return invalid();
+
+  function list(raw: unknown, max: number): string[] {
+    if (!Array.isArray(raw) || raw.length > 2048 || !raw.every((entry: unknown) => text(entry, max))) return invalid();
+    return raw;
+  }
+  function reasons(raw: unknown) {
+    if (!Array.isArray(raw) || raw.length > 2048) return invalid();
+    return (raw as unknown[]).map(entry => {
+      const { rowId, reason } = fields(entry, ["rowId", "reason"]);
+      if (!text(rowId, 256) || !text(reason, 4096)) return invalid();
+      return { rowId, reason };
+    });
+  }
+  return { status, reason: reason as typeof APPLY_REFUSALS[number] | null, backupTimeline, backupAvailable,
+    updated: list(value.updated, 256), kept: list(value.kept, 4096), moved: list(value.moved, 256),
+    outOfSync: reasons(value.outOfSync), refused: reasons(value.refused),
+    uncertain: list(value.uncertain, 256),
+    ...(hasLimitations && { notChecked: list(value.notChecked, 4096) }) };
 }
