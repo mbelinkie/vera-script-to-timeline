@@ -1,0 +1,146 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
+import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { ProjectCommentService } from "@vera/project-documents";
+import { chromium, type Page } from "playwright";
+import { longScript } from "../../../../scripts/long-script.mjs";
+import { extrasDocumentFor } from "../../../project-documents/test/helpers.js";
+import { accountFixture } from "../account-fixture.js";
+import { THREADS } from "../comment-design.js";
+import { narration } from "../next-live-studio.js";
+import { sharedNextHost } from "../shared-next-host.js";
+import { type Person, type Script } from "./model.js";
+import type { Mode, Resource } from "./report.js";
+
+const compilerFixture = async (name: string) => (JSON.parse(await readFile(new URL(
+  `../../../../tests/data/authoring_v2/issue_173/compiler/${name}.input.golden.json`, import.meta.url,
+), "utf8")) as { document: ScriptDocumentV2 }).document;
+
+export function scriptOf(document: ScriptDocumentV2): Script {
+  const spoken = (rows: ScriptDocumentV2["activeDraft"]["blocks"]) =>
+    rows.flatMap(row => row.type === "narration" ? [{ id: row.id, text: row.text }] : []);
+  return {
+    draft: spoken(document.activeDraft.blocks),
+    stash: spoken(document.stash?.flatMap(bundle => bundle.rows) ?? []),
+  };
+}
+
+async function seed(projectId: string) {
+  const full = longScript(300, 17);
+  const medium = longScript(300, 24);
+  const long = longScript(300, 32);
+  const rows = full.activeDraft.blocks.map((row, index) =>
+    (index % 3 === 1 ? medium.activeDraft.blocks[index] : index % 3 === 2 ? long.activeDraft.blocks[index] : row) as NarrationBlockV2);
+  const [bracket, note, visual] = await Promise.all([
+    compilerFixture("root-child-overlay-return"),
+    compilerFixture("editor-note-marker"),
+    compilerFixture("visual-only-default-25fps"),
+  ]);
+  const rich = bracket.activeDraft.blocks[0] as NarrationBlockV2;
+  const clip = (extrasDocumentFor(projectId).document.activeDraft.blocks[1] as NarrationBlockV2).primaryVisualSequence!.slots[0]!;
+  if (clip.kind !== "content" || clip.payload.kind !== "visual") throw new Error("Missing synthetic clip payload");
+  const payload = { ...clip.payload, selectedSourceRange: { startFrame: 0, durationFrames: 24 } };
+  const noteItem = note.activeDraft.supportingItems[0]!;
+  if (noteItem.placement.kind !== "point" || noteItem.placement.anchor.kind !== "word") throw new Error("Missing editor note anchor");
+
+  for (const [index, row] of rows.entries()) {
+    if (index % 20 !== 9) continue;
+    const sequence = structuredClone(rich.primaryVisualSequence!);
+    const [base, cutaway, back] = sequence.slots;
+    if (base?.kind !== "content" || cutaway?.kind !== "content" || cutaway.boundaryBefore.kind !== "spoken_word" ||
+        back?.kind !== "return") throw new Error("Missing bracket fixture");
+    const anchor = (at: number) => ({ ...back.inpoint, blockId: row.id, tokenId: row.tokens[at]!.id, quotedWord: row.tokens[at]!.value });
+    sequence.id = row.primaryVisualSequence!.id;
+    base.id = row.primaryVisualSequence!.slots[0]!.id;
+    base.payload = { ...payload, payloadId: randomUUID() };
+    cutaway.id = randomUUID();
+    cutaway.relation = { kind: "cutaway", parentSlotId: base.id };
+    cutaway.boundaryBefore.anchor = anchor(3);
+    back.id = randomUUID();
+    back.parentSlotId = base.id;
+    back.inpoint = anchor(8);
+    row.primaryVisualSequence = sequence;
+    full.activeDraft.supportingItems.push({ ...noteItem, id: randomUUID(), orderKey: `note-${index}`,
+      placement: { kind: "point", anchor: { kind: "word", anchor: anchor(2) } } });
+  }
+  const clipRow = (visual.activeDraft.blocks[0] as VisualOnlyBlockV2);
+  clipRow.payload = payload;
+  const parkedNote = narration("The deck log records a second crossing as the fog begins to lift.");
+  full.projectId = projectId;
+  full.activeDraft.blocks = [...rows, parkedNote, clipRow];
+  // The implemented Extras storage is Stash. The reserved `extras` array must remain empty.
+  const parked = applyRowEditV2(full, 0, { kind: "stash_rows", rowIds: [parkedNote.id, clipRow.id], bundleId: randomUUID() });
+  if (!parked.ok) throw new Error(`Invalid heavy-use fixture: ${JSON.stringify(parked.diagnostics)}`);
+  return { document: parked.document, clipRow, rows };
+}
+
+function catalogStats(h: Awaited<ReturnType<typeof sharedNextHost>>) {
+  return async (): Promise<NonNullable<Resource["postgres"]>> => {
+    const result = await h.admin.query<NonNullable<Resource["postgres"]>>(`
+      WITH runtime AS (
+        SELECT pid, state FROM pg_stat_activity WHERE datname = current_database() AND usename = $1
+      )
+      SELECT (SELECT count(*)::int FROM runtime) AS connections,
+        (SELECT count(*)::int FROM runtime WHERE state = 'active') AS active,
+        (SELECT count(*)::int FROM runtime WHERE state LIKE 'idle in transaction%') AS "idleInTransaction",
+        (SELECT count(*)::int FROM pg_locks JOIN runtime USING (pid)) AS locks,
+        (SELECT count(*)::int FROM pg_locks JOIN runtime USING (pid) WHERE NOT granted) AS "waitingLocks",
+        (SELECT deadlocks::int FROM pg_stat_database WHERE datname = current_database()) AS deadlocks
+    `, [h.config.databaseUser]);
+    return result.rows[0]!;
+  };
+}
+
+export async function heavyUseFixture(mode: Mode) {
+  const pg = mode === "postgres" ? await sharedNextHost() : undefined;
+  const memory = pg ? undefined : await accountFixture(false, 50);
+  const projectId = pg?.projectId ?? memory!.projectId;
+  const service = pg?.documents ?? memory!.documents;
+  const principal = (who: Person) => pg?.as(who) ?? memory!.actors[who]!;
+  const comments = pg?.comments ?? new ProjectCommentService(memory!.pool, memory!.auth);
+  const saved = () => service.getDocument(projectId, principal("owner"));
+  const readComments = () => comments.getComments(projectId, principal("owner"));
+  const browsers: Awaited<ReturnType<typeof chromium.launch>>[] = [];
+  const stop = async () => {
+    try { await Promise.all(browsers.map(browser => browser.close())); }
+    finally { await (pg?.stop() ?? memory!.stop()); }
+  };
+  try {
+    const { document, clipRow, rows } = await seed(projectId);
+    const { revision } = await saved();
+    await service.putDocument(projectId, principal("owner"), { expectedRevision: revision, clientMutationId: randomUUID(), document });
+    let commentRevision = 0;
+    for (const [index, thread] of THREADS.entries()) {
+      const row = rows[index * 17]!;
+      const threadId = randomUUID();
+      for (const [i, message] of thread.messages.entries()) {
+        const common = { threadId, messageId: randomUUID(), body: message.body, mentionActorIds: [] };
+        const receipt = await comments.applyOperation(projectId, principal(i % 2 ? "editor" : "owner"), {
+          expectedCommentRevision: commentRevision, clientMutationId: randomUUID(),
+          operation: i ? { kind: "reply", ...common } : { kind: "create", ...common,
+            ...(thread.type && { type: thread.type }), anchor: { kind: "block", blockId: row.id } },
+        });
+        commentRevision = receipt.commentRevision;
+      }
+    }
+    const open = async (who: Person, prepare: (page: Page) => void) => {
+      if (pg) return await pg.open(who, "&panel=stash", projectId, prepare);
+      const browser = await chromium.launch();
+      browsers.push(browser);
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await context.addCookies([{ name: "qa_account", value: memory!.cookies[who]!.slice("qa_account=".length),
+        url: memory!.origin, httpOnly: true, sameSite: "Strict" }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      prepare(page);
+      await page.goto(`${memory!.origin}/next/?project=${projectId}&panel=stash`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      return page;
+    };
+    return { saved, readComments, open, stop, clipRow, initial: scriptOf(document), pgStats: pg && catalogStats(pg) };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}

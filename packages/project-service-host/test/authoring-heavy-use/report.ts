@@ -1,0 +1,113 @@
+import { percentiles } from "../../../../scripts/long-script-network.mjs";
+import { differences, type Person, type Row } from "./model.js";
+
+export type Mode = "postgres" | "memory";
+export type Action = { id: number; kind: string; actor: Person; row?: string; ms: number };
+export type Timing = { kind: string; ms: number; elapsed: number; outcome: "observed" | "timeout"; action: Action };
+export type Finding = { kind: "words" | "structure" | "error"; ms: number; action?: Action; surface: string; detail: string; row?: string };
+export type Resource = { ms: number; hostRssMiB: number; browserRssMiB: number; postgres?: {
+  connections: number; active: number; idleInTransaction: number; locks: number; waitingLocks: number; deadlocks: number;
+} };
+
+const tenMinutes = 10 * 60_000;
+const budgets: Readonly<Record<string, number>> = { typing: 1000, moving: 2000, undo: 1000, open: 2000, save: 2000 };
+
+export class HeavyUseReport {
+  readonly started = performance.now();
+  readonly startedAt = new Date().toISOString();
+  readonly actions: Action[] = [];
+  readonly findings: Finding[] = [];
+  readonly timings: Timing[] = [];
+  readonly resources: Resource[] = [];
+  private outstanding = new Map<string, string>();
+
+  constructor(readonly seed: number, readonly minutes: number, readonly mode: Mode) {}
+
+  now() { return Math.round(performance.now() - this.started); }
+
+  action(kind: string, actor: Person, row?: string): Action {
+    const action = { id: this.actions.length + 1, kind, actor, ...(row !== undefined && { row }), ms: this.now() };
+    this.actions.push(action);
+    return action;
+  }
+
+  error(surface: string, error: unknown, action?: Action) {
+    this.findings.push({ kind: "error", ms: this.now(), surface, detail: error instanceof Error ? error.message : String(error),
+      ...(action && { action }) });
+  }
+
+  timing(kind: string, action: Action, began: number, observed: boolean) {
+    this.timings.push({ kind, action, elapsed: began, ms: this.now() - began, outcome: observed ? "observed" : "timeout" });
+  }
+
+  audit(surface: string, expected: readonly Row[], actual: readonly Row[], actions: readonly Action[], order = true) {
+    const diff = differences(expected, actual, order);
+    const byRow = new Map(actions.map(action => [action.row, action]));
+    const findings = new Map<string, Finding>();
+    const add = (key: string, kind: Finding["kind"], row: string, detail: string) => {
+      const action = byRow.get(row) ?? actions[0];
+      findings.set(surface + "/" + key, { kind, surface, row, detail, ms: this.now(), ...(action && { action }) });
+    };
+    for (const item of diff.mismatches) {
+      add(item.row, item.missing.length || item.extra.length ? "words" : "structure", item.row,
+        `Missing: ${JSON.stringify(item.missing)}. Extra: ${JSON.stringify(item.extra)}. Expected ${JSON.stringify(item.expected)}. Observed ${JSON.stringify(item.actual)}.`);
+    }
+    for (const row of diff.extraRows) add(row.id + "/extra", "structure", row.id, `Unexpected or duplicate row: ${row.text}`);
+    if (diff.order) add("order", "structure", diff.order.expected,
+      `At position ${diff.order.index + 1}, expected ${diff.order.expected}, observed ${String(diff.order.actual)}.`);
+    for (const key of this.outstanding.keys()) {
+      if (key.startsWith(surface + "/") && !findings.has(key)) this.outstanding.delete(key);
+    }
+    for (const [key, finding] of findings) {
+      if (this.outstanding.get(key) === finding.detail) continue;
+      this.outstanding.set(key, finding.detail);
+      this.findings.push(finding);
+    }
+    return findings.size === 0;
+  }
+
+  slow() { return this.timings.filter(sample => sample.ms > (budgets[sample.kind] ?? Infinity)); }
+
+  summary(load: { first: number; last: number }) {
+    const lines = ["## Authoring heavy use", "",
+      `Seed **${this.seed}** · ${this.mode} · ${this.minutes} min requested · ${Math.round((load.last - load.first) / 1000)} s under load`,
+      "", "| Action | Observed | Timed out | All p50 / p95 / max ms | First 10 min | Last 10 min | Slow |",
+      "| --- | ---: | ---: | --- | --- | --- | ---: |"];
+    const stats = (samples: Timing[]) => {
+      const values = samples.filter(sample => sample.outcome === "observed").map(sample => sample.ms);
+      if (!values.length) return "—";
+      const { p50, p95, max } = percentiles(values);
+      return `${p50} / ${p95} / ${max}`;
+    };
+    const slow = this.slow();
+    for (const kind of new Set([...Object.keys(budgets), ...this.timings.map(sample => sample.kind)])) {
+      const all = this.timings.filter(sample => sample.kind === kind);
+      const failed = all.filter(sample => sample.outcome === "timeout").length;
+      const first = all.filter(sample => sample.elapsed < load.first + tenMinutes);
+      const last = all.filter(sample => sample.elapsed >= Math.max(load.first, load.last - tenMinutes));
+      lines.push(`| ${kind} | ${all.length - failed} | ${failed} | ${stats(all)} | ${stats(first)} | ${stats(last)} | ${slow.filter(sample => sample.kind === kind).length} |`);
+    }
+    const peak = (values: number[]) => values.length ? String(Math.max(...values)) : "—";
+    const database = this.resources.flatMap(sample => sample.postgres ? [sample.postgres] : []);
+    lines.push("", "| Resource | Peak |", "| --- | ---: |",
+      `| Host and test worker RSS (MiB) | ${peak(this.resources.map(sample => sample.hostRssMiB))} |`,
+      `| Chromium process RSS total (MiB) | ${peak(this.resources.map(sample => sample.browserRssMiB))} |`,
+      ...(["connections", "active", "idleInTransaction", "locks", "waitingLocks", "deadlocks"] as const)
+        .map(key => `| PostgreSQL ${key} | ${peak(database.map(sample => sample[key]))} |`));
+    const count = (kind: Finding["kind"]) => this.findings.filter(item => item.kind === kind).length;
+    lines.push("", `**${count("words")} text discrepancies · ${count("structure")} structural discrepancies · ${count("error")} errors · ${slow.length} slow actions**`,
+      "", "| Result | Elapsed ms | Action / actor | Row | Detail |", "| --- | ---: | --- | --- | --- |");
+    const cell = (value: string) => value.slice(0, 500).replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;").replaceAll("|", "&#124;").replace(/[\r\n]/gu, " ");
+    for (const kind of ["words", "structure", "error"] as const) {
+      for (const item of this.findings.filter(finding => finding.kind === kind).slice(0, 10)) {
+        const action = item.action ? `#${item.action.id} ${item.action.kind} / ${item.action.actor}` : "—";
+        lines.push(`| ${kind} | ${item.ms} | ${action} | ${item.row ?? item.action?.row ?? "—"} | ${cell(item.surface + ": " + item.detail)} |`);
+      }
+    }
+    for (const item of slow.slice(0, 10)) lines.push(`| slow | ${item.elapsed} | #${item.action.id} ${item.kind} / ${item.action.actor} | ${item.action.row ?? "—"} | ${item.ms} ms (${item.outcome}) |`);
+    lines.push("", "The JSON artifact contains all timings, errors, discrepancies, input intents and resource samples.",
+      "Timing uses elapsed wall time. Early and late windows overlap on short runs. PostgreSQL sessions are sampled from the server's database role.", "");
+    return lines.join("\n");
+  }
+}
