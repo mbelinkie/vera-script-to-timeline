@@ -926,6 +926,7 @@ export function decorateUndo(root, edits) {
   if (!button || !edits.state()) return;
   const state = edits.state();
   const title = undoTitle(state);
+  button.setAttribute("data-audit-controller", "true");
   button.removeAttribute("data-z11-unwired");
   button.setAttribute("aria-disabled", state.undo.length && (state.writable || state.commentUndo === true) ? "false" : "true");
   button.setAttribute("title", title);
