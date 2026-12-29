@@ -5,8 +5,8 @@ import { cardForUse, mediaFailed, mediaUnbuildable, messages, playedRange, playe
   savedRangeUse, shortfallText } from "./z36-range-model.js";
 
 const recheckMs = 5000;
-// A timed version whose footage was not ready is asked for again this much later.
-const timedRetryMs = 10 * 60_000;
+// A timed version whose footage is not ready is asked for again this much later; one that only had to wait, sooner.
+const timedRetryMs = 10 * 60_000, timedWaitMs = 15_000;
 const flagLabel = "Update available for this clip. Research has a changed range.";
 const names = { saved: "Saved in this script", changed: "Changed in Research" };
 
@@ -30,9 +30,9 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   const notes = new Map(), media = new Map();
   // Uses an Undo moved off the version last prepared for them.
   const undone = new Set();
-  // Timed versions being taken up (#2465): when each was last tried, or "review" once it needs a person.
+  // Timed versions being taken up (#2465): when each may be tried next, or "review" once it needs a person.
   const timed = new Map();
-  let takingUp = false;
+  let takingUp = false, timedTimer = 0;
   let mounted = null, listed = null, reading = null, readAt = -Infinity, askedFor = "", dialog = null, opening = null, disposed = false;
 
   const path = suffix => "/authoring/projects/" + mounted.saved.project.projectId + "/research-choices" + suffix;
@@ -58,7 +58,10 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
 
   /** Only the words were timed: prepare that version's footage, then move the use to it. Nobody is asked. */
   async function takeUpTimed() {
-    if (takingUp || !listed || !mounted?.edits?.canTakeUpTimed || !canChoose()) return;
+    if (takingUp || !mounted || !listed?.some(follows)) return;
+    window.clearTimeout(timedTimer);
+    timedTimer = window.setTimeout(() => void takeUpTimed(), timedWaitMs);
+    if (!mounted.edits?.canTakeUpTimed || !canChoose()) return;
     takingUp = true;
     const project = mounted.saved.project.projectId;
     const here = () => !disposed && mounted?.saved.project.projectId === project;
@@ -66,8 +69,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       for (const item of [...listed ?? []]) {
         if (!here()) return;
         const key = timedKey(item);
-        if (!follows(item) || dialog || now() - (timed.get(key) ?? -Infinity) < timedRetryMs) continue;
-        timed.set(key, now());
+        if (!follows(item) || dialog || now() < (timed.get(key) ?? -Infinity)) continue;
+        timed.set(key, now() + timedRetryMs);
         try {
           const ready = await send("/" + item.occurrenceId + "/prepare", { body: { clipVersion: item.latestVersion }, timeout: 150_000 });
           if (!ready.ok || !here()) continue;
@@ -75,7 +78,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
             latestVersion: item.latestVersion });
           if (result.ok) listed = listed?.map(other => other.occurrenceId === item.occurrenceId
             ? { occurrenceId: other.occurrenceId, location: other.location, pinnedVersion: item.latestVersion, state: "current" } : other) ?? null;
-          else if (result.failure === "review") timed.set(key, "review");
+          else timed.set(key, result.failure === "review" ? "review" : now() + timedWaitMs);
         } catch { /* tried again later; the saved footage still plays */ }
       }
     } finally { takingUp = false; paint(); }
@@ -468,6 +471,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     unmount(redrawing) {
       if (!mounted) return;
       if (!redrawing) {
+        window.clearTimeout(timedTimer);
         opening?.abort();
         opening = null;
         close(false);

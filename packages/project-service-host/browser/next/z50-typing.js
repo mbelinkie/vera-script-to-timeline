@@ -596,7 +596,11 @@ export function createEdits({ document, status, remount }) {
       if (!owner?.read().writable || !edits.canTakeUpTimed) return { ok: false };
       const result = await owner.takeUpTimed(use);
       // A shared script draws the save when it arrives, around whatever is being typed.
-      if (result.ok && owner === writer && !owner.live) await redraw();
+      if (result.ok && owner === writer && !owner.live) {
+        // They may have clicked into a row while this was saving.
+        const prose = editableProse(document.activeElement);
+        await redraw(prose ? { rowId: prose.getAttribute("data-prose"), offset: caretOffset(prose, document.getSelection()) ?? 0 } : null);
+      }
       return result;
     },
     async bindFootage(basis, owner, focus) {

@@ -120,6 +120,9 @@ describe("changed Research range routes", () => {
       await json(await own.browser(`${path}/prepare`, { clipVersion: 4 }), 404);
       await json(await own.browser(`${path}/timed`, save(before)), 404);
       expect(await own.head()).toEqual(before);
+      // Footage a build would refuse never replaces footage that works.
+      await own.media("sound-too-early");
+      await json(await own.browser(`${path}/timed`, save(before)), 422);
       await own.media("ok");
       await json(await own.browser(`${path}/prepare`, { clipVersion: 4 }));
       expect(await own.head()).toEqual(before);

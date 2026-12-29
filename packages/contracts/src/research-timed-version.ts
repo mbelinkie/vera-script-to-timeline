@@ -6,14 +6,19 @@ import { transcriptResearchClipV2 } from "./research-plain-clip.js";
 
 /**
  * Research has no marker for this, so it is recognized by what stays: the very next version of the same clip,
- * the same words between the same two segments, on a newer transcript. Only the edges may have moved.
+ * the same words between the same two segments, on a newer transcript. Timing moves an edge only where the clip
+ * had no padding, and then exactly onto the timed word; any other move of an edge is a person's.
  * A second change in between could be a person's, so anything later is left to the ordinary review.
  */
 export function isTimedVersionV2(saved: ResearchClipSnapshotV2, latest: ResearchClipSnapshotV2): boolean {
   const rest = (pin: ResearchClipSnapshotV2) =>
     ({ ...pin, clipVersion: 0, updatedAt: "", loggedSelection: null });
   const before = saved.loggedSelection, after = latest.loggedSelection;
-  return latest.clipVersion === saved.clipVersion + 1 && sameAuthoringJsonV2(rest(saved), rest(latest)) &&
+  const start = after.exportStartMs === before.exportStartMs ||
+    before.exportStartMs === before.transcriptStartMs && after.exportStartMs === after.transcriptStartMs;
+  const end = after.exportEndMs === before.exportEndMs ||
+    before.exportEndMs === before.transcriptEndMs && after.exportEndMs === after.transcriptEndMs;
+  return start && end && latest.clipVersion === saved.clipVersion + 1 && sameAuthoringJsonV2(rest(saved), rest(latest)) &&
     before.timingPrecision !== "word" && before.trackId !== after.trackId &&
     after.transcriptVersion > before.transcriptVersion && before.text === after.text &&
     before.firstSegmentId === after.firstSegmentId && before.lastSegmentId === after.lastSegmentId;
@@ -30,7 +35,7 @@ export interface TimedCutV2 { binding: ResearchFrameBindingV2; sameFrameRate: bo
  * Move one saved use to the timed version, keeping what it plays. Null leaves it to the ordinary review.
  *
  * Trims are frames of one cut. When the logged edges did not move, the new cut has the same frames and every
- * trim still fits. When they did, a trim would play different footage, so only an untrimmed wordless use follows.
+ * trim still fits. When they did, a trim would play different footage, so only a use that plays its whole clip follows.
  * Without `cut`, answers whether the use could follow, before its new cut exists.
  */
 export function takeUpTimedVersionV2(document: ScriptDocumentV2, occurrenceId: string,
@@ -41,7 +46,8 @@ export function takeUpTimedVersionV2(document: ScriptDocumentV2, occurrenceId: s
 
   function swap(owner: Pick<VisualOnlyAdditionalV2, "researchClip" | "frameBinding">,
     payload: VisualOnlyAdditionalV2["payload"] | NarratedVisualPayloadV2,
-    timing: { selectedSourceRange?: { startFrame: number; durationFrames: number } }, wholeClip: boolean): void {
+    timing: { selectedSourceRange?: { startFrame: number; durationFrames: number };
+      sourceUsage?: NarratedVisualPayloadV2["sourceUsage"] }, wholeClip: boolean): void {
     found++;
     const saved = transcriptResearchClipV2(owner.researchClip), old = owner.frameBinding;
     const page = payload.youtubePresentation;
@@ -60,6 +66,7 @@ export function takeUpTimedVersionV2(document: ScriptDocumentV2, occurrenceId: s
           !sameFrames && !(wholeClip && untrimmed)) { fits = false; return; }
       if (range && !sameFrames) timing.selectedSourceRange = { startFrame: binding.loggedStartFrame,
         durationFrames: binding.loggedEndFrame - binding.loggedStartFrame };
+      if (!sameFrames && timing.sourceUsage) timing.sourceUsage = { ...timing.sourceUsage, sourceInFrame: binding.loggedStartFrame };
       source.mediaReferenceId = binding.mediaReferenceId;
       owner.frameBinding = structuredClone(binding);
     } else if (timing.selectedSourceRange) { fits = false; return; }
@@ -88,7 +95,7 @@ export function takeUpTimedVersionV2(document: ScriptDocumentV2, occurrenceId: s
       let pictures = 0;
       for (const slot of sequence?.slots ?? []) {
         if (slot.kind !== "content" || slot.payload.kind !== "visual" || !mirrored && !is(slot.payload.payloadId)) continue;
-        swap(slot.payload, slot.payload, slot.payload, false);
+        swap(slot.payload, slot.payload, slot.payload, slot.playoutPolicy === "complete_logged_clip");
         slot.version++;
         pictures++;
       }

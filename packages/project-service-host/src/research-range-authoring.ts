@@ -302,6 +302,8 @@ export async function handleResearchRange(request: Request, path: string, ports:
       const [next, old] = await Promise.all([resolve(latest), use?.binding ? resolve(pinned) : null]);
       if (old && !isDeepStrictEqual(old.binding, use!.binding)) return reply(409, { error: "version_conflict" });
       const rate = (resolved: typeof next) => resolved.descriptor.sourceFrameMap.decodedPackageFrameRate;
+      // A build would refuse the new cut's sound, so the footage that works stays until a person decides.
+      if (soundStartsTooEarlyForBuild(next.descriptor)) return reply(422, { error: "timed_version_needs_review" });
       cut = { binding: next.binding, sameFrameRate: !old || isDeepStrictEqual(rate(old), rate(next)) };
     } catch (error) { return mediaRefusal(error); }
     if (!takeUpTimedVersionV2(head.document, occurrenceId, latest, cut)) return reply(422, { error: "timed_version_needs_review" });

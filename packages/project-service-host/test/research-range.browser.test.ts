@@ -162,6 +162,20 @@ it("waits to take up timed words while someone is typing in a local script", asy
   }, f => f.change(loggedRange));
 }, 60_000);
 
+it("takes up timed words by itself once the caret leaves a local script", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    await caret(page, (await f.head()).document.activeDraft.blocks[1]!.id, 0);
+    f.change(timedRange());
+    const listed = page.waitForResponse(response => response.url().endsWith("/research-choices"));
+    await page.waitForTimeout(5100);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await listed;
+    expect(await pinned(f)).toEqual([3, 96]);
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await expect.poll(() => pinned(f), { timeout: 30_000 }).toEqual([4, 96]);
+  }, f => f.change(loggedRange));
+}, 60_000);
+
 it("leaves the saved use alone when access is lost or the range changes again", async () => {
   await opened(sizes[0]!, async (page, f) => {
     const before = await f.head();
