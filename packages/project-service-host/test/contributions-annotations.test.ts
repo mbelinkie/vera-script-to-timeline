@@ -106,7 +106,7 @@ async function withFixture(width: number, height: number, exercise: (page: Page)
       const path = new URL(route.request().url()).pathname;
       if (path.endsWith(".js") || path.endsWith(".css")) {
         await route.fulfill({ contentType: path.endsWith(".js") ? "text/javascript" : "text/css",
-          body: await readFile(new URL("../browser" + path, import.meta.url), "utf8") });
+          body: await readFile(new URL("../browser/next" + path, import.meta.url), "utf8") });
       } else {
         await route.fulfill({ contentType: "text/html", body: `<!doctype html>
           <link rel="stylesheet" href="/contributions-annotations.css">
