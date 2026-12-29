@@ -1,8 +1,9 @@
 import { percentiles } from "../../../../scripts/long-script-network.mjs";
 import { differences, type Intent, type Person, type Row } from "./model.js";
+import type { OpeningFailure } from "./opening.js";
 
 export type Mode = "postgres" | "memory";
-export type Action = { id: number; kind: string; actor: Person; row?: string; ms: number; dispatched?: number; intents?: Intent[] };
+export type Action = { id: number; kind: string; actor: Person; row?: string; ms: number; dispatched?: number; intents?: Intent[]; target?: string };
 export type Timing = { kind: string; ms: number; elapsed: number; outcome: "observed" | "timeout"; action: Action };
 export type Finding = { kind: "words" | "structure" | "error"; ms: number; action?: Action; surface: string; detail: string; row?: string };
 export type Resource = { ms: number; hostRssMiB: number; browserRssMiB: number; liveStateBase64Length: number | null; postgres?: {
@@ -24,6 +25,7 @@ export class HeavyUseReport {
   readonly expectedOfflineErrors: { actor: Person; where: string; ms: number; detail: string; action?: Action }[] = [];
   readonly timings: Timing[] = [];
   readonly resources: Resource[] = [];
+  readonly openingFailures: OpeningFailure[] = [];
   readonly socketFrames: { actor: Person; direction: "sent" | "received"; ms: number; bytes: number; message: string; actionId?: number }[] = [];
   readonly longTasks: { actor: Person; ms: number; durationMs: number }[] = [];
   readonly sorting: SortingRequest[] = [];
@@ -160,6 +162,8 @@ export class HeavyUseReport {
     lines.push("", "The JSON artifact contains all timings, errors (including planned disconnections), discrepancies, input intents and resource samples.",
       "Edit timings start at input dispatch. Render times come from each browser. Durable acknowledgements come from numbered live socket updates or a matching saved Extras receipt. Offline typing includes time spent disconnected.",
       "Frame bytes are WebSocket payload bytes. PostgreSQL sessions and locks are sampled for the server pool. Client-side pool queue depth is unavailable.", "");
+    if (this.openingFailures.length) lines.push(
+      `**${this.openingFailures.length} failed openings.** See \`openingFailures\` in \`results.json\` for each attempt and both pages' diagnostics and screenshot paths.`, "");
     return lines.join("\n");
   }
 }

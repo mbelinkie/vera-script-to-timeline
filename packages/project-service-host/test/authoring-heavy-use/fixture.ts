@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { ProjectCommentService } from "@vera/project-documents";
-import { chromium, type Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { longScript } from "../../../../scripts/long-script.mjs";
 import { extrasDocumentFor } from "../../../project-documents/test/helpers.js";
 import { accountFixture } from "../account-fixture.js";
@@ -108,9 +108,9 @@ export async function heavyUseFixture(mode: Mode) {
   const comments = pg?.comments ?? new ProjectCommentService(memory!.pool, memory!.auth);
   const saved = () => service.getDocument(projectId, principal("owner"));
   const readComments = () => comments.getComments(projectId, principal("owner"));
-  const browsers: Awaited<ReturnType<typeof chromium.launch>>[] = [];
+  const browsers = new Map<Person, Browser>();
   const stop = async () => {
-    try { await Promise.all(browsers.map(browser => browser.close())); }
+    try { await Promise.all([...browsers.values()].map(browser => browser.close())); }
     finally { await (pg?.stop() ?? memory!.stop()); }
   };
   try {
@@ -131,11 +131,10 @@ export async function heavyUseFixture(mode: Mode) {
         commentRevision = receipt.commentRevision;
       }
     }
-    const open = async (who: Person, prepare: (page: Page) => Promise<void>) => {
-      const query = "&panel=stash" + (who === "owner" ? "&stash-view=script" : "");
+    const open = async (who: Person, query: string, prepare: (page: Page) => Promise<void>) => {
       if (pg) return await pg.open(who, query, undefined, async page => { await prepare(page); await watchSockets(page); });
-      const browser = await chromium.launch();
-      browsers.push(browser);
+      const browser = browsers.get(who) ?? await chromium.launch();
+      browsers.set(who, browser);
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       await context.addCookies([{ name: "qa_account", value: memory!.cookies[who]!.slice("qa_account=".length),
         url: memory!.origin, httpOnly: true, sameSite: "Strict" }]);

@@ -62,4 +62,6 @@ jobs:
         if: always()
         with:
           name: authoring-heavy-use
-          path: ${{ runner.temp }}/authoring-heavy-use/results.json
+          path: |
+            ${{ runner.temp }}/authoring-heavy-use/results.json
+            ${{ runner.temp }}/authoring-heavy-use/openings/*.png

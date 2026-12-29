@@ -95,12 +95,13 @@ export async function watch(page: Page, actor: Person, report: HeavyUseReport, c
   page.on("crash", () => error("page", "Chromium page crashed"));
   page.on("console", message => { if (message.type() === "error") error("console", message.text()); });
   page.on("dialog", dialog => { void dialog.accept().catch((problem: unknown) => error("dialog", problem)); });
-  type RequestStart = { action: Action | undefined; navigation: number; sorting?: SortingRequest };
+  type RequestStart = { action: Action | undefined; navigation: number; ms: number; status?: number; sorting?: SortingRequest };
   const started = new WeakMap<Request, RequestStart>();
+  const pending = new Map<Request, RequestStart>();
   let navigation = 0;
   page.on("request", request => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigation++;
-    const info: RequestStart = { action: current(), navigation };
+    const info: RequestStart = { action: current(), navigation, ms: report.now() };
     if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/sorting-trial")) {
       try {
         const { action: operation, operations } = request.postDataJSON() as {
@@ -115,9 +116,11 @@ export async function watch(page: Page, actor: Person, report: HeavyUseReport, c
       }
     }
     started.set(request, info);
+    pending.set(request, info);
   });
   page.on("response", response => {
     const request = response.request(), info = started.get(request);
+    if (info) info.status = response.status();
     if (info?.sorting) {
       info.sorting.status = response.status();
       info.sorting.durationMs = report.now() - info.sorting.ms;
@@ -140,12 +143,14 @@ export async function watch(page: Page, actor: Person, report: HeavyUseReport, c
     }
   });
   page.on("requestfailed", request => {
+    pending.delete(request);
     const info = started.get(request), failure = request.failure()?.errorText;
     if (failure === "net::ERR_ABORTED" && request.method() === "GET" && info && info.navigation !== navigation &&
         ["script", "stylesheet", "image", "font"].includes(request.resourceType())) return;
     if (info?.sorting) info.sorting.durationMs = report.now() - info.sorting.ms;
     error("request", request.method() + " " + new URL(request.url()).pathname + " " + String(failure), info?.action);
   });
+  page.on("requestfinished", request => { pending.delete(request); });
   page.on("websocket", socket => {
     if (!BROWSER_COLLABORATION_PATH.test(new URL(socket.url()).pathname)) return;
     socket.on("socketerror", problem => error("WebSocket", problem));
@@ -162,6 +167,9 @@ export async function watch(page: Page, actor: Person, report: HeavyUseReport, c
     });
     observer.observe({ type: "longtask", buffered: true });
   });
+  return () => [...pending].map(([request, info]) => ({
+    url: request.url(), method: request.method(), type: request.resourceType(), ms: info.ms, status: info.status,
+  }));
 }
 
 export async function prepareTyping(page: Page, row: string, edge: "start" | "end") {
@@ -177,7 +185,8 @@ export async function rowMenu(page: Page, row: string, action: "delete" | "stash
   dispatch();
   await button.click({ noWaitAfter: true });
 }
-export async function moveRows(page: Page, moves: { row: string; before: string }[], dispatch: () => void) {
+export async function moveRows(page: Page, moves: { row: string; before: string }[], dispatch: () => void,
+  reopen: (url: string) => Promise<unknown>) {
   const from = page.url();
   try {
     await page.locator("[data-z56-sort]").dispatchEvent("click");
@@ -199,8 +208,7 @@ export async function moveRows(page: Page, moves: { row: string; before: string 
     await page.locator("[data-oback]").waitFor({ state: "detached", timeout: 12_000 });
   } catch (error) {
     if (new URL(page.url()).searchParams.has("z56-state")) {
-      await page.goto(from, { waitUntil: "commit" });
-      await page.locator(ready).waitFor();
+      await reopen(from);
     }
     throw error;
   }
@@ -227,14 +235,12 @@ export async function deleteUndo(page: Page, deleted: boolean, previous: Awaited
   return true;
 }
 
-export async function useStash(page: Page, script: boolean) {
-  const url = new URL(page.url()), from = url.href;
+export function stashAddress(page: Page, script: boolean) {
+  const url = new URL(page.url());
   url.searchParams.set("panel", "stash");
   if (script) url.searchParams.set("stash-view", "script");
   else url.searchParams.delete("stash-view");
-  if (from === url.href) return;
-  await page.goto(url.href, { waitUntil: "commit" });
-  await page.locator(ready).waitFor();
+  return url.href;
 }
 export async function readStatus(page: Page) {
   const message = await status(page);

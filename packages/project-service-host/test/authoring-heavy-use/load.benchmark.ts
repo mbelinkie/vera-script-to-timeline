@@ -5,12 +5,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Page } from "playwright";
 import { isDeepStrictEqual } from "node:util";
 import { it } from "vitest";
-import { deleteUndo, moveRows, prepareTyping, readStatus, ready, rendered, rowMenu, undoHead, useStash, visibleScript, watch, type Acks, type Render } from "./actors.js";
+import { deleteUndo, moveRows, prepareTyping, readStatus, ready, rendered, rowMenu, stashAddress, undoHead, visibleScript, watch, type Acks, type Render } from "./actors.js";
 import { heavyUseFixture } from "./fixture.js";
 import { authoredScript, matches, sameSnapshot, scriptOf } from "./projection.js";
 import { missingAuthors, observe, recordEdit, recordSavedWords, sampleResources, settleReload, within } from "./measure.js";
 import { people, ScriptModel, seeded, type Intent, type Person, type Script } from "./model.js";
 import { HeavyUseReport, requiredScenarios, type Action } from "./report.js";
+import { Openings } from "./opening.js";
 
 const mode = process.env.VERA_HEAVY_USE_MODE ?? "postgres";
 const minutes = Number(process.env.VERA_HEAVY_USE_MINUTES ?? 60);
@@ -36,7 +37,8 @@ class Run {
   readonly lastStatus: Partial<Record<Person, string>> = {};
   private readonly pick = seeded(seed);
 
-  constructor(readonly host: Fixture, readonly pages: Record<Person, Page>, readonly report: HeavyUseReport, readonly acks: Record<Person, Acks>) {
+  constructor(readonly host: Fixture, readonly pages: Record<Person, Page>, readonly report: HeavyUseReport,
+    readonly acks: Record<Person, Acks>, private readonly openings: Openings) {
     this.model = new ScriptModel(host.initial);
   }
 
@@ -206,7 +208,7 @@ class Run {
     const moves = [0, 2, 4].map(i => ({ row: rows[i + 1]!, before: rows[i]! }));
     await this.check([await this.attempt("moving", actor, moves[0]!.row, async (_action, dispatch) => {
       await moveRows(this.pages[actor], moves, () => dispatch(
-        moves.map(move => ({ kind: "move", ...move })), { positions: moves }));
+        moves.map(move => ({ kind: "move", ...move })), { positions: moves }), url => this.reopen(actor, url));
     }, { timeout: editWait })], editWait);
   }
 
@@ -232,7 +234,7 @@ class Run {
     if (stash) {
       await this.check([removed]);
       await this.check([await this.attempt("restore", actor, row, async (_action, dispatch) => {
-        await useStash(page, true);
+        await this.useStash(actor, true);
         const button = page.locator(`[data-xrestore="${row}"]`);
         await button.click({ trial: true });
         dispatch([{ kind: "restore", row, before }]);
@@ -257,7 +259,7 @@ class Run {
     let placed = false, previousUndo: string | null = null;
     const undo = page.locator("[data-undo]");
     const place = await this.attempt("place clip", actor, row, async (_action, dispatch) => {
-      await useStash(page, false);
+      await this.useStash(actor, false);
       previousUndo = await undo.getAttribute("title");
       await page.locator(`[data-more="${row}"]`).click();
       await page.locator('[data-sact="place"]').click();
@@ -299,19 +301,37 @@ class Run {
     })]);
   }
 
-  async reload(actor: Person) {
-    let opened = false;
-    const trial = await this.attempt("open", actor, undefined, async (action, dispatch) => {
-      dispatch();
-      try {
-        await this.pages[actor].reload({ waitUntil: "commit" });
+  private async reopen(actor: Person, url: string,
+    navigate = () => this.pages[actor].goto(url, { waitUntil: "commit" })): Promise<Trial> {
+    const parent = this.current[actor];
+    const attempt = async () => {
+      const action = this.action("open", actor);
+      const opened = await this.openings.attempt(action, url, async () => {
+        await navigate();
         await this.pages[actor].locator(ready).waitFor();
-        opened = true;
-      } finally {
-        this.report.timing("open", action, action.dispatched!, opened);
-      }
-    });
-    return { ...trial, opened };
+      });
+      return { action, opened };
+    };
+    try {
+      const first = await attempt();
+      return first.opened ? first : await attempt();
+    } finally {
+      if (parent) this.current[actor] = parent;
+      else delete this.current[actor];
+    }
+  }
+
+  private async useStash(actor: Person, script: boolean) {
+    const page = this.pages[actor], from = page.url(), target = stashAddress(page, script);
+    if (from === target && await within(page.locator(ready).isVisible(), initialWait).catch(() => false)) return;
+    if ((await this.reopen(actor, target)).opened) return;
+    if (from !== target) await this.reopen(actor, from);
+    throw new Error("Could not open the requested Stash view");
+  }
+
+  async reload(actor: Person) {
+    const page = this.pages[actor];
+    return this.reopen(actor, page.url(), () => page.reload({ waitUntil: "commit" }));
   }
 
   async cycle(deadline: number, first: boolean) {
@@ -343,6 +363,7 @@ class Run {
 
 it("measures two signed-in authors working on the same long script", async () => {
   const report = new HeavyUseReport(seed, minutes, mode);
+  const openings = new Openings(report, output);
   const load = { first: 0, last: 0 };
   console.info(`Authoring heavy use: seed=${seed}, mode=${mode}, minutes=${minutes}`);
   let host: Fixture | undefined, run: Run | undefined, timer: NodeJS.Timeout | undefined;
@@ -352,18 +373,36 @@ it("measures two signed-in authors working on the same long script", async () =>
     host = await heavyUseFixture(mode);
     const current: Partial<Record<Person, Action>> = {};
     const acks: Record<Person, Acks> = { owner: new Map(), editor: new Map() };
-    const open = async (who: Person) => {
+    const open = async (who: Person, query: string) => {
       const action = current[who] = report.action("open", who);
-      action.dispatched = action.ms;
-      const page = await host!.open(who, async browser => {
-        browser.setDefaultTimeout(15_000);
-        await watch(browser, who, report, () => run?.current[who] ?? current[who], () => run?.disconnected.has(who) ?? false, acks[who]);
+      let prepared = false;
+      const opened = await openings.attempt(action, query, async () => {
+        await host!.open(who, query, async page => {
+          page.setDefaultTimeout(15_000);
+          const requests = await watch(page, who, report, () => run?.current[who] ?? current[who], () => run?.disconnected.has(who) ?? false, acks[who]);
+          await openings.watch(who, page, requests);
+          prepared = true;
+        });
       });
-      report.timing("open", action, action.ms, true);
-      return page;
+      if (!prepared) throw new Error("Could not prepare the browser for " + who);
+      return opened;
     };
-    const [owner, editor] = await Promise.all([open("owner"), open("editor")]);
-    run = new Run(host, { owner, editor }, report, acks);
+    const scriptView = "&panel=stash&stash-view=script";
+    const openingViews = { owner: scriptView, editor: "&panel=stash" };
+    const opened = await Promise.all(people.map(who => open(who, openingViews[who])));
+    for (const [index, who] of people.entries()) {
+      if (opened[index]) continue;
+      // Retry after the other author has finished opening. If Notes still
+      // blocks opening the script, try the From the script view on its own.
+      for (const query of new Set([openingViews[who], scriptView])) {
+        await within(openings.pages[who]!.page.context().close(), editWait);
+        delete openings.pages[who];
+        opened[index] = await open(who, query);
+        if (opened[index]) break;
+      }
+    }
+    if (opened.some(value => !value)) throw new Error("The authors could not start work after opening retries");
+    run = new Run(host, { owner: openings.pages.owner!.page, editor: openings.pages.editor!.page }, report, acks, openings);
     const resources = () => {
       inFlight ??= within(sampleResources(report.now(), host!.liveStateLength, host?.pgStats), initialWait).then(sample => { report.resources.push(sample); })
         .catch((error: unknown) => report.error("resource sampler", error)).finally(() => { inFlight = undefined; });
