@@ -436,14 +436,15 @@ it("adds no listeners or requests however often views are opened and closed", as
     const page = await open("owner");
     await page.addInitScript(() => {
       // Identify requests made by an interval tick without hiding reads made by view mounts.
-      const schedule = window.setInterval.bind(window), send = window.fetch.bind(window);
+      const browserWindow: Window = window;
+      const schedule = browserWindow.setInterval.bind(browserWindow), send = window.fetch.bind(window);
       let intervalTick: string | undefined;
-      window.setInterval = (handler, delay, ...args: unknown[]) => {
+      browserWindow.setInterval = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
         if (typeof handler !== "function" || delay !== 5_000) return schedule(handler, delay, ...args);
         let tick = 0;
         const timer = schedule(() => {
           intervalTick = timer + ":" + ++tick;
-          try { Reflect.apply(handler, window, args); } finally { intervalTick = undefined; }
+          try { Reflect.apply(handler, browserWindow, args); } finally { intervalTick = undefined; }
         }, delay);
         return timer;
       };
