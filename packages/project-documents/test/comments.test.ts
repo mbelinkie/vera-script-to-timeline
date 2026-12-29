@@ -843,3 +843,48 @@ describe("deleting your own comments (#1351)", () => {
     expect(await h.comments.getComments(h.projectId, h.owner)).toMatchObject({ documentRevision: 1, threads: [] });
   });
 });
+
+it("persists a graphic event comment and reattachment label without granting Viewer editing authority", async () => {
+  const h = await setup();
+  const document = structuredClone(h.document);
+  const row = document.activeDraft.blocks[0] as NarrationBlockV2;
+  const event: NarrationBlockV2["overlayEvents"][number] = {
+    id: id(), version: 1,
+    payload: { kind: "visual", payloadId: id(), pictureKind: "graphic",
+      source: { kind: "graphic_revision", graphicId: id(), revisionId: id() },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+    timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {
+      blockId: row.id, tokenId: row.tokens[0]!.id, affinity: "before",
+      quotedWord: row.tokens[0]!.value, anchorVersion: row.version } } },
+  };
+  row.overlayEvents.push(event);
+  const save = (document: ScriptDocumentV2, expectedRevision: number) => h.service.putDocument(h.projectId, h.owner, {
+    expectedRevision, clientMutationId: id(), document,
+  });
+  await save(document, 0);
+  const anchor: CommentAnchorV2 = { kind: "card", blockId: row.id, cardId: event.id };
+  const original = create(anchor);
+  await operation(h, h.viewer, 0, original);
+  if (event.payload.kind !== "visual") throw new Error("Expected graphic payload");
+  await expect(operation(h, h.viewer, 1, create({ ...anchor, cardId: event.payload.payloadId }))).rejects.toMatchObject({ status: 400 });
+  const session = createRowEditSessionV2(document);
+  const removed = session.apply({ kind: "edit_row", rowId: row.id, row: { ...row, overlayEvents: [] } });
+  expect(removed.ok).toBe(true);
+  await save(removed.document, 1);
+  const read = () => new ProjectCommentService(h.pool, h.auth).getComments(h.projectId, h.viewer);
+  expect((await read()).threads[0]!.attachment).toMatchObject({ anchor, status: "stale" });
+  const restored = session.undo();
+  expect(restored.ok).toBe(true);
+  // A deliberately non-identical restore leaves the old discussion orphaned.
+  (restored.document.activeDraft.blocks[0] as NarrationBlockV2).notes.push("Independent edit");
+  await save(restored.document, 2);
+  const before = await read();
+  expect(before.threads[0]!.attachment.status).toBe("stale");
+  const reattach = { kind: "reattach", threadId: original.threadId, anchor };
+  await expect(operation(h, h.viewer, before.commentRevision, reattach)).rejects.toMatchObject({ status: 403 });
+  await operation(h, h.editor, before.commentRevision, reattach);
+  const after = await read();
+  expect(after.threads[0]!.attachment).toMatchObject({ anchor, status: "attached" });
+  expect(after.threads[0]!.history.at(-1)).toMatchObject({ targetLabel: "“Graphic”" });
+  expect(after.threads[0]!.messages).toEqual(before.threads[0]!.messages);
+});

@@ -2866,8 +2866,13 @@ function productionNoteFrame(
     return blocks[index]?.type === "section" ? nextStart(index) : rowStart(anchor.blockId);
   }
   if (anchor.kind === "card") {
+    const block = blocks.find(candidate => candidate.id === anchor.blockId);
+    const overlay = block?.type === "narration" && block.overlayEvents.some(event =>
+      event.id === anchor.cardId && event.payload.kind === "visual" && event.payload.pictureKind === "graphic");
     const starts = events.filter(({ provenance }) => provenance.blockId === anchor.blockId &&
-      (provenance.slotId === anchor.cardId || provenance.payloadId === anchor.cardId)).map((event) => event.recordRange.startFrame);
+      (overlay ? provenance.overlayEventId === anchor.cardId :
+        provenance.slotId === anchor.cardId || provenance.overlayEventId === null && provenance.payloadId === anchor.cardId))
+      .map((event) => event.recordRange.startFrame);
     return starts.length ? Math.min(...starts) : null;
   }
   const row = rows.find((candidate): candidate is TimedRow => candidate.kind === "narration" && candidate.block.id === anchor.blockId);

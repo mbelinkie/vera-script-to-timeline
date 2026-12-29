@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
@@ -293,8 +294,23 @@ it("Researcher reads and comments without a lease, cannot change thread status, 
   } finally { await h.stop(); }
 }, 45_000);
 
-it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer creation without a lease", async () => {
-  const h = await accountFixture();
+it.each(["primary", "graphic overlay"] as const)("card discussion uses the acknowledged %s and allows Viewer creation without a lease", async kind => {
+  const { document: seed } = JSON.parse(readFileSync(new URL(
+    "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+  const seedRow = seed.activeDraft.blocks[0];
+  if (seedRow?.type !== "narration") throw new Error("Expected fixture narration");
+  const eventId = randomUUID(), payloadId = randomUUID();
+  if (kind === "graphic overlay") seedRow.overlayEvents.push({
+    id: eventId, version: 1,
+    payload: { kind: "visual", pictureKind: "graphic", payloadId,
+      source: { kind: "graphic_revision", graphicId: randomUUID(), revisionId: randomUUID() },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" },
+    timing: { kind: "timed", durationMs: 1000, start: { kind: "word", anchor: {
+      blockId: seedRow.id, tokenId: seedRow.tokens[0]!.id, affinity: "before",
+      quotedWord: seedRow.tokens[0]!.value, anchorVersion: seedRow.version } } },
+  });
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, seed);
   const client = new CollaborationClient();
   let socket: Awaited<ReturnType<typeof connectCollaborationSocket>> | undefined;
   try {
@@ -319,7 +335,7 @@ it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer 
     if (row?.type !== "narration") throw new Error("Expected a narration row");
     const slot = row.primaryVisualSequence?.slots.find(s => s.kind === "content");
     if (slot?.kind !== "content") throw new Error("Expected a content slot");
-    const anchor: CommentAnchorV2 = { kind: "card", blockId: row.id, cardId: slot.id };
+    const anchor: CommentAnchorV2 = { kind: "card", blockId: row.id, cardId: kind === "graphic overlay" ? eventId : slot.id };
     const capture = await captureLiveCommentAnchor(client.doc, client.status!, anchor);
     if (!capture) throw new Error("Missing acknowledged capture");
     expect(capture).not.toHaveProperty("liveText");
@@ -328,7 +344,7 @@ it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer 
       mentionActorIds: [], anchor, anchorCapture: capture };
     const input = { expectedCommentRevision: 0, clientMutationId: randomUUID(), operation };
     expect((await submit(input, "outsider")).status).toBe(403);
-    const missing: CommentAnchorV2 = { ...anchor, cardId: randomUUID() };
+    const missing: CommentAnchorV2 = { ...anchor, cardId: kind === "graphic overlay" ? payloadId : randomUUID() };
     expect((await submit({ ...input, operation: { ...operation, anchor: missing,
       anchorCapture: { ...capture, anchor: missing } } })).status).toBe(400);
     const stale = await submit({ ...input, operation: { ...operation,

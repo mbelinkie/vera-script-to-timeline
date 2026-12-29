@@ -125,7 +125,7 @@ export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSetti
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
   "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
-  "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb", "renderPresets",
+  "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb", "quoteTemplateProjectRevisionId", "renderPresets",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -227,7 +227,8 @@ export function settingValue(doc: ProjectSettings | null, key: ProjectSettingKey
     });
   }
   if (doc.schemaVersion === "authoring-project-settings/v1") {
-    return key === "visualOnlyStillDurationMs" || key === "imageMotionDefault" || key === "hideEncodedBars"
+    return key === "visualOnlyStillDurationMs" || key === "imageMotionDefault" || key === "hideEncodedBars" ||
+      key === "quoteTemplateProjectRevisionId"
       ? structuredClone(doc[key] ?? null) : null;
   }
   return structuredClone(doc[key] ?? null);
