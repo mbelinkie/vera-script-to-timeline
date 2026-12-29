@@ -117,3 +117,8 @@ test("a retained unavailable debt cannot be laundered into a contextual exceptio
   changed.unavailableConditions[row.id] = row.sites;
   assert.throws(() => assertCoverageRetained(manifest, changed), /unavailable debt became a contextual exception/);
 });
+
+test("#2225 the screen-closure rule stays in the fidelity README", async () => {
+  const readme = (await readFile(new URL("../../design/fidelity/README.md", import.meta.url), "utf8")).replace(/[*\s]+/gu, " ");
+  assert.match(readme, /A screen ticket closes only when its controls work, or every genuinely unfinished control has a specific open implementation\/bug issue/u);
+});

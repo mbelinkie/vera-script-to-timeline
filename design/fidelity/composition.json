@@ -400,7 +400,7 @@
       "id": "header.research",
       "area": "header-navigation",
       "control": "Switch to Research",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1133",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2460",
       "sites": [
         "z10-header.js#renderHeader"
       ]
@@ -589,7 +589,7 @@
       "id": "script.card.graphic.open",
       "area": "cards-clips",
       "control": "Open a placed Quote Box or other graphic card",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2249",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2461",
       "sites": [
         "z33-graphics.js#createGraphicCard"
       ]
@@ -760,7 +760,7 @@
       "id": "script.picker.open-research",
       "area": "cards-clips",
       "control": "Open in VERA Research, in the Add visual picker",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1257",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2460",
       "sites": [
         "z51-library-picker.js#refresh"
       ]

@@ -43,6 +43,18 @@ test("runtime collection discovers new marker families, alternate wording and hi
   assert.deepEqual(actual[4].markers, ["aria-description", "data-next-unwired"]);
   assert.deepEqual(actual[5].markers, ["aria-describedby"]);
 });
+test("runtime collection reads plain visible words, with their control's identity, but not a tooltip's own", t => {
+  globalThis.getComputedStyle = () => ({ visibility: "visible" });
+  t.after(() => { delete globalThis.getComputedStyle; });
+  const words = (text, attrs = {}, ancestors = {}) => ({ ...element(attrs, true, ancestors, text, "SPAN"), childNodes: [{ nodeType: 3, textContent: text }] });
+  const owner = { "[data-unavailable-control], [data-unavailable-condition]": element({ "data-unavailable-control": "script.card.menu" }) };
+  const found = collectUnavailable({ querySelectorAll: () => [
+    words("Not available yet in this view", {}, owner), words("Not available yet"),
+    words("Not available yet", { role: "tooltip" }), words("The words not available yet came up in the script."),
+  ] });
+  assert.deepEqual(found.map(item => [item.markers, item.debt]), [[["text"], "script.card.menu"], [["text"], null]]);
+  assert.throws(() => matchUnavailable([found[1]], manifest, "picker"), /exactly one stable unavailable identity required/u);
+});
 const occurrence = (debt, condition = null) => ({ markers: ["data-z99-unwired"], debt, condition, tag: "button", visible: false });
 function collected(attrs, ancestors = {}, textContent = "", tagName = "BUTTON") {
   const old = globalThis.getComputedStyle;

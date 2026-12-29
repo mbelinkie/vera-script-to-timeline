@@ -159,6 +159,9 @@ async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixtu
   await page.keyboard.press("Escape");
   await rowRoot.locator("[data-addvisual]").click();
   await record("add-menu", menu + " [role=menuitem]");
+  await page.locator(menu + ' [data-z51-action="select:clip"]').click();
+  await record("footage-picker");
+  assert.ok(receipts.at(-1).controls.some(control => control.id === "script.picker.open-research"), "the picker's own status is collected");
   await page.keyboard.press("Escape");
   const wordless = saved.document.activeDraft.blocks.find(block => block.type === "visual_only" && block.state !== "excluded");
   assert.ok(wordless, "seeded wordless Add visual");

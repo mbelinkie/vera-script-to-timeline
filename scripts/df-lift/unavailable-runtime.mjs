@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 // mounted controls. Identity alone is stale after a controller wires a button.
 export function collectUnavailable(root = document) {
   const marker = /^(?:data-(?:z\d+|next)-unwired|data-ps-na|data-authoring-unavailable)$/u;
+  const label = /^not available yet(?: in this view)?[.!]?$/iu;
   const wording = /\bnot available yet[.!]?$/iu;
   // The marker/identity is the claim, not its evidence. Inspect the actual
   // control and raw controller/model facts separately. Facts are present on
@@ -150,12 +151,19 @@ export function collectUnavailable(root = document) {
         if (wording.test(content.trim().replace(/^["']|["']$/gu, ""))) marks.push("css" + pseudo);
       }
     }
+    // Plain visible words count too, unless they are a tooltip: its control names it instead.
+    let owner = el;
+    if (!marks.length && el.getAttribute("role") !== "tooltip" && !el.closest?.('[role="tooltip"]') &&
+        label.test([...el.childNodes ?? []].filter(node => node.nodeType === 3).map(node => node.textContent).join("").trim())) {
+      marks.push("text");
+      owner = el.closest?.("[data-unavailable-control], [data-unavailable-condition]") ?? el;
+    }
     marks.sort();
     if (!marks.length) continue;
-    const condition = el.getAttribute("data-unavailable-condition");
+    const condition = owner.getAttribute("data-unavailable-condition");
     result.push({
-      markers: marks, debt: el.getAttribute("data-unavailable-control"), condition,
-      ...(condition ? { predicate: predicateFor(el, condition) } : {}),
+      markers: marks, debt: owner.getAttribute("data-unavailable-control"), condition,
+      ...(condition ? { predicate: predicateFor(owner, condition) } : {}),
       // Use semantic manifest names in the receipt, not arbitrary script text,
       // comment snippets, dynamic titles, or element identifiers.
       tag: el.tagName.toLowerCase(),
@@ -186,7 +194,7 @@ export function matchUnavailable(occurrences, manifest, route) {
 
 export const runtimeViewports = ["1280x800", "1024x768"];
 export const runtimeRoutes = Object.freeze({
-  enrolled: ["script", "home-wired", "research-tip", "card-menu", "clip-menu", "still-menu", "change-menu", "add-menu", "wordless-add",
+  enrolled: ["script", "home-wired", "research-tip", "card-menu", "clip-menu", "still-menu", "change-menu", "add-menu", "footage-picker", "wordless-add",
     "selection-toolbar", "selection-menu", "graphic-menu", "sorting",
     "library-all", "library-footage", "library-quotes", "library-used", "library-unused",
     "stash", "stash-menu", "extras", "view-settings", "settings-members", "settings-general",
@@ -207,6 +215,7 @@ export const requiredRouteWitnesses = Object.freeze({
   "still-menu": menu + " [role=menuitem]",
   "change-menu": menu + '[aria-label="Change type"] [role=menuitem]',
   "add-menu": menu + " [role=menuitem]",
+  "footage-picker": "[data-z51-library-picker] [data-z51-picker-research]",
   "wordless-add": menu + " [role=menuitem]",
   "selection-toolbar": "[data-cmt-selbar] [data-cmt-selbtn]",
   "selection-menu": menu + ' [data-z51-action="select:graphic"]',
