@@ -1,0 +1,61 @@
+name: Authoring heavy use
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Whole minutes of load (1–75)
+        type: number
+        default: 60
+  pull_request:
+    paths:
+      - 'packages/project-service-host/test/authoring-heavy-use/**'
+      - '.github/workflows/authoring-heavy-use.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: authoring-heavy-use-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  authoring-heavy-use:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm install --prefer-offline --global npm@11.17.0
+      - run: npm ci --prefer-offline
+      - name: Install PostgreSQL and Chromium
+        run: |
+          sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
+          sudo apt-get update -q -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 postgresql
+          npx playwright install --with-deps chromium
+      - name: Run two-person load
+        env:
+          VERA_HEAVY_USE_MODE: postgres
+          VERA_HEAVY_USE_MINUTES: ${{ inputs.minutes || 60 }}
+          VERA_HEAVY_USE_OUTPUT: ${{ runner.temp }}/authoring-heavy-use
+        run: npm exec --workspace @vera/project-service-host -- vitest run --config test/authoring-heavy-use/vitest.config.ts
+      - name: Write job summary
+        if: always()
+        run: |
+          report="$RUNNER_TEMP/authoring-heavy-use/summary.md"
+          if [[ -f "$report" ]]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No heavy-use report was produced. See the setup and test logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: authoring-heavy-use
+          path: ${{ runner.temp }}/authoring-heavy-use/results.json

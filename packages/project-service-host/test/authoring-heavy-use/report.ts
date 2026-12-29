@@ -6,7 +6,7 @@ export type Action = { id: number; kind: string; actor: Person; row?: string; ms
 export type Timing = { kind: string; ms: number; elapsed: number; outcome: "observed" | "timeout"; action: Action };
 export type Finding = { kind: "words" | "structure" | "error"; ms: number; action?: Action; surface: string; detail: string; row?: string };
 export type Resource = { ms: number; hostRssMiB: number; browserRssMiB: number; postgres?: {
-  connections: number; active: number; idleInTransaction: number; locks: number; waitingLocks: number; deadlocks: number;
+  connections: number; active: number; idle: number; idleInTransaction: number; locks: number; waitingLocks: number; deadlocks: number;
 } };
 
 const tenMinutes = 10 * 60_000;
@@ -19,6 +19,7 @@ export class HeavyUseReport {
   readonly findings: Finding[] = [];
   readonly timings: Timing[] = [];
   readonly resources: Resource[] = [];
+  convergence?: Record<string, boolean | null>;
   private outstanding = new Map<string, string>();
 
   constructor(readonly seed: number, readonly minutes: number, readonly mode: Mode) {}
@@ -40,17 +41,22 @@ export class HeavyUseReport {
     this.timings.push({ kind, action, elapsed: began, ms: this.now() - began, outcome: observed ? "observed" : "timeout" });
   }
 
-  audit(surface: string, expected: readonly Row[], actual: readonly Row[], actions: readonly Action[], order = true) {
+  audit(surface: string, expected: readonly Row[], actual: readonly Row[], actions: readonly Action[], order = true, typed?: ReadonlyMap<string, Action>) {
     const diff = differences(expected, actual, order);
     const byRow = new Map(actions.map(action => [action.row, action]));
     const findings = new Map<string, Finding>();
-    const add = (key: string, kind: Finding["kind"], row: string, detail: string) => {
-      const action = byRow.get(row) ?? actions[0];
+    const add = (key: string, kind: Finding["kind"], row: string, detail: string, origin?: Action) => {
+      const action = byRow.get(row) ?? origin ?? actions[0];
       findings.set(surface + "/" + key, { kind, surface, row, detail, ms: this.now(), ...(action && { action }) });
     };
     for (const item of diff.mismatches) {
+      const sources = [...new Set([...item.missing, ...item.extra].flatMap(word => {
+        const action = typed?.get(word);
+        return action ? [action] : [];
+      }))];
+      const provenance = sources.map(action => ` #${action.id} ${action.kind}/${action.actor} at ${action.ms} ms`).join(",");
       add(item.row, item.missing.length || item.extra.length ? "words" : "structure", item.row,
-        `Missing: ${JSON.stringify(item.missing)}. Extra: ${JSON.stringify(item.extra)}. Expected ${JSON.stringify(item.expected)}. Observed ${JSON.stringify(item.actual)}.`);
+        `Missing: ${JSON.stringify(item.missing)}. Extra: ${JSON.stringify(item.extra)}. Expected ${JSON.stringify(item.expected)}. Observed ${JSON.stringify(item.actual)}.${provenance && " Typed by:" + provenance + "."}`, sources[0]);
     }
     for (const row of diff.extraRows) add(row.id + "/extra", "structure", row.id, `Unexpected or duplicate row: ${row.text}`);
     if (diff.order) add("order", "structure", diff.order.expected,
@@ -92,8 +98,16 @@ export class HeavyUseReport {
     lines.push("", "| Resource | Peak |", "| --- | ---: |",
       `| Host and test worker RSS (MiB) | ${peak(this.resources.map(sample => sample.hostRssMiB))} |`,
       `| Chromium process RSS total (MiB) | ${peak(this.resources.map(sample => sample.browserRssMiB))} |`,
-      ...(["connections", "active", "idleInTransaction", "locks", "waitingLocks", "deadlocks"] as const)
+      ...(["connections", "active", "idle", "idleInTransaction", "locks", "waitingLocks", "deadlocks"] as const)
         .map(key => `| PostgreSQL ${key} | ${peak(database.map(sample => sample[key]))} |`));
+    const workload = new Map<string, number>();
+    for (const action of this.actions) workload.set(action.kind, (workload.get(action.kind) ?? 0) + 1);
+    lines.push("", "**Actions attempted** · " + [...workload].map(([kind, count]) => `${kind} ${count}`).join(" · "));
+    if (this.convergence) {
+      lines.push("", "| Final script comparison | Match |", "| --- | --- |",
+        ...Object.entries(this.convergence).map(([name, match]) =>
+          `| ${name.replace(/[A-Z]/gu, letter => " " + letter.toLowerCase())} | ${match === null ? "unobserved" : match ? "yes" : "no"} |`));
+    }
     const count = (kind: Finding["kind"]) => this.findings.filter(item => item.kind === kind).length;
     lines.push("", `**${count("words")} text discrepancies · ${count("structure")} structural discrepancies · ${count("error")} errors · ${slow.length} slow actions**`,
       "", "| Result | Elapsed ms | Action / actor | Row | Detail |", "| --- | ---: | --- | --- | --- |");
@@ -107,7 +121,7 @@ export class HeavyUseReport {
     }
     for (const item of slow.slice(0, 10)) lines.push(`| slow | ${item.elapsed} | #${item.action.id} ${item.kind} / ${item.action.actor} | ${item.action.row ?? "—"} | ${item.ms} ms (${item.outcome}) |`);
     lines.push("", "The JSON artifact contains all timings, errors, discrepancies, input intents and resource samples.",
-      "Timing uses elapsed wall time. Early and late windows overlap on short runs. PostgreSQL sessions are sampled from the server's database role.", "");
+      "Timing uses elapsed wall time. Early and late windows overlap on short runs. PostgreSQL sessions and locks are sampled for the server pool. Client-side pool queue depth is unavailable.", "");
     return lines.join("\n");
   }
 }

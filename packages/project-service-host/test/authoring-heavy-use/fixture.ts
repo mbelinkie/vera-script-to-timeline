@@ -8,7 +8,7 @@ import { longScript } from "../../../../scripts/long-script.mjs";
 import { extrasDocumentFor } from "../../../project-documents/test/helpers.js";
 import { accountFixture } from "../account-fixture.js";
 import { THREADS } from "../comment-design.js";
-import { narration } from "../next-live-studio.js";
+import { narration, watchSockets } from "../next-live-studio.js";
 import { sharedNextHost } from "../shared-next-host.js";
 import { type Person, type Script } from "./model.js";
 import type { Mode, Resource } from "./report.js";
@@ -26,7 +26,7 @@ export function scriptOf(document: ScriptDocumentV2): Script {
   };
 }
 
-async function seed(projectId: string) {
+async function seed(projectId: string, documentId: string) {
   const full = longScript(300, 17);
   const medium = longScript(300, 24);
   const long = longScript(300, 32);
@@ -50,7 +50,7 @@ async function seed(projectId: string) {
     const [base, cutaway, back] = sequence.slots;
     if (base?.kind !== "content" || cutaway?.kind !== "content" || cutaway.boundaryBefore.kind !== "spoken_word" ||
         back?.kind !== "return") throw new Error("Missing bracket fixture");
-    const anchor = (at: number) => ({ ...back.inpoint, blockId: row.id, tokenId: row.tokens[at]!.id, quotedWord: row.tokens[at]!.value });
+    const anchor = (at: number) => ({ affinity: "before" as const, anchorVersion: 1, blockId: row.id, tokenId: row.tokens[at]!.id, quotedWord: row.tokens[at]!.value });
     sequence.id = row.primaryVisualSequence!.id;
     base.id = row.primaryVisualSequence!.slots[0]!.id;
     base.payload = { ...payload, payloadId: randomUUID() };
@@ -68,32 +68,39 @@ async function seed(projectId: string) {
   clipRow.payload = payload;
   const parkedNote = narration("The deck log records a second crossing as the fog begins to lift.");
   full.projectId = projectId;
+  full.id = documentId;
   full.activeDraft.blocks = [...rows, parkedNote, clipRow];
   // The implemented Extras storage is Stash. The reserved `extras` array must remain empty.
-  const parked = applyRowEditV2(full, 0, { kind: "stash_rows", rowIds: [parkedNote.id, clipRow.id], bundleId: randomUUID() });
-  if (!parked.ok) throw new Error(`Invalid heavy-use fixture: ${JSON.stringify(parked.diagnostics)}`);
-  return { document: parked.document, clipRow, rows };
+  for (const row of [parkedNote, clipRow]) {
+    const parked = applyRowEditV2(full, 0, { kind: "stash_rows", rowIds: [row.id], bundleId: randomUUID() });
+    if (!parked.ok) throw new Error(`Invalid heavy-use fixture: ${JSON.stringify(parked.diagnostics)}`);
+    Object.assign(full, parked.document);
+  }
+  return { document: full, clipRow, rows };
 }
+
+const appName = "vera-authoring-heavy-use";
 
 function catalogStats(h: Awaited<ReturnType<typeof sharedNextHost>>) {
   return async (): Promise<NonNullable<Resource["postgres"]>> => {
     const result = await h.admin.query<NonNullable<Resource["postgres"]>>(`
       WITH runtime AS (
-        SELECT pid, state FROM pg_stat_activity WHERE datname = current_database() AND usename = $1
+        SELECT pid, state FROM pg_stat_activity WHERE datname = current_database() AND usename = $1 AND application_name = $2
       )
       SELECT (SELECT count(*)::int FROM runtime) AS connections,
         (SELECT count(*)::int FROM runtime WHERE state = 'active') AS active,
+        (SELECT count(*)::int FROM runtime WHERE state = 'idle') AS idle,
         (SELECT count(*)::int FROM runtime WHERE state LIKE 'idle in transaction%') AS "idleInTransaction",
         (SELECT count(*)::int FROM pg_locks JOIN runtime USING (pid)) AS locks,
         (SELECT count(*)::int FROM pg_locks JOIN runtime USING (pid) WHERE NOT granted) AS "waitingLocks",
         (SELECT deadlocks::int FROM pg_stat_database WHERE datname = current_database()) AS deadlocks
-    `, [h.config.databaseUser]);
+    `, [h.config.databaseUser, appName]);
     return result.rows[0]!;
   };
 }
 
 export async function heavyUseFixture(mode: Mode) {
-  const pg = mode === "postgres" ? await sharedNextHost() : undefined;
+  const pg = mode === "postgres" ? await sharedNextHost(undefined, false, appName) : undefined;
   const memory = pg ? undefined : await accountFixture(false, 50);
   const projectId = pg?.projectId ?? memory!.projectId;
   const service = pg?.documents ?? memory!.documents;
@@ -107,8 +114,8 @@ export async function heavyUseFixture(mode: Mode) {
     finally { await (pg?.stop() ?? memory!.stop()); }
   };
   try {
-    const { document, clipRow, rows } = await seed(projectId);
-    const { revision } = await saved();
+    const { revision, document: original } = await saved();
+    const { document, clipRow, rows } = await seed(projectId, original.id);
     await service.putDocument(projectId, principal("owner"), { expectedRevision: revision, clientMutationId: randomUUID(), document });
     let commentRevision = 0;
     for (const [index, thread] of THREADS.entries()) {
@@ -125,7 +132,8 @@ export async function heavyUseFixture(mode: Mode) {
       }
     }
     const open = async (who: Person, prepare: (page: Page) => void) => {
-      if (pg) return await pg.open(who, "&panel=stash", projectId, prepare);
+      const query = "&panel=stash";
+      if (pg) return await pg.open(who, query, undefined, async page => { prepare(page); await watchSockets(page); });
       const browser = await chromium.launch();
       browsers.push(browser);
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -134,7 +142,8 @@ export async function heavyUseFixture(mode: Mode) {
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       prepare(page);
-      await page.goto(`${memory!.origin}/next/?project=${projectId}&panel=stash`);
+      await watchSockets(page);
+      await page.goto(`${memory!.origin}/next/?project=${projectId}${query}`);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       return page;
     };
