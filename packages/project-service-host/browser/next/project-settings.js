@@ -7,7 +7,36 @@ import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
 import { createCatalogSettingsClient } from "./catalog-settings-client.js";
 import { createProjectClosure } from "./project-closure.js";
+import { createResolveCheck } from "./resolve-check.js";
 import { validMember } from "./read-project.js";
+import { crossDissolve, edgeWipe } from "./z74-transition-model.js";
+
+export const transitionDefaults = [["presenterToBroll", "Presenter → B-roll"], ["brollToPresenter", "B-roll → Presenter"], ["brollToBroll", "B-roll → B-roll"]];
+export const validTransitionDuration = frames => Number.isSafeInteger(frames) && frames >= 2 && frames % 2 === 0;
+const transitionValue = script => ({
+  entries: (script?.scriptSettings?.transitionMenu ?? [crossDissolve]).map(id => ({ id, startingDurationFrames: id === edgeWipe ? 24 : 12 })),
+  defaults: Object.fromEntries(transitionDefaults.map(([key]) => [key, null])),
+});
+const sameTransitions = (a, b) => !!a && !!b && a.entries.length === b.entries.length &&
+  a.entries.every((entry, index) => sameJson(entry, b.entries[index])) && sameJson(a.defaults, b.defaults);
+export function transitionKind(script = () => undefined) {
+  const valid = value => record(value) && Array.isArray(value.entries) && record(value.defaults) &&
+    value.entries.every(entry => record(entry) && typeof entry.id === "string" &&
+      validTransitionDuration(entry.startingDurationFrames)) &&
+    new Set(value.entries.map(entry => entry.id)).size === value.entries.length &&
+    transitionDefaults.every(([key]) => value.defaults[key] === null || value.entries.some(entry => entry.id === value.defaults[key]));
+  const base = settingKind({ key: "transitions", valid, defaultValue: transitionValue(), same: sameTransitions,
+    label: value => value ? value.entries.length + " transition effects" : "project transition list" });
+  return { ...base,
+    conflictRefusal(body) {
+      if (body?.operationCode === "TRANSITION_IS_DEFAULT") return "Clear the default for " +
+        (typeof body.defaults === "string" ? body.defaults : "the cut kinds using this effect") + " before removing this effect.";
+    },
+    read(view, projectId) {
+    const current = base.read(view, projectId);
+    return current.stored === null ? { ...current, value: transitionValue(script()) } : current;
+  } };
+}
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const nextBuild = " · applies from the next build";
@@ -155,6 +184,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     bars: createSettingController(barsKind, access),
     jumpCuts: createSettingController(jumpCutsKind, access),
     lowAudio: createSettingController(lowAudioKind, access),
+    transitions: createSettingController(transitionKind(script), access),
     quoteTemplate: createSettingController(quoteKind, access, { request: quoteRequest }),
   };
   const lifetime = new AbortController();
@@ -176,10 +206,10 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     artwork = next;
     if (before !== undefined && before !== next) onCountdown();
   });
-  const request = async (path, method = "GET", body) => {
+  const request = async (path, method = "GET", body, signal) => {
     const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
       method, credentials: "same-origin", cache: "no-store", redirect: "error",
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]),
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000), ...(signal ? [signal] : [])]),
       headers: { ...access.headers, ...(body && { "Content-Type": "application/json" }) },
       ...(body && { body: JSON.stringify(body) }),
     });
@@ -187,6 +217,11 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     return response;
   };
   const get = async path => (await request(path)).json();
+  const resolveCheck = createResolveCheck({ projectId: access.projectId,
+    request: async (path, method, signal) => (await request(path, method, undefined, signal)).json(),
+    canCheck: () => access.role === "producer" && !access.archived,
+    canRead: () => ["producer", "editor", "viewer", "researcher"].includes(access.role),
+  });
   const canManageMembers = () => signedIn && !sharedCatalog && access.role === "producer" && !access.archived;
   const denied = error => error?.status === 401 || error?.status === 403;
   const rosterListeners = new Set();
@@ -217,7 +252,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     Object.assign(access, { role, headers, archived });
     if (!canManageMembers()) memberAddFeedback = "";
     void settings.dictionary.setAccess({ role, headers, archived });
-    if (moved) emit({});
+    if (moved) { resolveCheck.accessChanged(); if (view.open) void resolveCheck.open(); emit({}); }
   }
   async function recheckMemberAccess() {
     let fresh;
@@ -234,6 +269,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   }
   return {
     ...settings,
+    resolveCheck,
     quoteTemplateLabel,
     get quoteChoices() { return quoteChoices; },
     get role() { return access.role; },
@@ -251,6 +287,20 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     /** A live role change keeps the open panel and everything typed in it. */
     setAccess,
     script,
+    async transitionCatalog() {
+      const document = script?.();
+      if (!document || document.projectId !== access.projectId) throw new Error("Missing script");
+      const response = await (access.request ?? fetch)("/authoring/projection", {
+        method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
+        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]),
+        headers: { ...access.headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ document, includeTransitionMenu: true }),
+      });
+      if (!response.ok) throw new Error("Transition availability unavailable");
+      const { transitionMenu } = await response.json();
+      if (!Array.isArray(transitionMenu?.inMenu) || !Array.isArray(transitionMenu?.outsideMenu)) throw new Error("Invalid transition catalog");
+      return [...transitionMenu.inMenu, ...transitionMenu.outsideMenu];
+    },
     /** The roster, for Producers only: the server refuses it to everyone else. */
     members,
     async paceSamples() {
@@ -315,10 +365,10 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     },
     view: () => view,
     subscribe(listener) { listeners.add(listener); listener(view); return () => listeners.delete(listener); },
-    show(section = view.section, sub = null) { emit({ open: true, section, sub }); },
+    show(section = view.section, sub = null) { void resolveCheck.open(); emit({ open: true, section, sub }); },
     close() { emit({ open: false, sub: null }); },
     dispose() {
-      lifetime.abort(); listeners.clear(); rosterListeners.clear(); memberFeedbackListeners.clear();
+      lifetime.abort(); resolveCheck.dispose(); listeners.clear(); rosterListeners.clear(); memberFeedbackListeners.clear();
       for (const setting of Object.values(settings)) setting.dispose();
     },
   };

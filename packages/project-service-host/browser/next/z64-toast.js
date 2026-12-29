@@ -9,6 +9,12 @@ export function renderToast(document, viewport, receipt, actionable) {
   };
   const root = template.instantiate(document, viewport, values, { shallow: true });
   root.append(template.instantiate(document, viewport, values, { path: "0.0" }));
+  if (receipt.addNote) {
+    const button = template.instantiate(document, viewport, { ...values, "0.1.0:text": "Add note" }, { path: "0.1" });
+    button.removeAttribute("data-cmt-undo");
+    button.dataset.takesToastNote = "";
+    root.append(button);
+  }
   if (actionable) root.append(template.instantiate(document, viewport, values, { path: "0.1" }));
   root.append(template.instantiate(document, viewport, values, { path: "0.2" }));
   return root;
@@ -60,7 +66,11 @@ export function mountToast({ document, frame, edits, viewport, onResize }, clock
     root.addEventListener("click", event => {
       if (!live()) return;
       if (event.target.closest("[data-cmt-toast-x]")) dismiss(true);
-      else if (event.target.closest("[data-cmt-undo]")) {
+      else if (event.target.closest("[data-takes-toast-note]")) {
+        const addNote = receipt.addNote;
+        dismiss(true);
+        addNote?.();
+      } else if (event.target.closest("[data-cmt-undo]")) {
         const target = receipt;
         if (!node.contains(event.target) || !toastCanUndo(target, edits.state())) return;
         dismiss(true);

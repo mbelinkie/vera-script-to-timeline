@@ -10,6 +10,7 @@ export type SettingKind<T, P = SettingPatch<T>> = {
   valid(value: unknown): boolean;
   label(value: T | null): string;
   same(a: T | null, b: T | null): boolean;
+  conflictRefusal?(body: unknown): string | undefined;
   path(projectId: string): string;
   read(view: unknown, projectId: string): SettingCurrent<T>;
   patch(baseRevision: number, value: unknown, clientMutationId: string): P;
