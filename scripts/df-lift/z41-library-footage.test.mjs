@@ -61,6 +61,29 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   assert.deepEqual(footageCatalogCards(a,[{...clip,tags:["ok",4]}])[0].labels,[]);
 });
 
+test("import provenance is optional target display metadata, never the footage pin", () => {
+  const provenance = { originProjectId: b, originItemId: d, originVersion: 7, originProjectName: "<Project>",
+    importedBy: d, importedAt: "2025-08-09T23:30:00Z", operationId: t };
+  const uses = savedLibraryUses(doc);
+  const [native] = footageCatalogCards(a, [clip], uses);
+  const [imported] = footageCatalogCards(a, [{ ...clip, importProvenance: provenance, importedByName: "Dana Pell" }], uses);
+  const { importMark, ...unchanged } = imported;
+  assert.deepEqual(unchanged, native);
+  assert.deepEqual(importMark, { originProjectId: b, originProjectName: "<Project>", originItemId: d, originVersion: 7,
+    importedAt: provenance.importedAt, importerName: "Dana Pell", text: "From <Project> · Dana Pell · 9 Aug 2025" });
+  for (const name of [undefined, d, "bad\nname"]) {
+    const [former] = footageCatalogCards(a, [{ ...clip, importProvenance: provenance, importedByName: name }], uses);
+    assert.equal(former.importMark.text, "From <Project> · 9 Aug 2025");
+  }
+  for (const bad of [null, {}, { ...provenance, originProjectId: a }, { ...provenance, originItemId: c },
+    { ...provenance, importedAt: "2025-02-30T00:00:00Z" }, { ...provenance, originVersion: 0 },
+    { ...provenance, originVersion: 2147483648 }, { ...provenance, importedBy: "not-an-id" },
+    { ...provenance, originProjectName: "bad\u202ename" }]) {
+    assert.deepEqual(footageCatalogCards(a, [{ ...clip, importProvenance: bad }], uses), [native]);
+  }
+  assert.equal(footageCatalogCards(a, [{ ...clip, projectId: b, importProvenance: provenance }]), null);
+});
+
 test("complete catalog retains the oldest exact clip identity and version after 500 clips", async () => {
   const oldest = { ...clip, id: c, version: 9, createdAt: "2025-01-01T00:00:00Z", englishText: "Unique oldest testimony" };
   const newer = Array.from({length: 501}, (_, i) => ({ ...clip,
@@ -549,5 +572,21 @@ test("preview wiring binds only actual card and leaves nested actions unwired", 
   for (const node of walk(root).filter(n => n.tag === "button")) {
     const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle") || Object.hasOwn(node.attrs, "data-fplace") || Object.hasOwn(node.attrs, "data-flabadd") || Object.hasOwn(node.attrs, "data-flabrm");
     assert.equal(Object.hasOwn(node.attrs, "data-z41-unwired"), !enabled);
+  }
+});
+
+test("imported footage renders durable plain-text mark at both sizes without origin navigation", () => {
+  const [card] = footageCatalogCards(a,[clip]);
+  for (const viewport of ["1280x800","1024x768"]) {
+    const native = renderFootageCard(document, viewport, card);
+    assert.equal(native.querySelector("[data-amark]"), null);
+    const imported = renderFootageCard(document, viewport, { ...card, importMark: { text: "From <Project> · Dana Pell · 9 Aug 2025" } });
+    const mark = imported.querySelector("[data-amark]");
+    assert.equal(content(mark), "From <Project> · Dana Pell · 9 Aug 2025");
+    assert.equal(mark.tag, "span");
+    assert.equal(mark.attrs.href, undefined);
+    assert.equal(imported.attrs["data-z41-card"], native.attrs["data-z41-card"]);
+    // r3: the mark takes the place of who logged it and when.
+    assert.equal(content(mark.parentElement ?? walk(imported).find(node => node.children?.includes(mark))), "2.2s · From <Project> · Dana Pell · 9 Aug 2025");
   }
 });
