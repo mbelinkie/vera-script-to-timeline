@@ -219,8 +219,8 @@ def test_resizing_rows_outside_a_hand_trimmed_bed_preserves_its_length(
 ) -> None:
     earlier = [(1, length), *FOUR[1:]]
     after = [*earlier[:2], (3, 14), (4, 10)]
-    music_span = (2, 3, 60)
-    together = _finished(tmp_path / "together", monkeypatch, FOUR, after, bed=music_span)
+    span = (2, 3, 60)
+    together = _finished(tmp_path / "together", monkeypatch, FOUR, after, bed=span)
     bed = together.timeline.tracks["audio", 5][0]
     assert bed.SetRightOffset(bed.GetRightOffset() + 12)
     assert (bed.GetStart(), bed.GetEnd()) == (10, 18)
@@ -236,13 +236,13 @@ def test_resizing_rows_outside_a_hand_trimmed_bed_preserves_its_length(
     combined = timeline_baseline.load_baseline(together.output)
     assert combined.hand_music_ends == {bed.uid: length + 8}
 
-    separate = _finished(tmp_path / "separate", monkeypatch, FOUR, earlier, bed=music_span)
+    separate = _finished(tmp_path / "separate", monkeypatch, FOUR, earlier, bed=span)
     bed = separate.timeline.tracks["audio", 5][0]
     assert bed.SetRightOffset(bed.GetRightOffset() + 12)
     assert separate.run("safe")["baselineComplete"], separate.said
     separate.again(tmp_path / "separate" / "next")
     separate.document, separate.manifest, separate.view = _compiled(
-        monkeypatch, "build-3", after, bed=music_span
+        monkeypatch, "build-3", after, bed=span
     )
     separate.script.write_text(json.dumps(separate.document))
     assert separate.run("safe")["baselineComplete"], separate.said
