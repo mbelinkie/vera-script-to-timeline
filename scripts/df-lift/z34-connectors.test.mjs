@@ -440,7 +440,7 @@ test("transient cross-line cap movement reanchors existing row lanes and restore
 
 test("view size changes coalesce connector geometry refresh and disposal cancels it", async () => {
   const f = fixture(), preferences = createViewPreferences();
-  const frames = new Map(), listeners = new Map(), cleanup = [];
+  const frames = new Map(), listeners = new Map(), slots = new Map(), cleanup = [];
   let serial = 0;
   const view = {
     requestAnimationFrame(fn) { frames.set(++serial, fn); return serial; },
@@ -464,8 +464,13 @@ test("view size changes coalesce connector geometry refresh and disposal cancels
     defer: fn => cleanup.push(fn),
     onResize() {},
     viewPreferences: preferences,
+    slots,
   });
   await Promise.resolve();
+  assert.equal(frames.size, 1);
+  flush();
+  // A card that grew without a redraw (#2461) asks for the same measurement.
+  slots.get("measureConnectors")();
   assert.equal(frames.size, 1);
   flush();
   const lane = () => lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
