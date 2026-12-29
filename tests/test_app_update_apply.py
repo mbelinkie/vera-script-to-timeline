@@ -17,6 +17,7 @@ from vera_timeline_agent.build_agent_service import (
     _AgentStaleSnapshot,
 )
 from vera_timeline_agent.build_studio_stage import NativeAuthorization
+from vera_timeline_agent.build_timeline_once import StageTimings
 from vera_timeline_agent.timeline_update_baseline import publish
 
 
@@ -96,7 +97,9 @@ class Harness:
             update_plans=self.planner,
         )
 
-    def review(self, rows: str | list[str]) -> None:
+    def review(
+        self, rows: str | list[str], *, build_document: Path | None = None
+    ) -> None:
         data = self.transport.data
         self.plan_id = str(uuid4())
         data.update(
@@ -105,7 +108,16 @@ class Harness:
             snapshotDigest=digest(self.plan_id),
         )
         data.pop("update", None)
-        assert self.agent().run_one(self.plan_id) == "plan_ready"
+        agent = self.agent()
+        if build_document is None:
+            status = agent.run_one(self.plan_id)
+        else:
+            root = self.root / "update-plans" / self.plan_id
+            root.mkdir(parents=True, mode=0o700)
+            status = agent._run_plan(
+                data, self.transport.epoch, root, build_document=build_document
+            )
+        assert status == "plan_ready"
         shown = {
             **self.transport.plans[-1],
             "snapshotDigest": data["snapshotDigest"],
@@ -189,6 +201,46 @@ def test_app_apply_reports_partial_refusal(update: Harness) -> None:
     assert refused["rowId"] == "row-2"
     assert "reframed by hand" in refused["reason"]
     assert update.case.clip("row-2").properties["ZoomX"] == 1.25
+
+
+@pytest.mark.parametrize("tampered_at", [None, "before apply", "before write"])
+def test_app_apply_reuses_the_frozen_build_document(
+    update: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tampered_at: str | None,
+) -> None:
+    original = update.transport.data["documentJson"]
+    projected = json.dumps({**json.loads(original), "title": "Prepared script"})
+    build_document = tmp_path / "projected.json"
+    build_document.write_text(projected)
+
+    def prepare(
+        options: update_timeline_cli.UpdateOptions, timings: StageTimings
+    ) -> Any:
+        assert options.script.read_text() == projected
+        return update.case.prepare(options, timings)
+
+    monkeypatch.setattr(update_timeline_cli, "prepare_current", prepare)
+    update.review(["row-1"], build_document=build_document)
+    plan_root = update.root / "update-plans" / update.plan_id
+    assert (plan_root / "document.json").read_text() == original
+
+    def tamper() -> None:
+        (plan_root / "build-document.json").write_text(original)
+
+    if tampered_at == "before apply":
+        tamper()
+    elif tampered_at == "before write":
+        update.transport.on_write_check = tamper
+    if tampered_at is not None:
+        assert update.run() == "refused"
+        assert update.result["reason"] == "plan_changed"
+        assert update.case.resolve.saves == 0
+    else:
+        build_document.unlink()
+        assert update.run() == "updated"
+        assert update.result["updated"] == ["row-1"]
 
 
 def test_app_apply_moves_an_unselected_row_with_its_own_safe_update(

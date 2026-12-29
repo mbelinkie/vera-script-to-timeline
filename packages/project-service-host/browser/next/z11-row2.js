@@ -22,6 +22,21 @@ export function syncPresenterTakesToolbar(frame) {
   const toolbar = frame.querySelector("#next-z11-row2");
   const opener = toolbar?.querySelector("[data-takesbtn]");
   const bar = frame.querySelector("#next-presenter-takes");
+  if (opener) {
+    const { takesImportBadge: badge, takesImportTitle: importing } = frame.dataset;
+    const label = "Presenter takes" + (badge ? " · " + badge : "");
+    let visible = label;
+    if (badge && opener.closest('[data-df-variant="1024x768"]')) {
+      if (!importing) visible = badge;
+      else if (badge === "Importing") visible = "Importing takes";
+      else visible = "Takes · " + (badge === "Less than a minute" ? "<1 min" : badge);
+    }
+    if (opener.textContent !== visible) opener.textContent = visible;
+    if (visible !== label) opener.setAttribute("aria-label", label);
+    else opener.removeAttribute("aria-label");
+    if (importing) opener.title = importing;
+    else opener.removeAttribute("title");
+  }
   opener?.setAttribute("aria-pressed", String(!!bar));
   if (bar) opener?.setAttribute("aria-controls", bar.id);
   else opener?.removeAttribute("aria-controls");

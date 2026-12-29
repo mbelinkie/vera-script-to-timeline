@@ -123,6 +123,10 @@ class _AgentTransportUnavailable(AgentTransportRefusal):
     """Transient failure that can be retried for a read-only transfer."""
 
 
+class _PlanMediaAuthorizationPending(Exception):
+    """The host must authorize media preparation for the new local snapshot."""
+
+
 @dataclass(frozen=True)
 class QualifiedStagePipeline:
     """Real #157 ports supplied by the trusted local host, never the manifest.
@@ -1073,6 +1077,8 @@ class LocalBuildAgentService:
         epoch: int,
         root: Path,
         prepare_inputs: Callable[[], Path] | None = None,
+        *,
+        build_document: Path | None = None,
     ) -> str:
         report = getattr(self.transport, "report_update_plan", None)
         observe = getattr(self.transport, "observe_update_plan_target", None)
@@ -1084,9 +1090,31 @@ class LocalBuildAgentService:
         receipt = root / "plan.json"
         if not receipt.exists():
             evidence: dict[str, Any] = {}
-            result = self.update_plans.plan(
-                manifest, script, root, prepare_inputs=prepare_inputs, evidence=evidence
-            )
+            if build_document is not None:
+                raw = build_document.read_bytes()
+                script = root / "build-document.json"
+                publish_immutable_output(script, raw)
+                evidence["buildDocumentDigest"] = hashlib.sha256(raw).hexdigest()
+            try:
+                result = self.update_plans.plan(
+                    manifest,
+                    script,
+                    root,
+                    prepare_inputs=prepare_inputs,
+                    evidence=evidence,
+                )
+            except _PlanMediaAuthorizationPending:
+                # The local host can now approve the frozen snapshot and resume
+                # this lease. A plan receipt here would make the wait permanent.
+                self.transport.progress(
+                    manifest["jobId"],
+                    epoch,
+                    "transport",
+                    "running",
+                    None,
+                    "media_authorization_pending",
+                )
+                return "needs_action"
             publish_immutable_output(
                 receipt,
                 canonical_json_bytes(
@@ -1626,12 +1654,21 @@ class LocalBuildAgentService:
 
             def prepare_inputs() -> Path:
                 current()
+                if (
+                    media.authorization.project_id != snapshot.project_id
+                    or media.authorization.snapshot_id != snapshot.snapshot_id
+                ):
+                    raise _PlanMediaAuthorizationPending()
                 return self._prepare_plan_inputs(
                     snapshot, epoch, narration, media, package
                 )
 
             return self._run_plan(
-                manifest, epoch, _private_root(plan_root), prepare_inputs
+                manifest,
+                epoch,
+                _private_root(plan_root),
+                prepare_inputs,
+                build_document=snapshot.inputs.get("build-document"),
             )
         if manifest["mode"] == "studio" and (
             native_permission_missing

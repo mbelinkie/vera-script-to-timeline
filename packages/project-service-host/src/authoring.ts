@@ -1289,7 +1289,8 @@ export function createAuthoringHandler(
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
     const presenterTakes = isPresenterTakesRead(path, request.method) && request.body === null;
-    const allowed = presenterTakes || presenterMedia || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const presenterImport = isPresenterImportRoute(path, request.method);
+    const allowed = presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1301,7 +1302,7 @@ export function createAuthoringHandler(
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null :
-          url.search && !historyRoute && !presenterMedia && !presenterTakes && !isSettingsBrowserRead(path, request.method))) {
+          url.search && !historyRoute && !presenterMedia && !isSettingsBrowserRead(path, request.method) && !presenterTakes)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -3213,12 +3214,12 @@ export function createAuthoringHandler(
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);
     }
-    const query = historyRoute || isPageAuthoring || presenterMedia || presenterTakes || isSettingsBrowserRead(path, request.method) ? url.search : "";
+    const query = historyRoute || isPageAuthoring || presenterMedia || isSettingsBrowserRead(path, request.method) || presenterTakes ? url.search : "";
     return await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
-      ...(presenterMedia && { signal: request.signal }),
       body: request.body ? await request.arrayBuffer() : null,
+      ...((presenterMedia || presenterImport) && { signal: request.signal }),
     }));
   };
   return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody, closePreview: () => preview?.close() };
