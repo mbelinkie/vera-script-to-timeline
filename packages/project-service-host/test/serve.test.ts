@@ -3055,7 +3055,17 @@ describe("protected Research quote placement", () => {
     expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
     const afterDelete = removed.document.activeDraft.blocks[0] as NarrationBlockV2;
     expect(afterDelete.tokens).toEqual(row.tokens);
-    expect(afterDelete.primaryVisualSequence).toEqual(row.primaryVisualSequence);
+    // The quote-only generated placeholder no longer has its build-slate exception.
+    expect(row.primaryVisualSequence?.slots).toMatchObject([{
+      kind: "content", payload: { kind: "visual", payloadId: event.quoteBox!.backgroundPayloadId,
+        pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description: "Find a picture for this Research quote." } },
+    }]);
+    expect(afterDelete.primaryVisualSequence).toMatchObject({
+      id: row.primaryVisualSequence!.id, version: rangedRow.primaryVisualSequence!.version + 1,
+      slots: [{ kind: "content", boundaryBefore: { kind: "row_start" }, relation: { kind: "base" },
+        payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval" }],
+    });
+    expect(afterDelete.text).toBe(row.text);
     expect(afterDelete.overlayEvents).toEqual([]);
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
   });
