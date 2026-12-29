@@ -46,6 +46,7 @@ export function renderCutDock(panel, cut, actions) {
     picture.setAttribute("aria-label", (index === 0 ? "Before the cut · " : "After the cut · ") + label);
     const video = add("video", "");
     video.muted = true;
+    video.preload = "metadata";
     video.playsInline = true;
     video.setAttribute("aria-hidden", "true");
     picture.append(video, add("span", "", label));
@@ -67,7 +68,8 @@ export function renderCutDock(panel, cut, actions) {
       const link = (copy, run) => button(copy, run, "takes-cut-link");
       if (repairs.reading) {
         const { takeNumber, from, to } = repairs.reading;
-        const label = nameOfTake(takeNumber) + (from === to ? " reads through sentence " + from : " reads " + from + "–" + to);
+        const label = nameOfTake(takeNumber) + (cut.betweenRows ? " reads through the cut" :
+          from === to ? " reads through sentence " + from : " reads " + from + "–" + to);
         offers.append(link(label, source => actions.play("reading", label, source)));
       }
       if (repairs.reason) offers.append(add("p", "", reasons[repairs.reason]));

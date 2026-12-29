@@ -1463,15 +1463,19 @@ export interface PresenterCutRepairs {
 
 function readThroughCut(document: ScriptDocumentV2, takes: PresenterTakes, edit: PresenterEditResult, cut: PresenterCut,
   settings: PresenterJumpCutSettings, newId: () => string): PresenterCutRepairs["reading"] {
-  if (cut.betweenRows) return;
-  const row = edit.rows.find(item => item.rowId === cut.rowId)!;
   const from = cut.after.sentence, to = cut.into.sentence;
-  const first = row.sentences[from - 1]!, last = row.sentences[to - 1]!;
+  const first = edit.rows.find(row => row.rowId === cut.after.rowId)!.sentences[from - 1]!;
+  const last = edit.rows.find(row => row.rowId === cut.into.rowId)!.sentences[to - 1]!;
+  const ranges = cut.betweenRows ? [
+    { rowId: cut.after.rowId, from, to: from }, { rowId: cut.into.rowId, from: to, to },
+  ] : [{ rowId: cut.rowId, from, to }];
   for (const read of first.readBy.toReversed()) {
     if (!read.hasPicture || !last.readBy.some(other => other.takeId === read.takeId)) continue;
-    const offer = presenterChoiceOptions(document, takes, { rowId: cut.rowId, takeId: read.takeId, from, to }, newId).use;
-    if (!offer || !("command" in offer)) continue;
-    const command = avoidNewPresenterJumpCuts(document, takes, offer.command, settings);
+    const options = ranges.map(range => presenterChoiceOptions(document, takes, { ...range, takeId: read.takeId }, newId));
+    if (options.some(option => !option.auditionCurrent && (!option.use || !("command" in option.use)))) continue;
+    const changes = options.flatMap(({ use }) => use && "command" in use ? use.command.changes : []);
+    if (!changes.length) continue;
+    const command = avoidNewPresenterJumpCuts(document, takes, choiceCommand(changes), settings);
     const next = changedPresenterEdit(document, takes, command);
     if (next && !next.edit.cuts.some(other => other.at.tokenId === cut.at.tokenId && !other.playsOn)) {
       return { takeNumber: read.takeNumber, from, to, command };
