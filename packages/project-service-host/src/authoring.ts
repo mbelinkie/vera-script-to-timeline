@@ -2393,9 +2393,12 @@ export function createAuthoringHandler(
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "still", still }, body.afterItemId);
         } else if (body.action === "capture_quote_box") {
-          if (!catalog.quoteForReview) return researchResponse(503, { error: "research_unavailable" });
+          // Only the review read can say a quote was removed. Without it, the plain read still
+          // finds the wording, and a quote it cannot read is refused.
+          const read = catalog.quoteForReview ?? catalog.quote;
+          if (!read) return researchResponse(503, { error: "research_unavailable" });
           const box = source!.box;
-          const quote = await catalog.quoteForReview(researchProjectId, box.researchQuoteId);
+          const quote = await read.call(catalog, researchProjectId, box.researchQuoteId);
           if (quote && (quote.researchProjectId !== researchProjectId || quote.itemId !== box.researchQuoteId ||
               quote.sourceId !== box.researchSourceId || quote.itemVersion < box.researchQuoteVersion!)) {
             return researchResponse(409, { error: "research_quote_changed" });
