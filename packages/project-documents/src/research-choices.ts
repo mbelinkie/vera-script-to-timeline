@@ -101,6 +101,8 @@ export function updateResearchOccurrence(
     delete clip.frameBinding;
     clip.payload.pictureKind = "unresolved_visual";
     clip.payload.source = structuredClone(unresolved);
+    // An unbound new version has no verified audio source either.
+    clip.payload.audioPolicy = "mute";
     delete clip.visualOnlyTiming.selectedSourceRange;
     changed++;
   };
@@ -126,6 +128,7 @@ export function updateResearchOccurrence(
         slot.payload.pictureKind = "unresolved_visual";
         slot.payload.source = structuredClone(unresolved);
         slot.payload.sourceUsage = null;
+        slot.payload.audioPolicy = "mute";
         slot.version++;
         row.primaryVisualSequence.version++;
       }
@@ -143,6 +146,7 @@ export function updateResearchOccurrence(
       slot.payload.pictureKind = "unresolved_visual";
       slot.payload.source = structuredClone(unresolved);
       slot.payload.sourceUsage = null;
+      slot.payload.audioPolicy = "mute";
       slot.version++;
       if (row.primaryVisualSequence) row.primaryVisualSequence.version++;
       row.version++;
@@ -158,6 +162,7 @@ export function updateResearchOccurrence(
       waiting.payload.pictureKind = "unresolved_visual";
       waiting.payload.source = structuredClone(unresolved);
       waiting.payload.sourceUsage = null;
+      waiting.payload.audioPolicy = "mute";
       waiting.version++;
       if (row.primaryVisualSequence) row.primaryVisualSequence.version++;
       row.version++;
@@ -173,6 +178,7 @@ export function updateResearchOccurrence(
       event.payload.pictureKind = "unresolved_visual";
       event.payload.source = structuredClone(unresolved);
       event.payload.sourceUsage = null;
+      event.payload.audioPolicy = "mute";
       event.version++;
       row.version++;
       changed++;

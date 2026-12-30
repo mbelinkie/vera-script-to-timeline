@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import { serializeAuthoringDocumentV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2, StashResearchQuoteV2 } from "@vera/contracts/v2";
 import { expect, it } from "vitest";
 
@@ -14,6 +14,7 @@ function fixture() {
   delete row.plainDirection;
   row.tokens.forEach(token => { token.spoken = true; });
   const clip = researchOccurrence(920200);
+  clip.payload.audioPolicy = "full";
   const item: StashResearchQuoteV2 = {
     kind: "quote", id: researchId(920300), sectionId: null, noteRowId: null,
     quote: { researchQuoteId: researchId(920301), researchProjectId: researchId(920302),
@@ -65,6 +66,9 @@ it("replays a protected quote with a reviewed clip update, refuses missing proof
   const { document, row, clip, item, restore, place, reviewed, latest } = fixture();
   const before = structuredClone(document);
   const basis = updateResearchOccurrence(document, clip.id, latest);
+  expect(() => serializeAuthoringDocumentV2(document)).not.toThrow();
+  expect(() => serializeAuthoringDocumentV2(basis)).not.toThrow();
+  expect(basis.stash?.[0]?.rows[0]).toMatchObject({ payload: { pictureKind: "unresolved_visual", audioPolicy: "mute" } });
   // Even after a valid clip move in the private transaction, no unreviewed
   // quote may enter the draft or consume its stash occurrence.
   const refused = parseResearchFollowUp({ choices: [], operations: [place, restore] }).operations;
@@ -74,6 +78,7 @@ it("replays a protected quote with a reviewed clip update, refuses missing proof
   expect(document).toEqual(before);
   const operations = parseResearchFollowUp({ choices: [], operations: [restore, place] }).operations;
   const accepted = applyResearchFollowUp(basis, operations, reviewed);
+  expect(() => serializeAuthoringDocumentV2(accepted)).not.toThrow();
   expect(accepted.stashResearchItems ?? []).toEqual([]);
   expect(accepted.stash ?? []).toEqual([]);
   expect(accepted.activeDraft.blocks.map(block => block.id)).toEqual([row.id, clip.id]);
