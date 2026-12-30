@@ -27,6 +27,8 @@ class Element {
   getClientRects() { return this.isConnected ? [{}] : []; }
   scrollIntoView() { this.scrolledIntoView = true; }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
+  prepend(node) { node.remove(); node.parent = this; this.nodes.unshift(node); }
+  before(node) { node.remove(); node.parent = this.parent; this.parent.nodes.splice(this.parent.nodes.indexOf(this), 0, node); }
   remove() { if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = undefined; } }
   querySelectorAll(selector) {
     const match = node => selector.startsWith("[") ? node.hasAttribute(selector.slice(1, -1)) : node.tag === selector;
@@ -193,7 +195,7 @@ test("lifted saved section, note, attached clip, nested completion, group and re
     const items = root.querySelectorAll("[data-sitem]");
     assert.deepEqual(items.map(node => node.getAttribute("data-sitem")), ["parent", "child", "clip", "first", "second"]);
     assert.deepEqual(items.map(node => node.getAttribute("aria-level")), ["1", "2", "3", "1", "1"]);
-    assert.deepEqual(items.map(node => node.querySelectorAll("[data-done]")[0].checked), [false, true, false, false, false]);
+    assert.deepEqual(items.map(node => node.querySelectorAll("[data-done]")[0]?.checked), [false, true, false, undefined, undefined]);
     assert.equal(root.querySelectorAll("[data-foottitle]")[0].textContent, "Actual attached clip0:02 · logged 0:00–0:02");
     assert.match(root.querySelectorAll("[data-clipopen]")[0].textContent, /Actual standalone clip.*Logged range unavailable/);
     assert.equal(root.querySelectorAll("[data-unavail]").length, 0);
@@ -205,6 +207,55 @@ test("lifted saved section, note, attached clip, nested completion, group and re
     assert.match(root.textContent, /No items yet\. Drag items here, or use \+ Note\./);
     assert.equal(JSON.stringify(saved), original);
   }
+});
+
+test("#2430 only exact verified preview buttons bypass inert listeners in a writable Stash", () => {
+  const pin = { researchProjectId: "11111111-2222-4333-8444-555555555555",
+    clipId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", clipVersion: 3 };
+  const saved = receipt([
+    { id: "note", text: "A note", attachedFootage: { clip: { id: "attachment", researchClip: { ...pin } } } },
+    { id: "clip", researchClip: { ...pin } },
+    { id: "unverified", researchClip: { ...pin, clipVersion: 0 } },
+  ]);
+  saved.head.document.stashOutline = [["note", "note"], ["clip", "clip"], ["unverified", "clip"]]
+    .map(([rowId, kind]) => ({ rowId, kind, parentRowId: null, sectionId: null }));
+  const original = structuredClone(saved);
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, true);
+    const [clip, unavailable] = root.querySelectorAll("[data-clipopen]");
+    const [thumb] = root.querySelectorAll("[data-footthumb]");
+    const [title] = root.querySelectorAll("[data-foottitle]");
+    for (const [control, rowId] of [[clip, "clip"], [thumb, "attachment"], [title, "attachment"]]) {
+      assert.equal(control.getAttribute("data-z44-preview-row"), rowId);
+      assert.ok(control.hasAttribute("data-z44-preview-identity"));
+      assert.equal(control.getAttribute("type"), "button");
+      assert.equal(control.hasAttribute("disabled"), false);
+      assert.equal(control.hasAttribute("data-z44-unwired"), false);
+      assert.equal(control.events.has("click"), false);
+    }
+    assert.equal(thumb.getAttribute("data-footthumb"), "note");
+    assert.equal(title.getAttribute("data-foottitle"), "note");
+    assert.equal(thumb.getAttribute("data-z44-preview-identity"), title.getAttribute("data-z44-preview-identity"));
+    assert.equal(unavailable.hasAttribute("data-z44-preview-identity"), false);
+    assert.equal(unavailable.hasAttribute("disabled"), true);
+    assert.equal(unavailable.hasAttribute("data-z44-readonly-content"), true);
+    assert.match(unavailable.getAttribute("title"), /no verified Research version/);
+    assert.equal(unavailable.hasAttribute("data-z44-unwired"), false);
+    assert.ok(root.querySelectorAll("[data-open]")[0].hasAttribute("data-z44-unwired"));
+    for (const role of ["producer", "viewer", "researcher"]) {
+      const readonly = renderZ44Shell(dom, viewport, { ...saved, headerContext: { role } }, populated, role !== "producer");
+      for (const marker of ["data-clipopen", "data-footthumb", "data-foottitle"]) {
+        const buttons = readonly.querySelectorAll("[" + marker + "]");
+        assert.ok(buttons.length);
+        for (const button of buttons) {
+          assert.equal(button.hasAttribute("disabled"), true);
+          assert.equal(button.hasAttribute("data-z44-unwired"), false);
+          assert.match(button.getAttribute("title"), /read-only session/);
+        }
+      }
+    }
+  }
+  assert.deepEqual(saved, original);
 });
 
 test("a genuine empty Stash retains saved headings without manufacturing items", () => {
@@ -228,7 +279,7 @@ test("only wired writable Stash triggers are connected; saved row provenance com
     const trigger = root.querySelectorAll("[data-more]")[0];
     assert.equal(trigger.hasAttribute("data-z44-unwired"), false);
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
-    const wired = ["data-more", "data-addnote", "data-addnotemenu", "data-secnote", "data-secclip"];
+    const wired = ["data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"];
     for (const marker of wired) assert.equal(root.querySelectorAll("[" + marker + "]").length, 1, marker);
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.hasAttribute("data-z44-unwired"), !wired.some(marker => button.hasAttribute(marker)));
@@ -236,6 +287,15 @@ test("only wired writable Stash triggers are connected; saved row provenance com
     assert.equal(root.querySelectorAll("[data-r32from]")[0].textContent, "From Opening");
     const readonly = renderZ44Shell(dom, viewport, saved, populated, false);
     assert.ok(readonly.querySelectorAll("[data-more]")[0].hasAttribute("data-z44-unwired"));
+    for (const marker of ["data-addsec", "data-secmorest"]) {
+      assert.ok(readonly.querySelectorAll("[" + marker + "]")[0].hasAttribute("data-z44-unwired"), marker);
+    }
+    for (const role of ["viewer", "researcher"]) {
+      const restricted = structuredClone(saved);
+      restricted.headerContext.role = role;
+      const view = renderZ44Shell(dom, viewport, restricted, populated, true);
+      for (const marker of ["data-addsec", "data-secmorest"]) assert.equal(view.querySelectorAll("[" + marker + "]").length, 0, role + ": " + marker);
+    }
   }
 });
 
@@ -289,6 +349,32 @@ test("named section folds independently, keeps focus through resize, and never w
   assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
   assert.equal(JSON.stringify(saved), before);
   cleanup();
+});
+
+
+test("All Stash overlays verified pending rows without increasing durable count or wiring ordinary actions", () => {
+  const saved = receipt(rows);
+  const state = { writable: true, busy: false, pendingOut: [{ bundleId: "pending", rowIds: ["p"] }],
+    document: { stash: [{ id: "pending", rows: [{ id: "p", text: "Pending row" }] }] } };
+  saved.sortTrial = { read: () => state };
+  const calls = [];
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, false, new Map(), undefined, null, state, id => calls.push(id));
+    assert.equal(root.querySelectorAll("[data-breakdown]")[0].textContent, "2 rows");
+    assert.deepEqual(root.querySelectorAll("[data-sitem]").map(node => node.getAttribute("data-sitem")), ["p", "saved-first", "saved-second"]);
+    assert.equal(root.querySelectorAll("[data-ostashdrop]").length, 1);
+    const more = root.querySelectorAll("[data-z56-pending-more]")[0];
+    assert.equal(more.hasAttribute("data-z44-unwired"), false);
+    more.fire("click");
+    const menu = root.querySelectorAll("[data-z56-pending-menu]")[0];
+    assert.equal(menu.querySelectorAll("[data-sact]").length, 1);
+    const action = menu.querySelectorAll("[data-sact]")[0];
+    assert.equal(action.textContent, "Put back in the list");
+    action.fire("click");
+    assert.equal(root.querySelectorAll("[data-z56-pending-menu]").length, 0);
+  }
+  assert.deepEqual(calls, ["p", "p"]);
+  assert.deepEqual(saved.head.document.stash[0].rows, rows);
 });
 
 test("#2429 note disclosure is personal, read-only, retains nested folds and reveals comment ancestors", async () => {

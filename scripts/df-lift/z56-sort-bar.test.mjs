@@ -539,14 +539,14 @@ test("live chrome separates pending, selection, in-flight and uncertain acceptan
   assert.equal(sortingBarModel(trialBarDelta({ ...state, movedRowIds: [] }, [])).pending, true);
 });
 
-test("live toolbar dispatches only enabled actions and leaves unsupported Stash inert", async () => {
+test("live toolbar dispatches Stash selected only with writable selection", async () => {
   const { trialBarDelta } = await import("../../packages/project-service-host/browser/next/z56-sort-bar-model.js");
   const { document, make } = fakeDom();
   const row = make("next-body-row");
   make("next-script-panel", row);
   make("next-footer");
   const calls = [];
-  const actions = Object.fromEntries(["data-omoveto", "data-oundo", "data-odiscard", "data-ostatusundo"]
+  const actions = Object.fromEntries(["data-omoveto", "data-oundo", "data-odiscard", "data-ostatusundo", "data-ostashsel"]
     .map(marker => [marker, () => calls.push(marker)]));
   for (const viewport of ["1280x800", "1024x768"]) {
     const rest = mountSortChrome(document, viewport, trialBarDelta({
@@ -555,7 +555,7 @@ test("live toolbar dispatches only enabled actions and leaves unsupported Stash 
     for (const marker of ["data-omoveto", "data-oundo", "data-odiscard", "data-ostashsel"]) {
       const node = rest.toolbar.querySelector("[" + marker + "]");
       assert.equal(node.getAttribute("aria-disabled"), "true", marker);
-      assert.equal(node.hasAttribute("data-z56-unwired"), marker === "data-ostashsel");
+      assert.equal(node.hasAttribute("data-z56-unwired"), false);
       rest.toolbar.listeners.get("click")({ type: "click", target: node, preventDefault() {}, stopPropagation() {} });
     }
     assert.deepEqual(calls, [], viewport + " rest chrome must not dispatch");
@@ -566,14 +566,14 @@ test("live toolbar dispatches only enabled actions and leaves unsupported Stash 
     const chrome = mountSortChrome(document, "1280x800", trialBarDelta({ ...state, busy }, ["a"]), actions);
     for (const marker of ["data-omoveto", "data-oundo", "data-odiscard", "data-ostashsel"]) {
       const node = chrome.toolbar.querySelector("[" + marker + "]");
-      const supported = marker !== "data-ostashsel";
+      const supported = true;
       assert.equal(node.hasAttribute("data-z56-unwired"), !supported);
       assert.equal(node.getAttribute("aria-disabled"), String(!supported || busy));
       chrome.toolbar.listeners.get("click")({ type: "click", target: node, preventDefault() {}, stopPropagation() {} });
     }
     chrome.dispose();
   }
-  assert.deepEqual(calls, ["data-omoveto", "data-oundo", "data-odiscard"]);
+  assert.deepEqual(calls, ["data-omoveto", "data-oundo", "data-odiscard", "data-ostashsel"]);
 });
 
 test("interaction dispatches exact current gaps through the controller and never mutates the saved document", async () => {
@@ -838,4 +838,97 @@ test("exit choice is revalidated when the trial state changes before the click",
   assert.equal(get("data-odiscardall"), null);
   assert.equal(get("data-oaccept").textContent, "Retry acceptance");
   assert.equal(modal.querySelector("p").textContent, "Unknown receipt");
+});
+
+
+test("Sorting keyboard and cross-panel drag use only current contiguous row identity", async () => {
+  const { createSortInteraction, bindSortList } = await import("../../packages/project-service-host/browser/next/z56-sorting.js");
+  const { renderStashDrop } = await import("../../packages/project-service-host/browser/next/z56-pending-stash.js");
+  const { document, make } = fakeDom();
+  const blocks = ["a", "b", "c"].map(id => ({ id, type: "narration", text: id, tokens: [], primaryVisualSequence: { slots: [] } }));
+  const savedDoc = { activeDraft: { blocks }, stash: [] };
+  let state = { document: savedDoc, writable: true, busy: false };
+  const calls = [];
+  const trial = { read: () => state, stageStash: async ids => { calls.push([...ids]); return { ok: true }; } };
+  const saved = { head: { document: savedDoc }, headerContext: { role: "editor" }, sortTrial: trial };
+  const interaction = createSortInteraction(saved, document, () => {});
+  const body = make("next-sort-body"), row = make("row", body);
+  row.setAttribute("data-orow", "a");
+  const dispose = bindSortList(body, [], interaction);
+  interaction.toggle("a"); interaction.extend("a", "b");
+  let prevented = false;
+  const key = fields => body.listeners.get("keydown")({ key: "s", target: row,
+    preventDefault() { prevented = true; }, ...fields });
+  key({ ctrlKey: true }); assert.equal(prevented, false);
+  key({}); assert.equal(prevented, true);
+  await Promise.resolve();
+  assert.deepEqual(calls, [["a", "b"]]);
+  const zone = renderStashDrop(document, saved, state);
+  const event = { dataTransfer: {}, preventDefault() { prevented = true; } };
+  prevented = false;
+  zone.listeners.get("drop")(event); assert.equal(prevented, false);
+  interaction.toggle("a"); interaction.extend("a", "b");
+  const handle = make("handle", row);
+  handle.setAttribute("data-ohandle", "a");
+  const transfer = { setData(type, value) { assert.equal(type, "text/plain"); assert.equal(value, "Sorting"); } };
+  body.listeners.get("dragstart")({ target: handle, dataTransfer: transfer, preventDefault() {} });
+  assert.equal(transfer.effectAllowed, "move");
+  zone.listeners.get("dragover")(event);
+  assert.equal(zone.textContent, "Drop to stash 2 rows · pending");
+  body.listeners.get("dragend")();
+  assert.equal(zone.textContent, "Drop here to stash · pending");
+  zone.listeners.get("drop")(event); assert.equal(calls.length, 1);
+  interaction.beginDrag(["a", "b"]);
+  state = { ...state, busy: true };
+  zone.listeners.get("drop")(event); assert.equal(calls.length, 1);
+  state = { ...state, busy: false };
+  interaction.beginDrag(["a", "b"]);
+  zone.listeners.get("drop")(event); await Promise.resolve();
+  assert.deepEqual(calls, [["a", "b"], ["a", "b"]]);
+  interaction.beginDrag(["a", "c"]);
+  zone.listeners.get("drop")(event); assert.equal(calls.length, 2);
+  const heading = make("heading", body);
+  heading.setAttribute("data-osechandle", "section");
+  body.listeners.get("dragstart")({ target: heading, dataTransfer: transfer, preventDefault() {} });
+  zone.listeners.get("drop")(event); assert.equal(calls.length, 2);
+  dispose();
+});
+
+test("summary expansion is singular, trial-bound, nonmutating and independent of selection", async () => {
+  const { createSortInteraction } = await import("../../packages/project-service-host/browser/next/z56-sorting.js");
+  const blocks = ["a", "b", "c"].map(id => ({ id, type: "narration", text: id, tokens: [], primaryVisualSequence: { slots: [] } }));
+  const document = { activeDraft: { blocks }, stash: [] };
+  const original = structuredClone(document);
+  let state = { document, writable: true, busy: false, pending: true };
+  const writes = [];
+  const trial = { read: () => state, move: x => writes.push(x), undo: () => writes.push("undo"),
+    accept: () => writes.push("accept"), discard: () => writes.push("discard") };
+  const interaction = createSortInteraction({ head: { document }, sortTrial: trial }, {}, () => {});
+  interaction.toggle("a");
+  assert.equal(interaction.toggleSummary("b"), true);
+  assert.equal(interaction.expanded(), "b");
+  assert.deepEqual(interaction.selected(), ["a"]);
+  assert.equal(interaction.toggleSummary("c"), true);
+  assert.equal(interaction.expanded(), "c");
+  assert.equal(interaction.toggleSummary("missing"), false);
+  assert.equal(interaction.toggleSummary("c"), true);
+  assert.equal(interaction.expanded(), null);
+  interaction.toggleSummary("b");
+  assert.equal(interaction.collapseSummary(), "b");
+  assert.deepEqual(interaction.selected(), ["a"]);
+  interaction.toggleSummary("b");
+  state = { ...state, busy: true };
+  assert.equal(interaction.toggleSummary("c"), false);
+  assert.equal(interaction.collapseSummary(), null);
+  state = { ...state, busy: false, writable: false };
+  assert.equal(interaction.toggleSummary("c"), false);
+  state = { ...state, writable: true, document: { activeDraft: { blocks: [blocks[2], blocks[0]] }, stash: [] } };
+  interaction.reconcile();
+  assert.equal(interaction.expanded(), null);
+  assert.deepEqual(interaction.selected(), ["a"]);
+  const readOnly = createSortInteraction({ head: { document } }, {}, () => {});
+  assert.equal(readOnly.toggleSummary("a"), false);
+  assert.equal(readOnly.expanded(), null);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(document, original);
 });

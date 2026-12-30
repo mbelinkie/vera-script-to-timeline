@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1, ReadingEvidence, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { presenterWordMarkV2 } from "@vera/contracts/presenter-choices";
+import { presenterScript } from "@vera/contracts/presenter-sentences";
 import { expect } from "vitest";
 import type { PresenterImportConfig } from "../src/presenter-import.js";
 import { accountFixture } from "./account-fixture.js";
+import { narration } from "./next-live-studio.js";
 
 const sample = JSON.parse(readFileSync(new URL("../../../tests/data/presenter_recordings/example.v1.json", import.meta.url), "utf8")) as {
   script: ScriptDocumentV2; submissions: PresenterAnalysisSubmissionV1[];
@@ -21,8 +23,53 @@ export function choose(row: NarrationBlockV2, readingId: string, words: readonly
   row.presenterReadings = row.presenterReadings ? [...row.presenterReadings, choice] : [choice];
 }
 
-export async function takesFixture(crowded = false, imports?: PresenterImportConfig) {
-  const seed = structuredClone(sample.script);
+function wordsOf<T>([first, ...rest]: T[]): [T, ...T[]] {
+  if (first === undefined) throw new Error("Expected words in the synthetic reading");
+  return [first, ...rest];
+}
+
+export async function takesFixture(crowded = false, { choices, imports, audioAlternate, review }: {
+  choices?: boolean; imports?: PresenterImportConfig; audioAlternate?: boolean; review?: boolean;
+} = {}) {
+  const { script: seed, submissions } = structuredClone(sample);
+  if (choices) {
+    const row = narration("The gate opened. We crossed slowly. The bell rang. The ferry waited. Its lamps glowed.");
+    const rows = review ? [row, narration("A new sentence needs a recording.")] : [row];
+    seed.activeDraft.blocks = rows;
+    const { recordings } = submissions[0]!;
+    const source = { ...recordings[0], separateSound: null, sync: { state: "not_needed" as const, offsetMs: null } };
+    const audio = { ...recordings[1]!, durationMs: source.durationMs };
+    const sentences = presenterScript(rows).sentences.map(sentence => ({
+      rowId: sentence.rowId, words: wordsOf(sentence.words.map(word => ({ id: word.wordId, text: word.text }))),
+    }));
+    const coverage = [review ? [0, 1, 2, 4] : [0, 1, 2, 3, 4], [1, 2, 4], [1, 2]];
+    submissions[0] = { ...submissions[0]!, sentences, recordings: audioAlternate ? [source, audio] : [source], takes: coverage.map((indices, take) => {
+      const start = 24 + 180 * take;
+      const readings = indices.map((sentenceIndex, position): ReadingEvidence => {
+        const frame = start + position * 28;
+        const tokens = sentences[sentenceIndex]!.words;
+        const firstHeard = take * 30 + position * 3;
+        const missingEnd = take === 2 && position === 0;
+        return {
+          sentenceIndex, quietGaps: [], differences: [], reachesStart: true, reachesEnd: true,
+          cut: missingEnd ? null : { startFrame: frame, endFrame: frame + 27 },
+          noCutReason: missingEnd ? "runs_on_after" : null,
+          said: { firstHeard, words: wordsOf(tokens.map(word => word.text.toLowerCase())) },
+          words: wordsOf(tokens.map(({ id }, word): ReadingEvidence["words"][number] => {
+            const heard = { first: firstHeard + word, last: firstHeard + word };
+            const startMs = frame * 1001 / 24 + 40 + word * 240;
+            return missingEnd && word === tokens.length - 1
+              ? { scriptWordId: id, camera: "on", heard, timing: "missing", startMs: null, endMs: null }
+              : { scriptWordId: id, camera: "on", heard, timing: review && take === 0 && sentenceIndex === 0 &&
+                word === tokens.length - 1 ? "estimated" : "measured", startMs, endMs: startMs + 200 };
+          })),
+        };
+      });
+      return { rowId: row.id, recordingSha256: (audioAlternate && take === 1 ? audio : source).file.sha256, order: take + 1, readings,
+        span: { startFrame: start, endFrame: start + 28 * indices.length },
+        said: { firstHeard: take * 30, words: wordsOf(readings.flatMap(reading => reading.said.words)) } };
+    }) };
+  }
   if (crowded) {
     const row = narrationRow(seed, 0);
     const extra = narrationRow(seed, 1);
@@ -45,11 +92,18 @@ export async function takesFixture(crowded = false, imports?: PresenterImportCon
       const { revision } = await saved();
       return h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: revision, clientMutationId: randomUUID(), document });
     },
-    async publish(index: number, keepTake: (take: PresenterAnalysisSubmissionV1["takes"][number]) => boolean = () => true) {
+    async publish(index: number, keepTake: (take: PresenterAnalysisSubmissionV1["takes"][number]) => boolean = () => true,
+      newRecording = false) {
       const { digest, revision, document } = await saved();
-      const submission = { ...sample.submissions[index]!, projectId: h.projectId,
-        takes: sample.submissions[index]!.takes.filter(keepTake),
+      const submission = { ...submissions[index]!, projectId: h.projectId,
+        takes: submissions[index]!.takes.filter(keepTake),
         script: { documentId: document.id, revision, digest } };
+      if (newRecording) {
+        const sha256 = "sha256:" + "d".repeat(64);
+        const source = submission.recordings[0];
+        submission.recordings = [{ ...source, file: { ...source.file, sha256, name: "New camera.mov" } }];
+        submission.takes = submission.takes.map(take => ({ ...take, recordingSha256: sha256 }));
+      }
       const response = await fetch(h.origin + `/v1/projects/${h.projectId}/presenter-recordings/analyses`, {
         method: "POST", headers: { authorization: h.bearers.editor!, "content-type": "application/json" },
         body: JSON.stringify(submission),

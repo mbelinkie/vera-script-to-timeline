@@ -12,6 +12,9 @@ export interface CameraPagePoint {
 export type CameraDragRole = "body" | "nw" | "ne" | "sw" | "se";
 
 export interface CameraDragOptions {
+  readonly pageWidth?: number;
+  readonly pageHeight?: number;
+  readonly maxCameraWidth?: number;
   readonly scale?: number;
   readonly metaKey?: boolean;
   readonly altKey?: boolean;

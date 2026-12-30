@@ -1,3 +1,4 @@
+import { resolveStatusText } from "./resolve-check.js";
 import { debt, condition } from "./unavailable-control.js";
 import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
@@ -10,13 +11,18 @@ import { catalogNameLimit, defaultQuoteTemplate, lowAudioLabel, motionLabel, onO
   stillLabel, titleLabel, unavailableQuoteTemplate } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
+import { assignableCatalogRoles, invitationName, membershipRoleLabel, toAuthoringMember } from "./catalog-members.js";
 import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
-import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
+import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy,
+  mountCatalogSourceCaptions } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountCatalogKeywords } from "./catalog-keywords.js";
 import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
 import { mountClosureButton } from "./project-closure.js";
+import { transitionDefaults, validTransitionDuration } from "./project-settings.js";
+import { crossDissolve, effectForMenuId, edgeWipe, transitionUseLines } from "./z74-transition-model.js";
+import { z20Blocks } from "./z20-model.js";
 import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
@@ -147,10 +153,16 @@ function paid(context) {
     summary));
   limitCard.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
   if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
-  add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
+  const captions = h("input", "ps-flush", {
+    type: "checkbox", checked: !settings.catalogSettings, "data-catalog-control": "source-captions",
+  });
+  const transcripts = add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
     h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
-    h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly, debt("settings.paid.prefer-captions")), "Prefer captions that come with the source"),
+    h("label", "ps-choice", null, settings.catalogSettings ? captions :
+      unwired(captions, readOnly, condition("settings.catalog.source-captions.no-client")), "Prefer captions that come with the source"),
     note(h, "When a source comes with captions, VERA reads them first.")));
+  transcripts.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
+  if (settings.catalogSettings) release.push(mountCatalogSourceCaptions(context, transcripts, captions));
   return keep => { for (const dispose of release) dispose(keep); };
 }
 
@@ -378,12 +390,30 @@ function script({ h, add, settings, readOnly, drafts, parent }) {
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
 const resolutions = { "1920x1080": "1920 × 1080 (default)", "3840x2160": "3840 × 2160" };
 const voices = { "inworld-arthur-tts-2-en-us-v1": "Arthur (default)" };
-function resolveRow(h, readOnly) {
-  // The design's own line names a computer and a time. Nothing has checked, so only the button shows.
-  return !readOnly && h("div", "ps-resolve", null, h("span"), unwired(button(h, "Check Resolve again", " ps-btn-small"), false, debt("settings.resolve.check")));
+function resolveRow(h, settings, readOnly, id, releases) {
+  const line = h("span", "ps-resolve-line", { "data-res-line": "1", role: "status" });
+  const detail = h("span", "ps-resolve-detail", { role: "status" });
+  const check = !readOnly && !settings.archived && button(h, "Check Resolve again", " ps-btn-small", { "data-res-check": id });
+  const row = h("div", "ps-resolve", { "data-res-status": id }, line, detail, check);
+  check && check.addEventListener("click", () => void settings.resolveCheck.check());
+  releases.push(settings.resolveCheck.subscribe(({ attempt, loading, pending, error }) => {
+    const status = resolveStatusText(attempt);
+    const warning = !!error || status.warning;
+    row.toggleAttribute("data-res-offline", warning);
+    line.textContent = error || (loading ? "Reading previous Resolve check…" : pending ? "Checking Resolve…" : status.title);
+    detail.textContent = error || pending ? (attempt ? "Previous result: " + status.title + (status.detail ? " · " + status.detail : "") : "") : status.detail;
+    detail.hidden = !detail.textContent;
+    if (check) {
+      // Keep focus on the same button; the project controller rejects duplicate clicks.
+      check.setAttribute("aria-disabled", String(pending || loading));
+      check.textContent = pending ? "Checking Resolve…" : "Check Resolve again";
+    }
+  }));
+  return row;
 }
 function video({ h, add, settings, readOnly, parent, drafts }) {
   let live = true;
+  const releases = [];
   add(heading(h, "Video & audio", "How the built video looks and sounds in DaVinci Resolve. Nothing here changes the script."));
   add(h("div", "ps-scope", null, h("span", "ps-caps", null, "Applies from the next build"),
     h("span", "ps-about ps-bright", null, "The next build and later use these settings. Earlier builds keep the settings they were built with.")));
@@ -406,17 +436,113 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   }).catch(() => { /* The choices stay blank; an unread value is never shown as the default. */ });
 
   const offered = () => h("span", "ps-offered", null, "In Authoring, this changes what’s offered as soon as it’s saved. The video uses it from the next build.");
-  add(card(h, "trlist", cardHead(h, "Transitions"), offered(),
+  const transitionList = h("div", "ps-stack");
+  const defaultList = h("div", "ps-cuts");
+  const transitionRow = add(card(h, "trlist", cardHead(h, "Transitions"), offered(),
     note(h, "The short list this project uses, chosen from what DaVinci Resolve reports. Only effects VERA has tested in Resolve can be added. When someone applies a transition to a cut in the script, they choose from this list. Each has a starting duration."),
-    resolveRow(h, readOnly), !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"), false, debt("settings.transitions.add"))));
-  const cut = name => h("div", "ps-cut", null, h("span", "ps-option-name", null, name),
-    unwired(select(h, ["No default"], { "aria-label": "Default transition, " + name }), readOnly, { "Presenter → B-roll": debt("settings.transitions.presenter-broll"), "B-roll → Presenter": debt("settings.transitions.broll-presenter"), "B-roll → B-roll": debt("settings.transitions.broll-broll") }[name]),
-    h("span", "ps-inline", null, number(h, { disabled: true, "aria-label": "Duration in frames, " + name, class: "ps-number ps-short" }),
-      h("span", "ps-frames", null, "frames")));
+    resolveRow(h, settings, readOnly, "tr", releases), transitionList));
   add(card(h, "trans", cardHead(h, "Default transitions"), offered(),
-    note(h, "Every new cut in the script starts as a Cut. When someone applies a transition to a cut, the default for that kind of cut fills in the transition and its duration, and they can change either for that cut. Choose from the project’s available transitions, or No default."),
-    h("div", "ps-cuts", null, cut("Presenter → B-roll"), cut("B-roll → Presenter"), cut("B-roll → B-roll")),
-    !readOnly && h("div", "ps-row", null, unwired(button(h, "Apply to all three"), false, debt("settings.transitions.apply-all")))));
+    note(h, "Every new cut starts as Cut. Applying a transition offers the default for that kind of cut. Changing a starting duration here affects future choices, not existing occurrences."),
+    defaultList));
+  let catalog = [], transitionSetting, removing;
+  const controller = settings.transitions;
+  const nameOf = id => effectForMenuId(id) ?? id;
+  const drawTransitions = (_state, enabled, value) => {
+    enabled = enabled && _state.phase === "ready" && !readOnly && settings.writable && !settings.archived;
+    transitionList.replaceChildren(); defaultList.replaceChildren();
+    if (!value) { transitionList.append(note(h, "Reading project transitions…")); return; }
+    const change = edit => {
+      if (!enabled || !settings.writable || settings.archived || controller.state().phase !== "ready") return;
+      const next = structuredClone(value); edit(next); removing = undefined;
+      transitionSetting?.invalid("");
+      controller.edit(next); void controller.save();
+    };
+    const usesOf = id => {
+      const script = settings.script?.();
+      if (!script) return null;
+      return transitionUseLines(script, id, new Map(z20Blocks(script).map(block => [block.id, block.name])));
+    };
+    const removeEntry = index => change(next => { next.entries.splice(index, 1); });
+    const action = (label, fn, disabled, accessible = label) => {
+      const el = button(h, label, " ps-btn-small", { disabled: !enabled || disabled, "aria-label": accessible });
+      el.addEventListener("click", fn); return el;
+    };
+    for (const [index, entry] of value.entries.entries()) {
+      const duration = number(h, { min: "2", step: "2", value: String(entry.startingDurationFrames),
+        disabled: !enabled || entry.id === edgeWipe, "aria-label": nameOf(entry.id) + " starting duration in frames" });
+      duration.addEventListener("change", () => {
+        if (!validTransitionDuration(duration.valueAsNumber)) {
+          transitionSetting?.invalid("Enter a positive even number of frames.", duration); return;
+        }
+        change(next => { next.entries[index].startingDurationFrames = duration.valueAsNumber; });
+      });
+      const used = transitionDefaults.filter(([key]) => value.defaults[key] === entry.id);
+      const move = delta => change(next => { [next.entries[index], next.entries[index + delta]] = [next.entries[index + delta], next.entries[index]]; });
+      transitionList.append(h("div", "ps-actions ps-wrap", null, h("span", "ps-option-name", null, nameOf(entry.id)),
+        duration, h("span", "ps-frames", null, "frames"),
+        action("↑", () => move(-1), index === 0, "Move " + nameOf(entry.id) + " up"),
+        action("↓", () => move(1), index === value.entries.length - 1, "Move " + nameOf(entry.id) + " down"),
+        action("Remove", () => {
+          // S18 4a: only an effect that is in use, or whose uses can't be read, asks first.
+          if (usesOf(entry.id)?.length === 0) { removeEntry(index); return; }
+          removing = entry.id; drawTransitions(_state, enabled, value);
+          transitionList.querySelector("[data-ps-remove-ask] button")?.focus();
+        }, used.length > 0, "Remove " + nameOf(entry.id))));
+      if (removing === entry.id) {
+        const uses = usesOf(entry.id), name = nameOf(entry.id), wipe = entry.id === edgeWipe && uses?.length !== 0;
+        const places = uses && uses.length + (uses.length === 1 ? " divider" : " dividers");
+        const cancel = () => {
+          removing = undefined; drawTransitions(_state, enabled, value);
+          transitionList.querySelector(`[aria-label="Remove ${name}"]`)?.focus();
+        };
+        const remove = action("Remove from list", () => removeEntry(index), used.length > 0);
+        remove.classList.add("ps-btn-gold");
+        transitionList.append(h("div", "ps-remove" + (wipe ? " ps-remove-refused" : ""), { role: "alert", "data-ps-remove-ask": entry.id },
+          h("span", "ps-remove-head", null, uses ? name + " is used at " + places + ". " +
+            (wipe ? "VERA can’t keep it exactly." : uses.length === 1 ? "It stays exactly as set." : "Each stays exactly as set.") :
+            "VERA can’t read where " + name + " is used."),
+          (uses ?? []).map(use => h("span", "ps-remove-use", null, "· " + use)),
+          h("span", "ps-remove-note", null, wipe ?
+            "There’s no proof that an Edge Wipe and its angle survive a timeline update. Change " +
+              (uses?.length === 1 ? "that divider" : "those dividers") + " to Cut first, or keep Edge Wipe in the list." :
+            "Existing uses keep their own settings. New dividers can’t choose it."),
+          h("div", "ps-actions ps-wrap", null, !wipe && remove, action(wipe ? "Keep Edge Wipe in the list" : "Cancel", cancel, false))));
+      }
+      if (used.length) transitionList.append(note(h, "Clear the default for " + used.map(([, label]) => label).join(", ") + " before removing this effect."));
+    }
+    transitionList.append(note(h, "Removing an effect from the list leaves saved occurrences unchanged. Remove a transition at its divider to change that cut."));
+    for (const entry of catalog.filter(entry => !value.entries.some(saved => saved.id === entry.id))) {
+      // Every project starts with Cross Dissolve, so whoever removed it can always put it back.
+      const addable = entry.id === crossDissolve || entry.availability?.available;
+      transitionList.append(action("Add " + nameOf(entry.id), () => change(next => {
+        next.entries.push({ id: entry.id, startingDurationFrames: entry.id === edgeWipe ? 24 : 12 });
+      }), !addable));
+      if (!addable) transitionList.append(note(h, entry.availability?.reason ?? "Not available."));
+    }
+    for (const [key, label] of transitionDefaults) {
+      const chooser = h("select", "ps-select", { disabled: !enabled, "aria-label": "Default transition, " + label },
+        h("option", "", { value: "" }, "No default"),
+        value.entries.map(entry => h("option", "", { value: entry.id }, nameOf(entry.id))));
+      chooser.value = value.defaults[key] ?? "";
+      chooser.addEventListener("change", () => change(next => { next.defaults[key] = chooser.value || null; }));
+      const entry = value.entries.find(entry => entry.id === value.defaults[key]);
+      defaultList.append(h("div", "ps-cut", null, h("span", "ps-option-name", null, label), chooser,
+        h("span", "ps-frames", null, entry ? entry.startingDurationFrames + " frames" : "—")));
+    }
+    defaultList.append(action("Apply to all three", () => change(next => {
+      for (const [key] of transitionDefaults) next.defaults[key] = value.defaults.presenterToBroll;
+    }), false));
+  };
+  if (controller) {
+    transitionSetting = mountSetting(transitionRow, controller, { key: "transitions", label: value => value ? value.entries.length + " transition effects" : "project transition list", draw: drawTransitions });
+    void controller.open();
+    settings.transitionCatalog().then(entries => {
+      if (!live) return;
+      catalog = entries;
+      const state = controller.state();
+      drawTransitions(state, state.writable && state.phase === "ready", state.current?.value);
+    }).catch(() => {});
+  }
   const template = (title, choice, needs) => h("div", "ps-template", null,
     h("div", "ps-preview", { "aria-hidden": "true" }, h("span", "ps-preview-text", null, "preview")),
     h("div", "ps-template-choice", null, h("label", "ps-field", null, h("span", "ps-label", null, title),
@@ -425,7 +551,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const unavailable = h("span", "ps-note", { role: "status" }, "The saved template is unavailable. New quotes cannot use it.");
   add(card(h, "tpl", cardHead(h, "Graphics templates"),
     note(h, "Read from DaVinci Resolve. To add a template, save it as a Fusion title template. Save in Resolve, then Check Resolve again. Each quote box or lower third in the script can still use its own."),
-    resolveRow(h, readOnly),
+    resolveRow(h, settings, readOnly, "tpl", releases),
     quote, template("Lower third", unwired(select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), readOnly, debt("settings.templates.lower-third")),
       "Needs fields for name and title.")));
   const quoteFields = quote.querySelector(".ps-template-choice");
@@ -451,7 +577,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   add(card(h, "tplfile", h("div", "ps-head", null, cardTitle(h, "Add a template from a file"), later(h)),
     note(h, "Will install a template file (.setting or .drfx) into Resolve, so it appears in the lists above."),
     button(h, "Add from file…", " ps-start", { disabled: true })));
-  const releases = [mountCountdownRow(parent, settings.countdown)];
+  releases.push(mountCountdownRow(parent, settings.countdown));
 
   add(h("div", "ps-group", { "data-sub": "images", tabindex: "-1" }, h("span", "ps-caps", null, "Images"),
     note(h, "How stills behave when nothing else sets it.")));
@@ -517,13 +643,14 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     draw(s, enabled, value) { lowTyped.draw(value === null ? "" : String(value), s.writable); low.disabled = !enabled; } });
   void settings.lowAudio.open();
   return keep => {
-    live = false; typed.release(keep); lowTyped.release(keep);
+    live = false; transitionSetting?.release(); typed.release(keep); lowTyped.release(keep);
     for (const setting of [quoteSetting, stillSetting, motion, barsSetting, lowSetting]) setting.release();
     for (const release of releases) release();
   };
 }
 
-function delivery({ h, add, readOnly }) {
+function delivery({ h, add, settings, readOnly }) {
+  const releases = [];
   add(heading(h, "Delivery", "Where optional Drive uploads from Build go."));
   const fact = (label, value) => [h("span", "ps-fact", null, label), h("span", "ps-anywhere", null, value)];
   add(card(h, "drive", cardTitle(h, "Drive uploads"),
@@ -532,9 +659,10 @@ function delivery({ h, add, readOnly }) {
     note(h, "Each build still asks whether to upload. Uploads go to this folder and aren’t shared.")));
   add(card(h, "presets", cardHead(h, "Render presets"),
     note(h, "Presets are made and saved in DaVinci Resolve. Choose the few this project’s builds can use; only presets VERA has tested to render MP4 can be added. In Build, Render MP4 starts off, with the default already chosen for when someone turns it on. Applies from the next build."),
-    resolveRow(h, readOnly),
+    resolveRow(h, settings, readOnly, "pr", releases),
     note(h, "No presets chosen. Builds still make the timeline; Render MP4 is unavailable in Build until a preset is chosen."),
     !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"), false, debt("settings.render-presets.add"))));
+  return () => { for (const release of releases) release(); };
 }
 
 const groups = [
@@ -555,22 +683,58 @@ function members({ h, add, settings, actorId, readOnly }) {
     feedback, changeMember: settings.changeMember, reportAdd: settings.reportMemberAdd, runAdd: settings.runMemberAdd,
     classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
   }) : null;
+  const catalog = !readOnly && settings.canManageCatalogMembers ? settings.catalogMembers : null;
+  let inviteEmail, inviteRole, inviteButton, retry, stopCatalog, releaseOwnership, join;
+  const catalogRoleField = (label, value) => {
+    const field = h("select", "ps-select", { "aria-label": label },
+      assignableCatalogRoles.map(role => h("option", "", { value: role }, membershipRoleLabel(role))));
+    field.value = value;
+    return field;
+  };
   if (management) {
     add(h("div", "ps-invite", null, cardTitle(h, "Manage access"), note(h, memberCodeNote), management.form, feedback));
-  } else if (!readOnly && settings.sharedCatalog) {
+  } else if (catalog) {
+    inviteEmail = h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" });
+    inviteRole = catalogRoleField("Role for the invitation", "researcher");
+    inviteRole.classList.add("ps-btn-tall");
+    inviteButton = button(h, "Invite", " ps-btn-gold ps-btn-tall");
+    retry = button(h, "Retry reading members");
+    retry.hidden = true;
+    const draft = () => catalog.setDraft(inviteEmail.value, inviteRole.value);
+    inviteEmail.addEventListener("input", draft);
+    inviteRole.addEventListener("change", draft);
+    const submit = () => { draft(); void catalog.invite(inviteEmail.value, inviteRole.value); };
+    inviteButton.addEventListener("click", submit);
+    inviteEmail.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); if (!inviteButton.disabled) submit(); }
+    });
+    retry.addEventListener("click", () => void catalog.refresh());
     add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
-      h("div", "ps-actions", null,
-        unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" }), false, debt("settings.members.invite-email")),
-        unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" }), false, debt("settings.members.invite-role")),
-        unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"), false, debt("settings.members.invite"))),
-      note(h, "They get an email and show here as pending until they accept.")));
+      h("div", "ps-actions", null, inviteEmail, inviteRole, inviteButton),
+      note(h, "They show here as pending until they accept."), feedback, retry));
+  } else if (!readOnly && settings.sharedCatalog) {
+    summary.textContent = "Verified Producer access is required to manage shared members.";
   }
-  async function loadRoster(pending) {
-    if (!live) return;
-    const read = ++readNumber;
-    try {
-      const roster = await (pending ?? settings.members());
-      if (!live || read !== readNumber) return;
+  function memberRole(member, name) {
+    const raw = member.catalogMember;
+    if (!catalog || !raw) return select(h, [roleNames[member.role]], {
+      "aria-label": "Role for " + name, disabled: true,
+    });
+    if (raw.role === "owner") {
+      const field = h("select", "ps-select", { "aria-label": "Role for " + name, title: "The owner can’t be demoted.", disabled: true },
+        h("option", "", { value: "owner" }, "Producer"));
+      return field;
+    }
+    const field = catalogRoleField("Role for " + name, raw.role);
+    field.setAttribute("data-catalog-role", "");
+    field.addEventListener("change", () => {
+      const role = field.value;
+      field.value = raw.role;
+      if (!field.disabled) void catalog.changeRole(raw, role);
+    });
+    return field;
+  }
+  function drawRoster(roster, invitations = []) {
       list.replaceChildren();
       const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
       const writers = known.filter(member => canEditAuthoring(member.role)).length;
@@ -587,9 +751,23 @@ function members({ h, add, settings, actorId, readOnly }) {
               h("span", "ps-initials", { "aria-hidden": "true" }, initials),
               h("span", "ps-person-name", null, label, management && h("br"), management && h("code", "", null, member.actorId)),
               management ? h("div", "ps-actions ps-member-actions", null, management.roleControls(member, roleNames[role])) :
-                unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name }), false, debt("settings.members.change-role")));
+                memberRole(member, name));
           })));
       }
+      if (invitations.length) list.append(
+        h("div", "ps-group-head", null, h("span", "ps-group-title", null, "Pending invitations · " + invitations.length)),
+        h("ul", "ps-people", { "aria-label": "Pending invitations" }, invitations.map(invitation =>
+          h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, "…"),
+            h("span", "ps-person-name", null, invitationName(invitation)),
+            h("span", "ps-note", null, membershipRoleLabel(invitation.role) + " · Pending")))));
+  }
+  async function loadRoster(pending) {
+    if (!live) return;
+    const read = ++readNumber;
+    try {
+      const roster = await (pending ?? settings.members());
+      if (!live || read !== readNumber) return;
+      drawRoster(roster);
     } catch {
       if (!live || read !== readNumber) return;
       list.replaceChildren();
@@ -601,12 +779,39 @@ function members({ h, add, settings, actorId, readOnly }) {
     if (feedback.textContent !== message) feedback.textContent = message;
     management.setAddPending(pending);
   });
-  if (!readOnly) void loadRoster();
+  if (!readOnly && !settings.sharedCatalog) void loadRoster();
   add(list);
-  const releaseOwnership = management ? undefined :
-    mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
-  const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; stop?.(); stopFeedback?.(); releaseOwnership?.(); join?.release(); };
+  releaseOwnership = management ? undefined :
+    mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () =>
+      Promise.all([join?.refresh(), catalog?.refresh()]) });
+  join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
+  if (catalog) {
+    let previous, revision = catalog.state().revision;
+    void catalog.refresh();
+    stopCatalog = catalog.subscribe(state => {
+      if (!live) return;
+      if (previous !== state.snapshot) {
+        previous = state.snapshot;
+        if (previous) drawRoster(previous.members.map(toAuthoringMember), previous.invitations);
+        else list.replaceChildren();
+      }
+      if (!state.snapshot) summary.textContent = state.busy ? "Reading shared members…" : "Could not read the members.";
+      const disabled = state.busy || !state.snapshot || !settings.canManageCatalogMembers;
+      inviteEmail.disabled = inviteRole.disabled = inviteButton.disabled = disabled;
+      for (const field of list.querySelectorAll("[data-catalog-role]")) field.disabled = disabled;
+      if (inviteEmail.value !== state.draft.email) inviteEmail.value = state.draft.email;
+      if (inviteRole.value !== state.draft.role) inviteRole.value = state.draft.role;
+      feedback.textContent = state.message;
+      feedback.hidden = !state.message;
+      retry.hidden = state.busy || !!state.snapshot || !settings.canManageCatalogMembers;
+      if (revision !== state.revision) {
+        revision = state.revision;
+        void releaseOwnership?.refresh();
+        void join?.refresh();
+      }
+    });
+  }
+  return () => { live = false; stop?.(); stopFeedback?.(); stopCatalog?.(); releaseOwnership?.release(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

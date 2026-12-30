@@ -255,6 +255,29 @@ class ImageMotionV14(TypedDict):
 type ImageMotionV1 = ImageMotionV13 | ImageMotionV14
 
 
+class ArticlePresentationCropV2(TypedDict):
+    x: float
+    y: float
+    width: float
+
+
+class ArticlePresentationBoxV2(TypedDict):
+    id: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class ArticlePresentationHighlightV2(TypedDict):
+    id: EntityId
+    on: WordInpointAnchor
+    off: NotRequired[WordInpointAnchor]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[ArticlePresentationBoxV2]
+
+
 class YouTubePresentationPlayerRectV2(TypedDict):
     revisionId: EntityId
     x: float
@@ -602,6 +625,20 @@ class RowGapV2(TypedDict):
     beforeRowId: EntityId | None
 
 
+class CameraCutaway(TypedDict):
+    startTokenId: EntityId
+    endTokenId: EntityId
+
+
+class OriginalVisualCueV2(TypedDict):
+    rowId: EntityId
+    sectionId: EntityId | None
+    startTokenId: EntityId
+    endTokenId: EntityId
+    tokenIds: list[EntityId]
+    cameraCutaways: NotRequired[list[CameraCutaway]]
+
+
 class OriginalFollowingSection(TypedDict):
     rowId: EntityId
     sectionId: EntityId
@@ -893,6 +930,17 @@ class CaptureRevisionSource(TypedDict):
     identity: NotRequired[LocalPageCaptureIdentityV2]
 
 
+class ArticlePresentationFrameV2(TypedDict):
+    id: EntityId
+    first: WordInpointAnchor
+    last: WordInpointAnchor
+    crop: ArticlePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["wide", "top_center"]]
+    automatic: NotRequired[bool]
+    matchedGroupIds: NotRequired[list[EntityId]]
+
+
 class YouTubePresentationPlayerV2(TypedDict):
     measured: NotRequired[YouTubePresentationPlayerRectV2]
     correction: NotRequired[YouTubePresentationPlayerRectV2]
@@ -1095,6 +1143,14 @@ type SourceReference = (
 )
 
 
+class ArticlePresentationV2(TypedDict):
+    captureId: EntityId
+    captureVersion: str
+    rasterDigest: ContentHash
+    frames: list[ArticlePresentationFrameV2]
+    groups: list[ArticlePresentationHighlightV2]
+
+
 class YouTubePresentationV2(TypedDict):
     enabled: bool
     capture: YouTubePresentationCapturePinV2
@@ -1124,6 +1180,7 @@ class NarratedVisualPayloadV2(TypedDict):
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]
     pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
     researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
@@ -1223,6 +1280,7 @@ class StandaloneVisualPayloadV2(TypedDict):
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]
     pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
 
@@ -1312,6 +1370,7 @@ class RowStashBundleV2(TypedDict):
     rows: list[StashedRowV2]
     supportingItems: list[SupportingItemV2]
     originalGap: NotRequired[RowGapV2]
+    originalVisualCue: NotRequired[OriginalVisualCueV2]
     originalFollowingSection: NotRequired[OriginalFollowingSection]
 
 

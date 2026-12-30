@@ -55,7 +55,7 @@ const note = locator => locator.evaluate(node => {
 
 // Unwired controls retain r36's focus order and unavailable indication. #2267
 // connects the add controls without changing their resting shape or saving a draft on cancel.
-async function assertInert(root, page) {
+async function assertInert(root, page, { empty = false } = {}) {
   const before = await root.innerHTML();
   const url = page.url();
   const state = () => root.locator("input").evaluateAll(nodes => nodes.map(input => ({
@@ -65,26 +65,35 @@ async function assertInert(root, page) {
   assert.ok(triggers.every(([unwired, expanded]) => !unwired && expanded === "false"));
   assert.ok(inputs.length >= 2);
   assert.ok(inputs.every(input => !input.disabled));
-  const controls = await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.map(node => ({
+  assert.equal(await root.locator("[data-hidedone]").count(), 1);
+  for (const control of await root.locator("[data-hidedone], [data-done]").all()) {
+    assert.equal(await control.getAttribute("data-z44-unwired"), null);
+    assert.equal(await control.getAttribute("data-unavailable-control"), null);
+    assert.equal(await control.isEnabled(), true);
+  }
+  const controls = await root.locator("button[data-z44-unwired], input[data-z44-unwired]").evaluateAll(nodes => nodes.map(node => ({
     unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
     tabIndex: node.tabIndex, type: node.getAttribute("type") })));
-  assert.ok(controls.length);
+  // #2269 wires the last unavailable control in the empty Stash. The
+  // populated seed still has inert controls whose behavior must be checked.
+  if (empty) assert.equal(controls.length, 0, "empty Stash has no unavailable controls");
+  else assert.ok(controls.length, "populated Stash retains its unavailable controls");
   for (const control of controls) {
     assert.equal(control.unwired, true);
     assert.equal(control.ariaDisabled, null);
     assert.equal(control.tabIndex, 0);
   }
   await page.mouse.move(0, 0);
-  for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) assert.equal(await note(control), null, "note hidden at rest");
+  for (const control of await root.locator("button[data-z44-unwired], input[data-z44-unwired]").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
-  assert.equal(await note(root.locator("[data-addsec]")), '"Not available yet"');
+  assert.equal(await note(root.locator("[data-addsec]")), null);
   await root.locator("[data-hidedone]").hover();
-  assert.equal(await note(root.locator("[data-hidedone]")), '"Not available yet"');
+  assert.equal(await note(root.locator("[data-hidedone]")), null);
   await page.mouse.move(0, 0);
   await root.locator("[data-addnote]").focus();
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
-  for (const control of await root.locator("[data-addnote], [data-addnotemenu], [data-secnote], [data-secclip]").all()) {
+  for (const control of await root.locator("[data-addnote], [data-addnotemenu], [data-addsec], [data-secmorest], [data-secnote], [data-secclip]").all()) {
     assert.equal(await control.getAttribute("data-z44-unwired"), null);
     assert.equal(await control.isEnabled(), true);
   }
@@ -98,6 +107,20 @@ async function assertInert(root, page) {
   await root.locator("[data-addmenu]").waitFor({ state: "detached" });
   assert.equal(await menuTrigger.getAttribute("aria-expanded"), "false");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
+  await root.locator("[data-addsec]").click();
+  const newTitle = root.locator("[data-secnew]");
+  await newTitle.fill("Discard section draft");
+  await newTitle.press("Escape");
+  await newTitle.waitFor({ state: "detached" });
+  for (const trigger of await root.locator("[data-secmorest]").all()) {
+    await trigger.click();
+    await root.locator("[data-secact=rename]").click();
+    const title = root.locator("[data-secren]");
+    await title.fill("Discard rename draft");
+    await title.press("Escape");
+    await title.waitFor({ state: "detached" });
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+  }
   for (const control of await root.locator("[data-addnote], [data-secnote]").all()) {
     await control.focus();
     assert.equal(await note(control), null);
@@ -110,14 +133,14 @@ async function assertInert(root, page) {
     await draft.waitFor({ state: "detached" });
     assert.equal(await control.evaluate(node => node === node.ownerDocument.activeElement), true);
   }
-  await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.forEach(node => node.click()));
-  for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) {
+  await root.locator("button[data-z44-unwired], input[data-z44-unwired]").evaluateAll(nodes => nodes.forEach(node => node.click()));
+  for (const control of await root.locator("button[data-z44-unwired], input[data-z44-unwired]").all()) {
     await control.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     await page.keyboard.press("ArrowRight");
   }
-  for (const box of await root.locator("input[type=checkbox]").all()) await box.click({ force: true });
+  for (const box of await root.locator("input[type=checkbox][data-z44-unwired]").all()) await box.click({ force: true });
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.activeElement?.blur());
   assert.equal(await root.innerHTML(), before);
@@ -206,7 +229,7 @@ async function assertPopulated(next, saved, viewport) {
     const footage = row.attachedFootage?.clip ? title(row.attachedFootage.clip) : null;
     assert.equal(item.label, entry.kind === "clip" ? "Clip: " + title(row) :
       "Note: " + row.text + (footage ? ". With footage " + footage : ""));
-    assert.equal(item.checked, entry.kind === "note" && row.stashChecklist?.completed === true);
+    assert.equal(item.checked, ["note", "clip"].includes(entry.kind) && row.stashChecklist?.completed === true);
     const disclosure = root.locator('button[data-z44-note-fold="' + entry.rowId + '"]');
     const hasChildren = expected.some(candidate => candidate.parentRowId === entry.rowId);
     assert.equal(await disclosure.count(), hasChildren ? 1 : 0);
@@ -235,6 +258,35 @@ async function assertPopulated(next, saved, viewport) {
   assert.equal(await root.locator("[data-hidedone]").isChecked(), false);
   assert.equal(await root.locator("[data-strel]").inputValue(), "100");
   assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-pressed"), "true");
+  // Preview controls are no longer unfinished. The seed may have an
+  // unverified clip; that is a real disabled state, not outstanding UI debt.
+  // Do not load external playback in this request-free seed check.
+  const previews = root.locator("button[data-clipopen], button[data-footthumb], button[data-foottitle]");
+  assert.equal(await previews.count(), 4);
+  for (const control of await previews.all()) {
+    const intent = await control.evaluate(node => {
+      const marker = ["data-clipopen", "data-footthumb", "data-foottitle"].find(key => node.hasAttribute(key));
+      return { marker, owner: node.getAttribute(marker), occurrence: node.getAttribute("data-z44-preview-row"),
+        identity: node.getAttribute("data-z44-preview-identity") };
+    });
+    const owner = byId.get(intent.owner);
+    const clip = intent.marker === "data-clipopen" ? owner : owner?.attachedFootage?.clip;
+    const pin = clip?.researchClip;
+    const verified = !!pin && [pin.researchProjectId, pin.clipId].every(id =>
+      typeof id === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(id)) &&
+      Number.isSafeInteger(pin.clipVersion) && pin.clipVersion >= 1;
+    assert.equal(await control.getAttribute("data-z44-unwired"), null);
+    assert.equal(await control.getAttribute("type"), "button");
+    assert.equal(await control.isEnabled(), verified);
+    assert.equal(intent.occurrence, verified ? clip.id : null);
+    assert.equal(Boolean(intent.identity), verified);
+    if (verified) {
+      await control.hover();
+      assert.notEqual(await note(control), '"Not available yet"');
+      await control.focus();
+      assert.notEqual(await note(control), '"Not available yet"');
+    } else assert.match(await control.getAttribute("title"), /no verified Research version/);
+  }
   await assertHeader(next, viewport);
   await assertInert(root, next);
   await assertLiveSize(root, next);
@@ -291,7 +343,7 @@ export default {
       assert.match(await root.locator("[data-empty]").innerText(), /Stash is empty/);
       assert.equal(await root.locator("[data-sitem]").count(), 0);
       await assertHeader(next, viewport);
-      await assertInert(root, next);
+      await assertInert(root, next, { empty: true });
       await assertLiveSize(root, next);
       assert.deepEqual(await receipt(next), emptySaved);
       await assertClose(next, emptySaved);

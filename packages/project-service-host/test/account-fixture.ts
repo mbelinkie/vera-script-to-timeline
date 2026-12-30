@@ -36,7 +36,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
-  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector" | "quoteTemplates"> & {
+  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector" | "quoteTemplates" | "resolveCheck"> & {
     buildRequestEmail?: {
       sender: NonNullable<QaHostInfrastructure["buildRequestEmail"]>["sender"];
       accounts: Readonly<Record<string, string>>;
@@ -86,6 +86,8 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ? Object.entries(bearers).map(([subject, bearer]) => credential(subject, bearer.slice("Bearer ".length)))
       : [credential("local-qa-only", qaToken)],
     }), { mode: 0o600 });
+    const accountCookie = (request: Request) => (request.headers.get("cookie") ?? "").split(";")
+      .map(cookie => cookie.trim()).find(cookie => cookie.startsWith("qa_account=")) ?? "";
     const mode: AccountMode = {
       identity: { authenticate: (request) => {
         const who = tokens.get(request.headers.get("authorization") ?? "");
@@ -98,10 +100,10 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
         },
       }) },
       ...(!unconfigured && { sessions: {
-        session: (request: Request) => Promise.resolve(sessions.get(request.headers.get("cookie") ?? "") ?? null),
+        session: (request: Request) => Promise.resolve(sessions.get(accountCookie(request)) ?? null),
         signIn: () => Promise.resolve(Response.json({ url: "/synthetic-login" })),
         signOut: (request: Request) => {
-          sessions.delete(request.headers.get("cookie") ?? "");
+          sessions.delete(accountCookie(request));
           return Promise.resolve(Response.json({ signedOut: true }));
         },
       } }),

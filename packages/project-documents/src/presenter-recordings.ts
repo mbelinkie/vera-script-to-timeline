@@ -20,7 +20,7 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
-import { presenterEdit, type PresenterEditResult } from "@vera/contracts/presenter-edit";
+import { presenterChoiceOptions, presenterEdit, type PresenterChoiceScope, type PresenterEditResult } from "@vera/contracts/presenter-edit";
 import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
@@ -28,6 +28,7 @@ import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.
 
 import { fingerprint, ProjectDocumentError, requireUuid, sha256 } from "./model.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, type OpenedVersion, type StoredVersion } from "./version-storage.js";
+import { presenterPlayback } from "./presenter-playback.js";
 
 /** A whole shoot day of word times; far larger than an ordinary request. */
 export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
@@ -98,9 +99,11 @@ async function findPrompterExport(db: SqlClient, projectId: string, actor: strin
 export interface PresenterTakesView {
   projectId: string;
   script: PresenterStatusView["script"];
+  catalogueRevision: string | null;
   edit: PresenterEditResult;
-  recordings: { recordingId: string; name: string; shotOn: string | null; hasPicture: boolean }[];
+  recordings: (Pick<CatalogueRecording, "recordingId" | "shotOn" | "hasPicture" | "frameRate" | "pictureSize"> & { name: string })[];
   takeLengthsMs: Record<string, number>;
+  recordingsNeedingAttention: number;
 }
 
 export interface PresenterAnalysisReceipt {
@@ -468,6 +471,7 @@ export class PresenterRecordingsService {
     private readonly newId: () => string = randomUUID,
     private readonly now: () => Date = () => new Date(),
     private readonly availability?: PresenterAvailabilityPort,
+    private readonly importCoverage?: (projectId: string) => { attention: number; pending: boolean } | undefined,
   ) {}
 
   private async authorized<T>(
@@ -540,10 +544,8 @@ export class PresenterRecordingsService {
     }));
   }
 
-  /** The saved edit and its evidence are read under one authorized snapshot. */
-  async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
-    const projectId = requireUuid(projectIdInput);
-    const snapshot = await this.authorized(projectId, principal, "view_document", async (db) => {
+  private async takesSnapshot(projectId: string, principal: PrincipalRef, expectedRevision?: number) {
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
       const head = await this.scriptHead(db, projectId);
       const revision = Number(head.revision);
       if (expectedRevision !== undefined && expectedRevision !== revision) {
@@ -559,13 +561,49 @@ export class PresenterRecordingsService {
       const chosenIds = [...new Set(document.activeDraft.blocks.flatMap((row) =>
         row.type === "narration" ? (row.presenterReadings ?? []).map(({ readingId }) => readingId) : []))];
       const records = chosenIds.length === 0 ? [] : await this.readingRecords(db, projectId, chosenIds);
-      const chosenTakeIds = [...new Set(records.map(({ takeId }) => takeId))];
-      const retainedTakes = chosenTakeIds.length === 0 ? [] : (await db.query<Pick<KnownTake, "take_id" | "recording_id" | "start_frame" | "end_frame">>(
-        "SELECT take_id,recording_id,start_frame::text,end_frame::text FROM stt_presenter_takes WHERE project_id=$1 AND take_id=ANY($2::uuid[])",
-        [projectId, chosenTakeIds],
-      )).rows;
+      const savedTakeIds = [...new Set([...records.map(({ takeId }) => takeId), ...document.activeDraft.blocks.flatMap(row =>
+        row.type === "narration" ? (row.presenterShortlist ?? []).map(take => take.id) : [])])];
+      const retainedTakes = (savedTakeIds.length === 0 ? [] : (await db.query<Omit<KnownTake, "row_id">>(
+        "SELECT take_id,recording_id,take_number::text,start_frame::text,end_frame::text FROM stt_presenter_takes WHERE project_id=$1 AND take_id=ANY($2::uuid[])",
+        [projectId, savedTakeIds],
+      )).rows).map(take => ({ takeId: take.take_id, recordingId: take.recording_id, number: Number(take.take_number),
+        frameCount: Number(take.end_frame) - Number(take.start_frame) }));
       return { document, script: { documentId: head.document_id, revision, digest: head.content_digest }, recordings, analyses, records, retainedTakes };
     });
+  }
+
+  async takeChoiceOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, scope: PresenterChoiceScope,
+    play?: "current" | "proposed") {
+    const projectId = requireUuid(projectIdInput);
+    const snapshot = await this.takesSnapshot(projectId, principal, expectedRevision);
+    const { document, script } = snapshot;
+    if (play === "current") {
+      return { script, recordings: this.playbackRecordings(snapshot), playback: presenterPlayback(document, snapshot, scope.rowId) };
+    }
+    const options = presenterChoiceOptions(document, snapshot, scope, randomUUID);
+    if (play !== "proposed") return { script, options };
+    const option = scope.takeId ? options.use : options.suggested;
+    const command = option && "command" in option ? option.command : undefined;
+    const playback = command || options.auditionCurrent
+      ? presenterPlayback(document, snapshot, scope.rowId, command)
+      : null;
+    return { script, options, playback, recordings: this.playbackRecordings(snapshot),
+      ...(scope.takeId === undefined && { takes: this.takesView(projectId, snapshot) }) };
+  }
+
+  /** The saved edit and its evidence are read under one authorized snapshot. */
+  async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
+    const projectId = requireUuid(projectIdInput);
+    const snapshot = await this.takesSnapshot(projectId, principal, expectedRevision);
+    return this.takesView(projectId, snapshot);
+  }
+
+  private playbackRecordings({ recordings }: { recordings: CatalogueRecording[] }): PresenterTakesView["recordings"] {
+    return recordings.map(({ recordingId, file, shotOn, hasPicture, frameRate, pictureSize }) =>
+      ({ recordingId, name: file.name, shotOn, hasPicture, frameRate, pictureSize }));
+  }
+
+  private takesView(projectId: string, snapshot: Awaited<ReturnType<PresenterRecordingsService["takesSnapshot"]>>): PresenterTakesView {
     const { document, script, recordings, analyses } = snapshot;
     const latest = new Map(recordings.map((recording) => [recording.recordingId, recording]));
     const takeLengthsMs = Object.fromEntries(analyses.flatMap((analysis) => analysis.takes.flatMap((take) => {
@@ -573,17 +611,16 @@ export class PresenterRecordingsService {
       return recording?.latestAnalysisId === analysis.analysisId ?
         [[take.takeId, (take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate)]] : [];
     })));
-    const edit = presenterEdit(document, snapshot);
-    const inUse = new Set(edit.rows.flatMap(row => row.takes.filter(take => take.inUse.length).map(take => take.takeId)));
-    for (const take of snapshot.retainedTakes) {
-      const recording = latest.get(take.recording_id);
-      if (recording && inUse.has(take.take_id)) {
-        takeLengthsMs[take.take_id] ??= (Number(take.end_frame) - Number(take.start_frame)) * msPerFrame(recording.frameRate);
-      }
+    const coverage = this.importCoverage?.(projectId);
+    const recordingsNeedingAttention = (coverage?.attention ?? 0) + recordings.filter(recording => recording.sync.state === "unsure").length;
+    const edit = presenterEdit(document, snapshot, { recordingsNeedAttention: recordingsNeedingAttention > 0 || coverage?.pending === true });
+    for (const { takeId, recordingId, frameCount } of snapshot.retainedTakes) {
+      const recording = latest.get(recordingId);
+      if (recording) takeLengthsMs[takeId] ??= frameCount * msPerFrame(recording.frameRate);
     }
     return {
-      projectId, script, edit, takeLengthsMs,
-      recordings: recordings.map(({ recordingId, file, shotOn, hasPicture }) => ({ recordingId, name: file.name, shotOn, hasPicture })),
+      projectId, script, edit, takeLengthsMs, recordingsNeedingAttention, catalogueRevision: analyses.at(-1)?.analysisId ?? null,
+      recordings: this.playbackRecordings(snapshot),
     };
   }
 

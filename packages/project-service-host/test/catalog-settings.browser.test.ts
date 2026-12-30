@@ -48,7 +48,7 @@ function catalog(kind: Project["kind"] = "shared",
           import { createProjectSettings } from "/next/project-settings.js";
           import { attachSettingsGear } from "/next/project-settings-panel.js";
           const settings = createProjectSettings(${JSON.stringify({
-            projectId: project.id, actorId: ids[who], role: isProducer(who) ? "producer" : who, sharedCatalog,
+            projectId: project.id, actorId: ids[who], role: isProducer(who) ? "producer" : who, sharedCatalog, signedIn: sharedCatalog,
           })});
           attachSettingsGear(document.querySelector("#header"), settings, { title: "Synthetic", actorId: ${JSON.stringify(ids[who])} });
         </script>` }));
@@ -103,6 +103,8 @@ function catalog(kind: Project["kind"] = "shared",
         await route.fulfill({ json: { ...project, currentUserRole: member(who).role } });
       });
       await page.route(url => url.pathname === rosterPath, route => route.fulfill({ json: roster }));
+      await page.route(url => url.pathname === "/api/projects/" + project.id + "/invitations",
+        route => isProducer(member(who).role) ? route.fulfill({ json: [] }) : reject(route, 403));
       await page.route(url => url.pathname === transferPath, async route => {
         const request = route.request();
         const body = request.postDataJSON() as Transfer;
@@ -969,26 +971,289 @@ it.each([
   }, suffix, "PUT", { policy: "everyone_except_viewers", expectedVersion: 2 });
   expect(policy.current()).toEqual({ service, policy: "off", version: 2 });
 }, 15_000);
-it("#2260 keeps Prefer captions unavailable until Research intake honors the project preference", async () => {
+const captionsPath = "/settings/source-captions";
+const captionsCheckbox = (page: Page) => page.getByRole("checkbox", { name: "Prefer captions that come with the source" });
+const captionsStatus = (page: Page) => page.locator('[data-sub="transcripts"]').getByRole("status");
+
+function captionsCatalog(conflictCurrent: (current: { preferred: boolean; version: number }) => unknown = current => current) {
+  let saved = { preferred: true, version: 1 };
+  let available = true, canWrite = true, supersedeReply = false;
+  let lostReply: { commitGate: Promise<void> | undefined } | undefined;
+  const writes: { preferred: boolean; expectedVersion: number; idempotencyKey: string }[] = [];
+  const receipts = new Map<string, { command: typeof writes[number]; value: Promise<typeof saved> }>();
+  const fake = catalog("shared", async (page, root, role) => {
+    await page.route(origin + root + captionsPath, async route => {
+      if (!available) return reject(route, 503);
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: saved });
+      expect(request.method()).toBe("PATCH");
+      expect(request.headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      const body = request.postDataJSON() as typeof writes[number];
+      expect(Object.keys(body).sort()).toEqual(["expectedVersion", "idempotencyKey", "preferred"]);
+      expect(typeof body.preferred).toBe("boolean");
+      expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+      writes.push(body);
+      if (!canWrite || !isProducer(role)) return reject(route, 403);
+      const replay = receipts.get(body.idempotencyKey);
+      if (replay) {
+        expect(body).toEqual(replay.command);
+        return route.fulfill({ json: await replay.value });
+      }
+      if (body.expectedVersion !== saved.version) return route.fulfill({ status: 409, json: { error: {
+        code: "stale_change", message: "The source captions preference changed; reload before trying again.",
+        retryable: false, current: conflictCurrent(saved),
+      } } });
+      const dropped = lostReply;
+      lostReply = undefined;
+      async function commit() {
+        if (dropped?.commitGate) await dropped.commitGate;
+        saved = { preferred: body.preferred, version: saved.version + 1 };
+        const receipt = saved;
+        if (supersedeReply) {
+          supersedeReply = false;
+          saved = { preferred: !body.preferred, version: saved.version + 1 };
+        }
+        return receipt;
+      }
+      const value = commit();
+      receipts.set(body.idempotencyKey, { command: body, value });
+      if (dropped) return route.abort();
+      await route.fulfill({ json: await value });
+    });
+  });
+  return { ...fake, writes, current: () => saved, compete(preferred: boolean) { saved = { preferred, version: saved.version + 1 }; },
+    dropReply(commitGate?: Promise<void>) { lostReply = { commitGate }; }, supersedeReply() { supersedeReply = true; },
+    refuse() { canWrite = false; }, unavailable() { available = false; } };
+}
+
+it("#2260 saves and reloads both source captions choices", async () => {
+  const fake = captionsCatalog();
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "paid");
+    const checkbox = captionsCheckbox(page);
+    await expect.poll(() => checkbox.isEnabled(), { timeout: 2500 }).toBe(true);
+    expect(await checkbox.getAttribute("data-ps-na")).toBeNull();
+    expect(await checkbox.getAttribute("data-unavailable-control")).toBeNull();
+    expect(await checkbox.getAttribute("data-unavailable-condition")).toBeNull();
+    expect(await checkbox.isChecked()).toBe(true);
+    for (const preferred of [false, true]) {
+      await checkbox.click();
+      await expect.poll(() => captionsStatus(page).textContent()).toBe("Saved");
+      expect(await checkbox.isChecked()).toBe(preferred);
+      await page.reload();
+      await section(page, "paid");
+      await expect.poll(() => checkbox.isEnabled()).toBe(true);
+      expect(await checkbox.isChecked()).toBe(preferred);
+    }
+    expect(fake.writes.map(({ preferred, expectedVersion }) => ({ preferred, expectedVersion }))).toEqual([
+      { preferred: false, expectedVersion: 1 }, { preferred: true, expectedVersion: 2 },
+    ]);
+    expect(new Set(fake.writes.map(write => write.idempotencyKey)).size).toBe(2);
+  } finally { await page.context().close(); }
+});
+
+it("#2260 keeps source captions unavailable on hosts without the catalog client", async () => {
   const requests: string[] = [];
   const fake = catalog("shared", async (page, root) => {
-    await page.route(origin + root + "/settings/source-captions", route => {
+    await page.route(origin + root + captionsPath, route => {
       requests.push(route.request().method());
       return route.fulfill({ json: { preferred: true, version: 1 } });
     });
   });
-  const page = await fake.open("owner");
+  const page = await fake.open("owner", "owner", false);
   try {
     await section(page, "paid");
-    const checkbox = page.getByRole("checkbox", { name: "Prefer captions that come with the source" });
+    const checkbox = captionsCheckbox(page);
     expect(await checkbox.getAttribute("data-ps-na")).toBe("");
-    expect(await checkbox.getAttribute("data-unavailable-control")).toBe("settings.paid.prefer-captions");
+    expect(await checkbox.getAttribute("data-unavailable-control")).toBeNull();
+    expect(await checkbox.getAttribute("data-unavailable-condition")).toBe("settings.catalog.source-captions.no-client");
     expect(await checkbox.isDisabled()).toBe(true);
     await checkbox.press("Space");
     expect(await checkbox.isChecked()).toBe(true);
     expect(requests).toEqual([]);
   } finally { await page.context().close(); }
+});
+
+it("#2260 displays the current captions choice from a stale write when a follow-up GET is unavailable", async () => {
+  const fake = captionsCatalog(current => ({ ...current,
+    updatedBy: { userId: ids.administrator, handle: "synthetic_admin", displayName: "Synthetic administrator" },
+    updatedAt: "2026-12-29T00:00:00.000Z",
+  }));
+  const page = await fake.open("owner");
+  const url = origin + "/api/projects/" + fake.project.id + captionsPath;
+  try {
+    await section(page, "paid");
+    const checkbox = captionsCheckbox(page);
+    await expect.poll(() => checkbox.isEnabled()).toBe(true);
+    const failRead = (route: Route) => route.request().method() === "GET" ? reject(route, 503) : route.fallback();
+    await page.route(url, failRead);
+    fake.compete(false);
+    fake.compete(true);
+    await checkbox.click();
+    await expect.poll(() => captionsStatus(page).textContent()).not.toBe("Saving…");
+    expect(await checkbox.isChecked()).toBe(true);
+    expect(await checkbox.isEnabled()).toBe(true);
+    expect(await captionsStatus(page).textContent()).toContain("changed");
+
+    await page.unroute(url, failRead);
+    await checkbox.click();
+    await expect.poll(() => captionsStatus(page).textContent()).toBe("Saved");
+    expect(fake.writes.map(write => write.expectedVersion)).toEqual([1, 3]);
+    expect(fake.current()).toEqual({ preferred: false, version: 4 });
+  } finally { await page.context().close(); }
+});
+
+it.each([
+  { name: "missing", current: undefined },
+  { name: "malformed", current: { preferred: "false", version: 3 } },
+  { name: "not newer", current: { preferred: false, version: 1 } },
+])("#2260 reads the saved captions choice after a stale write with $name current data or a refusal", async ({ current }) => {
+  const fake = captionsCatalog(() => current);
+  const page = await fake.open("owner");
+  try {
+    await section(page, "paid");
+    const checkbox = captionsCheckbox(page);
+    await expect.poll(() => checkbox.isEnabled()).toBe(true);
+    // Another Producer has saved a newer version with the original value.
+    fake.compete(false);
+    fake.compete(true);
+    await checkbox.click();
+    await expect.poll(() => captionsStatus(page).textContent()).toContain("changed");
+    expect(await checkbox.isChecked()).toBe(true);
+    expect(fake.current()).toEqual({ preferred: true, version: 3 });
+
+    fake.refuse();
+    await checkbox.click();
+    await expect.poll(() => captionsStatus(page).textContent()).toContain("refused");
+    expect(await checkbox.isChecked()).toBe(true);
+    expect(await checkbox.isDisabled()).toBe(true);
+    expect(fake.current()).toEqual({ preferred: true, version: 3 });
+    expect(fake.writes.map(write => write.expectedVersion)).toEqual([1, 3]);
+  } finally { await page.context().close(); }
+});
+
+it.each([false, true])("#2260 retries an identical source captions command after a lost reply (delayed commit: %s)", async delayed => {
+  const fake = captionsCatalog();
+  const page = await fake.open("owner");
+  let releaseCommit!: () => void;
+  const commitGate = new Promise<void>(resolve => { releaseCommit = resolve; });
+  try {
+    await section(page, "paid");
+    const checkbox = captionsCheckbox(page);
+    await expect.poll(() => checkbox.isEnabled()).toBe(true);
+    fake.dropReply(delayed ? commitGate : undefined);
+    await checkbox.click();
+    await expect.poll(() => fake.writes.length, { timeout: 2500 }).toBe(2);
+    expect(fake.writes[1]).toEqual(fake.writes[0]);
+    if (delayed) {
+      expect(fake.current()).toEqual({ preferred: true, version: 1 });
+      expect(await checkbox.isDisabled()).toBe(true);
+      expect(await captionsStatus(page).textContent()).toBe("Saving…");
+    }
+    releaseCommit();
+    await expect.poll(() => captionsStatus(page).textContent()).toBe("Saved");
+    expect(await checkbox.isChecked()).toBe(false);
+    expect(fake.current()).toEqual({ preferred: false, version: 2 });
+  } finally {
+    releaseCommit();
+    await page.context().close();
+  }
+});
+
+it("#2260 displays a newer confirmed captions value even if an extra read would fail", async () => {
+  const fake = captionsCatalog();
+  const page = await fake.open("owner");
+  try {
+    await section(page, "paid");
+    const checkbox = captionsCheckbox(page);
+    await expect.poll(() => checkbox.isEnabled()).toBe(true);
+    let reads = 0;
+    await page.route(origin + "/api/projects/" + fake.project.id + captionsPath, route => {
+      if (route.request().method() === "GET" && ++reads > 1) return reject(route, 503);
+      return route.fallback();
+    });
+    fake.supersedeReply();
+    await checkbox.click();
+    await expect.poll(() => captionsStatus(page).textContent()).not.toBe("Saving…");
+    expect(await captionsStatus(page).textContent()).toContain("changed");
+    expect(await checkbox.isChecked()).toBe(true);
+    expect(await checkbox.isEnabled()).toBe(true);
+    expect(fake.current()).toEqual({ preferred: true, version: 3 });
+    expect(reads).toBe(1);
+  } finally { await page.context().close(); }
+});
+
+it("#2260 reopens paid policy and limit controls while a captions save is pending", async () => {
+  const fake = captionsCatalog();
+  const page = await fake.open("owner");
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
+  const projectUrl = origin + "/api/projects/" + fake.project.id;
+  const captionsUrl = projectUrl + captionsPath;
+  try {
+    let paidReads = 0;
+    await page.route(projectUrl + "/paid-services", route => {
+      paidReads += 1;
+      return route.fulfill({ json: {
+        canEdit: true,
+        monthlyLimit: { limitMicros: null, version: 0, currency: "USD", canEdit: true },
+        services: [{ service: "transcription", policy: "producers", version: 1 }],
+      } });
+    });
+    await page.route(captionsUrl, async route => {
+      if (route.request().method() === "PATCH") await saveGate;
+      await route.fallback();
+    });
+    await section(page, "paid");
+    const checkbox = captionsCheckbox(page);
+    const policy = page.getByRole("combobox", { name: "Who can start a job: Online transcription" });
+    const uncapped = page.getByRole("radio", { name: "No limit", exact: true });
+    await expect.poll(() => checkbox.isEnabled()).toBe(true);
+    await expect.poll(() => policy.isEnabled()).toBe(true);
+    expect(paidReads).toBe(1);
+    const submitted = page.waitForRequest(request => request.url() === captionsUrl && request.method() === "PATCH");
+    await checkbox.click();
+    await submitted;
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    await section(page, "paid");
+    await expect.poll(() => paidReads, { timeout: 2500 }).toBe(2);
+    await expect.poll(() => policy.isEnabled()).toBe(true);
+    expect(await uncapped.isEnabled()).toBe(true);
+    expect(await checkbox.isDisabled()).toBe(true);
+    expect(fake.current()).toEqual({ preferred: true, version: 1 });
+    releaseSave();
+    await expect.poll(() => checkbox.isEnabled()).toBe(true);
+    expect(await checkbox.isChecked()).toBe(false);
+    expect(fake.current()).toEqual({ preferred: false, version: 2 });
+  } finally {
+    releaseSave();
+    await page.context().close();
+  }
+});
+
+it("#2260 shows the source captions choice read-only to non-Producers and Research refuses their writes", async () => {
+  const fake = captionsCatalog();
+  await checkPaidReadOnly(fake, async page => {
+    const checkbox = captionsCheckbox(page);
+    await expect.poll(() => checkbox.isChecked()).toBe(true);
+    expect(await checkbox.isDisabled()).toBe(true);
+  }, captionsPath, "PATCH", { preferred: false, expectedVersion: 1, idempotencyKey: randomUUID() });
+  expect(fake.current()).toEqual({ preferred: true, version: 1 });
 }, 15_000);
+
+it("#2260 disables the source captions checkbox when Research is unavailable", async () => {
+  const fake = captionsCatalog();
+  fake.unavailable();
+  const page = await fake.open("owner");
+  try {
+    await section(page, "paid");
+    await expect.poll(() => captionsStatus(page).textContent()).toContain("Could not read the shared setting");
+    expect(await captionsCheckbox(page).isDisabled()).toBe(true);
+    expect(fake.writes).toEqual([]);
+  } finally { await page.context().close(); }
+});
+
 type Basis = "fair_use" | "licensed_or_public_domain" | "permission_on_file";
 type RightsWrite = { basis: Basis; expectedVersion: number; expectedExportsCovered: number; idempotencyKey: string };
 type Rights = { version: number; exportsCovered: number } & (
@@ -1243,4 +1508,103 @@ it("shows the confirmed rights basis to non-Producers without offering a write",
     } finally { await page.context().close(); }
   }
   expect(fake.writes).toEqual([]);
+}, 30_000);
+
+it("#2432 invites by email with a stable retry key, displays pending and changes roles by version", async () => {
+  const invitee = randomUUID(), invitationId = randomUUID();
+  const inviteWrites: { email: string; role: string; idempotencyKey: string; expiresInDays: number }[] = [];
+  const roleWrites: { role: string; expectedVersion: number }[] = [];
+  let invitation: Record<string, unknown> | undefined;
+  let drop = true, stale = true, accept = false;
+  const fake = catalog("shared", async (page, root, who) => {
+    const authorized = () => isProducer(fake.member(who).role);
+    await page.route(url => url.pathname === root + "/invitations", route =>
+      authorized() ? route.fulfill({ json: invitation && !accept ? [{ ...invitation, invitedEmail: "person@example.org" }] : [] }) : reject(route, 403));
+    await page.route(url => url.pathname === root + "/members/by-email", async route => {
+      expect(route.request().method()).toBe("POST");
+      expect(route.request().headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      const body = route.request().postDataJSON() as typeof inviteWrites[number];
+      inviteWrites.push(body);
+      if (!authorized()) return reject(route, 403);
+      if (body.email !== "person@example.org") return route.fulfill({ status: 404, json: { error: { code: "member_account_unavailable" } } });
+      invitation ??= { id: invitationId, projectId: fake.project.id, projectName: "Synthetic", invitee: { id: invitee, handle: "new_person" },
+        inviter: { id: ids.owner, handle: "owner" }, role: body.role, state: "pending", version: 1,
+        createdAt: "2026-12-28T10:00:00Z", updatedAt: "2026-12-28T10:00:00Z", expiresAt: "2027-01-04T10:00:00Z" };
+      if (drop) { drop = false; return route.abort(); }
+      await route.fulfill({ status: 201, json: invitation });
+    });
+    await page.route(url => url.pathname === root + "/members/" + ids.editor, async route => {
+      expect(route.request().method()).toBe("PATCH");
+      expect(route.request().headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      const body = route.request().postDataJSON() as typeof roleWrites[number];
+      roleWrites.push(body);
+      if (!authorized()) return reject(route, 403);
+      const target = fake.member("editor");
+      if (stale) { stale = false; target.version += 1; return reject(route, 409); }
+      if (body.expectedVersion !== target.version) return reject(route, 409);
+      expect(body.role).toBe("administrator");
+      target.role = "administrator"; target.version += 1;
+      await route.fulfill({ status: 204 });
+    });
+    // Model the recipient's independent acceptance, never a Timeline write.
+    await page.route(url => url.pathname === root + "/members", route => {
+      const members = Object.keys(ids).map(key => fake.member(key as CatalogPerson));
+      return route.fulfill({ json: accept ? [...members, { projectId: fake.project.id, userId: invitee, role: "researcher",
+        displayName: "New Person", version: 1 }] : members });
+    });
+  });
+  const page = await fake.open("owner");
+  try {
+    await section(page, "members");
+    const body = page.locator("[data-set-body]");
+    const email = body.getByLabel("Email address to invite"), role = body.getByLabel("Role for the invitation");
+    const send = body.getByRole("button", { name: "Invite", exact: true });
+    const editor = body.getByLabel("Role for Synthetic editor");
+    const owner = body.getByLabel("Role for Synthetic owner");
+    await expect.poll(() => send.isEnabled()).toBe(true);
+    expect(await role.inputValue()).toBe("researcher");
+    // The catalog sends nobody an email when it stores an invitation; Research says the same.
+    await body.getByText("They show here as pending until they accept.", { exact: true }).waitFor();
+    expect(await body.innerText()).not.toContain("They get an email");
+    for (const control of [email, role, send, editor, owner]) expect(await control.getAttribute("data-ps-na")).toBeNull();
+    expect(await owner.isDisabled()).toBe(true);
+    await email.fill("missing@example.org"); await send.click();
+    await expect.poll(() => body.innerText()).toContain("No invitation was sent");
+    expect(await email.inputValue()).toBe("missing@example.org");
+    await email.fill("person@example.org"); await send.click();
+    await expect.poll(() => body.innerText()).toContain("Could not confirm the invitation");
+    await body.getByRole("list", { name: "Pending invitations" }).getByText("person@example.org").waitFor();
+    expect(await email.inputValue()).toBe("person@example.org");
+    await page.locator("[data-set-close]").click(); await section(page, "members");
+    await expect.poll(() => send.isEnabled()).toBe(true);
+    expect(await email.inputValue()).toBe("person@example.org");
+    await send.click();
+    await expect.poll(() => body.innerText()).toContain("Invitation confirmed.");
+    expect(inviteWrites[2]).toEqual(inviteWrites[1]);
+    expect(inviteWrites[1]).toMatchObject({ email: "person@example.org", role: "researcher", expiresInDays: 7 });
+    expect(await email.inputValue()).toBe("");
+    await editor.selectOption("administrator");
+    await expect.poll(() => body.innerText()).toContain("Membership changed");
+    expect(await editor.inputValue()).toBe("editor");
+    await editor.selectOption("administrator");
+    await expect.poll(() => body.innerText()).toContain("Role changed.");
+    expect(roleWrites).toEqual([{ role: "administrator", expectedVersion: 3 }, { role: "administrator", expectedVersion: 4 }]);
+    await expect.poll(() => ownership(page).getByLabel("Hand ownership on to").locator("option").allTextContents())
+      .toContain("Synthetic editor");
+    accept = true;
+    await page.reload(); await section(page, "members");
+    await expect.poll(() => editor.inputValue()).toBe("administrator");
+    await body.getByText("New Person", { exact: true }).waitFor();
+    expect(await body.getByRole("list", { name: "Pending invitations" }).count()).toBe(0);
+  } finally { await page.context().close(); }
+  const viewer = await fake.open("viewer");
+  try {
+    await section(viewer, "members");
+    expect(await viewer.getByLabel("Email address to invite").count()).toBe(0);
+    expect(await viewer.locator(".ps-person").count()).toBe(0);
+    expect(await viewer.evaluate(async ({ path }) => (await fetch(path, { method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-VERA-CSRF": "synthetic-catalog-csrf" },
+      body: JSON.stringify({ role: "administrator", expectedVersion: 5 }) })).status,
+    { path: "/api/projects/" + fake.project.id + "/members/" + ids.editor })).toBe(403);
+  } finally { await viewer.context().close(); }
 }, 30_000);

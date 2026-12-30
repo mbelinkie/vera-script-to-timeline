@@ -21,11 +21,13 @@ from .build_jobs import (
     BuildJobError,
     BuildJobStore,
     BuildRequest,
+    BuildStageProblem,
     NeedsAction,
     StageContext,
     UncertainResult,
     publish_immutable_output,
 )
+from .build_problems import BuildProblemCode
 from .build_stage_receipt import (
     canonical_json,
     exact_receipt_matches,
@@ -420,7 +422,48 @@ class BuildComposition:
             else None,
         )
 
+    @staticmethod
+    def _stage_context(context: StageContext, stage: str) -> StageContext:
+        return replace(
+            context,
+            stage=stage,
+            stage_key=hashlib.sha256(
+                f"{context.project_id}\0{context.job_id}\0{stage}".encode()
+            ).hexdigest(),
+            output_path=context.output_path.parent.parent / stage / "output",
+        )
+
     def _prior(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
+        try:
+            self._check_predecessors(context, snapshot)
+        except (
+            BuildJobError,
+            NeedsAction,
+            UncertainResult,
+            OSError,
+            ValueError,
+        ) as error:
+            if isinstance(error, BuildStageProblem) and error.code not in (
+                BuildProblemCode.PACKAGE_CHANGED,
+                BuildProblemCode.PACKAGE_MISMATCH,
+            ):
+                raise
+            # A package failure cannot establish that a previously dispatched
+            # native build stopped before writing.
+            native_stage = "building_resolve_timeline"
+            if context.stage in (native_stage, "verifying_timeline"):
+                reconcile_problem = getattr(
+                    self.ports.get(native_stage), "reconcile_problem", None
+                )
+                if callable(reconcile_problem):
+                    reconcile_problem(
+                        self._stage_context(context, native_stage), snapshot
+                    )
+            raise
+
+    def _check_predecessors(
+        self, context: StageContext, snapshot: FrozenBuildSnapshot
+    ) -> None:
         for stage in ALL_STAGES[: ALL_STAGES.index(context.stage)]:
             if stage not in self.ports:
                 # The only omitted earlier stages are explicitly skipped optional
@@ -431,14 +474,7 @@ class BuildComposition:
                 ):
                     raise NeedsAction(f"required predecessor port {stage} is missing")
                 continue
-            earlier = replace(
-                context,
-                stage=stage,
-                stage_key=hashlib.sha256(
-                    f"{context.project_id}\0{context.job_id}\0{stage}".encode()
-                ).hexdigest(),
-                output_path=context.output_path.parent.parent / stage / "output",
-            )
+            earlier = self._stage_context(context, stage)
             if not earlier.output_path.is_file():
                 raise BuildJobError(f"missing completed predecessor receipt {stage}")
             result = self._inspection(earlier, snapshot)

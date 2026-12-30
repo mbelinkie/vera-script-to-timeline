@@ -1,8 +1,9 @@
+import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
-import { isPresenterMediaRoute } from "./presenter-media.js";
+import { isNativePresenterVideo, isPresenterMediaRoute } from "./presenter-media.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -264,11 +265,12 @@ export function createAccountAuthoringHandler(
     const history = isHistoryBrowserRoute(authoringPath, request.method);
     const settingsRead = isSettingsBrowserRead(authoringPath, request.method);
     const presenterMedia = isPresenterMediaRoute(authoringPath, request.method);
+    const presenterVideo = isNativePresenterVideo(request, authoringPath, origin);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
     const presenterTakes = isPresenterTakesRead(authoringPath, request.method);
     if ((url.search && !buildMessages && !comments && !contributions && !history && !researchRead && !settingsRead && !presenterTakes && !presenterMedia) ||
-        !sameOriginBrowser(request)) {
+        (!presenterVideo && !sameOriginBrowser(request))) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -287,7 +289,7 @@ export function createAccountAuthoringHandler(
         ...(mode.scriptPresence === false && { scriptPresence: false }),
         ...(mode.contributions === true && { contributions: true }),
         ...(auth.sharedCatalog && { membershipManagedByCatalog: true }) });
-      if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
+      if (!presenterVideo && !matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
       if (signOut) {
@@ -346,9 +348,10 @@ export function createAccountAuthoringHandler(
       // The dictionary service checks the current role in its own transaction;
       // it does not acquire or require a script write session.
       const dictionaryRoute = isDictionaryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+      const resolveCheckRoute = isResolveCheckBrowserRoute(authoringPath, request.method);
       // Import edits the recording catalogue under its own role checks, without editing the script.
       const presenterImportRoute = isPresenterImportRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && url.pathname !== "/authoring/projects" &&
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && !resolveCheckRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {

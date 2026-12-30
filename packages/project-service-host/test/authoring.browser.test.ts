@@ -11371,6 +11371,22 @@ describe("browser authoring over the local project service", () => {
         expect(await opacity(addTransition)).toBe("1");
         expect(await addTransition.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe("none");
         await page.keyboard.press("Enter");
+        const panel = page.locator("[data-z74-transition-panel]");
+        const dissolve = panel.locator('[data-z74-choice="resolve/native/simple/cross-dissolve"]');
+        await dissolve.waitFor();
+        await focused(panel.getByRole("heading", { name: "Add transition", exact: true }));
+        // Closing without choosing saves nothing and returns to the divider, by key and by button.
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+        await focused(addTransition);
+        await page.keyboard.press("Enter");
+        await dissolve.waitFor();
+        await panel.getByRole("button", { name: "Close", exact: true }).click();
+        await focused(addTransition);
+        expect(await read()).toEqual(transitionBasis);
+        expect(puts).toBe(4);
+        await page.keyboard.press("Enter");
+        await dissolve.click();
         const applied = await waitRevision(before.revision + 5);
         const intent = applied.document.rowTransitions?.[0];
         expect(intent?.id).toEqual(expect.any(String));
@@ -11389,33 +11405,55 @@ describe("browser authoring over the local project service", () => {
         await redo();
         expect((await waitRevision(before.revision + 7)).document.rowTransitions).toEqual([intent]);
         await focused(remove);
+        // One occurrence's own length: opened, changed, undone, then saved values shown again on opening.
+        const edit = chosen.getByRole("button", { name: "Edit Cross Dissolve", exact: true });
+        const frames = panel.getByRole("textbox", { name: /^Duration in frames/u });
+        await refresh(await read());
+        await edit.click();
+        await expect.poll(() => frames.inputValue()).toBe("12");
+        expect(await panel.getByRole("button", { name: "Centered", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        await frames.fill("7");
+        await frames.press("Enter");
+        await expect.poll(() => panel.getByRole("alert").textContent()).toBe("Use an even number of frames.");
+        expect(puts).toBe(7);
+        await frames.fill("16");
+        await frames.press("Enter");
+        const changed = await waitRevision(before.revision + 8);
+        expect(changed.document.rowTransitions).toEqual([{ ...intent, settings: { durationFrames: 16, alignment: "center" } }]);
+        await focused(edit);
+        await undo();
+        expect((await waitRevision(before.revision + 9)).document.rowTransitions).toEqual([intent]);
+        await focused(edit);
         await page.reload();
         await ready();
         await remove.waitFor();
         expect(await chosen.locator("[data-z20-transition-id]").textContent()).toContain("Cross Dissolve");
         expect(await chosen.locator("[data-z20-transition-id]").getAttribute("data-z20-transition-id")).toBe(intent?.id);
         await remove.click();
-        expect((await waitRevision(before.revision + 8)).document.rowTransitions ?? []).toEqual([]);
+        expect((await waitRevision(before.revision + 10)).document.rowTransitions ?? []).toEqual([]);
         await focused(addTransition);
         await undo();
-        expect((await waitRevision(before.revision + 9)).document.rowTransitions).toEqual([intent]);
+        expect((await waitRevision(before.revision + 11)).document.rowTransitions).toEqual([intent]);
         await focused(remove);
         // A genuine unrelated structural edit makes the earlier trusted
         // evidence stale. The other exact clip pair must not acquire an intent.
         await divider(3).getByRole("button", { name: "Add row", exact: true }).click();
-        const staleBasis = await waitRevision(before.revision + 10);
+        const staleBasis = await waitRevision(before.revision + 12);
         const secondBlank = staleBasis.document.activeDraft.blocks.find(block => !oldIds.includes(block.id));
         expect(secondBlank).toMatchObject({ type: "narration", text: "" });
         await focused(page.locator(`[data-prose="${secondBlank?.id}"]`));
         await other.waitFor();
         await other.click();
-        await expect.poll(() => page.locator("#next-status").textContent()).toContain("Prepare current project timing and source evidence");
+        await expect.poll(() => panel.textContent()).toContain("Prepare current project timing and source evidence");
+        expect(await dissolve.getAttribute("aria-disabled")).toBe("true");
+        await dissolve.click({ force: true });
+        await panel.getByRole("button", { name: "Done", exact: true }).click();
         expect(await read()).toEqual(staleBasis);
-        expect(puts).toBe(10);
+        expect(puts).toBe(12);
         // The refused action did not create an Undo entry: the last real
         // insertion, not a transition, is the next thing Undo removes.
         await undo();
-        const afterRefusal = await waitRevision(before.revision + 11);
+        const afterRefusal = await waitRevision(before.revision + 13);
         expect(afterRefusal.document.activeDraft).toEqual(applied.document.activeDraft);
         expect(afterRefusal.document.rowTransitions).toEqual([intent]);
         const accessPattern = `**/authoring/projects/${projectId}/access`;
@@ -11424,7 +11462,7 @@ describe("browser authoring over the local project service", () => {
         await page.reload();
         await ready();
         expect(await page.locator("[data-z20-gap-action]").count()).toBe(0);
-        expect(puts).toBe(11);
+        expect(puts).toBe(13);
         expect(await read()).toEqual(afterRefusal);
       } finally {
         researchMedia = undefined;
@@ -11432,6 +11470,103 @@ describe("browser authoring over the local project service", () => {
         await restartHostAndDatabase();
       }
     }, 120_000);
+
+  // The normal host: prepared timing, and no Resolve target.
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#1178 a saved transition list keeps Cross Dissolve working, and one visit saves length and alignment at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const projectId = await createProject(page, origin, "Saved transition list fixture");
+      const seeded = multiNarrationDocumentFixture(projectId, ["First clip", "Second clip", "Third clip"]);
+      prepareTransitionFixture(seeded.document);
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      try {
+        await installTransitionEvidence(await read());
+        const settings = () => expect.poll(async () => (await read()).document.rowTransitions?.[0]?.settings);
+        const frame = page.locator("#next-frame");
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await expect.poll(() => frame.getAttribute("data-state")).toBe("ready");
+        const list = page.locator('[data-set-body] [data-sub="trlist"]');
+        const openList = async () => {
+          await page.locator("[data-gear]").click();
+          await page.locator('[data-set-nav="video"]').click();
+        };
+        await openList();
+        const starting = list.getByRole("spinbutton", { name: "Cross Dissolve starting duration in frames" });
+        await expect.poll(() => starting.isEnabled()).toBe(true);
+        await starting.fill("16");
+        await starting.press("Tab");
+        await list.locator('[data-ps-saved="transitions"]').waitFor();
+        await page.keyboard.press("Escape");
+        const divider = page.locator(`[data-z20-gap-from="${seeded.rowIds[0]}"][data-z20-gap-to="${seeded.rowIds[1]}"]`);
+        const panel = page.locator("[data-z74-transition-panel]");
+        await divider.hover();
+        await divider.getByRole("button", { name: /^Add transition between /u }).click();
+        const dissolve = panel.locator('[data-z74-choice="resolve/native/simple/cross-dissolve"]');
+        await dissolve.waitFor();
+        expect(await dissolve.textContent()).toContain("16 frames · centered");
+        expect(await dissolve.getAttribute("aria-disabled")).not.toBe("true");
+        await dissolve.click();
+        await settings().toEqual({ durationFrames: 16, alignment: "center" });
+        await panel.waitFor({ state: "detached" });
+
+        const edit = divider.getByRole("button", { name: "Edit Cross Dissolve", exact: true });
+        const frames = panel.getByRole("textbox", { name: /^Duration in frames/u });
+        // A typed length and then an alignment: one visit, both saved.
+        await edit.click();
+        await frames.fill("8");
+        await panel.getByRole("button", { name: "Ends at cut", exact: true }).click();
+        await settings().toEqual({ durationFrames: 8, alignment: "left" });
+        await panel.waitFor({ state: "detached" });
+        // Done and Close keep a typed length too; Escape leaves it unsaved.
+        await edit.click();
+        await frames.fill("10");
+        await panel.locator(".z74-done").click();
+        await settings().toEqual({ durationFrames: 10, alignment: "left" });
+        await panel.waitFor({ state: "detached" });
+        await edit.click();
+        await frames.fill("12");
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+        // A length that can't be saved says why instead of losing the click.
+        await edit.click();
+        await expect.poll(() => frames.inputValue()).toBe("10");
+        await frames.fill("7");
+        await panel.getByRole("button", { name: "Centered", exact: true }).click();
+        await expect.poll(() => panel.getByRole("alert").textContent()).toBe("Use an even number of frames.");
+        await panel.getByRole("button", { name: "Close", exact: true }).click();
+        await panel.waitFor({ state: "detached" });
+        expect((await read()).document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 10, alignment: "left" });
+
+        // S18 4a: removing an effect in use lists each cut and its settings, and changes none of them.
+        await openList();
+        const removeEffect = list.getByRole("button", { name: "Remove Cross Dissolve", exact: true });
+        await expect.poll(() => removeEffect.isEnabled()).toBe(true);
+        await removeEffect.click();
+        const ask = list.locator("[data-ps-remove-ask]");
+        expect(await ask.locator(".ps-remove-head").textContent()).toBe("Cross Dissolve is used at 1 divider. It stays exactly as set.");
+        expect(await ask.locator(".ps-remove-use").allTextContents()).toEqual(["· First clip → Second clip · Cross Dissolve · 10 frames · ends at cut"]);
+        await expect.poll(() => ask.getByRole("button", { name: "Remove from list", exact: true })
+          .evaluate(node => node === document.activeElement)).toBe(true);
+        await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+        await ask.waitFor({ state: "detached" });
+        await expect.poll(() => removeEffect.evaluate(node => node === document.activeElement)).toBe(true);
+        await removeEffect.click();
+        await ask.getByRole("button", { name: "Remove from list", exact: true }).click();
+        const putBack = list.getByRole("button", { name: "Add Cross Dissolve", exact: true });
+        await putBack.waitFor();
+        expect((await read()).document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 10, alignment: "left" });
+        // Removing it isn't final, even though this host has no Resolve to ask.
+        await expect.poll(() => putBack.isEnabled()).toBe(true);
+        await putBack.click();
+        await expect.poll(() => removeEffect.isEnabled()).toBe(true);
+      } finally {
+        researchMedia = undefined;
+        await page.close();
+      }
+    }, 90_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
