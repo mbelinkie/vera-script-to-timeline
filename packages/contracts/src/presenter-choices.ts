@@ -473,7 +473,7 @@ function endChangedCuts(document: ScriptDocumentV2, changed: ReadonlySet<string>
   removeUnusedPresenterCovers(document, endedCovers);
 }
 
-function removeUnusedPresenterCovers(document: ScriptDocumentV2, endedCovers: Set<string>): void {
+function removeUnusedPresenterCovers(document: ScriptDocumentV2, endedCovers: Set<string>, replacing = false): Problem | undefined {
   if (!endedCovers.size) return;
   for (const row of document.activeDraft.blocks) {
     if (row.type !== "narration") continue;
@@ -485,8 +485,10 @@ function removeUnusedPresenterCovers(document: ScriptDocumentV2, endedCovers: Se
       ...(row.unattachedVisuals ?? []),
       ...(row.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" ? [{ slotId: slot.id, payload: slot.payload }] : []),
     ]) {
-      if (payload.kind === "visual" && payload.source.kind === "unresolved_visual" && endedCovers.has(payload.payloadId) &&
-          !isCoverageRefusalV2(deleteVisualV2(row, slotId, true))) markStashOriginEditedV2(row);
+      if (payload.kind !== "visual" || payload.source.kind !== "unresolved_visual" || !endedCovers.has(payload.payloadId)) continue;
+      const deleted = deleteVisualV2(row, slotId, true);
+      if (!isCoverageRefusalV2(deleted)) markStashOriginEditedV2(row);
+      else if (replacing) return problem(deleted.code, deleted.message, row.id, slotId);
     }
   }
 }
@@ -662,8 +664,11 @@ export function applyPresenterChoicesV2(
         const others = lists.presenterCuts.filter((item) => !same(item));
         if (decided) others.splice(at < 0 ? others.length : at, 0, cut);
         writeLists(row, { presenterCuts: others });
-        if (adding) removeUnusedPresenterCovers(working, new Set(existing.flatMap(item =>
-          item.coverPayloadId ? [item.coverPayloadId] : [])));
+        if (adding) {
+          const refused = removeUnusedPresenterCovers(working, new Set(existing.flatMap(item =>
+            item.coverPayloadId ? [item.coverPayloadId] : [])), true);
+          if (refused) return refused;
+        }
         break;
       }
     }
