@@ -326,9 +326,10 @@ test("a picked still uses one gap save, one Undo and one Redo", async () => {
   assert.equal(writes, 3);
 });
 
-test("a confirmed live gap save records one guarded Undo and Redo", async () => {
+async function liveStillGapFixture() {
   const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
-  const { initial, model, placed, intent, prepare, put, saved } = stillGapFixture();
+  const fixture = stillGapFixture();
+  const { initial, model, prepare, put, saved } = fixture;
   const history = { undo: [], redo: [] };
   const live = {
     document: () => structuredClone(saved().document),
@@ -336,7 +337,10 @@ test("a confirmed live gap save records one guarded Undo and Redo", async () => 
     labels: direction => history[direction].map(({ label }) => ({ label })),
     settledHead: async () => saved(), acknowledged: async () => true,
     arrived: async revision => saved().revision === revision,
-    recordSaved: (label, entry) => history.undo.push({ label, ...entry }),
+    recordSaved(label, entry) {
+      history.undo.push({ label, ...entry });
+      history.redo.length = 0;
+    },
     step: async direction => {
       const entry = history[direction].at(-1);
       const result = await entry.replay(direction);
@@ -348,18 +352,99 @@ test("a confirmed live gap save records one guarded Undo and Redo", async () => 
     request: async (path, options) => {
       const body = JSON.parse(options.body);
       if (path === "/authoring/research-still-insert") return prepare(body);
+      if (path === "/authoring/command") {
+        const { command } = body;
+        assert.equal(command.kind, "create_row_audio_span");
+        assert.deepEqual(body.document, saved().document);
+        const cue = { id: command.cueId, startRowId: command.rowId, endRowId: command.rowId,
+          source: { researchSelection: command.selection }, settings: {} };
+        return Response.json({ ok: true, document: { ...body.document,
+          rowEditRevision: body.document.rowEditRevision + 1, rowAudioSpans: [cue] } });
+      }
       assert.equal(options.method, "PUT");
       assert.deepEqual(body.liveHead, { digest: saved().digest, liveSequence: saved().liveSequence });
       return put(body);
     } });
+  function teammateEdit(edit) {
+    const at = saved(), document = structuredClone(at.document);
+    edit(document.activeDraft.blocks);
+    document.rowEditRevision++;
+    const response = put({ document, expectedRevision: at.revision, clientMutationId: fresh(300 + at.revision) });
+    assert.equal(response.ok, true);
+  }
+  return { ...fixture, writer, teammateEdit };
+}
+
+test("a confirmed live gap save records one guarded Undo and Redo", async () => {
+  const { initial, model, placed, intent, saved, writer } = await liveStillGapFixture();
   assert.equal((await writer.drag(intent)).ok, true);
   assert.deepEqual(writer.read().undo, [{ label: "Add still image" }]);
   assert.equal((await writer.undo()).ok, true);
-  assert.deepEqual(saved().document, model);
+  assert.deepEqual(saved().document, { ...model, rowEditRevision: placed.rowEditRevision });
   assert.deepEqual(writer.read().redo, [{ label: "Add still image" }]);
   assert.equal((await writer.redo()).ok, true);
   assert.deepEqual(saved().document, placed);
   assert.equal(saved().revision, initial.revision + 3);
+});
+
+test("a signed-in editor can undo gap still placement after undoing music on another row", async () => {
+  const { captureRowRange } = await import("../../packages/project-service-host/browser/next/z57-row-range.js");
+  const { model, intent, saved, writer } = await liveStillGapFixture();
+  assert.equal((await writer.drag(intent)).ok, true);
+  const [other] = model.activeDraft.blocks;
+  const selection = { researchProjectId: fresh(20), itemId: fresh(21), itemVersion: 1, sourceVersion: 1 };
+  const command = { kind: "create_row_audio_span", cueId: fresh(22), rowId: other.id,
+    expectedRowVersion: other.version, selection };
+  const target = captureRowRange(saved().document, other.id, other.id);
+  assert.equal((await writer.action(command, "Add music", null, null, target)).ok, true);
+  assert.equal(saved().document.rowAudioSpans.length, 1);
+  assert.equal((await writer.undo()).ok, true);
+  assert.equal(saved().document.rowAudioSpans, undefined);
+  const { rowEditRevision } = saved().document;
+  const undo = await writer.undo();
+  assert.equal(undo.ok, true, undo.message);
+  assert.deepEqual(saved().document, { ...model, rowEditRevision });
+});
+
+test("a teammate's edits survive both Undo and Redo of a gap still", async () => {
+  const { placed, intent, saved, writer, teammateEdit } = await liveStillGapFixture();
+  assert.equal((await writer.drag(intent)).ok, true);
+  teammateEdit(blocks => { blocks[0].text += "!"; blocks[0].version++; });
+  const afterEdit = saved().document;
+  const withoutStill = [afterEdit.activeDraft.blocks[0], ...afterEdit.activeDraft.blocks.slice(2)];
+  const undo = await writer.undo();
+  assert.equal(undo.ok, true, undo.message);
+  assert.deepEqual(saved().document, { ...afterEdit, activeDraft: { ...afterEdit.activeDraft, blocks: withoutStill } });
+
+  // Change the gap's index without changing its neighbours.
+  teammateEdit(blocks => blocks.unshift(narration(fresh(2020))));
+  const beforeRedo = saved().document;
+  const [newRow, first, ...remaining] = beforeRedo.activeDraft.blocks;
+  const redo = await writer.redo();
+  assert.equal(redo.ok, true, redo.message);
+  assert.deepEqual(saved().document, { ...beforeRedo, activeDraft: { ...beforeRedo.activeDraft,
+    blocks: [newRow, first, placed.activeDraft.blocks[1], ...remaining] } });
+});
+
+test("Undo refuses a changed gap still with a plain message and leaves the edit saved", async () => {
+  const { intent, saved, writer, teammateEdit } = await liveStillGapFixture();
+  assert.equal((await writer.drag(intent)).ok, true);
+  teammateEdit(blocks => { blocks[1].visualOnlyTiming.durationOverrideMs = 6000; });
+  const afterEdit = saved();
+  const result = await writer.undo();
+  assert.equal(result.ok, false);
+  assert.match(result.message, /still image.*changed|changed.*still image/i);
+  assert.deepEqual(saved(), afterEdit);
+});
+
+test("Redo refuses when a new row occupies the original still gap", async () => {
+  const { intent, saved, writer, teammateEdit } = await liveStillGapFixture();
+  assert.equal((await writer.drag(intent)).ok, true);
+  assert.equal((await writer.undo()).ok, true);
+  teammateEdit(blocks => blocks.splice(1, 0, narration(fresh(2020))));
+  const afterEdit = saved();
+  assert.equal((await writer.redo()).ok, false);
+  assert.deepEqual(saved(), afterEdit);
 });
 
 test("a refused gap save leaves the open script and Undo as they were", async () => {

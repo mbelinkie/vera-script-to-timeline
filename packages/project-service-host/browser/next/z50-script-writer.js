@@ -767,6 +767,27 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     stale: stillGapChanged, refused: "The script refused the still image save.",
     unconfirmed: "The still image save could not be confirmed. Reload the saved script.",
   });
+  async function replayStillGap(direction, row, target) {
+    const at = await live.settledHead();
+    if (!at || !read().writable) return refuse("The script must be saved and editable to change the still image.");
+    const { activeDraft } = at.document;
+    const blocks = activeDraft.blocks.slice();
+    const index = blocks.findIndex(block => block.id === row.id);
+    if (direction === "undo") {
+      if (!same(blocks[index], row))
+        return { ...refuse("The still image row changed or was removed."), incompatible: true };
+      blocks.splice(index, 1);
+    } else {
+      const gap = resolvePickerTarget(at.document, target)?.destination;
+      if (!gap || index >= 0)
+        return { ...refuse("The original gap is no longer available for the still image."), incompatible: true };
+      const insertAt = gap.beforeRowId !== null
+        ? blocks.findIndex(block => block.id === gap.beforeRowId)
+        : blocks.findIndex(block => block.id === (gap.afterRowId ?? gap.sectionId)) + 1;
+      blocks.splice(insertAt, 0, row);
+    }
+    return saveStillGap(at, { ...at.document, activeDraft: { ...activeDraft, blocks } });
+  }
   async function readPresenterHead() {
     const response = await send(`/authoring/projects/${projectId}/document`, "GET");
     const saved = response.ok && await response.json();
@@ -3152,16 +3173,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         if (stillGap) {
           if (!same(latest(), before)) return refuse(stillGapChanged);
+          const placedRow = next.activeDraft.blocks.find(row => row.type === "visual_only" &&
+            !before.activeDraft.blocks.some(block => block.id === row.id));
+          if (!placedRow) return refuse("The prepared still image did not create a row.");
           const result = await saveStillGap(at, next);
           if (!result.ok) return result.stale && !live ? refuse(stillGapChanged, true) : result;
-          if (live) live.recordSaved(label, { focus, replay: async direction => {
-            const [expected, desired] = direction === "undo" ? [next, before] : [before, next];
-            const saved = await live.settledHead();
-            // A snapshot replay must never replace another editor's changes.
-            if (!saved || !same(savedContent(saved.document), savedContent(expected)))
-              return { ...refuse(stillGapChanged), incompatible: true };
-            return saveStillGap(saved, desired);
-          } });
+          if (live) live.recordSaved(label, { focus, replay: direction => replayStillGap(direction, placedRow, picker.destination) });
           else {
             undo.push({ document: before, label, focus });
             redo.length = 0;
