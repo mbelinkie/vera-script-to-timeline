@@ -583,7 +583,8 @@ describe("mounted presentation parent controller", () => {
     expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "geometry",
       selection: { kind: "camera", id: frame.id }, sample });
     controller.cancel();
-    expect(intent.mock.lastCall?.[0]).toMatchObject({ type: "geometry", sample: { phase: "cancel" } });
+    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "geometry",
+      selection: { kind: "camera", id: frame.id }, sample: { ...sample, phase: "cancel" } });
     stale();
     const publications = publish.mock.calls.length, intents = intent.mock.calls.length;
     controller.capture("blob:late");

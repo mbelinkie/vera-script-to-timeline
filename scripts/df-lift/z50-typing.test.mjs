@@ -785,6 +785,26 @@ function historyEvents(s) {
   };
 }
 
+test("#2430 Stash preview owns its typing-blur gesture without a second page hold", async () => {
+  const s = setup(), e = historyEvents(s);
+  await s.type();
+  // A nested picture or title is in the side panel and its enabled, marked
+  // preview button has a separate mount-owned gesture hold.
+  s.trigger.closest = selector => selector === "#next-side-panel" ||
+    selector.includes("data-z44-preview-identity") ? s.trigger : null;
+  e.emit("pointerdown", { target: s.trigger });
+  const finishPreview = s.edits.holdBlurRefresh();
+  await s.blur();
+  e.emit("pointerup");
+  e.emit("click");
+  await finishPreview({ selector: "#trigger" });
+  assert.deepEqual(s.draws, [{ text: "after" }], "the preview release must await the redraw, not open before a later page release");
+  assert.equal(s.document.activeElement, s.trigger);
+  await e.tick();
+  assert.equal(s.draws.length, 1);
+  e.dispose();
+});
+
 test("native History gestures defer blur through release and preserve focus until departure", async () => {
   const s = setup(), e = historyEvents(s);
   await s.type();

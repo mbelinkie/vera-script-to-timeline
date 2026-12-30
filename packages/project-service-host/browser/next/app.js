@@ -231,7 +231,7 @@ function regionReceipt(project) {
       youtubeComments?.dispose();
       youtubeCommentsSettings?.dispose();
       clipBreakerLifetime.abort();
-      if (projectSettings?.canManageMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
+      if (projectSettings?.canManageMembers || projectSettings?.canManageCatalogMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
       void explainEnd();
     },
     refreshPresenceAccess(fresh) {

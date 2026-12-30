@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from .article_frame_package import article_package_files
+from .build_compile_stage import CompileStagePort
 from .build_composition import (
     EffectState,
     FrozenBuildSnapshot,
@@ -15,17 +17,28 @@ from .build_composition import (
 )
 from .build_jobs import (
     BuildJobError,
+    BuildStageProblem,
     StageContext,
     UncertainResult,
     publish_immutable_output,
 )
+from .build_problems import BuildProblemCode
 from .build_stage_receipt import hash_file
 from .narration.cache import NarrationCache
 from .ordinary_pdf_package import replaced_source_ids
 from .placeholder_slate import render_placeholder_slate
 from .prep_media_pages import watch_page_placements
-from .v2_package import _id_component, build_v2_package, verify_v2_package
-from .workflow_v2 import load_verified_package_v2
+from .v2_package import (
+    V2PackageError,
+    _id_component,
+    build_v2_package,
+    verify_v2_package,
+)
+from .workflow_v2 import (
+    PackageChangedError,
+    VerifiedPackageV2,
+    load_verified_package_v2,
+)
 from .workflow_v2_cli import attest_package_v2
 
 
@@ -37,13 +50,19 @@ def package_inputs(
     context: StageContext, snapshot: FrozenBuildSnapshot
 ) -> dict[str, Path]:
     root = snapshot.write_root / context.job_id
-    return {
+    result = {
         "manifest": root / "compiling" / "timeline-manifest.json",
         "report": root / "compiling" / "build-report.json",
         snapshot.build_document_key: snapshot.build_document,
         "dependencies": root / "resolving_media" / "compiler-dependencies.json",
         "preparationPaths": root / "resolving_media" / "preparation-paths.json",
     }
+    article = CompileStagePort.article_input_paths(context, snapshot)
+    if article:
+        result["baseDependencies"] = result["dependencies"]
+        result["dependencies"] = article["articleDependencies"]
+        result["articleFrameInventory"] = article["articleFrameInventory"]
+    return result
 
 
 def package_receipt(context: StageContext, snapshot: FrozenBuildSnapshot) -> Path:
@@ -53,6 +72,24 @@ def package_receipt(context: StageContext, snapshot: FrozenBuildSnapshot) -> Pat
         / snapshot.build_id
         / "package-verification.json"
     )
+
+
+def checked_package(
+    context: StageContext, snapshot: FrozenBuildSnapshot, attestation: Path, digest: str
+) -> VerifiedPackageV2:
+    try:
+        verified = load_verified_package_v2(attestation, digest)
+    except PackageChangedError as error:
+        raise BuildStageProblem(BuildProblemCode.PACKAGE_CHANGED, str(error)) from error
+    if (
+        verified.root != package_root(context, snapshot)
+        or verified.attestation["buildId"] != snapshot.build_id
+    ):
+        raise BuildStageProblem(
+            BuildProblemCode.PACKAGE_MISMATCH,
+            "attestation does not match frozen package/build",
+        )
+    return verified
 
 
 def _file_locator(locator: str, root: Path) -> Path:
@@ -115,6 +152,21 @@ class PackageStagePort:
         result: dict[str, Path] = {
             key: snapshot.file(name) for key, name in self.extra_media.items()
         }
+        article = CompileStagePort.article_input_paths(context, snapshot)
+        if article:
+            inputs = package_inputs(context, snapshot)
+            dependencies = json.loads(inputs["dependencies"].read_bytes())
+            result.update(
+                {
+                    key: path
+                    for key, (path, _, _) in article_package_files(
+                        manifest,
+                        dependencies,
+                        article["articleFrameInventory"],
+                        inputs["baseDependencies"],
+                    ).items()
+                }
+            )
         needs_voice = any(
             source.get("narrationAudio") is not None for source in manifest["sources"]
         )
@@ -242,11 +294,32 @@ class PackageStagePort:
             hash_file(path)
         return result
 
+    @staticmethod
+    def _verify_article_inputs(
+        context: StageContext, snapshot: FrozenBuildSnapshot
+    ) -> None:
+        if CompileStagePort.article_input_paths(context, snapshot):
+            # Never trust a derived JSON file or staged frames on existence alone.
+            # Recheck from the frozen document and original prepared dependencies.
+            CompileStagePort.verified_inputs(context, snapshot, verify_only=True)
+
     def _verify(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> Path:
+        self._verify_article_inputs(context, snapshot)
         root = package_root(context, snapshot)
-        result = verify_v2_package(root)
+        try:
+            result = verify_v2_package(root)
+        except (V2PackageError, ValueError, OSError):
+            # A completed attestation can prove a later edit. An ordinary package
+            # verifier error on its own does not establish that it ever passed.
+            attestation = VerifyPackageStagePort.attestation(context, snapshot)
+            if attestation.is_file():
+                checked_package(context, snapshot, attestation, hash_file(attestation))
+            raise
         if result.build_id != snapshot.build_id:
-            raise BuildJobError("package build identity differs from frozen snapshot")
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_MISMATCH,
+                "package build identity differs from frozen snapshot",
+            )
         inputs = package_inputs(context, snapshot)
         build = root / "Builds" / result.build_id
         for input_name, package_name in (
@@ -256,8 +329,9 @@ class PackageStagePort:
             ("report", "build-report.json"),
         ):
             if hash_file(inputs[input_name]) != hash_file(build / package_name):
-                raise BuildJobError(
-                    "package contains different compiler/frozen input bytes"
+                raise BuildStageProblem(
+                    BuildProblemCode.PACKAGE_MISMATCH,
+                    "package contains different compiler/frozen input bytes",
                 )
         return build / "package-verification.json"
 
@@ -267,9 +341,12 @@ class PackageStagePort:
         if context.stage != "writing_interchange":
             raise BuildJobError("wrong package publication stage")
         root = package_root(context, snapshot)
-        if not root.exists():
-            return Inspection(EffectState.ABSENT)
         if not root.is_dir() or not any(root.iterdir()):
+            attestation = VerifyPackageStagePort.attestation(context, snapshot)
+            if attestation.is_file():
+                checked_package(context, snapshot, attestation, hash_file(attestation))
+            if not root.exists():
+                return Inspection(EffectState.ABSENT)
             return Inspection(
                 EffectState.UNCERTAIN, reason="partial package output retained"
             )
@@ -286,6 +363,7 @@ class PackageStagePort:
 
     def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
         context.renew_lease()
+        self._verify_article_inputs(context, snapshot)
         inputs = package_inputs(context, snapshot)
         prep = self._preparations(context, snapshot)
         media = self._media(context, snapshot, prep)
@@ -299,7 +377,10 @@ class PackageStagePort:
             preparation_paths=prep,
         )
         if built.build_id != snapshot.build_id:
-            raise BuildJobError("published package uses a different build ID")
+            raise BuildStageProblem(
+                BuildProblemCode.PACKAGE_MISMATCH,
+                "published package uses a different build ID",
+            )
         self._verify(context, snapshot)
 
 
@@ -319,12 +400,7 @@ class VerifyPackageStagePort:
         if not attestation.exists():
             return Inspection(EffectState.ABSENT)
         digest = hash_file(attestation)
-        verified = load_verified_package_v2(attestation, digest)
-        if (
-            verified.root != package_root(context, snapshot)
-            or verified.attestation.get("buildId") != snapshot.build_id
-        ):
-            raise BuildJobError("attestation does not match frozen package/build")
+        checked_package(context, snapshot, attestation, digest)
         receipt = package_receipt(context, snapshot)
         hash_file(receipt)
         return Inspection(
