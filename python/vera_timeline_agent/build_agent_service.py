@@ -1323,6 +1323,28 @@ class LocalBuildAgentService:
                 folder, verified_at_ns=verified.stat().st_mtime_ns
             )
 
+    def _report_problem(
+        self,
+        job_id: str,
+        epoch: int,
+        state: Mapping[str, Any],
+        fallback_stage: str = "transport",
+    ) -> None:
+        problem = state["problem"]
+        stage = next(
+            (s["name"] for s in state["stages"] if s["status"] == state["status"]),
+            fallback_stage,
+        )
+        label = "waiting_reconcile" if state["status"] == "waiting" else "failed"
+        reason = problem["reasonCode"] if problem else "local_stage_unverified"
+        name = problem["partialProjectName"] if problem else None
+        if name is None:
+            self.transport.progress(job_id, epoch, stage, label, None, reason)
+        else:
+            self.transport.progress(
+                job_id, epoch, stage, label, None, reason, partial_project_name=name
+            )
+
     def run_one(
         self,
         job_id: str,
@@ -1334,6 +1356,8 @@ class LocalBuildAgentService:
         _uuid(job_id)
         plan_root = self.root / "update-plans" / job_id
         apply_root = self.root / "update-applies" / job_id
+        inputs = self.root / "inputs" / job_id
+        binding = inputs / "build-lease.json"
         if resumed_epoch is None:
             epoch, expected = self.transport.claim(job_id)
         else:
@@ -1347,6 +1371,17 @@ class LocalBuildAgentService:
         apply_receipt = apply_root / "report.json"
         if apply_receipt.is_file():
             return self._publish_apply(job_id, epoch, expected, apply_receipt)
+        if resumed_epoch is not None and binding.exists():
+            # Reporting a durable diagnosis does not need a frozen manifest
+            # from the server, which may already have closed the lease.
+            hash_file(binding)
+            saved = json.loads(binding.read_bytes())
+            if saved["leaseEpoch"] != epoch or saved["snapshotDigest"] != expected:
+                raise AgentTransportRefusal("original build lease differs")
+            state = self.store.status(self.project_id, saved["localJobId"])
+            if state["status"] in ("waiting", "failed") and state["problem"]:
+                self._report_problem(job_id, epoch, state)
+                return str(state["status"])
         manifest = _checked_frozen(
             self.transport.frozen(job_id, epoch), self.project_id, job_id, expected
         )
@@ -1422,7 +1457,6 @@ class LocalBuildAgentService:
             raise AgentTransportRefusal(
                 "trusted frozen build inputs unavailable"
             ) from None
-        inputs = self.root / "inputs" / job_id
         if any(part.is_symlink() for part in (inputs, inputs.parent, self.root)):
             raise AgentTransportRefusal("unsafe local input ancestry")
         inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1710,6 +1744,17 @@ class LocalBuildAgentService:
                 self.project_id, snapshot.snapshot_id, job_id, manifest["mode"]
             ),
         )
+        _immutable(
+            binding,
+            json.dumps(
+                {
+                    "leaseEpoch": epoch,
+                    "snapshotDigest": expected,
+                    "localJobId": local_job,
+                },
+                sort_keys=True,
+            ).encode(),
+        )
         before = self.store.status(self.project_id, local_job)
         bars_enabled = (
             json.loads(dependencies)["authoringDefaults"].get("hideEncodedBars") is True
@@ -1752,27 +1797,8 @@ class LocalBuildAgentService:
             if prior is not None and not report_package(prior):
                 return "needs_action"
 
-        def report_problem(
-            state: Mapping[str, Any], fallback_stage: str = "transport"
-        ) -> None:
-            problem = state["problem"]
-            stage = next(
-                (s["name"] for s in state["stages"] if s["status"] == state["status"]),
-                fallback_stage,
-            )
-            label = "waiting_reconcile" if state["status"] == "waiting" else "failed"
-            self.transport.progress(
-                job_id,
-                epoch,
-                stage,
-                label,
-                None,
-                problem["reasonCode"] if problem else "local_stage_unverified",
-                partial_project_name=problem["partialProjectName"] if problem else None,
-            )
-
         if before["status"] in ("waiting", "failed"):
-            report_problem(before)
+            self._report_problem(job_id, epoch, before)
             return str(before["status"])
         requested = [
             s["name"]
@@ -1825,5 +1851,5 @@ class LocalBuildAgentService:
                     except AgentTransportRefusal:
                         return "needs_action"
         elif after["status"] in ("waiting", "failed"):
-            report_problem(after, stage)
+            self._report_problem(job_id, epoch, after, stage)
         return str(after["status"])

@@ -374,15 +374,49 @@ def test_build_problem_survives_restart_and_only_reports_public_fields(
     port = RefusingPort()
     with pytest.raises(AgentTransportRefusal, match="lost report"):
         service(tmp_path, InterruptedReport(), port).run_one(JOB)
-    transport = FakeTransport()
+    # A restarted agent cannot fetch the manifest after the server lease has
+    # expired. The saved diagnosis still travels against its original epoch.
+    transport = FakeTransport(fail_on_read=1)
     restarted = service(tmp_path, transport, port)
     assert restarted.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "waiting"
+    assert transport.reads == 0
     assert transport.reports == [(CORE_STAGES[0], "waiting_reconcile", None, code)]
     assert transport.partial_names == ([] if name is None else [name])
     assert transport.inspections == []
     assert port.calls == 1
     with pytest.raises(BuildJobError, match="requires a new request"):
         restarted.store.resume(PROJECT, _job(restarted))
+
+
+def test_unverified_stage_uses_positional_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class BrokenPort(FakePort):
+        def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
+            raise RuntimeError("/private/local path")
+
+    transport = FakeTransport()
+    report = transport.progress
+
+    def positional_progress(
+        job_id: str,
+        epoch: int,
+        stage: str,
+        status: str,
+        receipt: str | None,
+        reason: str | None,
+        /,
+    ) -> None:
+        report(job_id, epoch, stage, status, receipt, reason)
+
+    monkeypatch.setattr(transport, "progress", positional_progress)
+    assert service(tmp_path, transport, BrokenPort()).run_one(JOB) == "failed"
+    assert transport.reports[-1] == (
+        CORE_STAGES[0],
+        "failed",
+        None,
+        "local_stage_unverified",
+    )
 
 
 def test_live_stage_can_report_an_interruption_on_read_only_reattachment(

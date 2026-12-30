@@ -787,8 +787,16 @@ export class ProjectBuildStatusService {
     } else if (partialProjectName !== undefined) return invalid();
     return await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
-      const dispatch = await checkLease(db, projectId, jobId, agentId, report.leaseEpoch, now);
+      const dispatch = await dispatchForUpdate(db, projectId, jobId);
       const frozen = await loadFrozen(db, projectId, jobId);
+      // An expired build can still receive its terminal diagnosis. The original
+      // agent and epoch remain attached, and the expiry stays closed.
+      const expiredBuildDiagnosis = frozen.row.job_kind === "build" && isBuildProblemCode(reasonCode) &&
+        dispatch.assigned_agent_id === agentId && safeNumber(dispatch.lease_epoch) === report.leaseEpoch &&
+        ((dispatch.status === "waiting_reconcile" && dispatch.reason_code === "lease_expired") ||
+          ((dispatch.status === "leased" || dispatch.status === "running") && dispatch.lease_expires_at !== null &&
+            new Date(dispatch.lease_expires_at).getTime() <= Date.parse(now)));
+      if (!expiredBuildDiagnosis) assertLease(dispatch, agentId, report.leaseEpoch, now);
       // Trouble may be recorded; only provable work may go on.
       if (report.status === "running") {
         await assertSubmitter(db, this.auth, frozen.row);

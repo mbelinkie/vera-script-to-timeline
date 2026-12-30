@@ -2088,21 +2088,45 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
     }
   });
 
-  it("keeps an expired transport lease unclassified and refuses its late report", async () => {
+  it.each([false, true])("reconciles a lost terminal report after expiry (expiry persisted: %s)", async (readExpiry) => {
     const h = await buildHarness();
     const agent = await h.pair(["studio_readback_v1"]);
+    const otherAgent = await h.pair(["studio_readback_v1"]);
     const status = h.status();
     const job = await h.submissions.submit(h.projectId, h.producer, h.intent([], { mode: "studio" }));
     const { leaseEpoch } = await status.claim(agent, job.jobId);
     const stage = { leaseEpoch, stageKey: "building_resolve_timeline", receiptDigest: null };
     await status.appendProgress(agent, job.jobId, { ...stage, status: "running", reasonCode: null });
+    const partialProjectName = `VERA Delivery ${job.jobId} 123456abcdef`;
+    const report = { ...stage, status: "waiting_reconcile" as const, reasonCode: "stopped_partway", partialProjectName };
     h.clock.ms += 60_000;
-    await expect(status.appendProgress(agent, job.jobId, {
-      ...stage, status: "waiting_reconcile", reasonCode: "build_interrupted",
+    const restarted = h.status();
+    if (readExpiry) {
+      const expired = await restarted.get(h.projectId, h.producer, job.jobId);
+      expect(expired).toMatchObject({ status: "waiting_reconcile", reasonCode: "lease_expired" });
+      expect(expired).not.toHaveProperty("recovery");
+    }
+    await expect(restarted.appendProgress(otherAgent, job.jobId, report))
+      .rejects.toMatchObject({ code: "lease_conflict" });
+    await expect(restarted.appendProgress(agent, job.jobId, { ...report, leaseEpoch: leaseEpoch + 1 }))
+      .rejects.toMatchObject({ code: "lease_conflict" });
+    await expect(restarted.appendProgress(agent, job.jobId, {
+      ...stage, status: "waiting_reconcile", reasonCode: "local_stage_unverified",
     })).rejects.toMatchObject({ code: "lease_conflict" });
-    const jobView = await status.get(h.projectId, h.producer, job.jobId);
-    expect(jobView).toMatchObject({ status: "waiting_reconcile", reasonCode: "lease_expired" });
-    expect(jobView).not.toHaveProperty("recovery");
+    await restarted.appendProgress(agent, job.jobId, report);
+    const jobView = await restarted.get(h.projectId, h.producer, job.jobId);
+    expect(jobView).toMatchObject({
+      status: "waiting_reconcile", reasonCode: "stopped_partway", partialProjectName, evidence: [],
+      recovery: { canRetrySameRequest: false, requiresNewProjectName: true, inspectResolveFirst: true },
+    });
+    expect(jobView.events.at(-1)).toMatchObject({ reasonCode: "stopped_partway", evidenceKind: "untrusted_report" });
+    await expect(restarted.frozenForAgent(agent, job.jobId, leaseEpoch))
+      .rejects.toMatchObject({ code: "lease_conflict" });
+    await expect(restarted.appendProgress(agent, job.jobId, { ...stage, status: "running", reasonCode: null }))
+      .rejects.toMatchObject({ code: "lease_conflict" });
+    await expect(restarted.inspectEvidence(agent, job.jobId, leaseEpoch, stage.stageKey, d("proof")))
+      .rejects.toMatchObject({ code: "lease_conflict" });
+    await expect(restarted.claim(agent, job.jobId)).rejects.toMatchObject({ code: "invalid_transition" });
   });
 
   it("appends inspected synthetic evidence without elevating it to native proof", async () => {
