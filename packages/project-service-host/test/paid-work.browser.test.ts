@@ -181,6 +181,15 @@ describe("starting one paid job directly", () => {
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await openPaid(page);
       await mode(page, "done");
+
+      // A job that stopped can be priced and started again, never by itself.
+      fake.batches.set(fake.state.started[0]!, { state: "failed" });
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await openPaid(page);
+      await mode(page, "stopped");
+      await act(page, "again").click();
+      await mode(page, "can");
+      expect(fake.state.started).toHaveLength(1);
     });
   }, 30_000);
 

@@ -73,7 +73,7 @@ function createAsk(h, { job, estimate, again, tight, message, send, onMessage, o
 export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, { readServices, top, services, limit, source }) {
   const client = settings.catalogSettings, requests = settings.paidRequests;
   const lifetime = new AbortController(), { signal } = lifetime;
-  const memory = drafts.paid ??= { runs: new Map(), asks: new Map() };
+  const memory = drafts.paid ??= { runs: new Map(), asks: new Map(), over: new Set() };
   const producer = !readOnly && settings.writable, canAct = () => producer && settings.writable && !settings.archived;
   let entries = new Map(), spending = null, capped, rights = null, members = null, list = requests.state(), message = "", acting = false;
 
@@ -459,7 +459,8 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       const terms = ["Terms", provider?.disclosure.summary + " Choosing Start accepts this."];
       const own = memory.runs.get(key()), openRequest = request && ["pending", "approved"].includes(request.state);
       const startedByRequest = request?.state === "started" && (!own || Date.parse(request.updatedAt) > Date.parse(own.at));
-      const run = !openRequest && (startedByRequest || own) ? runs.get(startedByRequest ? request.batchId : own.batchId) ?? { phase: "reading" } : null;
+      const batch = startedByRequest ? request.batchId : own?.batchId;
+      const run = !openRequest && batch && !memory.over.has(batch) ? runs.get(batch) ?? { phase: "reading" } : null;
       const runAt = run && (startedByRequest ? request.updatedAt : own.at);
       const closed = request && ["declined", "revoked", "released", "expired", "estimate_rose"].includes(request.state) && !allowed && thisMonth(request.updatedAt);
       const running = run && !run.nothing && (run.phase !== "stopped" || thisMonth(runAt)) && (run.phase !== "done" || thisMonth(runAt));
@@ -504,7 +505,9 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
           done: [words.name + " finished", "go", began + ". The transcript is ready to review in Research."],
           stopped: [words.name + " stopped", "wait", began + ". The job ended before it finished. Research shows why."],
         }[run.phase];
-        if (run.phase === "stopped" && !allowed) actions = [askButton("Ask again…", true)];
+        if (run.phase === "stopped") actions = [allowed ? act1("See the estimate again…", "again", "", () => {
+          memory.over.add(batch); draw(); place.querySelector("[data-paid-state]")?.focus();
+        }) : askButton("Ask again…", true)];
       } else if (rights === "not_confirmed") {
         mode = "rights"; title = "Waiting for the rights basis"; tone = "wait";
         why = "Sending a source to a paid online service waits until the project’s rights basis is confirmed. " +

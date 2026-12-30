@@ -23,6 +23,8 @@ function createPanel(doc, settings) {
   let wrap, gear, unsubscribe, held, project = {}, opener;
   const dot = h("span", "ps-gear-count", { "data-gear-dot": "1", "aria-hidden": "true" });
   const badge = h("span", "ps-count ps-nav-count", { "data-nav-badge": "1", role: "img" });
+  // Only the shared catalog has requests to count.
+  const paid = settings.paidRequests;
   let paidEntry, gearLabel = null, stopWaiting, watched = false;
   let scrim, dialog, body, nav, tip, title, about, role, last, moving, release, shown, drawn, tipFor, stopTitle, readOnly, archived, question;
   function drawTitle() {
@@ -184,7 +186,8 @@ function createPanel(doc, settings) {
   }
   // How many people wait for a Producer's answer, on the gear and on Paid services.
   function drawWaiting() {
-    const waiting = settings.paidRequests?.waiting ?? 0, asked = waiting + (waiting === 1 ? " request" : " requests");
+    if (!paid) return;
+    const { waiting } = paid, asked = waiting + (waiting === 1 ? " request" : " requests");
     if (gear) {
       dot.textContent = String(waiting);
       if (waiting) gear.after(dot); else dot.remove();
@@ -199,7 +202,7 @@ function createPanel(doc, settings) {
     if (waiting) paidEntry.append(badge); else badge.remove();
   }
   // Other people ask while this page is in the background.
-  const seen = () => { if (!doc.hidden) void settings.paidRequests?.refresh(); };
+  const seen = () => { if (!doc.hidden) void paid.refresh(); };
   const toggle = () => settings.view().open ? settings.close() : settings.show();
   function keydown(event) {
     if (!dialog) return;
@@ -226,9 +229,8 @@ function createPanel(doc, settings) {
     // A detached node loses browser focus. Remember the exact control so the
     // next live row can restore it, without stealing focus from another dialog.
     held = dialog && { node: dialog.contains(doc.activeElement) ? doc.activeElement : null, top: body.scrollTop };
-    unsubscribe?.(); stopWaiting?.();
-    doc.removeEventListener("visibilitychange", seen);
-    dot.remove();
+    unsubscribe?.();
+    if (paid) { stopWaiting(); doc.removeEventListener("visibilitychange", seen); dot.remove(); }
     gear.removeEventListener("click", toggle);
     wrap.removeEventListener("keydown", keydown);
     doc.removeEventListener("keydown", strayKeydown, true);
@@ -248,11 +250,13 @@ function createPanel(doc, settings) {
       gear.addEventListener("click", toggle);
       wrap.addEventListener("keydown", keydown);
       doc.addEventListener("keydown", strayKeydown, true);
-      gearLabel = gear.getAttribute("aria-label");
       if (dialog) drawTitle();
-      stopWaiting = settings.paidRequests?.subscribe(drawWaiting);
-      doc.addEventListener("visibilitychange", seen);
-      if (!watched) { watched = true; if (settings.role === "producer") void settings.paidRequests?.refresh(); }
+      if (paid) {
+        gearLabel = gear.getAttribute("aria-label");
+        stopWaiting = paid.subscribe(drawWaiting);
+        doc.addEventListener("visibilitychange", seen);
+        if (!watched) { watched = true; if (settings.role === "producer") void paid.refresh(); }
+      }
       unsubscribe = settings.subscribe(draw);
       if (was && dialog) {
         body.scrollTop = was.top;

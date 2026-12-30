@@ -434,6 +434,167 @@ it("#2254 distinguishes a normalized duplicate or owned phrase from a new keywor
   } finally { await page.context().close(); }
 }, 30_000);
 
+type SavedAlias = KeywordPhrase & { id: string; normalizedPhrase: string; enabled: boolean; version: number };
+type SavedKeyword = { id: string; projectId: string; label: string; description?: string; enabled: boolean; version: number;
+  matchCount: number; sourceCount: number; aliases: SavedAlias[] };
+type KeywordChange = { label: string; description: string | null; enabled?: boolean; expectedKeywordVersion: number; idempotencyKey: string;
+  aliases: (KeywordPhrase & { enabled: boolean; id?: string; expectedAliasVersion?: number })[] };
+
+/** The catalog's keywords with their versions and counts, as Research serves them (#1170). */
+function savedKeywords() {
+  const rows: SavedKeyword[] = [], writes: { path: string; body: KeywordChange }[] = [], receipts = new Map<string, unknown>();
+  const counts = { updating: false, pendingSourceCount: 0, failedSourceCount: 0, notCurrentSourceCount: 0, countedSourceCount: 3 };
+  let lose = false;
+  const alias = (phrase: string, language = "mul", enabled = true): SavedAlias =>
+    ({ id: randomUUID(), phrase, language, normalizedPhrase: phrase.toLowerCase(), enabled, version: 1 });
+  const fake = catalog("shared", async (page, root, role) => {
+    const projectId = root.split("/").at(-1)!;
+    await page.route(origin + root + "/keywords", route => route.fulfill({ json: {
+      projectId, currentUserId: ids[role], keywordSetVersion: writes.length + 1, counts, phraseConflicts: [], suggestions: [], keywords: rows } }));
+    await page.route(url => url.pathname.startsWith(root + "/keywords/"), async route => {
+      const request = route.request(), [id, suffix] = new URL(request.url()).pathname.slice((root + "/keywords/").length).split("/");
+      const body = request.postDataJSON() as KeywordChange, row = rows.find(keyword => keyword.id === id)!;
+      writes.push({ path: suffix ?? "", body });
+      expect(request.method()).toBe("PATCH");
+      if (!isProducer(role)) return reject(route, 403);
+      const replay = receipts.get(body.idempotencyKey);
+      if (replay) return route.fulfill({ json: replay });
+      const known = body.aliases?.filter(entry => entry.id) ?? [];
+      if (body.expectedKeywordVersion !== row.version || suffix === "details" && (known.length !== row.aliases.length ||
+          known.some(entry => row.aliases.find(saved => saved.id === entry.id)?.version !== entry.expectedAliasVersion))) {
+        return route.fulfill({ status: 409, json: { error: { code: "stale_change", message: "stale", current: row } } });
+      }
+      if (suffix === "details") {
+        const before = row.label;
+        row.label = body.label;
+        if (body.description === null) delete row.description; else row.description = body.description;
+        row.aliases = body.aliases.map(({ phrase, language, enabled, id: own }) => ({ ...alias(phrase, language, enabled), ...(own && { id: own, version: 2 }) }));
+        const name = row.aliases.find(entry => entry.language === "mul" && entry.phrase === before)!;
+        Object.assign(name, { phrase: body.label, normalizedPhrase: body.label.toLowerCase() });
+      } else row.enabled = body.enabled!;
+      row.version += 1;
+      const reply = { projectId, keywordSetVersion: writes.length + 1, keyword: structuredClone(row) };
+      receipts.set(body.idempotencyKey, reply);
+      if (lose) { lose = false; return route.abort(); }
+      await route.fulfill({ json: reply });
+    });
+  });
+  return { ...fake, rows, writes, counts, alias, loseReply() { lose = true; },
+    seed(label: string, matchCount: number, extra: Partial<SavedKeyword> = {}, aliases: SavedAlias[] = []) {
+      const row = { id: randomUUID(), projectId: fake.project.id, label, enabled: true, version: 1, matchCount, sourceCount: matchCount ? 2 : 0, ...extra, aliases: [alias(label), ...aliases] };
+      rows.push(row);
+      return row;
+    } };
+}
+
+it("#1170 finds, filters and sorts keywords and shows how often each matches", async () => {
+  const fake = savedKeywords();
+  fake.seed("Breakwater", 4, { sourceCount: 1 });
+  fake.seed("Rip current", 12, { description: "Fast water leaving the shore" }, [fake.alias("resaca", "es")]);
+  fake.seed("Storm surge", 0);
+  fake.seed("Tide table", 9, { enabled: false });
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "script");
+    const row = keywords(page), list = row.getByRole("list", { name: "Keywords" });
+    const names = () => list.locator(".ps-kw-name").allTextContents();
+    await expect.poll(names).toEqual(["Breakwater", "Rip current", "Storm surge", "Tide tableDisabled"]);
+    expect(await list.locator(".ps-kw-count").allTextContents()).toEqual(["4 in 1 source", "12 in 2 sources", "No matches", "Not marked while disabled"]);
+    expect(await row.innerText()).toContain("4 keywords · 1 disabled");
+    await row.getByRole("combobox", { name: "Sort keywords" }).selectOption("most");
+    expect(await names()).toEqual(["Rip current", "Breakwater", "Storm surge", "Tide tableDisabled"]);
+    await row.getByRole("searchbox", { name: "Find keywords" }).fill("RESACA");
+    expect(await names()).toEqual(["Rip current"]);
+    expect(await row.innerText()).toContain("Showing 1 of 4 · matching “RESACA”");
+    await row.getByRole("combobox", { name: "Show keywords" }).selectOption("off");
+    expect(await row.innerText()).toContain("No keywords match “RESACA”.");
+    await row.getByRole("searchbox", { name: "Find keywords" }).fill("");
+    expect(await names()).toEqual(["Tide tableDisabled"]);
+    expect(await row.getByRole("combobox", { name: "Show keywords" }).locator("option").allTextContents()).toEqual(["All (4)", "Enabled (3)", "Disabled (1)"]);
+    Object.assign(fake.counts, { updating: true, pendingSourceCount: 2 });
+    await page.reload();
+    await section(page, "script");
+    await expect.poll(() => row.innerText()).toContain("Updating match counts across 2 sources.");
+    expect(await list.locator(".ps-kw-count").first().textContent()).toBe("4 · updating");
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#1170 edits a keyword's words and phrases, disables and restores it, and never saves twice", async () => {
+  const fake = savedKeywords();
+  const saved = fake.seed("Rip current", 12, {}, [fake.alias("resaca", "es"), fake.alias("undertow", "en")]);
+  const page = await fake.open("owner");
+  try {
+    await section(page, "script");
+    const row = keywords(page), open = row.getByRole("button", { name: "Edit Rip current" });
+    await open.click();
+    const form = row.getByRole("group", { name: "Edit “Rip current”" });
+    expect(await form.getByRole("textbox", { name: "Phrase 1" }).inputValue()).toBe("resaca");
+    await form.press("Escape");
+    await expect.poll(() => open.evaluate(node => node === document.activeElement)).toBe(true);
+    await open.click();
+    await form.getByRole("textbox", { name: "Phrase 2" }).fill("");
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    expect(await form.getByRole("alert").textContent()).toBe("A saved phrase can’t be empty. Disable it instead.");
+    await form.getByRole("textbox", { name: "Phrase 2" }).fill("undertow");
+    await form.getByRole("button", { name: "Disable phrase undertow" }).click();
+    expect(await form.getByRole("textbox", { name: "Phrase 2" }).isDisabled()).toBe(true);
+    await form.getByRole("textbox", { name: "Description · optional" }).fill("Fast water leaving the shore");
+    fake.loseReply();
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    await expect.poll(() => form.getByRole("alert").textContent()).toContain("catalog is unavailable");
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    await expect.poll(() => form.count()).toBe(0);
+    expect(fake.writes).toHaveLength(2);
+    expect(fake.writes[1]).toEqual(fake.writes[0]);
+    expect(saved.version).toBe(2);
+    expect(await row.getByRole("listitem").innerText()).toContain("Also matches: resaca (Spanish) · undertow (English) · disabled");
+    await expect.poll(() => row.locator(".ps-kw-status").textContent()).toBe("Saved “Rip current” with 2 phrases.");
+
+    await open.click();
+    await form.getByRole("button", { name: "Disable keyword" }).click();
+    const restore = row.getByRole("button", { name: "Restore Rip current" });
+    await restore.waitFor();
+    expect(saved.enabled).toBe(false);
+    await expect.poll(() => restore.evaluate(node => node === document.activeElement)).toBe(true);
+    await expect.poll(() => row.locator(".ps-kw-status").textContent()).toContain("Disabled “Rip current”.");
+    fake.loseReply();
+    await restore.click();
+    await expect.poll(() => row.locator(".ps-kw-status").textContent()).toBe("VERA checked, and that was saved.");
+    expect(saved.enabled).toBe(true);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#1170 keeps typed words when another Producer saves the same keyword first, and theirs where nothing was typed", async () => {
+  const fake = savedKeywords();
+  const saved = fake.seed("Rip current", 12, { description: "Old" });
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "script");
+    const row = keywords(page);
+    await row.getByRole("button", { name: "Edit Rip current" }).click();
+    const form = row.getByRole("group", { name: "Edit “Rip current”" });
+    await form.getByRole("textbox", { name: "Description · optional" }).fill("Mine");
+    Object.assign(saved, { version: 2, description: "Theirs" });
+    saved.aliases.push(fake.alias("resaca", "es"));
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    await expect.poll(() => form.getByRole("alert").textContent()).toContain("Another Producer changed this keyword");
+    expect(await form.getByRole("textbox", { name: "Description · optional" }).inputValue()).toBe("Mine");
+    expect(await form.getByRole("textbox", { name: "Phrase 1" }).inputValue()).toBe("resaca");
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    await expect.poll(() => form.count()).toBe(0);
+    expect(saved).toMatchObject({ description: "Mine", version: 3 });
+    expect(saved.aliases.map(({ phrase }) => phrase)).toEqual(["Rip current", "resaca"]);
+  } finally { await page.context().close(); }
+  for (const role of memberRoles) {
+    const reader = await fake.open(role);
+    try {
+      await section(reader, "script");
+      await expect.poll(() => keywords(reader).getByRole("listitem").innerText()).toContain("12 in 2 sources");
+      expect(await keywords(reader).getByRole("button").count()).toBe(0);
+    } finally { await reader.context().close(); }
+  }
+}, 30_000);
+
 it("#2254 lets non-Producers read keywords and refuses writes after a permission change", async () => {
   const fake = keywordCatalog(), producer = await fake.open("owner"), editor = await fake.open("editor");
   try {
