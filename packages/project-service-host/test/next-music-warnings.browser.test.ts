@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { chromium, type Response } from "playwright";
 import { expect, it } from "vitest";
-import { accountFixture } from "./account-fixture.js";
+import { accountFixture, isPresenceTicket } from "./account-fixture.js";
+import { caret } from "./next-live-studio.js";
 
-it("#2520 shows the real latest completed build's sound warnings in rebuilt Authoring", async () => {
+const viewports = [{ width: 1280, height: 800 }, { width: 1024, height: 768 }];
+
+it.each(viewports)("#2520 shows the real latest completed build's sound warnings at $width x $height", async viewport => {
   const h = await accountFixture();
   const browser = await chromium.launch();
   try {
@@ -21,7 +24,7 @@ it("#2520 shows the real latest completed build's sound warnings in rebuilt Auth
         documentDigest: sha256CanonicalJson(saved.document), buildId, builtAt: "2025-01-01T00:00:00.000Z", musicWarnings: warnings }),
     });
     expect(published.status).toBe(201);
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+    const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
     await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin,
       httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage();
@@ -47,7 +50,7 @@ it("#2520 shows the real latest completed build's sound warnings in rebuilt Auth
   } finally { await browser.close(); await h.stop(); }
 }, 90_000);
 
-it("#2520 distinguishes no report, overflow, an empty report and a failed optional read", async () => {
+it.each(viewports)("#2520 refreshes reports on return, save and access failure at $width x $height", async viewport => {
   const h = await accountFixture();
   const browser = await chromium.launch();
   try {
@@ -63,11 +66,18 @@ it("#2520 distinguishes no report, overflow, an empty report and a failed option
       expect(response.status).toBe(201);
       return buildId.slice(0, 8);
     }
-    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: "reduce" });
-    await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin,
+    const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
+    await context.addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin,
       httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage();
     page.setDefaultTimeout(10_000);
+    const writes: string[] = [], errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.startsWith("/authoring/") &&
+          request.method() !== "GET" && !isPresenceTicket(request, h, "editor")) writes.push(request.url());
+    });
+    const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
     const panel = page.getByRole("region", { name: "Latest build" });
     const status = panel.getByRole("status");
     const items = panel.getByRole("listitem");
@@ -80,25 +90,113 @@ it("#2520 distinguishes no report, overflow, an empty report and a failed option
       { code: "MUSIC_FILE_MISSING", message: "bed.wav is missing." },
       { code: "MORE_MUSIC_WARNINGS", message: "More warnings were omitted." },
     ], "2025-01-01T00:00:00.000Z");
-    await page.reload();
-    await panel.waitFor();
-    expect(await status.textContent()).toBe(`Build ${overflow} · saved script · sound warnings.`);
+    await refresh();
+    await expect.poll(() => status.textContent()).toBe(`Build ${overflow} · saved script · sound warnings.`);
     expect(await items.allTextContents()).toEqual([
       "Sound file missing: bed.wav is missing.", "Additional warnings: More warnings were omitted.",
     ]);
 
     const empty = await publish([], "2025-01-01T00:00:01.000Z");
-    await page.reload();
-    await panel.waitFor();
-    expect(await status.textContent()).toBe(`Build ${empty} · saved script · no sound warnings.`);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect.poll(() => status.textContent()).toBe(`Build ${empty} · saved script · no sound warnings.`);
     expect(await items.count()).toBe(0);
 
-    await page.route(h.origin + "/authoring" + path, route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
-    await page.reload();
-    await panel.waitFor();
+    // Same-page view return, no reload and no build submission.
+    const returning = await publish([{ code: "MUSIC_FILE_MISSING", message: "return warning" }], "2025-01-01T00:00:02.000Z");
+    await page.locator("#next-frame[data-state=ready]").waitFor();
+    await page.locator("#next-z11-row2 [data-stash-btn]").click();
+    await page.locator('#next-z11-row2 [data-stash-btn][aria-pressed="true"]').waitFor();
+    await expect.poll(() => status.textContent()).toBe(`Build ${returning} · saved script · 1 sound warning.`);
+    await page.locator("#next-z11-row2 [data-foot-btn]").click();
+    await page.locator('#next-z11-row2 [data-foot-btn][aria-pressed="true"]').waitFor();
+    expect(writes).toEqual([]);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(saved);
+
+    // An actual accepted saved revision changes the existing report's label,
+    // without publishing another build or reading an unsaved draft as saved.
+    const row = saved.document.activeDraft.blocks.find(block => block.type === "narration")!;
+    await caret(page, row.id, 0);
+    await page.keyboard.type("New ");
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).revision,
+      { timeout: 15_000 }).toBeGreaterThan(saved.revision);
+    await expect.poll(() => status.textContent(), { timeout: 15_000 })
+      .toBe(`Build ${returning} · earlier script version · 1 sound warning.`);
+    const afterSave = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const warningUrl = h.origin + "/authoring" + path;
+    const newer = { buildId: randomUUID(), documentId: saved.document.id, documentRevision: afterSave.revision + 1,
+      musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "newer report" }] };
+    let mode = "newer";
+    await page.route(warningUrl, route => route.fulfill(mode === "denied" ? { status: 403, json: { error: "action_not_allowed" } } :
+      mode === "malformed" ? { json: { report: { ...newer, musicWarnings: null } } } :
+      mode === "failed" ? { status: 503, json: {} } : { json: { report: newer } }));
+    await refresh();
+    await expect.poll(() => status.textContent()).toBe(`Build ${newer.buildId.slice(0, 8)} · saved script version could not be confirmed · 1 sound warning.`);
+    expect(await items.allTextContents()).toEqual(["Sound file missing: newer report"]);
+
+    // Hold the first fetch in the browser itself so abort cannot prevent its
+    // late success. A newer denied result must remain authoritative.
+    await page.evaluate(({ path, report }) => {
+      const original = window.fetch;
+      let held = false;
+      window.fetch = (input, init) => {
+        if (!held && input === path) {
+          held = true;
+          document.documentElement.dataset.testWarningHeld = "yes";
+          return new Promise<Response>(resolve => window.addEventListener("test-release-warning", () => {
+            const response = new Response();
+            response.json = async () => ({ report });
+            resolve(response);
+          }, { once: true }));
+        }
+        return original(input, init);
+      };
+    }, { path: "/authoring" + path, report: { ...newer, buildId: randomUUID(),
+      musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "obsolete private warning" }] } });
+    await refresh();
+    await page.locator('html[data-test-warning-held="yes"]').waitFor();
+    mode = "denied";
+    await refresh();
+    await expect.poll(() => status.textContent()).toBe("Latest build warnings could not be loaded.");
+    expect(await items.count()).toBe(0);
+    await page.evaluate(async () => {
+      window.dispatchEvent(new Event("test-release-warning"));
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    });
     expect(await status.textContent()).toBe("Latest build warnings could not be loaded.");
     expect(await items.count()).toBe(0);
-    expect(await page.locator("#next-frame[data-project-id='" + h.projectId + "']").count()).toBe(1);
-    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(saved);
+
+    mode = "newer";
+    await refresh();
+    await expect.poll(() => items.allTextContents()).toEqual(["Sound file missing: newer report"]);
+    mode = "malformed";
+    await refresh();
+    await expect.poll(() => status.textContent()).toBe("Latest build warnings could not be loaded.");
+    expect(await items.count()).toBe(0);
+    mode = "newer";
+    await refresh();
+    await expect.poll(() => items.allTextContents()).toEqual(["Sound file missing: newer report"]);
+    mode = "failed";
+    await refresh();
+    await expect.poll(() => status.textContent()).toBe("Latest build warnings could not be loaded.");
+    expect(await items.count()).toBe(0);
+
+    // Back-forward-cache lifecycle: a persisted leave clears the panel, and a
+    // restored page re-reads it from the current credentials.
+    await page.unroute(warningUrl);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await panel.waitFor({ state: "hidden" });
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect.poll(() => status.textContent()).toBe(`Build ${returning} · earlier script version · 1 sound warning.`);
+    expect(await items.allTextContents()).toEqual(["Sound file missing: return warning"]);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(afterSave);
+    expect(writes.filter(url => url.endsWith("/music-warnings"))).toEqual([]);
+    expect(errors).toEqual([]);
+    // Real membership denial, not just an injected error.
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, null);
+    expect((await h.request("/authoring" + path, "editor")).status).toBe(403);
+    await refresh();
+    await expect.poll(async () => !await panel.isVisible() || await status.textContent() === "Latest build warnings could not be loaded.")
+      .toBe(true);
+    expect(await page.locator("#music-warning-list li").count()).toBe(0);
   } finally { await browser.close(); await h.stop(); }
-}, 90_000);
+}, 120_000);

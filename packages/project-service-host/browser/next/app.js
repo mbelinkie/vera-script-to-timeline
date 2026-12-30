@@ -68,6 +68,36 @@ let liveScript;
 let buildHandoff;
 let syncClipBreaker;
 let musicWarnings;
+const musicWarningLifetime = new AbortController();
+let warningPageActive = true;
+let warningSaved, warningLocalReceipt;
+function warningBasis(head) {
+  return head && { documentId: head.document.id, revision: head.revision };
+}
+function syncMusicWarnings(state) {
+  // A local redraw can contain unsaved words. Only a settled writer receipt
+  // (or the accepted Sorting receipt) can advance the saved basis.
+  if (!liveScript && state?.settled && JSON.stringify([state.revision, state.digest]) !== warningLocalReceipt) {
+    warningLocalReceipt = JSON.stringify([state.revision, state.digest]);
+    warningSaved = warningBasis(state);
+  }
+  musicWarnings?.syncSaved();
+}
+function refreshMusicWarnings(returning = false) {
+  if (!warningPageActive || musicWarningLifetime.signal.aborted) return;
+  // Without live saved-head receipts, another tab may have advanced the script.
+  // Do not force materialization with a document GET just to compare a report.
+  if (returning && !liveScript) {
+    warningSaved = null;
+    musicWarnings?.syncSaved();
+  }
+  void musicWarnings?.refresh();
+}
+function stopMusicWarnings() {
+  musicWarningLifetime.abort();
+  warningPageActive = false;
+  musicWarnings?.stop();
+}
 const clipBreakerLifetime = new AbortController();
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
@@ -161,7 +191,7 @@ function leaveProject(left) {
   let stayed;
   leaving = new Promise(resolve => { stayed = resolve; });
   clipBreakerLifetime.abort();
-  musicWarnings?.stop();
+  stopMusicWarnings();
   const say = staying => {
     // Kept words follow this in the same narrow line, so nothing more goes in front of them.
     // They can also come back after this, so each redraw asks again.
@@ -219,7 +249,7 @@ function regionReceipt(project) {
       // Leave the comment in place so any unposted text can still be copied.
       commentAccount?.dispose();
       clipBreakerLifetime.abort();
-      musicWarnings?.stop();
+      stopMusicWarnings();
       if (projectSettings?.canManageMembers || projectSettings?.canManageCatalogMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
       void explainEnd();
     },
@@ -232,9 +262,11 @@ function regionReceipt(project) {
       // Keep later region receipts current without renewing other capabilities.
       const context = receipt.headerContext;
       const changed = context.role !== fresh.role;
-      if (changed || membershipVersion !== fresh.membershipVersion ||
+      const accessChanged = changed || membershipVersion !== fresh.membershipVersion ||
           admissionGeneration !== fresh.admissionGeneration ||
-          receipt.requestHeaders?.["X-VERA-CSRF"] !== fresh.csrfToken) {
+          requestHeaders?.["X-VERA-CSRF"] !== fresh.csrfToken;
+      if (accessChanged) {
+        musicWarnings?.suspend();
         // The initial verified GET closure cannot authorize a new count with
         // refreshed account credentials. A normal page read will renew it.
         badgeGet = undefined;
@@ -252,6 +284,7 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      if (accessChanged && !left) refreshMusicWarnings(true);
       if (changed || left) void buildHandoff?.refresh();
       syncSpelling();
       // An open discussion shows its writing controls at once. When the page is closing it stays as it
@@ -326,7 +359,8 @@ async function remount(scriptDocument, restore, wallAction) {
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
   if (restoreWall) restoreWall();
   else if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
-  if (view) { views.focus(view); view.shown(); }
+  musicWarnings?.syncSaved();
+  if (view) { views.focus(view); view.shown(); refreshMusicWarnings(); }
 }
 
 async function finishInitialLibrary(load, read, accessAtOpen) {
@@ -537,6 +571,7 @@ async function start() {
         frame.dataset.revision = String(state.revision);
         frame.dataset.save = state.save;
         syncClipBreaker?.(state);
+        syncMusicWarnings(state);
         edits.changed();
       } });
     addEventListener("pagehide", event => { if (!event.persisted) scriptWriter?.dispose(); });
@@ -586,7 +621,13 @@ async function start() {
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = writeScript();
       startSorting = head => createSortingTrial({ projectId, head, context, headers: pictureHeaders, writer,
-        onAccepted: head => { activeLoad?.badge?.checkDocument(head.document); savedProject = { ...savedProject, head }; } });
+        onAccepted: head => {
+          activeLoad?.badge?.checkDocument(head.document);
+          savedProject = { ...savedProject, head };
+          warningLocalReceipt = JSON.stringify([head.revision, head.digest]);
+          warningSaved = warningBasis(head);
+          musicWarnings?.syncSaved();
+        } });
       if (params.get("z56-state") === "sorting") {
         sortTrial = startSorting(project.head);
         if (sortTrial) edits.attach(writer);
@@ -617,20 +658,31 @@ async function start() {
     syncClipBreaker = startClipBreaker(projectId, project.head);
     // A completed report is optional: only request it for a verified project
     // member, never hold the script's readiness on this independent read.
-    if (context?.role && actorId) {
+    if (context?.role && actorId && !musicWarningLifetime.signal.aborted) {
+      const state = edits.state();
+      warningSaved = warningBasis(state ? (state.settled ? state : null) : project.head);
+      warningLocalReceipt = JSON.stringify([state?.revision ?? project.head.revision, state?.digest ?? project.head.digest]);
       musicWarnings = mountMusicWarnings(document, {
         projectId: project.project.projectId,
         headers: () => requestHeaders,
-        access: () => !leaving && savedProject?.project.projectId === project.project.projectId &&
-          requestHeaders && actorId && context.role ? JSON.stringify([actorId, membershipVersion,
-            admissionGeneration, context.role, requestHeaders]) : null,
-        saved: () => ({ documentId: project.head.document.id, revision: project.head.revision }),
+        access: () => warningPageActive && !leaving && savedProject?.project.projectId === project.project.projectId &&
+          requestHeaders && actorId && savedProject.headerContext?.role ? JSON.stringify([actorId, membershipVersion,
+            admissionGeneration, savedProject.headerContext.role, requestHeaders]) : null,
+        saved: () => liveScript ? warningBasis(liveScript.clipBreakerHead()) : warningSaved,
       });
-      void musicWarnings.refresh();
+      const listeners = { signal: musicWarningLifetime.signal };
+      const returned = () => { if (!document.hidden) refreshMusicWarnings(true); };
+      addEventListener("focus", returned, listeners);
+      document.addEventListener("visibilitychange", returned, listeners);
       addEventListener("pagehide", event => {
+        warningPageActive = false;
         if (event.persisted) musicWarnings?.suspend();
-        else musicWarnings?.stop();
-      });
+        else stopMusicWarnings();
+      }, listeners);
+      addEventListener("pageshow", event => {
+        if (event.persisted) { warningPageActive = true; refreshMusicWarnings(true); }
+      }, listeners);
+      refreshMusicWarnings();
     }
     syncSpelling(project);
     if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
@@ -686,7 +738,7 @@ function signInButton() {
 }
 
 function failProject(reason, memberCode) {
-  musicWarnings?.stop();
+  stopMusicWarnings();
   musicWarnings = undefined;
   clipBreakerLifetime.abort();
   buildHandoff?.stop();

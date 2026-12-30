@@ -17,7 +17,9 @@ export function createMusicWarnings({ projectId, headers, access, saved, draw, c
     clear();
   }
   function syncSaved() {
-    if (!stopped && report !== undefined && receipt === access()) draw(describeMusicWarnings(report, saved()));
+    if (stopped || report === undefined) return;
+    if (receipt !== access()) { invalidate(); return; }
+    draw(describeMusicWarnings(report, saved()));
   }
   async function refresh() {
     if (stopped) return;
