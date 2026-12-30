@@ -845,7 +845,7 @@ async function resolveResearchQuote(
     passage = await catalog.quotePassage?.(researchProjectId, quote) ?? null;
   } catch (error) {
     if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
-    // A missing or unverifiable passage simply has no spotlight option.
+    // The toggle can retry evidence discovery when someone asks to highlight.
   }
   return {
     quote: {
@@ -865,6 +865,40 @@ async function resolveResearchQuote(
 export interface AuthoringResearchAccess {
   catalog: AuthoringResearchCatalog;
   authorizeTimelineProject(projectId: string, action?: "view_document" | "work_beside_script" | "edit_document" | "manage_settings"): Promise<void>;
+}
+
+async function prepareQuotePassageHighlight(
+  document: ScriptDocumentV2, expectedRevision: number,
+  command: Extract<RowEditCommandV2, { kind: "set_quote_passage_highlight" }>,
+  catalog: AuthoringResearchCatalog | undefined,
+) {
+  const result = applyRowEditV2(document, expectedRevision, command);
+  if (result.ok || result.diagnostics[0]?.code !== "QUOTE_PASSAGE_EVIDENCE_REQUIRED" ||
+      !catalog?.quote || !catalog.quotePassage) return result;
+  const candidate = structuredClone(document);
+  const row = candidate.activeDraft.blocks.find(block => block.id === command.rowId);
+  const box = row?.type === "narration" && row.overlayEvents.find(event => event.id === command.overlayId)?.quoteBox;
+  if (!box || !box.researchQuoteUseId || !box.researchProjectId || !box.researchSourceId || !box.researchQuoteVersion) return result;
+  const projectId = box.researchProjectId;
+  try {
+    const quote = await catalog.quote(projectId, box.researchQuoteId);
+    // Research binds passage evidence to the quote and source. A later
+    // display-text edit does not change that locator or the saved box wording.
+    if (quote.researchProjectId !== projectId || quote.itemId !== box.researchQuoteId ||
+        quote.sourceId !== box.researchSourceId || quote.itemVersion < box.researchQuoteVersion) return result;
+    const passage = await catalog.quotePassage(projectId, quote);
+    if (!passage) return result;
+    box.passage = passage;
+    const prepared = applyRowEditV2(candidate, expectedRevision, command);
+    if (prepared.ok) return prepared;
+  } catch (error) {
+    if (error instanceof ResearchReadError && [401, 403].includes(error.status)) {
+      return { ...result, diagnostics: result.diagnostics.map(diagnostic => ({
+        ...diagnostic, message: "Research access is required to verify this quote's saved passage.",
+      })) };
+    }
+  }
+  return result;
 }
 
 const RESEARCH_HEADERS = {
@@ -2989,6 +3023,12 @@ export function createAuthoringHandler(
               if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
               throw error;
             }
+          }
+          if (rowCommand.kind === "set_quote_passage_highlight") {
+            const result = await prepareQuotePassageHighlight(document, body.expectedRowEditRevision,
+              rowCommand, research?.catalog);
+            if (result.ok) lastSplit = null;
+            return Response.json(result);
           }
           if (rowCommand.kind === "edit_presenter_choices" &&
               body.expectedRowEditRevision === (document.rowEditRevision ?? 0) &&

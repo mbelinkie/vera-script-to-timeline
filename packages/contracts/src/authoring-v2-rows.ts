@@ -3186,12 +3186,16 @@ export function applyRowEditV2(
     const slot = row.primaryVisualSequence?.slots.find(slot =>
       slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === command.payloadId);
     const owners = row.overlayEvents.filter(({ quoteBox }) => quoteBox?.backgroundPayloadId === command.payloadId);
-    const owner = owners[0];
+    const owner = owners.find(({ id }) => id === command.overlayId);
     const box = owner?.quoteBox;
-    if (owners.length !== 1 || owner?.id !== command.overlayId || !box ||
-        slot?.kind !== "content" || slot.payload.kind !== "visual" || !isQuoteBackground(slot.payload) ||
-        !quotePassageEvidence(box)) {
-      return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "Highlighting requires one quote with a saved passage picture and rectangles on this background.");
+    if (!owner || !box) return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "This quote no longer owns the background.");
+    if (command.enabled) {
+      if (owners.length !== 1) return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "Highlighting needs a background for just one quote.");
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual" || !isQuoteBackground(slot.payload)) {
+        return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "Choose a still image background for this quote.");
+      }
+      if (!quotePassageEvidence(box)) return refused(document, "QUOTE_PASSAGE_EVIDENCE_REQUIRED",
+        "Research could not verify a saved passage picture and highlight rectangles for this quote.");
     }
     if (Boolean(box.highlightPassage) === command.enabled) return refused(document, "ROW_EDIT_NO_CHANGE", "The passage already has that setting.");
     if (command.enabled) box.highlightPassage = true;

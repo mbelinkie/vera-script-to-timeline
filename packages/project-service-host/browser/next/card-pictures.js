@@ -106,7 +106,10 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
     loadQuotePicture(path) {
       if (controller.signal.aborted || typeof path !== "string" || !quotePicturePath.test(path)) return Promise.resolve(null);
       const key = "GET\n" + path;
-      if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET"));
+      if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET").then(url => {
+        if (!url) cache.delete(key);
+        return url;
+      }));
       return cache.get(key);
     },
     dispose() {

@@ -131,7 +131,7 @@ describe("place Research quote as one document edit", () => {
 
     const missing = structuredClone(result.document);
     delete placed(missing).overlay.quoteBox!.passage;
-    expect(applyRowEditV2(missing, 1, toggle).diagnostics[0]?.code).toBe("QUOTE_PASSAGE_UNAVAILABLE");
+    expect(applyRowEditV2(missing, 1, toggle).diagnostics[0]?.code).toBe("QUOTE_PASSAGE_EVIDENCE_REQUIRED");
 
     const shared = placeResearchQuoteV2(result.document, { ...quote(), researchQuoteId: researchId(890020) },
       picture(), { ...request(edited, { kind: "insert", beforeTokenId: edited.tokens.at(-1)!.id }),
@@ -140,6 +140,22 @@ describe("place Research quote as one document edit", () => {
     expect(placed(shared.document).row.overlayEvents.map(item => item.quoteBox?.backgroundPayloadId))
       .toEqual([toggle.payloadId, toggle.payloadId]);
     expect(applyRowEditV2(shared.document, 2, toggle).diagnostics[0]?.code).toBe("QUOTE_PASSAGE_UNAVAILABLE");
+
+    const adjacent = placeResearchQuoteV2(on.document, { ...quote(), researchQuoteId: researchId(890020) },
+      picture(), { ...request(placed(on.document).row, { kind: "insert", beforeTokenId: edited.tokens.at(-1)!.id }),
+        expectedDocumentRevision: 2 }, generator(910000));
+    expect(adjacent.ok, JSON.stringify(adjacent.diagnostics)).toBe(true);
+    const [highlighted, newQuote] = placed(adjacent.document).row.overlayEvents;
+    expect(highlighted?.quoteBox).toMatchObject({ highlightPassage: true, backgroundPayloadId: toggle.payloadId });
+    expect(newQuote?.quoteBox?.backgroundPayloadId).not.toBe(toggle.payloadId);
+
+    // A script written before this fix may already share an enabled highlight.
+    const old = structuredClone(shared.document);
+    placed(old).overlay.quoteBox!.highlightPassage = true;
+    delete placed(old).overlay.quoteBox!.passage;
+    const recovered = applyRowEditV2(old, 2, { ...toggle, enabled: false });
+    expect(recovered.ok, JSON.stringify(recovered.diagnostics)).toBe(true);
+    expect(placed(recovered.document).overlay.quoteBox?.highlightPassage).toBeUndefined();
   });
 
   it("inserts spoken text and linked still/box on the exact new words; preserves other coverage", () => {

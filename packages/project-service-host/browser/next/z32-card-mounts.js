@@ -54,7 +54,12 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
       insertCard(right, savedDocument, "z32", card.occurrenceId, element);
       if (card.quotePictureRevision && pictures?.loadQuotePicture) {
         const path = `/authoring/research/${savedDocument.projectId}/quote-pictures/${card.payloadId}?revision=${card.quotePictureRevision}`;
-        void pictures.loadQuotePicture(path).then(url => {
+        void pictures.loadQuotePicture(path).then(async url => {
+          // A live redraw can precede materialization of the exact revision.
+          // The picture route only exposes the revision from the saved head.
+          if (!url && element.isConnected && (!edits?.live || await edits.settledHead())) {
+            if (element.isConnected) url = await pictures.loadQuotePicture(path);
+          }
           const tile = element.querySelector("[data-view-thumbnail]");
           if (!url || !element.isConnected || !tile) return;
           const image = element.ownerDocument.createElement("img");

@@ -3361,7 +3361,7 @@ describe("protected Research quote placement", () => {
     expect(h.fake.catalog.retainedQuotePicture).toHaveBeenCalledTimes(1);
   });
 
-  it("switches a placed quote picture to the saved passage and back", async () => {
+  it.each(["pinned at placement", "looked up on request"])("switches a quote picture to its passage (%s) and back", async evidence => {
     const h = await researchBrowserRequests();
     h.fake.state.quoteImage = "valid";
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQQsAAAAASUVORK5CYII=", "base64");
@@ -3370,13 +3370,13 @@ describe("protected Research quote placement", () => {
       ownerId: RESEARCH_QUOTE, revisionId: researchId(739001), original: { ...keptStillAsset, mimeType: "image/png" as const, byteCount: png.length,
         sha256: createHash("sha256").update(png).digest("hex") } },
       rectangles: [{ x: 0, y: 0, width: 1, height: 1 }] } satisfies ResearchQuotePassageV2;
-    h.fake.catalog.quotePassage.mockResolvedValueOnce(passage);
+    if (evidence === "pinned at placement") h.fake.catalog.quotePassage.mockResolvedValueOnce(passage);
     const placed = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
     const { document } = await placed.json() as CommandResult;
     const row = document.activeDraft.blocks[0] as NarrationBlockV2;
     const overlay = row.overlayEvents[0]!;
     const payloadId = overlay.quoteBox!.backgroundPayloadId;
-    expect(overlay.quoteBox).toMatchObject({ passage });
+    expect(overlay.quoteBox?.passage).toEqual(evidence === "pinned at placement" ? passage : undefined);
     expect(overlay.quoteBox?.highlightPassage).toBeUndefined();
     const route = `research/${TIMELINE_PROJECT}/quote-pictures/${payloadId}`;
     const toggle = async (current: ScriptDocumentV2, enabled: boolean) => {
@@ -3384,15 +3384,24 @@ describe("protected Research quote placement", () => {
         document: current, expectedRowEditRevision: current.rowEditRevision ?? 0,
         command: { kind: "set_quote_passage_highlight", rowId: row.id, overlayId: overlay.id, payloadId, enabled },
       } });
-      const result = await response.json() as CommandResult;
-      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
-      return result.document;
+      return await response.json() as CommandResult;
     };
-    const on = await toggle(document, true);
+    if (evidence === "looked up on request") {
+      const refused = await toggle(document, true);
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toEqual(document);
+      expect(refused.diagnostics[0]?.message).toContain("saved passage picture and highlight rectangles");
+      h.fake.catalog.quotePassage.mockResolvedValueOnce(passage);
+    }
+    const enabled = await toggle(document, true);
+    expect(enabled.ok, JSON.stringify(enabled.diagnostics)).toBe(true);
+    const on = enabled.document;
     h.projects.mockResolvedValueOnce(Response.json({ document: on }));
     expect((await h.read(route + "?revision=" + passage.picture.revisionId)).status).toBe(200);
     expect(h.fake.catalog.retainedQuotePicture).toHaveBeenLastCalledWith(passage.picture);
-    const off = await toggle(on, false);
+    const disabled = await toggle(on, false);
+    expect(disabled.ok, JSON.stringify(disabled.diagnostics)).toBe(true);
+    const off = disabled.document;
     h.projects.mockResolvedValueOnce(Response.json({ document: off }));
     expect((await h.read(route + "?revision=" + passage.picture.revisionId)).status).toBe(404);
     h.projects.mockResolvedValueOnce(Response.json({ document: off }));

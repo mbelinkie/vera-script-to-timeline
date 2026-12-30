@@ -175,6 +175,8 @@ function previousQuoteContinuation(
   });
   if (adjacent.length !== 1 || !adjacent[0]!.quoteBox) return null;
   const event = adjacent[0]!;
+  if (row.overlayEvents.some(({ quoteBox }) => quoteBox?.highlightPassage &&
+      quoteBox.backgroundPayloadId === event.quoteBox!.backgroundPayloadId)) return null;
   const slot = row.primaryVisualSequence?.slots.find((candidate): candidate is ContentSlot =>
     candidate.kind === "content" && candidate.payload.kind === "visual" &&
     candidate.payload.payloadId === event.quoteBox!.backgroundPayloadId);

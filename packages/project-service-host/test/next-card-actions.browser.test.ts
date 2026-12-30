@@ -1318,7 +1318,7 @@ it("#2226 a visuals-only card can be renamed, commented on and stashed, each sav
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 180_000);
 
-it("shows the saved passage picture only while the quote’s highlight is on", async () => {
+it.each(["local", "shared", "missing"] as const)("shows the saved quote passage in the %s editor", async mode => {
   const { doc, row } = boundPrimaryFixture();
   const quoteId = randomUUID();
   const projectId = randomUUID();
@@ -1335,8 +1335,10 @@ it("shows the saved passage picture only while the quote’s highlight is on", a
     researchQuoteId: quoteId, researchProjectId: projectId, researchSourceId: sourceId, researchQuoteVersion: 1,
     spokenText: "A saved quote", displayText: "A saved quote", speakerName: "", speakerTitle: "", citationText: "",
     italicSpan: null, templateRevision: EV24_QUOTE_BOX_TEMPLATE_REVISION,
-    passage: { picture: { researchProjectId: projectId, ownerKind: "quote", ownerId: quoteId, revisionId: passage, original: original(passagePng) },
-      rectangles: [{ x: 1, y: 0, width: 1, height: 1 }] },
+    ...(mode === "missing" ? {} : { passage: {
+      picture: { researchProjectId: projectId, ownerKind: "quote", ownerId: quoteId, revisionId: passage, original: original(passagePng) },
+      rectangles: [{ x: 1, y: 0, width: 1, height: 1 }],
+    } }),
   }, { kind: "still_image", picture: { researchProjectId: projectId, ownerKind: "source", ownerId: sourceId,
     revisionId: top, original: original(topPng) } }, { expectedDocumentRevision: doc.rowEditRevision ?? 0,
     destination: { kind: "gap", sectionId: null, afterRowId: row.id, beforeRowId: null } });
@@ -1344,46 +1346,78 @@ it("shows the saved passage picture only while the quote’s highlight is on", a
   const quoteRow = result.document.activeDraft.blocks.at(-1)!;
   if (quoteRow.type !== "narration") throw new Error("Expected placed quote row");
   const box = quoteRow.overlayEvents[0]!.quoteBox!;
-  const h = await pinnedFixture(result.document, true);
-  const browser = await chromium.launch();
-  try {
-    const revisions: string[] = [];
+  const h = await pinnedFixture(result.document, mode !== "shared");
+  const run = async (page: Page, peer: Page | undefined, passageReads: number[]) => {
     const highlight = async () => (await saved(h)).document.activeDraft.blocks
       .flatMap(block => block.type === "narration" ? block.overlayEvents : [])
       .find(event => event.quoteBox?.researchQuoteId === quoteId)?.quoteBox?.highlightPassage;
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-    await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
-    await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
-    await page.route(url => url.pathname.endsWith("/quote-pictures/" + box.backgroundPayloadId), async route => {
-      const revision = new URL(route.request().url()).searchParams.get("revision")!;
-      revisions.push(revision);
-      if (revision !== (await highlight() ? passage : top)) {
-        await route.fulfill({ status: 404 });
-        return;
-      }
-      await route.fulfill({ body: revision === top ? topPng : passagePng, contentType: "image/png" });
-    });
-    await page.goto(`${h.origin}/next/?project=${h.projectId}`);
-    await page.locator('#next-frame[data-state="ready"]').waitFor();
     const card = page.locator(`[data-rowid="${quoteRow.id}"] [data-z32-occurrence]`);
     const checked = page.getByRole("menuitemcheckbox", { name: /Highlight the passage/u });
     const openMenu = async () => { await card.hover(); await card.locator("[data-vmore]").click(); };
-    const picture = card.locator("img.z32-quote-picture");
+    const imageOf = (target: Page) => target.locator(`[data-rowid="${quoteRow.id}"] img.z32-quote-picture`);
+    const picture = imageOf(page);
     await picture.waitFor();
     const topSrc = await picture.getAttribute("src");
-    expect(revisions.at(-1)).toBe(top);
+    expect(topSrc).toBe("data:image/png;base64," + topPng.toString("base64"));
+    if (peer) await imageOf(peer).waitFor();
     await openMenu();
     expect(await checked.getAttribute("aria-checked")).toBe("false");
     await checked.click();
-    await expect.poll(() => revisions.at(-1), poll).toBe(passage);
+    if (mode === "missing") {
+      await expect.poll(() => status(page), poll).toContain("saved passage picture and highlight rectangles");
+      expect(await highlight()).toBeUndefined();
+      return;
+    }
     await expect.poll(highlight, poll).toBe(true);
-    await expect.poll(() => picture.getAttribute("src"), poll).not.toBe(topSrc);
+    const passageSrc = "data:image/png;base64," + passagePng.toString("base64");
+    await expect.poll(() => picture.getAttribute("src"), poll).toBe(passageSrc);
+    if (peer) await expect.poll(() => imageOf(peer).getAttribute("src"), poll).toBe(passageSrc);
+    expect(passageReads.slice(0, peer ? 2 : 1).every(reads => reads >= 2)).toBe(true);
     await openMenu();
     expect(await checked.getAttribute("aria-checked")).toBe("true");
     await checked.click();
     await expect.poll(highlight, poll).toBeUndefined();
     await expect.poll(() => picture.getAttribute("src"), poll).toBe(topSrc);
-  } finally {
-    try { await browser.close(); } finally { await h.stop(); }
+    if (peer) await expect.poll(() => imageOf(peer).getAttribute("src"), poll).toBe(topSrc);
+  };
+  const passageReads = [0, 0];
+  const pictures = (index: number) => async (page: Page) => {
+    await page.route(url => url.pathname.endsWith("/quote-pictures/" + box.backgroundPayloadId), async route => {
+      const revision = new URL(route.request().url()).searchParams.get("revision")!;
+      if (revision === passage && ++passageReads[index]! === 1) {
+        // One viewer reaches the saved-head gate early. The other loses a response.
+        if (index === 1) await route.fulfill({ status: 404 });
+        else await route.abort("connectionreset");
+        return;
+      }
+      const head = (await saved(h)).document;
+      const row = head.activeDraft.blocks.find(block => block.id === quoteRow.id);
+      const highlighted = row?.type === "narration" && row.overlayEvents[0]?.quoteBox?.highlightPassage;
+      if (revision !== (highlighted ? passage : top)) {
+        await route.fulfill({ status: 404 });
+        return;
+      }
+      await route.fulfill({ body: revision === top ? topPng : passagePng, contentType: "image/png" });
+    });
+  };
+  if (mode === "shared") {
+    await opened(h, async ({ open }) => {
+      const page = await open("editor", "", pictures(0));
+      const peer = await open("owner", "", pictures(1));
+      await run(page, peer, passageReads);
+    });
+  } else {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
+      await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
+      await pictures(0)(page);
+      await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await run(page, undefined, passageReads);
+    } finally {
+      try { await browser.close(); } finally { await h.stop(); }
+    }
   }
 }, 60_000);
