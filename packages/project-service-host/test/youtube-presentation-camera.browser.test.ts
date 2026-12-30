@@ -107,18 +107,24 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
   // Model the shared writer's acknowledged immutable history: one successful
   // commit is one entry; history steps re-project a fresh revision. This fixture
   // tests mounted integration, not the shared writer's own persistence.
-  const undo: Authored[] = [], redo: Authored[] = [];
+  type Canonical = NonNullable<typeof payload.youtubePresentation>;
+  const canonical = (): Canonical => structuredClone(payload.youtubePresentation!);
+  const undo: Canonical[] = [], redo: Canonical[] = [];
   const authored = (): Authored => {
     const saved = narrationEditorProjection(project()).saved!;
     return structuredClone({ frames: saved.frames, groups: saved.groups });
   };
   const available = () => ({ undo: undo.length > 0, redo: redo.length > 0 });
-  const acknowledge = (next: Authored): Acknowledgement => {
+  const commitAuthored = (next: Authored): Canonical => {
     if (options.narrated) {
       const edit = narrationAuthored(project(), next.frames, next.groups);
       if (!edit) throw new Error("Expected canonical narration anchors");
-      payload.youtubePresentation = withAuthoredPresentation(payload.youtubePresentation!, edit);
-    } else payload.youtubePresentation = { ...payload.youtubePresentation!, ...structuredClone(next) };
+      return withAuthoredPresentation(payload.youtubePresentation!, edit);
+    }
+    return { ...payload.youtubePresentation!, ...structuredClone(next) };
+  };
+  const acknowledge = (next: Canonical): Acknowledgement => {
+    payload.youtubePresentation = structuredClone(next);
     advanceVersion(); head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
     return { ok: true, projection: project(), available: available() };
   };
@@ -127,15 +133,16 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
     expect(basis.identity).toEqual(project().identity);
     expect({ frames, groups }).not.toEqual(authored());
     calls.push(args);
-    undo.push(authored()); redo.length = 0;
-    return acknowledge({ frames, groups });
+    const next = commitAuthored({ frames, groups });
+    undo.push(canonical()); redo.length = 0;
+    return acknowledge(next);
   });
   await page.exposeFunction("stepCameraHistory", (basis: Parameters<History>[0], direction: Parameters<History>[1]) => {
     expect(basis.identity).toEqual(project().identity);
     const [from, to] = direction === "undo" ? [undo, redo] : [redo, undo];
     const next = from.pop();
     if (!next) throw new Error("History unavailable");
-    to.push(authored());
+    to.push(canonical());
     return acknowledge(next);
   });
   await page.goto("https://camera-editor.test/");
@@ -156,7 +163,7 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
       historyAvailable: direction => available[direction],
     });
   }, project());
-  return { calls, row, authored, canonical: () => structuredClone(payload.youtubePresentation!), historyDepth: () => ({ undo: undo.length, redo: redo.length }) };
+  return { calls, row, authored, canonical, historyDepth: () => ({ undo: undo.length, redo: redo.length }) };
 }
 
 it("shows the default camera and says when timing will be ready for a clip whose words are not timed", async () => {
