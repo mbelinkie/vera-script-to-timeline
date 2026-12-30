@@ -165,9 +165,14 @@ export function undoTitle(state) {
 
 /** r36 r12Paste: plain text, blank lines start rows, one line break is a paragraph break. */
 export function pasteBlocks(text) {
-  return text.replace(/\r\n?|[\u2028\u2029]/gu, "\n").replace(/[ \t]+$/gmu, "").trim().split(/\n[ \t]*\n+/u)
+  const blocks = text.replace(/\r\n?|[\u2028\u2029]/gu, "\n").replace(/[ \t]+$/gmu, "").trim().split(/\n[ \t]*\n+/u)
     .map(block => block.split("\n").map(line => line.replace(/\s+/gu, " ").trim()).filter(Boolean).join("\n"))
     .filter(Boolean);
+  if (blocks.length === 1) {
+    if (/^[ \t]/u.test(text)) blocks[0] = " " + blocks[0];
+    if (/[ \t]$/u.test(text)) blocks[0] += " ";
+  }
+  return blocks;
 }
 
 // The smallest valid empty row (classic rows-editor createBlankNarrationRow), and

@@ -170,11 +170,11 @@ export function createEdits({ document, status, remount }) {
     // Why the project closed comes before either (Research #286).
     const closed = notice();
     const instead = !closed && retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
-    // Words held to copy keep the one-line strip to themselves: a draft read warning gives way.
-    // Re-announce failed write replays even when the status wording is unchanged.
-    if (state) status.textContent = [!instead && (closed || state.message),
+    // Re-announce failed writes, but don't destroy a selection in words being copied.
+    const text = state && [!instead && (closed || state.message),
       !closed && !retainedInput && state.draftReadWarning,
       instead ? instead + retainedInput : retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    if (state && (!retainedInput || status.textContent !== text)) status.textContent = text;
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
