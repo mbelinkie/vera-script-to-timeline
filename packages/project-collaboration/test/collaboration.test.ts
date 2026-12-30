@@ -448,6 +448,33 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it.each(["", " my words"])("#2501 rejoins a saved split offline with suffix '%s'", async suffix => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client(), tail = randomUUID();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      joinPrevious(a, source);
+      await settle(la, lb);
+      const doc = documentOf(a);
+      const split = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: target,
+        newRowId: tail, at: { beforeTokenId: narrationOf(a, target).tokens[2]!.id } });
+      expect(split.ok).toBe(true);
+      a.change(root => { root.document = split.document as unknown as JsonObject; });
+      await settle(la, lb);
+      la.drop();
+      joinPrevious(a, tail);
+      if (suffix) editRow(a, target, text => text + suffix);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row\nsecond paragraph" + suffix }]);
+      }
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 refuses a stale Undo merged over a saved Stash move before it can orphan the outline", async () => {
     const h = await harness(["keep writing"]);
     const a = client(), b = client();
@@ -558,6 +585,8 @@ describe("live collaboration", () => {
       await settle(la);
       editRow(a, target, text => text.replace("second", "revised"));
       await settle(la);
+      await settle(la, await link(h.hub, h.projectId, h.editor, b));
+      expect(b.retainedRestoreDrafts.at(-1)?.reason).toBe("update_refused");
       await settle(la, await link(h.hub, h.projectId, h.editor, b));
       for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
         expect(current.activeDraft.blocks.filter(row => row.type === "narration"))

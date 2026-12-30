@@ -642,41 +642,43 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
   const prior = joins.get(key);
   const blocks = row.parent;
   if (!(blocks instanceof Y.Map)) return;
-  const original = prior && blocks._map.get(prior.source);
-  if (!prior || original?.id.client !== prior.client || original.id.clock !== prior.clock || !Y.isDeleted(deleted, original.id)) {
-    const source = previous.activeDraft.blocks.find(block => block.type === "narration" &&
-      typeof block.text === "string" && insert.trim() === block.text.trim() &&
-      consistentTokens(block.text, block.tokens) && block.tokens[0]?.id === tokenId);
-    if (!source || typeof source.id !== "string") return;
-    // The map keeps the deleted item's ID, including after Yjs collects its content.
+  // A saved split can reuse every token ID. Prefer the row being
+  // removed now over any historical deletion carried by a reconnect.
+  const source = previous.activeDraft.blocks.find(block => block.type === "narration" &&
+    typeof block.text === "string" && insert.trim() === block.text.trim() &&
+    consistentTokens(block.text, block.tokens) && block.tokens[0]?.id === tokenId);
+  if (source && typeof source.id === "string") {
     const removed = blocks._map.get(source.id);
     if (removed && removed.deleted && Y.isDeleted(deleted, removed.id))
       joins.set(key, { source: source.id, client: removed.id.client, clock: removed.id.clock, start: id });
     return;
   }
+  const original = prior && blocks._map.get(prior.source);
+  if (!prior || original?.id.client !== prior.client || original.id.clock !== prior.clock || !Y.isDeleted(deleted, original.id)) return;
   const before = previous.activeDraft.blocks.find(block => block.id === row.get("id"));
   if (!before || typeof before.text !== "string") return;
   const position = (start: Y.ID) =>
     Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, start), doc);
-  const at = position(id);
-  if (at?.type !== text) return;
   const live = text.toJSON();
-  if (live.slice(0, at.index) + live.slice(at.index + insert.length) === before.text) {
-    text.delete(at.index, insert.length);
-    return;
+  function visible(start: Y.ID, value: string) {
+    const at = position(start);
+    if (at?.type !== text || live.slice(at.index, at.index + value.length) !== value ||
+        characterKey(text, at.index) !== idKey(start) ||
+        characterKey(text, at.index + value.length - 1) !== idKey(Y.createID(start.client, start.clock + value.length - 1))) return;
+    return at.index;
   }
-  // Keep the edited copy in place, including words typed at either edge.
-  // Only remove the first copy if its exact characters are still contiguous.
-  const firstCopy = prior.start && position(prior.start);
-  if (firstCopy?.type === text && live.slice(firstCopy.index, firstCopy.index + insert.length) === insert &&
-      characterKey(text, firstCopy.index) === idKey(prior.start) &&
-      characterKey(text, firstCopy.index + insert.length - 1) === idKey(Y.createID(prior.start.client, prior.start.clock + insert.length - 1))) {
-    text.delete(firstCopy.index, insert.length);
+  const old = visible(prior.start, insert);
+  const added = visible(id, insert);
+  if (added !== undefined && live.slice(0, added) + live.slice(added + insert.length) === before.text) {
+    if (old === undefined) throw new Error("The previously joined paragraph changed.");
+    text.delete(added, insert.length);
+  } else if (old !== undefined) {
+    // Keep extra typing, even between the separator and the first word.
+    // If the paragraph itself changed, leave both versions visible.
+    const paragraph = insert.trimStart();
+    if (visible(Y.createID(id.client, id.clock + insert.length - paragraph.length), paragraph) === undefined) return;
+    text.delete(old, insert.length);
     joins.set(key, { ...prior, start: id });
-  } else if (live.slice(at.index, at.index + insert.length) === insert) {
-    text.delete(at.index, insert.length);
-  } else {
-    throw new Error("Both copies of the joined paragraph changed.");
   }
 }
 
