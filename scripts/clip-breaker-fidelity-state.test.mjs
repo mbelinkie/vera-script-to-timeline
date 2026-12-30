@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import test from "node:test";
 import { PNG } from "pngjs";
 import { assertApprovedRevisionFrame, assertMountedClipBreaker, clipBreakerMeasurementFailures, isFixtureBuildRead, makeSyntheticDisplay, playClipBreakerSample, readSavedClipBreakerDocument } from "./clip-breaker-fidelity-state.mjs";
-import { captureRegionApp, compareCaptures, settle } from "./visual-fidelity-capture.mjs";
+import { captureRegionApp, compareCaptures, screenshotRegion, settle } from "./visual-fidelity-capture.mjs";
 import { loadFidelityInputs, validateRegionMap } from "./visual-fidelity.mjs";
 import { matchingBuild, advanceOffer, stageDisplay, makeWall } from "../packages/project-service-host/browser/clip-breaker-model.js";
 
@@ -224,6 +224,21 @@ test("settle moves the clock only through a page's own advance when it has one",
   };
   assert.deepEqual(await run(), [["clock", 20_000]]);
   assert.deepEqual(await run(moved => ({ advance: async ms => { moved.push(["advance", ms]); } })), [["advance", 20_000]]);
+});
+
+test("viewport-only modal capture uses the visible clip, never a full-page resize or a truncated crop", async () => {
+  const box = { x: 21, y: 53.5, width: 982, height: 640 };
+  const calls = [];
+  const page = {
+    locator: () => ({ first: () => ({ evaluate: async () => ({ box, width: 1024, height: 768 }) }) }),
+    screenshot: async options => { calls.push(options); return Buffer.from("capture"); },
+  };
+  await screenshotRegion(page, "#clip-breaker[open]", { viewportOnly: true });
+  assert.deepEqual(calls, [{ animations: "disabled", caret: "hide", scale: "css",
+    clip: { x: 21, y: 54, width: 982, height: 640 } }]);
+  box.width = 1004;
+  await assert.rejects(screenshotRegion(page, "#clip-breaker[open]", { viewportOnly: true }), /does not fit the viewport/);
+  assert.equal(calls.length, 1);
 });
 
 test("sample play uses real steps, stops after a collision and refuses a no-hit capture", async () => {

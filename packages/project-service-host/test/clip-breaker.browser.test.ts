@@ -314,6 +314,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
   try {
     const { seedClipBreakerFixtures } = await import("./clip-breaker-fidelity-fixture.js");
     const { openClipBreakerState } = await import("../../../scripts/clip-breaker-fidelity-state.mjs");
+    const { captureSide } = await import("../../../scripts/visual-fidelity-capture.mjs");
     const clipBreakerFixtures = await seedClipBreakerFixtures(h.documents, h.actors.owner!);
     for (const [width, height] of [[1024, 768], [1280, 800]] as const) {
       for (const state of ["offer", "long", "short", "empty", "ready"]) {
@@ -324,6 +325,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
           const page = await context.newPage();
           const errors: string[] = [];
           page.on("pageerror", error => errors.push(error.message));
+          if (state === "long" || state === "ready") await page.clock.install({ time: new Date("2026-12-04T15:00:00.000Z") });
           const capture = await openClipBreakerState(page, { origin: h.origin, clipBreakerFixtures }, "clip-breaker-" + state);
           await capture.verify();
           if (state !== "offer") {
@@ -333,6 +335,21 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
               expect(await dialog.locator(".cb-brick.cb-gfx").count()).toBeGreaterThan(0);
               expect(await dialog.locator(".cb-brick.cb-quote").count()).toBeGreaterThan(0);
               expect(await dialog.locator(".cb-brick.cb-vo").count()).toBeGreaterThan(0);
+              // Exercise the gate's actual paused-clock screenshot path, not
+              // just the state before a screenshot can reset the game wall.
+              const cleared = await dialog.locator(".cb-gone").count();
+              const score = await dialog.locator("[data-cb-score]").innerText();
+              const ball = await dialog.locator(".cb-ball").getAttribute("style");
+              const selector = state === "ready" ? "#clip-breaker[open] .cb-ready-card" : "#clip-breaker[open]";
+              const bounds = (await page.locator(selector).boundingBox())!;
+              const shot = await captureSide(page, { app: { selector, state: "clip-breaker-" + state } },
+                "app", `${width}x${height}`, capture.advance);
+              expect(shot.base.stable).toBe(true);
+              expect([shot.base.png.width, shot.base.png.height]).toEqual([Math.round(bounds.width), Math.round(bounds.height)]);
+              await capture.verify();
+              expect(await dialog.locator(".cb-gone").count()).toBe(cleared);
+              expect(await dialog.locator("[data-cb-score]").innerText()).toBe(score);
+              expect(await dialog.locator(".cb-ball").getAttribute("style")).toBe(ball);
             }
             if (state === "ready") {
               const card = dialog.getByRole("region", { name: "Timeline ready" });

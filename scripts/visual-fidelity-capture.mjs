@@ -314,9 +314,25 @@ function wholePixelClip(box) {
   return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
 }
 
-export async function screenshotRegion(page, selector, { alignPageY = false } = {}) {
+export async function screenshotRegion(page, selector, { alignPageY = false, viewportOnly = false } = {}) {
   const options = { animations: "disabled", caret: "hide", scale: "css" };
   if (!selector) return page.screenshot(options);
+  if (viewportOnly) {
+    // Chromium's captureBeyondViewport can briefly resize the window to 1x1.
+    // A live Clip Breaker dialog rebuilds its wall on that resize, losing the
+    // actual play we just performed. Capture the visible modal in viewport
+    // coordinates instead; never silently truncate an offscreen region.
+    invariant(!alignPageY, "viewport-only capture does not support page Y alignment");
+    const { box, width, height } = await regionLocator(page, selector).evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { box: { x, y, width, height }, width: window.innerWidth, height: window.innerHeight };
+    });
+    const clip = wholePixelClip(box);
+    invariant(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height &&
+      clip.width > 0 && clip.height > 0 && clip.x >= 0 && clip.y >= 0 &&
+      clip.x + clip.width <= width && clip.y + clip.height <= height, `region ${selector} does not fit the viewport`);
+    return page.screenshot({ ...options, clip });
+  }
   const box = await regionBox(page, selector);
   const offset = Math.round(box.y) - box.y;
   const capture = (bounds) => page.screenshot({ ...options, clip: wholePixelClip(bounds), fullPage: true });
@@ -462,10 +478,11 @@ async function ariaSnapshot(page, selector) {
 }
 
 /** One side (design or app) in the requested state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport, advance) {
+export async function captureSide(page, region, side, viewport, advance) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
-  const options = { alignPageY: region.alignPageY === true, ...(advance ? { advance } : {}) };
+  const viewportOnly = side === "app" && isClipBreakerState(region.app.state) && region.app.state !== "clip-breaker-offer";
+  const options = { alignPageY: region.alignPageY === true, viewportOnly, ...(advance ? { advance } : {}) };
   const settled = await settle(page, selector, options);
   const base = {
     stable: settled.stable,
