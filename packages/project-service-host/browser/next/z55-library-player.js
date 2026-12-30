@@ -414,7 +414,7 @@ export function mountLibraryPlayer(ctx) {
       read(action, fields, AbortSignal.any([signal, state.abort.signal])),
       frame => { if (!alive()) return; presented = frame; if (frame !== null) position = frame; draw(); },
       message => { if (alive()) status.textContent = message; },
-      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } },
+      playing => { if (alive()) { media.dataset.youtubePlaying = String(playing); play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } },
       // Playback keeps reading while a finished trim is verified. That check
       // reads fresh authority and media itself, then loads a frame or fails.
       () => { if (!pending) fail(); });

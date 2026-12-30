@@ -77,6 +77,8 @@ export interface PreviewPlayerOptions {
   quietGainDb?: number;
   fetchSound?: (url: string, init: RequestInit) => Promise<Response>;
   createContext?: () => AudioContext;
+  /** Set false if the caller will reuse and close the context. Defaults to true. */
+  closeContext?: boolean;
   output?: (context: AudioContext) => AudioNode;
 }
 
