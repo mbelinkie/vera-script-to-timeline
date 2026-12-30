@@ -73,8 +73,9 @@ export interface CommentAttachmentV2 {
   orphanedByDocumentOperationId?: string;
   /** An explicit shot replacement can be reversed by restoring this exact occurrence. */
   replacedShotPayloadId?: string;
-  /** The row was deleted while this was attached to it. The same row coming back restores it. */
-  removedRowV1?: { raw?: string };
+  /** The row was deleted while this was attached to it. The same row coming back restores it.
+   *  A card also keeps its payload identity (null when it has none), because a slot can get a new visual. */
+  removedRowV1?: { raw?: string; cardPayloadId?: string | null };
   /** Replay-only evidence of uninterrupted ownership of the exact text in Stash. */
   parkedStashRangeV1?: { rowId: string; raw: string; sourceTokens?: CommentTextRangeV2["tokens"] };
   /** Exact return proof awaiting capture in the corresponding live save. */
@@ -370,6 +371,13 @@ function attachment(document: ScriptDocumentV2, anchor: CommentAnchorV2): Commen
   return { anchor: structuredClone(anchor), status: "attached", tokens: [], quotedText: null };
 }
 
+/** Which picture a card holds, not only which slot: null for a payload with no ID, such as On Camera. */
+function cardPayloadId(document: ScriptDocumentV2, anchor: Extract<CommentAnchorV2, { kind: "card" }>): string | null | undefined {
+  const row = document.activeDraft.blocks.find(block => block.id === anchor.blockId);
+  const card = row && commentCardOccurrenceV2(row, anchor.cardId);
+  return card && ("payloadId" in card.payload ? card.payload.payloadId : null);
+}
+
 /** The proof a comment keeps when its whole row is deleted, not moved to Stash or to another row. */
 export function removedRowProofV1(
   before: ScriptDocumentV2, after: ScriptDocumentV2, saved: CommentAttachmentV2,
@@ -377,6 +385,7 @@ export function removedRowProofV1(
   const { anchor } = saved;
   if (anchor.kind === "between_blocks" || !attachment(before, anchor) ||
     [...after.activeDraft.blocks, ...stashRows(after)].some((row) => row.id === anchor.blockId)) return null;
+  if (anchor.kind === "card") return { cardPayloadId: cardPayloadId(before, anchor)! };
   if (anchor.kind !== "text") return {};
   if (wordOwners([...after.activeDraft.blocks, ...stashRows(after)], saved).length) return null;
   const row = before.activeDraft.blocks.find((block): block is NarrationBlockV2 =>
@@ -390,6 +399,8 @@ function returnToRow(document: ScriptDocumentV2, saved: CommentAttachmentV2, ret
   const { anchor } = saved;
   const target = attachment(document, anchor);
   if (!target || !sameAuthoringJsonV2(target.tokens, saved.tokens) || target.quotedText !== saved.quotedText) return null;
+  // A proof saved without the payload identity cannot vouch for the card.
+  if (anchor.kind === "card" && cardPayloadId(document, anchor) !== saved.removedRowV1?.cardPayloadId) return null;
   if (anchor.kind !== "text") return target;
   const row = document.activeDraft.blocks.find((block): block is NarrationBlockV2 =>
     block.type === "narration" && block.id === anchor.blockId);

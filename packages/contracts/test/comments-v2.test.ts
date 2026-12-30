@@ -1002,6 +1002,16 @@ describe("a deleted row that comes back (#1199)", () => {
     expect(statuses(later)).toEqual(["stale", "stale", "attached", "attached"]);
   });
 
+  it("does not give a card comment to a different picture in the same slot", () => {
+    const { document, gone } = deleted();
+    const changed = structuredClone(document), row = changed.activeDraft.blocks[0] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing visual");
+    slot.payload.payloadId = id(902);
+    const back = apply(gone, { id: "restore", actorId, kind: "replace_document", document: changed });
+    expect(statuses(back)).toEqual(["attached", "stale", "attached", "attached"]);
+  });
+
   it("leaves a comment that was detached before, or that no save vouched for, where it is", () => {
     const { document, first, anchors } = fixture();
     let state = apply(createCommentStateV2(document), create(anchors[0]!, 0));
