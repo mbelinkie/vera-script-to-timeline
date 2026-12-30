@@ -925,7 +925,9 @@ it.each([
     expect(await selector(page).getAttribute("data-unavailable-condition")).toBeNull();
     expect(await selector(page).getAttribute("data-unavailable-control")).toBeNull();
     await expect.poll(() => selector(page).inputValue()).toBe("approval_required");
-    expect(await row(page).innerText()).toContain("Job approvals are unavailable");
+    // Job approvals work now (#1170), but this host has no provider to approve a job for.
+    expect(await row(page).innerText()).toContain("Approval required: each job needs a Producer’s approval.");
+    expect(await row(page).innerText()).toContain("No provider is set up for " + name.toLowerCase() + " on this VERA host");
     let releaseSave!: () => void;
     const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
     const saveUrl = origin + "/api/projects/" + fake.project.id + suffix;
