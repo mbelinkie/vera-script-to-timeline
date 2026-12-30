@@ -35,6 +35,9 @@ export default {
       frame = view.requestAnimationFrame(() => { if (!disposed) refresh(); });
     };
     schedule();
+    // For a card that grows or shrinks without a redraw (an open quote box, #2461).
+    ctx.slots.set("measureConnectors", schedule);
+    ctx.defer(() => ctx.slots.delete("measureConnectors"));
     if (ctx.viewPreferences) ctx.defer(ctx.viewPreferences.subscribe(schedule));
     ctx.document.fonts.ready.then(schedule);
     // A script redraw gives the reader's scroll position back next, so the cards must

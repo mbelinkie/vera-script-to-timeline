@@ -22,7 +22,7 @@ const DIVIDER = 8;
 
 // One session owns the acknowledged projection, transient drafts and both surfaces.
 // The shared writer owns persistence and history; no second document or clock.
-export function createPresentationEditorController({ projection, current, publish, intent, close, preferred, commit, history, historyAvailable = () => false, newId = () => crypto.randomUUID() }) {
+export function createPresentationEditorController({ projection, current, publish, intent, close, leave = close, preferred, commit, history, historyAvailable = () => false, newId = () => crypto.randomUUID() }) {
   let saved, timeline, ready, edgeTimeline;
   const adopt = value => {
     projection = value; saved = value.saved;
@@ -31,7 +31,7 @@ export function createPresentationEditorController({ projection, current, publis
   };
   adopt(projection);
   let edgeGesture = null, cameraDraft = null, cameraGuides = null;
-  let draft = null, transaction = null, locked = false, message = "";
+  let draft = null, transaction = null, locked = false, message = projection.notice ?? "";
   const base = () => projection.timing.status === "word" ? projection.timing.sourceBasis : null;
   let imageSrc = null, selection = null, pending = null, gesture = null, disposed = false;
   let width = preferredInspectorWidth(preferred);
@@ -123,7 +123,11 @@ export function createPresentationEditorController({ projection, current, publis
     const sourceResolution = cropResolution(liveRect, projection.pageWidth, projection.pageHeight,
       projection.capture, projection.outputRaster);
     return {
-      selection, item, pending, transition, framings: projection.framings ?? [], edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
+      articlePreviewInput: projection.kind === "article" && ready && imageSrc && !locked ? ready.input : null,
+      selection, item, pending, transition, framings: projection.framings ?? [],
+      matchFramings: projection.kind === "article" ? projection.matchFramings ?? [] : [],
+      researchHighlights: projection.kind === "article" ? projection.savedHighlights ?? [] : [],
+      edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
       cropResolution: sourceResolution,
       canUndo: editable() && historyAvailable("undo"), canRedo: editable() && historyAvailable("redo"),
       selectedLabel,
@@ -219,8 +223,34 @@ export function createPresentationEditorController({ projection, current, publis
       const preset = presetFor(key);
       if (!preset || !active() || !editable() || !commit || selection?.kind !== "camera") return;
       cancel();
-      saveCamera(structuredClone(saved.frames).map(frame => frame.id === selection.id
-        ? { ...frame, crop: { ...preset.crop }, preset: key } : frame), "Change framing");
+      saveCamera(structuredClone(saved.frames).map(frame => {
+        if (frame.id !== selection.id) return frame;
+        if (projection.kind === "article") { delete frame.matchedGroupIds; delete frame.automatic; }
+        return { ...frame, crop: { ...preset.crop }, preset: key };
+      }), "Change framing");
+    },
+    matchFraming(id) {
+      if (projection.kind !== "article" || !active() || !editable() || !commit || selection?.kind !== "camera") return;
+      const match = projection.matchFramings?.find(item => item.id === id);
+      if (!match?.crop || !match.groupIds.length) return;
+      cancel();
+      saveCamera(structuredClone(saved.frames).map(frame => {
+        if (frame.id !== selection.id) return frame;
+        delete frame.preset; delete frame.automatic;
+        return { ...frame, crop: { ...match.crop }, matchedGroupIds: [...match.groupIds] };
+      }), "Match framing to " + match.label.toLowerCase());
+    },
+    importHighlight(id) {
+      if (projection.kind !== "article" || !active() || !editable() || !commit ||
+          pending?.kind !== "highlight" || !pending.anchor || !base()) return;
+      const source = projection.savedHighlights?.find(group => group.id === id);
+      if (!source?.boxes?.length || source.boxes.length > 100 || saved.groups.length >= 500 ||
+          saved.groups.reduce((total, group) => total + group.boxes.length, source.boxes.length) > 2000 ||
+          anchorIndex(base(), pending.anchor) === null) return;
+      const group = { id: newId(), on: structuredClone(pending.anchor), fadeInSeconds: .3, fadeOutSeconds: .3,
+        boxes: source.boxes.map(box => ({ ...box, id: newId() })) };
+      save({ groups: [...saved.groups, group], selection: { kind: "highlight", id: group.id, boxId: group.boxes[0].id } },
+        "Add saved Research highlight");
     },
     deleteCamera() {
       if (selection?.kind === "camera" && editable() && active()) {
@@ -257,6 +287,10 @@ export function createPresentationEditorController({ projection, current, publis
         if (!commit) {
           emit({ type: "geometry", selection: g.target, sample }); return;
         }
+        // Bounds belong to the acknowledged projection for local proposals, not
+        // to the public viewport gesture intent or its cancellation sample.
+        sample = { ...sample, pageWidth: projection.pageWidth, pageHeight: projection.pageHeight,
+          maxCameraWidth: projection.maxCameraWidth };
         if (g.target?.kind === "camera") {
           const { frames, ...guides } = sample.phase === "cancel" ? { frames: null } :
             cameraCropProposal(saved, g.target.id, { ...sample, videoCenterY: projection.videoCenterY });
@@ -277,7 +311,8 @@ export function createPresentationEditorController({ projection, current, publis
       },
     },
     timelineCallbacks: {
-      // Transport requires the later genuine composite clock (#1522).
+      // The mount supplies an estimated article-only transport; YouTube
+      // still requires its genuine composite clock (#1522).
       onSeek() {}, onPlay() {}, onPause() {},
       onSelect(hit) { select(selectionFromTimeline(hit, selection, saved)); },
       onHoldEdge(sample) {
@@ -361,12 +396,15 @@ export function createPresentationEditorController({ projection, current, publis
     resize(available) { return appliedInspectorWidth(width, available, MIN_CANVAS, DIVIDER); },
     setWidth(value) { if (active()) width = preferredInspectorWidth(value); return width; },
     done() { if (!active() || transaction) return; cancel(); disposed = true; close(); },
+    /** Escape: close without finishing. Edits already made stay saved. */
+    leave() { if (!active() || transaction) return; cancel(); disposed = true; leave(); },
     dispose() { disposed = true; transaction = pending = gesture = draft = edgeGesture = cameraDraft = cameraGuides = null; },
   };
 }
 
 // Position within the script workspace, not over or in the existing Library.
-export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, commit, history, historyAvailable }) {
+// The article card passes its own estimated preview, so this editor never loads article code for YouTube.
+export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, onLeave = onDone, commit, history, historyAvailable, articlePreview }) {
   const doc = frame.ownerDocument, win = doc.defaultView;
   const abort = new win.AbortController();
   const listen = (node, type, fn) => node.addEventListener(type, fn, { signal: abort.signal });
@@ -380,11 +418,12 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     node.type = "button"; listen(node, "click", action); return node;
   };
   const shell = make("section", "yt-editor", frame);
-  shell.setAttribute("aria-label", "YouTube presentation editor");
+  const article = projection.kind === "article";
+  shell.setAttribute("aria-label", article ? "Page presentation editor" : "YouTube presentation editor");
   shell.setAttribute("role", "dialog");
   const header = make("header", "yt-editor__header", shell);
   const title = make("div", "yt-editor__identity", header);
-  make("h2", "yt-editor__title", title, "YouTube presentation");
+  make("h2", "yt-editor__title", title, article ? "Page presentation" : "YouTube presentation");
   make("p", "yt-editor__clip", title, card.title);
   const actions = make("div", "yt-editor__actions", header);
   const undo = button(actions, "Undo", () => controller.history("undo"));
@@ -410,9 +449,15 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   make("h3", "yt-editor__heading", inspector, "Preview");
   const preview = make("div", "yt-editor__preview", inspector);
   const shot = make("img", "yt-editor__shot", preview); shot.alt = "Static audience camera view"; shot.hidden = true;
+  const composite = article ? make("canvas", "yt-editor__article-composite", preview) : null;
+  if (composite) {
+    composite.width = 960; composite.height = 540; composite.hidden = true;
+    composite.setAttribute("aria-label", "Estimated article camera and highlight preview");
+  }
+  const compositeContext = composite?.getContext("2d");
   const previewStatus = make("p", "yt-editor__preview-status", preview, "Capture unavailable");
   previewStatus.setAttribute("role", "status");
-  make("p", "yt-editor__hint", inspector, "Static camera preview · playback not available");
+  make("p", "yt-editor__hint", inspector, article ? "Estimated narration timing · silent preview" : "Static camera preview · playback not available");
   const cropWarning = make("p", "yt-editor__crop-warning", inspector);
   cropWarning.setAttribute("role", "status");
   cropWarning.setAttribute("aria-label", "Crop softness warning");
@@ -425,9 +470,46 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   let preferred;
   try { const stored = win.localStorage.getItem(WIDTH_KEY); preferred = stored === null ? undefined : Number(stored); } catch { /* UI only */ }
   let viewport, timeline, url, disposed = false, drag = null;
-  const waiting = timingPending(projection);
+  const waiting = !article && timingPending(projection);
+  let clock = null, clockInput = null, clockState = null, raf = null;
+  const haltPreview = () => {
+    if (raf !== null) win.cancelAnimationFrame(raf);
+    raf = null; clock?.pause();
+  };
+  function clockAvailable() {
+    return !!(article && clock && clockInput && clockState?.timeline && clockState.viewport.imageSrc &&
+      !clockState.busy && !clockState.locked && !clockState.pending && compositeContext && current() && !disposed);
+  }
+  function updateTimeline() {
+    if (!clockState) return;
+    const model = clockState.timeline;
+    const available = clockAvailable();
+    timeline?.update(model && { ...model, clockAvailable: available,
+      sourceTimeSeconds: available ? clock.time : null, playing: available && clock.playing });
+  }
+  function paintTransport() {
+    if (!clockAvailable()) return;
+    articlePreview.paint(compositeContext, shot, clockInput, clock.time, composite.width, composite.height);
+    composite.hidden = false; shot.hidden = true; previewStatus.hidden = true;
+    updateTimeline();
+  }
+  function tick(at) {
+    raf = null;
+    if (!clockAvailable()) { haltPreview(); return; }
+    clock.advance(at); paintTransport();
+    if (clock.playing && clockAvailable()) raf = win.requestAnimationFrame(tick);
+  }
+  const transport = {
+    onSeek(value) { if (clockAvailable()) { haltPreview(); clock.seek(value); paintTransport(); } },
+    onPlay(start, end) {
+      if (!clockAvailable()) return;
+      haltPreview(); clock.play(start, end); paintTransport();
+      if (clock.playing) raf = win.requestAnimationFrame(tick);
+    },
+    onPause() { haltPreview(); if (clockAvailable()) paintTransport(); },
+  };
   const controller = createPresentationEditorController({ projection, current: () => !disposed && current(),
-    preferred, close: onDone, publish: render, commit, history, historyAvailable,
+    preferred, close: onDone, leave: onLeave, publish: render, commit, history, historyAvailable,
     intent: detail => {
       // Camera editing retains the exact versioned intent boundary.
       shell.dispatchEvent(new win.CustomEvent("vera:youtube-presentation-intent", { bubbles: true, detail }));
@@ -450,7 +532,15 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     if (!state.busy) revealFraming = false;
     lastSelectedCamera = selectedCamera;
     sourceStatus.hidden = !!state.viewport.imageSrc;
-    timeline?.update(state.timeline);
+    // An authoring change pauses playback and restores the editable crop.
+    haltPreview();
+    clockState = state;
+    if (clockInput !== state.articlePreviewInput) {
+      clockInput = state.articlePreviewInput;
+      clock = articlePreview?.createClock(clockInput?.use) ?? null;
+    }
+    if (composite) composite.hidden = true;
+    updateTimeline();
     // The controller refuses these while saving. They stay focusable so keyboard undo remains inside the editor.
     for (const [node, blocked] of [[undo, !state.canUndo], [redo, !state.canRedo], [done, state.busy]])
       node.setAttribute("aria-disabled", String(blocked));
@@ -462,7 +552,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       shot.style.left = -100 * crop.x / crop.width + "%";
       shot.style.top = -100 * crop.y / crop.height + "%";
       shot.hidden = false; previewStatus.hidden = true;
-    }
+    } else if (article) { shot.hidden = true; previewStatus.hidden = false; }
+    if (clockAvailable() && !state.selection) paintTransport();
     const quality = state.cropResolution;
     const warningText = quality?.warning
       ? `This crop may look soft at ${Math.round(quality.outputWidth)} × ${Math.round(quality.outputHeight)} output. The capture provides ${Math.round(quality.sourceWidth)} × ${Math.round(quality.sourceHeight)} pixels for this frame.`
@@ -502,6 +593,16 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       if (state.pending.anchor) make("p", "", details, 'Starting at “' + state.pending.anchor.text + '”.');
       make("p", "yt-editor__hint", details, state.pending.kind === "highlight" && commit
         ? "Draw a box on the source page." : "Creating and saving geometry is not available yet.");
+      if (article && state.pending.kind === "highlight" && projection.sourceTextStatus === "unavailable") {
+        make("p", "yt-editor__hint", details, "Text selection is unavailable for this saved picture. You can still draw a highlight box.");
+      }
+      if (article && state.pending.kind === "highlight" && state.pending.anchor && state.researchHighlights.length) {
+        make("h4", "yt-editor__heading", details, "Saved in Research");
+        for (const group of state.researchHighlights) {
+          const choice = button(details, group.name, () => controller.importHighlight(group.id));
+          choice.disabled = !state.viewport.editable || group.boxes.length > 100;
+        }
+      }
       button(details, "Cancel", () => controller.cancel());
     } else if (state.selection?.kind === "transition" && state.transition) {
       // Connector controls are displayed above the preview.
@@ -531,6 +632,14 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         const reason = state.framings.find(preset => preset.reason)?.reason;
         if (reason) make("p", "yt-editor__hint", framings, reason);
         if (adjusted) framing(button(framings, "Reset to " + chosen.name, () => {}), chosen.key, "reset-preset");
+        if (article && state.matchFramings.length) {
+          make("p", "yt-editor__framing", framings, "Set framing to match");
+          for (const match of state.matchFramings) {
+            const choice = button(framings, match.label, () => controller.matchFraming(match.id));
+            choice.disabled = !state.viewport.editable || !match.crop;
+            choice.dataset.action = "match:" + match.id;
+          }
+        }
       }
       if (!state.selectedLabel) make("p", "", details, "Timing needs review");
       if (state.selectedLabel?.status === "inactive") {
@@ -614,6 +723,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   });
   timeline = mountYoutubeTimeline(timelineMount, initial.timeline, {
     ...controller.timelineCallbacks,
+    ...(article ? transport : {}),
     ...(waiting ? { unavailableText: "Timing will be ready in about a day" } : {}),
     onSelect(hit) { if (current() && !disposed) { controller.timelineCallbacks.onSelect(hit); viewport.revealSelection(); } },
   });
@@ -668,7 +778,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   listen(shell, "keydown", event => {
     if (event.key === "Escape") {
       if (controller.hasDraft()) { event.preventDefault(); controller.cancel(); }
-      else if (!event.defaultPrevented) { event.preventDefault(); controller.done(); }
+      else if (!event.defaultPrevented) { event.preventDefault(); controller.leave(); }
     }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[zZ]$/.test(event.key)) {
       event.preventDefault(); controller.history(event.shiftKey ? "redo" : "undo");
@@ -706,7 +816,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
 
   return () => {
     if (disposed) return;
-    disposed = true; controller.dispose(); abort.abort(); observer.disconnect();
+    disposed = true; haltPreview(); controller.dispose(); abort.abort(); observer.disconnect();
     if (drag && divider.hasPointerCapture(drag.id)) divider.releasePointerCapture(drag.id);
     viewport.dispose(); timeline.dispose();
     shot.removeAttribute("src");

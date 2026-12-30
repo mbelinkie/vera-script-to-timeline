@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
+import type { ReplacedShotV2 } from "@vera/contracts/authoring-v2-comments";
 import {
   MAX_COMMENT_TARGET_LABEL_UNITS,
   applyCommentOperationV2,
@@ -96,6 +97,8 @@ export interface CommentDocumentRevisionContext {
   /** Note IDs copied by the server's actual place_stash_rows command. */
   stashNoteReturnsV1?: readonly string[];
   reversibleStashCopyId?: string;
+  /** Occurrence verified against the saved document and the proposed replacement. */
+  replacedShot?: ReplacedShotV2;
 }
 
 function containsStashedAnchorRange(document: ScriptDocumentV2, attachment: CommentStateV2["threads"][number]["attachment"]): boolean {
@@ -415,11 +418,12 @@ export async function reconcileCommentsForDocumentRevision(
     const lastEdit = state.history.findLast((item) => item.kind === "replace_document" || item.kind === "undo_document");
     // Only the contract can verify the latest edit's exact preimage and next
     // row-edit revision. Every other new save opts in to exact Stash return.
-    const undo = reversibleCopies.size === 0 && lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
+    const undo = !context.replacedShot && reversibleCopies.size === 0 && lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
       ...operation, kind: "undo_document", undoOfOperationId: lastEdit.id,
     }) : undefined;
     const result = undo?.ok ? undo : applyCommentOperationV2(state, state.revision, {
       ...operation, kind: "replace_document", stashReturnV1: true,
+      ...(context.replacedShot && { replacedShot: context.replacedShot }),
       ...(placements.length ? { stashWordPlacementsV2: placements } : {}),
       ...(reversibleCopies.size ? { reversibleStashCopyIdsV2: [...reversibleCopies].sort() } : {}),
       ...(context.stashNoteReturnsV1?.length ? { stashNoteReturnsV1: [...context.stashNoteReturnsV1] } : {}),

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { parsePageCompare, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
+import { parsePageCompare, parseArticlePresentationRead, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
 import type { ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { PrincipalRef } from "@vera/contracts";
 import {
@@ -263,7 +263,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page)$/u.exec(path);
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page|article-presentation)$/u.exec(path);
       if (page) {
         if (request.method !== "POST") return response(404, { error: "not_found" });
         queryFields(url, []);
@@ -272,6 +272,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         const body = await jsonBody(request);
         const lease = request.headers.get("x-vera-write-session");
         if (lease) body.writeSessionId = requireUuid(lease);
+        if (page[2] === "article-presentation") return response(200, await deps.pageAuthoring.presentation(projectId, principal, parseArticlePresentationRead(body)));
         if (page[2] === "compare") return response(200, await deps.pageAuthoring.compare(projectId, principal, parsePageCompare(body)));
         if (page[2] === "saved-page") return response(200, await deps.pageAuthoring.savedPage(projectId, principal, parseSavedPageRead(body)));
         if (page[2] === "operations") return response(200, await deps.pageAuthoring.apply(projectId, principal, parsePageOperation(body)));
@@ -698,12 +699,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
       }
       if (request.method === "PUT" && resource === "document") {
         const body = fields(await jsonBody(request, MAX_SCRIPT_SAVE_BODY_BYTES),
-          ["expectedRevision", "clientMutationId", "document", "writeSessionId", "liveHead"],
+          ["expectedRevision", "clientMutationId", "document", "writeSessionId", "liveHead", "shotReplacement"],
           ["expectedRevision", "clientMutationId", "document"]);
         return response(200, await deps.documents.putDocument(id, principal, {
           expectedRevision: body.expectedRevision as number,
           clientMutationId: body.clientMutationId as string,
           document: body.document as ScriptDocumentV2,
+          shotReplacement: body.shotReplacement,
           ...(Object.hasOwn(body, "writeSessionId") ? { writeSessionId: body.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, id, body.expectedRevision as number, body.liveHead)));
       }

@@ -271,10 +271,14 @@ function editQuoteBoxRequest(value: unknown) {
       !revision(value.expectedOverlayVersion) || !record(value.edit) ||
       !validateScriptDocumentV2(value.document).valid) return null;
   const { edit } = value;
-  let change: { displayText: string } | { citationText: string } | { delete: true } |
+  let change: { displayText: string } | { speakerName: string } | { speakerTitle: string } | { citationText: string } | { delete: true } |
     { range: { startTokenId: string; endTokenId: string } };
   if (exact(edit, ["displayText"]) && quoteText(edit.displayText) && edit.displayText.trim()) {
     change = { displayText: edit.displayText };
+  } else if (exact(edit, ["speakerName"]) && quoteText(edit.speakerName)) {
+    change = { speakerName: edit.speakerName };
+  } else if (exact(edit, ["speakerTitle"]) && quoteText(edit.speakerTitle)) {
+    change = { speakerTitle: edit.speakerTitle };
   } else if (exact(edit, ["citationText"]) && quoteText(edit.citationText)) {
     change = { citationText: edit.citationText };
   } else if (exact(edit, ["delete"]) && edit.delete === true) {
@@ -554,7 +558,7 @@ function researchStashRequest(value: unknown) {
 }
 
 const VISUAL_KINDS = new Set([
-  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual",
+  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual", "replace_research_clip",
   "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_visual"]);
@@ -631,6 +635,16 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "delete_visual":
       if (!exact(value, ["kind", "blockId", "slotId"])) return null;
       break;
+    case "replace_research_clip": {
+      const keys = ["kind", "blockId", "slotId", "payloadId", "visualType"];
+      if (![value.blockId, value.slotId, value.payloadId].every(uuid)) return null;
+      if (value.visualType === "on_camera") {
+        if (!exact(value, keys)) return null;
+      } else if (!exact(value, [...keys, "newSlotId", "newPayloadId"]) ||
+          !uuid(value.newSlotId) || !uuid(value.newPayloadId) ||
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"].includes(String(value.visualType))) return null;
+      break;
+    }
     case "change_visual_type": {
       if (!exact(value, ["kind", "blockId", "slotId", "to"]) || !record(value.to)) return null;
       const to = value.to;
@@ -1265,7 +1279,7 @@ export function createAuthoringHandler(
     const sortingRoute = SORTING_TRIAL.exec(path);
     const isSortingTrial = !!sortingRoute && request.method === "POST";
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
-    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview|current|saved-page)$/iu.test(path) && request.method === "POST";
+    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview|current|saved-page|article-presentation)$/iu.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isScriptPreview = url.pathname === PREVIEW_ROUTE && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
@@ -2310,8 +2324,8 @@ export function createAuthoringHandler(
       const overlayEvents = "delete" in edit ? row.overlayEvents.filter((event) => event !== overlay)
         : row.overlayEvents.map((event) => {
           if (event !== overlay || !event.quoteBox) return event;
-          const quoteBox = "displayText" in edit
-            ? { ...event.quoteBox, displayText: edit.displayText }
+          const quoteBox = "displayText" in edit || "speakerName" in edit || "speakerTitle" in edit
+            ? { ...event.quoteBox, ...edit }
             : "citationText" in edit
               ? { ...event.quoteBox, ...editCitationText(event.quoteBox, edit.citationText), citationOverridden: true as const }
               : event.quoteBox;

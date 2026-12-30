@@ -26,6 +26,7 @@ import {
   addVisualOnSelectionV2,
   addWaitingVisualV2,
   attachVisualToWordsV2,
+  replaceResearchClipV2,
   changeVisualTypeV2,
   deleteVisualV2,
   moveVisualToRowV2,
@@ -238,6 +239,16 @@ function applyCommand(
       return lifecycleInRow(document, command.blockId, command.slotId, (row) => addVisualOnSelectionV2(
         row, command.slotId, command.payloadId, command.startTokenId, command.endTokenId, command.visualType,
       ));
+    case "replace_research_clip": {
+      if (command.visualType !== "on_camera") {
+        const ids = [command.newSlotId, command.newPayloadId].map(id => typeof id === "string" ? id.toLowerCase() : "");
+        if (!ids.every(id => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(id)) ||
+            ids[0] === ids[1] || usesIdentity(document, new Set(ids))) {
+          return refused("RESEARCH_CLIP_REPLACEMENT_ID", "Use fresh slot and payload IDs for the new visual.", command.blockId, command.slotId);
+        }
+      }
+      return lifecycleInRow(document, command.blockId, command.slotId, row => replaceResearchClipV2(row, command));
+    }
     case "change_visual_type":
       return lifecycleInRow(document, command.blockId, command.slotId, (row) => changeVisualTypeV2(row, command.slotId, command.to));
     case "delete_visual": {
@@ -949,6 +960,14 @@ function acceptsPolicy(slot: ContentSlot, payload: ContentSlot["payload"]): bool
 
 function isClip(slot: ContentSlot): boolean {
   return slot.payload.kind === "visual" && slot.payload.pictureKind === "clip";
+}
+
+function usesIdentity(value: unknown, ids: Set<string>): boolean {
+  if (Array.isArray(value)) return value.some(item => usesIdentity(item, ids));
+  if (typeof value !== "object" || value === null) return false;
+  return Object.entries(value).some(([key, item]) =>
+    typeof item === "string" && (key === "id" || key === "slotId" || key === "payloadId")
+      ? ids.has(item.toLowerCase()) : usesIdentity(item, ids));
 }
 
 function findRow(document: ScriptDocumentV2, blockId: string): NarrationBlockV2 | undefined {
