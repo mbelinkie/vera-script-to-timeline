@@ -28,7 +28,7 @@ import * as Y from "yjs";
 import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
 
 import {
-  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
+  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -590,7 +590,9 @@ export class ProjectCollaborationService {
     const inserted: Y.ID[] = [];
     let deleted: ReturnType<typeof Y.createDeleteSet>;
     try {
-      const { structs, ds } = Y.decodeUpdate(update);
+      const decoded = Y.decodeUpdate(update);
+      if (lostAppendAnchor(room.doc, decoded)) throw new CollaborationError("update_refused");
+      const { structs, ds } = decoded;
       deleted = ds;
       clients = [...new Set(structs.map((struct) => struct.id.client))];
       if (ds.clients.size) for (const struct of structs) {

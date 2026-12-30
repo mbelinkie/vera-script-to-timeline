@@ -516,6 +516,39 @@ export function findDraftRowText(doc: Y.Doc, rowId: string, field: "text" | "tit
   return text instanceof Y.Text ? text : undefined;
 }
 
+/** Only a tail moved into a new row invalidates an append. A character
+ * deleted in place (for example punctuation) still has a useful position. */
+function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefined): void {
+  if (!isObject(before) || !isObject(after) || !isObject(before.activeDraft) || !isObject(after.activeDraft)) return;
+  const old = before.activeDraft.blocks, next = after.activeDraft.blocks;
+  if (!Array.isArray(old) || !Array.isArray(next) || next.length <= old.length || !keyable(old) || !keyable(next)) return;
+  const byId = new Map(old.map(row => [row.id, row]));
+  const added = next.filter(row => row.type === "narration" && !byId.has(row.id));
+  for (const row of next) {
+    const source = byId.get(row.id)?.text, head = row.text;
+    if (typeof source !== "string" || typeof head !== "string" || !source.startsWith(head)) continue;
+    const tail = source.slice(head.length).trim();
+    if (!tail || !added.some(part => typeof part.text === "string" && part.text.trim() === tail)) continue;
+    const text = findDraftRowText(doc, row.id as string);
+    const anchor = text && characterKey(text, source.length - 1);
+    if (anchor) doc.getMap("vera-splits").set(anchor, true);
+  }
+}
+
+type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
+export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate): boolean {
+  return update.structs.some(item => {
+    if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
+        item.rightOrigin || Y.isDeleted(update.ds, item.id) || Y.isDeleted(update.ds, item.origin) ||
+        item.origin.clock >= Y.getState(doc.store, item.origin.client)) return false;
+    if (!incoming && item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+    const key = `${item.origin.client}:${item.origin.clock}`;
+    if (incoming) return Y.isDeleted(incoming.ds, item.origin) && incoming.structs.some(marker =>
+      marker instanceof Y.Item && (marker.parent as unknown) === "vera-splits" && marker.parentSub === key);
+    return doc.getMap("vera-splits").has(key) && Y.getItem(doc.store, item.origin).deleted;
+  });
+}
+
 /** Record the deleted row incarnation and the exact paragraph revision in the
  * shared state. A delayed second Join still names both even after more typing.
  * The receiving row's current wording is deliberately not part of the key. */
@@ -791,6 +824,7 @@ function longestIncreasing(positions: (string | undefined)[]): Set<number> {
  */
 export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObject, draftEdit?: DraftTextEdit): void {
   upgradeRows(doc);
+  recordSplit(doc, before.document, after.document);
   const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
   applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
     draftEdit && target ? { ...draftEdit, target } : undefined);

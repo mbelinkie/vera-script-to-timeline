@@ -476,6 +476,55 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#2501 refuses an append delivered after the server committed a split", async () => {
+    const h = await harness(["one two three"]);
+    const row = h.rowIds[0]!, tail = randomUUID();
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      const send = la.connection.receive.bind(la.connection);
+      const held: Uint8Array[] = [];
+      vi.spyOn(la.connection, "receive").mockImplementation(bytes => { held.push(bytes); });
+      editRow(a, row, text => text + " four");
+      await settle(la);
+      const doc = documentOf(b);
+      const split = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: row,
+        newRowId: tail, at: { beforeTokenId: narrationOf(b, row).tokens[1]!.id } });
+      expect(split.ok).toBe(true);
+      b.change(root => { root.document = split.document as unknown as JsonObject; });
+      await settle(lb);
+      expect(held.some(bytes => decodeMessage(bytes)?.type === "clientUpdate")).toBe(true);
+      held.forEach(send);
+      await settle(la, lb);
+      const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
+      expect(saved.activeDraft.blocks.filter(block => block.type === "narration"))
+        .toMatchObject([{ id: row, text: "one" }, { id: tail, text: "two three" }]);
+      expect(a.retainedRestoreDrafts.at(-1)).toMatchObject({ reason: "update_refused",
+        root: { document: { activeDraft: { blocks: expect.arrayContaining([expect.objectContaining({ id: row, text: "one two three four" })]) } } } });
+    } finally { await h.hub.close(); }
+  });
+
+  it("#2501 merges an offline append after removal of punctuation", async () => {
+    const h = await harness(["one two."]);
+    const row = h.rowIds[0]!;
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      la.drop();
+      editRow(a, row, text => text + " Three.");
+      editRow(b, row, text => text.slice(0, -1));
+      await settle(lb);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      expect(rowText(b, row)).toBe("one two Three.");
+      expect(rowText(a, row)).toBe("one two Three.");
+      expect(a.retainedRestoreDrafts).toEqual([]);
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 joins the same rows concurrently just once, including after reopening", async () => {
     // Identical paragraphs are intentional. Only the second move of the same words is redundant.
     const h = await harness(["again here", "again here"]);
