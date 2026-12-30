@@ -442,42 +442,6 @@
       ]
     },
     {
-      "id": "settings.members.invite-email",
-      "area": "header-settings",
-      "control": "Invite email input (projects kept in the VERA catalog)",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
-      "sites": [
-        "project-settings-sections.js#members"
-      ]
-    },
-    {
-      "id": "settings.members.invite-role",
-      "area": "header-settings",
-      "control": "Invitation role choice",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
-      "sites": [
-        "project-settings-sections.js#members"
-      ]
-    },
-    {
-      "id": "settings.members.invite",
-      "area": "header-settings",
-      "control": "Send invitation",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
-      "sites": [
-        "project-settings-sections.js#members"
-      ]
-    },
-    {
-      "id": "settings.members.change-role",
-      "area": "header-settings",
-      "control": "Change member role",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
-      "sites": [
-        "project-settings-sections.js#loadRoster"
-      ]
-    },
-    {
       "id": "settings.delivery.connect-drive",
       "area": "header-settings",
       "control": "Connect Google Drive",
