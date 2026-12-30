@@ -1344,22 +1344,27 @@ it("shows the saved passage picture only while the quote’s highlight is on", a
   const quoteRow = result.document.activeDraft.blocks.at(-1)!;
   if (quoteRow.type !== "narration") throw new Error("Expected placed quote row");
   const box = quoteRow.overlayEvents[0]!.quoteBox!;
-  await opened(await pinnedFixture(result.document), async ({ h, open }) => {
+  const h = await pinnedFixture(result.document, true);
+  const browser = await chromium.launch();
+  try {
     const revisions: string[] = [];
     const highlight = async () => (await saved(h)).document.activeDraft.blocks
       .flatMap(block => block.type === "narration" ? block.overlayEvents : [])
       .find(event => event.quoteBox?.researchQuoteId === quoteId)?.quoteBox?.highlightPassage;
-    const page = await open("editor", "", async page => {
-      await page.route(`**/quote-pictures/${box.backgroundPayloadId}?revision=*`, async route => {
-        const revision = new URL(route.request().url()).searchParams.get("revision")!;
-        revisions.push(revision);
-        if (revision !== (await highlight() ? passage : top)) {
-          await route.fulfill({ status: 404 });
-          return;
-        }
-        await route.fulfill({ body: revision === top ? topPng : passagePng, contentType: "image/png" });
-      });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
+    await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
+    await page.route(url => url.pathname.endsWith("/quote-pictures/" + box.backgroundPayloadId), async route => {
+      const revision = new URL(route.request().url()).searchParams.get("revision")!;
+      revisions.push(revision);
+      if (revision !== (await highlight() ? passage : top)) {
+        await route.fulfill({ status: 404 });
+        return;
+      }
+      await route.fulfill({ body: revision === top ? topPng : passagePng, contentType: "image/png" });
     });
+    await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
     const card = page.locator(`[data-rowid="${quoteRow.id}"] [data-z32-occurrence]`);
     const checked = page.getByRole("menuitemcheckbox", { name: /Highlight the passage/u });
     const openMenu = async () => { await card.hover(); await card.locator("[data-vmore]").click(); };
@@ -1378,5 +1383,7 @@ it("shows the saved passage picture only while the quote’s highlight is on", a
     await checked.click();
     await expect.poll(highlight, poll).toBeUndefined();
     await expect.poll(() => picture.getAttribute("src"), poll).toBe(topSrc);
-  });
+  } finally {
+    try { await browser.close(); } finally { await h.stop(); }
+  }
 }, 60_000);
