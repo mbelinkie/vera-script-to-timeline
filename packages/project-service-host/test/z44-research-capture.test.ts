@@ -11,10 +11,10 @@ const prior = { id: id(5), projectId: id(6), rowEditRevision: 9, activeDraft: { 
   stashResearchItems: [{ id: id(8), sectionId: null, noteRowId: null }, { id: id(9), sectionId: id(10), noteRowId: null }] };
 const location = { sectionId: null, noteRowId: null, afterItemId: id(8) };
 const sources = [
-  { kind: "quote", ...identity, sourceId },
-  { kind: "still", ...identity, credit: "Credit" },
-  { kind: "file", ...identity, sourceVersion: 3, role: "effects" },
-  { kind: "clip", researchProjectId: project, clipId, clipVersion: 4 },
+  { kind: "quote" as const, ...identity, sourceId },
+  { kind: "still" as const, ...identity, credit: "Credit" },
+  { kind: "file" as const, ...identity, sourceVersion: 3, role: "effects" },
+  { kind: "clip" as const, researchProjectId: project, clipId, clipVersion: 4 },
 ];
 const pins = [
   { kind: "quote", quote: { researchProjectId: project, researchQuoteId: itemId, researchQuoteVersion: 7, researchSourceId: sourceId } },
