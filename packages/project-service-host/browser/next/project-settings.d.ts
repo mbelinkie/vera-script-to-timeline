@@ -1,3 +1,4 @@
+import type { CatalogMembers } from "./catalog-members.js";
 import type { ResolveCheckController } from "./resolve-check.js";
 import type { DictionarySettings } from "./spellcheck-settings-model.js";
 import type { ProjectClosure } from "./project-closure.js";
@@ -40,6 +41,7 @@ export function createProjectSettings(options: SettingOptions & {
   quoteTemplateLabel(id: string | null): string;
   readonly quoteChoices: ReadonlyMap<string, string>;
   readonly role: string | null; readonly writable: boolean; readonly archived: boolean; readonly canManageMembers: boolean;
+  readonly canManageCatalogMembers: boolean; catalogMembers: CatalogMembers | null;
   sharedCatalog: boolean; closure: ProjectClosure | null;
   readonly nameDraft: string | undefined;
   setNameDraft(value: string | undefined): void;

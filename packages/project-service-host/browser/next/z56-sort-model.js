@@ -5,6 +5,7 @@
 import { narrationRuns } from "./narration-data.js";
 import { isFootage, z32Kind } from "./z20-card-order.js";
 import { z32CardData } from "./z32-card-model.js";
+import { plainResearchCard } from "../plain-research-card.js";
 
 const text = value => typeof value === "string" && value.trim() ? value.trim() : null;
 const rowTypes = new Set(["narration", "direction", "visual_only"]);
@@ -36,13 +37,15 @@ function rowWords(block) {
 
 export function beatName(payload, pin) {
   if (payload?.kind === "on_camera") return "On camera";
-  if (isFootage(payload, pin)) return text(payload.displayName) ?? text(pin?.video?.title) ?? "Footage";
+  if (isFootage(payload, pin)) return text(payload.displayName) ?? plainResearchCard(pin)?.title ?? text(pin?.video?.title) ?? "Footage";
   return z32CardData(payload, pin)?.detail ?? text(payload?.displayName) ?? "Visual";
 }
 
 function beat(rowId, payload, pin) {
   if (payload?.kind === "on_camera") return { kind: "on-camera", name: "On camera" };
+  const plain = plainResearchCard(pin);
   return { kind: "picture", rowId, payloadId: payload?.payloadId, payload, name: beatName(payload, pin),
+    ...(plain ? { plain } : {}),
     undefinedVisual: z32Kind(payload, pin) === "undefined" };
 }
 
@@ -92,6 +95,8 @@ export function rowSummaryDetail(block, row) {
 
 // r36 srtShort: the name Sorting gives a row in labels.
 export function rowName(row) {
+  const plain = row.beats[0]?.plain;
+  if (row.kind === "visual-only" && plain) return [row.beats[0].name, plain.range, plain.words].filter(Boolean).join(" · ");
   if (row.kind === "visual-only") return "Visual only · " + (row.beats[0]?.name ?? "no visual");
   const w = row.words.map(word => word.t);
   const core = w.length <= 10 ? w.join(" ") : w.slice(0, 5).join(" ") + " … " + w.slice(-5).join(" ");

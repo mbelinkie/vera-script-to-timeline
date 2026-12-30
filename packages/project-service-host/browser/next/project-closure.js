@@ -95,7 +95,7 @@ const words = {
  * The question over Project settings, worded by the Producer on December 23, 2026. The panel owns the
  * keyboard: it keeps Tab inside `root` and calls cancel() for Escape.
  */
-export function createClosureQuestion(h, { kind, closure, onCancel, onDone, id = () => crypto.randomUUID() }) {
+export function createClosureQuestion(h, { kind, closure, onCancel, onDone, canSubmit = () => true, id = () => crypto.randomUUID() }) {
   const text = words[kind], remove = kind === "delete";
   let now = null, busy = false, over = false, sent = null, unclear = false;
   const name = h("strong", "ps-closure-name");
@@ -109,7 +109,7 @@ export function createClosureQuestion(h, { kind, closure, onCancel, onDone, id =
     "aria-labelledby": "ps-closure-title", "aria-describedby": "ps-closure-body", tabindex: "-1" },
   h("h2", "ps-closure-title", { id: "ps-closure-title" }, text.title), h("p", "ps-closure-body", { id: "ps-closure-body" }, text.body),
   remove && h("label", "ps-field", null, h("span", "ps-label", null, "Type the project’s name to delete it: ", name), field), actions);
-  const ready = () => !!now && mayClose(kind, now.role) && (remove ? field.value === now.name : now.state === "active");
+  const ready = () => canSubmit() && !!now && mayClose(kind, now.role) && (remove ? field.value === now.name : now.state === "active");
   const draw = () => {
     name.textContent = now?.name ?? "";
     field.readOnly = busy;

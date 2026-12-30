@@ -307,9 +307,13 @@ class RevisionTransport(FakeTransport):
         status: str,
         receipt_digest: str | None,
         reason: str | None,
+        *,
+        partial_project_name: str | None = None,
     ) -> None:
         assert (job_id, epoch) == (self.requested_job, 1)
         self.reports.append((stage, status, receipt_digest, reason))
+        if partial_project_name is not None:
+            self.partial_names.append(partial_project_name)
 
 
 def _revision(

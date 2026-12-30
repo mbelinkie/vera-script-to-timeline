@@ -135,7 +135,7 @@ export function readWavSamples(bytes, { code, channels, bits, frameBytes }) {
 }
 
 export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame = () => {}, quietGainDb = -18, fetchSound = (url, init) => fetch(url, init),
-  createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination }) {
+  createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination, closeContext = true }) {
   const doc = host.ownerDocument, win = doc.defaultView;
   let plan = null, segments = [], sounds = [];
   let status = "paused";
@@ -514,8 +514,11 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     master = context.createGain();
     master.connect(output(context));
     // The device went away or the system took the sound: stop, and let the panel ask for another press.
-    context.addEventListener("statechange", () => { if (status === "playing" && context.state !== "running") stop("blocked"); });
+    context.addEventListener("statechange", audioStateChanged);
     return context;
+  }
+  function audioStateChanged() {
+    if (status === "playing" && context.state !== "running") stop("blocked");
   }
 
   // ---- running
@@ -751,7 +754,9 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
       win.removeEventListener("pagehide", release);
       win.removeEventListener("pageshow", tick);
       stage.remove();
-      if (context && context.state !== "closed") void context.close();
+      context?.removeEventListener("statechange", audioStateChanged);
+      master?.disconnect();
+      if (closeContext && context && context.state !== "closed") void context.close();
     },
   };
 }
