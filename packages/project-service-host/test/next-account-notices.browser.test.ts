@@ -201,12 +201,6 @@ it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once 
       const server = socket.connectToServer();
       socket.onMessage(bytes => { if (!disconnected) server.send(bytes); });
     }));
-    page.on("pageerror", e => console.log("ERR", e));
-    page.on("console", e => console.log("LOG", e.text().slice(0,300)));
-    await page.addInitScript(() => console.log("AT LOAD",JSON.stringify(sessionStorage).slice(0,300)));
-    await page.evaluate(() => {
-      window.addEventListener("pagehide", () => console.log("PAGEHIDE",JSON.stringify(sessionStorage).slice(0,300)));
-    });
     let warned = false;
     page.on("dialog", dialog => { warned = dialog.type() === "beforeunload"; void dialog.accept(); });
     await caret(page, rows[0]!, 7);
@@ -218,12 +212,13 @@ it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once 
     disconnected = false;
     if (drop === "detected") await reconnect(page);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
-    console.log("STATE",await texts(page),await status(page),await held(page),await page.locator("[data-sync]").innerText());
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three!"]);
     await shows(page, ["one two three!"]);
     await page.reload();
     await shows(page, ["one two three!"]);
     await expect.poll(() => held(page)).toEqual([]);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.activeDraft.blocks).toMatchObject([{ id: rows[0], text: "one two three!" }]);
   });
 }, 60_000);
 

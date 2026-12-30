@@ -484,6 +484,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (signal.aborted) return;
     const live = binding.readState();
     if (!live.hasUnsyncedChanges) {
+      // They cancelled the leave warning and the host caught up.
+      kept.clearExit();
       if (waiting && connected) settleWaiting(live);
       return;
     }
@@ -506,6 +508,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     return kept.save({ id: own.ids[0], items: own.items, counted: own.counted, wordlessRows: own.wordlessRows,
       ...update, ...(refused && { copyOnly: true }) }).then(async () => {
       own.savedChange = changeCount;
+      if (waiting === own && binding.readState().changeCount === changeCount) kept.clearExit();
       // The copies it was taken from would be sent again.
       if (refused) await kept.remove(own.ids.splice(1));
       return true;
@@ -1399,10 +1402,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     binding?.close();
   }
   const listen = (target, type, listener) => target.addEventListener(type, listener, { signal, capture: true });
-  // Capture before the writer closes. The socket may still look healthy, or the
-  // last keys may be newer than the debounced IndexedDB write.
-  listen(view, "pagehide", event => {
-    if (event.persisted || !binding) return;
+  // Capture at the leave warning. By pagehide the new page may already have
+  // its tab storage. The socket can still look healthy despite the drop.
+  listen(view, "beforeunload", () => {
+    if (!binding) return;
     const { hasUnsyncedChanges, changeCount, failure } = binding.readState();
     if (!hasUnsyncedChanges || waiting?.savedChange === changeCount) return;
     const pending = binding.unsentUpdate();

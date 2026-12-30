@@ -46,6 +46,7 @@ export function waitingEdits(projectId, actorId, storage = globalThis.localStora
     };
   };
   const left = note("leftEdits"), told = note("othersEdits");
+  let wroteExit = false;
   const exitKey = `vera.authoring.exit.${projectId}.${actorId}`;
   const save = record => next(() => inStore("readwrite", store => store.put({ ...record, stamp: crypto.randomUUID(), projectId, actorId })));
   return {
@@ -56,7 +57,12 @@ export function waitingEdits(projectId, actorId, storage = globalThis.localStora
       try {
         const bytes = btoa(Array.from(update, byte => String.fromCharCode(byte)).join(""));
         sessionStorage.setItem(exitKey, JSON.stringify({ ...record, bytes }));
+        wroteExit = true;
       } catch { /* Browser storage unavailable. The last durable copy still stands. */ }
+    },
+    clearExit() {
+      if (!wroteExit) return;
+      try { sessionStorage.removeItem(exitKey); wroteExit = false; } catch { /* Replay is idempotent. */ }
     },
     /** Replace the replayable update only if another tab has not written a newer one. */
     markUnapplied(record, outcome) {
