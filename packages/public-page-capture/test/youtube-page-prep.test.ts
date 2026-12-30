@@ -9,6 +9,7 @@ import type {
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { compileTimelineV2, planYouTubeNarrationShotsV2 } from "@vera/contracts/compiler-core-v2";
 import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { presentationTimeBase } from "@vera/contracts/research-presentation-timing";
 import { PNG } from "pngjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -151,6 +152,30 @@ describe("page preparation details", () => {
 });
 
 describe("frozen narration page preparation", () => {
+  it("previews and builds cues already saved on the clip's words, in a narration row, exactly as before", async () => {
+    const track = { transcriptVersionId: "v1", trackId: id(703), trackVersion: 1 };
+    const word = { ref: { ...track, tokenId: "t1" }, text: "Words", ordinal: 0 };
+    const crop = { x: 0, y: 1300, width: 640 };
+    const input = await fixture("reuse-nonzero-inpoint", { ...state(),
+      frames: [{ id: id(910), first: word, last: word, crop, outgoing: "cut" }] });
+    const before = structuredClone(input.document);
+    const seconds = (numerator: number, denominator = 1) => ({ numerator, denominator });
+    const readTiming = vi.fn(() => Promise.resolve({ status: "word" as const, sourceTrackRole: "original" as const,
+      sourceBasis: presentationTimeBase({ ...track, firstFrame: seconds(0), frameDuration: seconds(1, 30), frameCount: 240,
+        words: [{ tokenId: "t1", segmentId: "cue-1", text: "Words", startMs: 2000, endMs: 3000 }] },
+      seconds(0), { startFrame: 30, durationFrames: 210 }) }));
+    const result = await prepareYouTubePageComposites(input.document, await options(input, { readTiming }));
+    expect(readTiming).toHaveBeenCalledOnce();
+    expect(result.document).toEqual(before);
+    expect(result.youtubePages[0]).toMatchObject({ framing: crop });
+    const built = build(input, result.document, result.youtubePages);
+    expect(built.events.find(event => event.kind === "primary_visual")?.youtubePageComposite?.framing).toEqual(crop);
+    // Nothing moved them to the narration's clock.
+    const preview = buildPreviewPlanV2({ document: result.document, frameRate: input.dependencies.timeline.frameRate,
+      visualOnlyStillDurationMs: 4000, wordsPerMinute: 150, sourceDescriptors: input.dependencies.occurrenceResolutions });
+    expect(preview.youtubeNarration ?? []).toEqual([]);
+  });
+
   it("uses the measured program clock, not nonzero source trim or clip timing", async () => {
     const input = await fixture("reuse-nonzero-inpoint");
     const row = input.document.activeDraft.blocks[0]!;

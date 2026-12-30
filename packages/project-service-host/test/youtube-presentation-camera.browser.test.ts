@@ -208,9 +208,13 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       const saved = canonical();
       expect(saved.groups).toEqual([]);
       expect(saved.narration?.groups[0]?.on).toMatchObject({ tokenId: researchId(879002), quotedWord: "then" });
-      await page.getByRole("button", { name: "Undo", exact: true }).click(); await settled();
-      expect(canonical().narration?.groups).toEqual([]);
-      await page.getByRole("button", { name: "Redo", exact: true }).click(); await settled();
+      expect(await page.getByText(/about a day/u).count()).toBe(0);
+      const press = async (name: "Undo" | "Redo") => { await page.getByRole("button", { name, exact: true }).click(); await settled(); };
+      await press("Undo");
+      expect(canonical().narration).toEqual({ frames: saved.narration?.frames, groups: [] });
+      await press("Undo");
+      expect(canonical().narration).toBeUndefined();
+      await press("Redo"); await press("Redo");
       expect(canonical()).toEqual(saved);
       expect(errors).toEqual([]);
     } finally { await browser.close(); }

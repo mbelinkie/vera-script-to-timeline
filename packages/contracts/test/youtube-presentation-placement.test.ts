@@ -89,7 +89,9 @@ describe("narration-clock YouTube presentation intent", () => {
     expect(lookup(anchors[1]!)).toEqual({ ok: true, index: 1 });
     expect(lookup({ ...anchors[1]!, tokenId: researchId(879999) })).toEqual({ ok: false, reason: "missing" });
     expect(lookup({ ...anchors[1]!, quotedWord: "other" })).toEqual({ ok: false, reason: "rewritten" });
-    expect(lookup({ ...anchors[1]!, blockId: researchId(879999) })).toEqual({ ok: false, reason: "outside" });
+    // The row it was saved in is history: the word's own ID decides, and an unknown word of another row stays outside.
+    expect(lookup({ ...anchors[1]!, blockId: researchId(879999) })).toEqual({ ok: true, index: 1 });
+    expect(lookup({ ...anchors[1]!, blockId: researchId(879999), tokenId: researchId(879998) })).toEqual({ ok: false, reason: "outside" });
     // A real structural change: the first word is now On Camera, the clip begins on the second.
     slot.relation = { kind: "sequential" };
     slot.boundaryBefore = { kind: "spoken_word", anchor: anchors[1]! };
@@ -109,6 +111,41 @@ describe("narration-clock YouTube presentation intent", () => {
     const duplicated = structuredClone(row);
     duplicated.tokens[2]!.id = anchors[1]!.tokenId;
     expect(lookupYouTubeNarrationAnchorV2(anchors[1]!, duplicated, coverage())).toEqual({ ok: false, reason: "ambiguous" });
+  });
+
+  it("keeps cues on the words the page still covers when its row is split or joined, and flags the rest", () => {
+    const { doc, row, slot, payload, anchors, state, cues } = narrationFixture();
+    payload.youtubePresentation = state;
+    // The page starts on the second word, so splitting there moves it to the new row.
+    slot.relation = { kind: "sequential" };
+    slot.boundaryBefore = { kind: "spoken_word", anchor: anchors[1]! };
+    row.primaryVisualSequence!.slots.unshift({ id: researchId(879010), kind: "content", version: 1,
+      relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval" });
+    cues.groups[0]!.on = anchors[1]!;
+    const problems = (document: typeof doc, rowId: string) => {
+      const owner = findYouTubePresentationOwnerV2(document, rowId, payload.payloadId)!;
+      expect(owner.payload.youtubePresentation).toEqual(state);
+      const current = document.activeDraft.blocks.find(item => item.id === rowId);
+      return youtubeNarrationCueProblemsV2(cues, current?.type === "narration" ? current : undefined,
+        youtubeNarrationCoverageV2(document, rowId, owner.slot!.id, payload.payloadId));
+    };
+    const edit = (document: typeof doc, command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      expect(validateScriptDocumentV2(result.document).diagnostics).toEqual([]);
+      return result.document;
+    };
+    expect(problems(doc, row.id)).toEqual([]);
+    const newRowId = researchId(879020);
+    const split = edit(doc, { kind: "split_row", rowId: row.id, newRowId, at: { beforeTokenId: anchors[1]!.tokenId } });
+    expect(problems(split, newRowId)).toEqual([]);
+    const joined = edit(split, { kind: "join_rows", rowId: newRowId, direction: "previous", words: null });
+    expect(joined.activeDraft.blocks).toHaveLength(doc.activeDraft.blocks.length);
+    expect(problems(joined, row.id)).toEqual([]);
+    // Splitting inside the page leaves its last word behind in another row: only that cue needs review.
+    const inside = edit(doc, { kind: "split_row", rowId: row.id, newRowId, at: { beforeTokenId: anchors[3]!.tokenId } });
+    expect(problems(inside, row.id)).toEqual([{ id: cues.groups[0]!.id, edge: "off", reason: "missing" }]);
   });
 
   it("admits untimed narration gestures with exact proof, preserves stale intent after text edits, and permits explicit repair", () => {

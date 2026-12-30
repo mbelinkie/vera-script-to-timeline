@@ -295,18 +295,20 @@ export function youtubeNarrationCoverageV2(document: ScriptDocumentV2, rowId: st
 export type YouTubeNarrationAnchorLookupV2 =
   { ok: true; index: number } | { ok: false; reason: YouTubePresentationReviewReasonV2 };
 
-/** A historical anchorVersion and changed ordinal do not invalidate an exact
- * surviving word. Never resolve by spelling, ordinal, or an unrelated row. */
+/** A historical anchorVersion, blockId and changed ordinal do not invalidate an
+ * exact surviving word. Word IDs are unique in a script and a split or join
+ * keeps them, so a cue follows its word into the row the page now sits in.
+ * Never resolve by spelling, ordinal, or a word outside this page's own row. */
 export function lookupYouTubeNarrationAnchorV2(anchor: WordInpointAnchor, row: NarrationBlockV2 | undefined,
   coverage: readonly WordInpointAnchor[]): YouTubeNarrationAnchorLookupV2 {
-  if (!row || row.state !== "active" || anchor.blockId !== row.id || anchor.affinity !== "before") return { ok: false, reason: "outside" };
+  if (!row || row.state !== "active" || anchor.affinity !== "before") return { ok: false, reason: "outside" };
   const matches = row.tokens.filter(word => word.id === anchor.tokenId);
-  if (!matches.length) return { ok: false, reason: "missing" };
+  if (!matches.length) return { ok: false, reason: anchor.blockId === row.id ? "missing" : "outside" };
   if (matches.length !== 1) return { ok: false, reason: "ambiguous" };
   const word = matches[0]!;
   if (!spokenTokensV2(row).some(item => item.id === word.id)) return { ok: false, reason: "outside" };
   if (word.value !== anchor.quotedWord || row.text.slice(word.startOffset, word.endOffset) !== word.value) return { ok: false, reason: "rewritten" };
-  const indices = coverage.flatMap((item, index) => item.blockId === anchor.blockId && item.tokenId === anchor.tokenId &&
+  const indices = coverage.flatMap((item, index) => item.blockId === row.id && item.tokenId === anchor.tokenId &&
     item.quotedWord === anchor.quotedWord && item.affinity === "before" ? [index] : []);
   if (!indices.length) return { ok: false, reason: "outside" };
   if (indices.length !== 1) return { ok: false, reason: "ambiguous" };

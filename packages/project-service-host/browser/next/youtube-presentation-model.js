@@ -149,10 +149,10 @@ export function narrationEditorProjection(projection) {
     loggedHold: { start: rational(word.startFrame), end: rational(word.endFrame) },
     playerOnset: rational(word.startFrame) }));
   const word = anchor => {
-    const ordinal = plan.words.findIndex(item => item.anchor.blockId === anchor.blockId &&
-      item.tokenId === anchor.tokenId && item.text === anchor.quotedWord && anchor.affinity === "before");
+    // The word's own ID, not the row it was saved in: a split or join moves words.
+    const ordinal = plan.words.findIndex(item => item.tokenId === anchor.tokenId && item.text === anchor.quotedWord && anchor.affinity === "before");
     // A stale witness is displayable/selectable, but never becomes a new word.
-    return { ref: { ...track, trackId: anchor.blockId, tokenId: anchor.tokenId }, text: anchor.quotedWord, ordinal };
+    return { ref: { ...track, ...(ordinal < 0 && { trackId: anchor.blockId }), tokenId: anchor.tokenId }, text: anchor.quotedWord, ordinal };
   };
   const cues = projection.saved.narration ?? { frames: [], groups: [] };
   const frames = cues.frames.map(frame => ({ ...frame, first: word(frame.first), last: word(frame.last) }));
