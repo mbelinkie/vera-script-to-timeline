@@ -563,7 +563,9 @@ export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: D
     const key = `${item.origin.client}:${item.origin.clock}`;
     if (incoming) return Y.isDeleted(incoming.ds, item.origin) && incoming.structs.some(marker =>
       marker instanceof Y.Item && (marker.parent as unknown) === "vera-splits" && marker.parentSub === key);
-    return doc.getMap("vera-splits").has(key) && Y.getItem(doc.store, item.origin).deleted;
+    return doc.getMap("vera-splits").has(key) && Y.getItem(doc.store, item.origin).deleted &&
+      !update.structs.some(marker => marker instanceof Y.Item && (marker.parent as unknown) === "vera-after-split" &&
+        marker.parentSub === `${item.id.client}:${item.id.clock}`);
   });
 }
 
@@ -700,6 +702,18 @@ function textEdits(before: string, after: string): TextEdit[] {
   return edits.reverse();
 }
 
+function insertText(text: Y.Text, at: number, value: string): void {
+  const doc = text.doc;
+  const clock = doc && at === text.length ? Y.getState(doc.store, doc.clientID) : undefined;
+  text.insert(at, value);
+  if (!doc || clock === undefined) return;
+  // Yjs can use the deleted tail as the left neighbour even when the writer
+  // saw the split and deliberately typed at the end of the shorter row.
+  const origin = Y.getItem(doc.store, Y.createID(doc.clientID, clock)).origin;
+  if (origin && doc.getMap("vera-splits").has(`${origin.client}:${origin.clock}`))
+    doc.getMap("vera-after-split").set(`${doc.clientID}:${clock}`, true);
+}
+
 /**
  * Apply the edits that turn `before` into `after`. If the live text has moved
  * on from `before` (a save made against an older copy), the new characters
@@ -713,7 +727,7 @@ function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTe
     if (before.slice(0, startOffset) + insertedText + before.slice(endOffset) === after) {
       // Preserve positions inside repeated text, as supplied by the editor.
       if (endOffset > startOffset) text.delete(startOffset, endOffset - startOffset);
-      if (insertedText) text.insert(startOffset, insertedText);
+      if (insertedText) insertText(text, startOffset, insertedText);
       return;
     }
   }
@@ -727,7 +741,7 @@ function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTe
       remove = 0;
     }
     if (remove) text.delete(at, remove);
-    if (edit.insert) text.insert(at, edit.insert);
+    if (edit.insert) insertText(text, at, edit.insert);
   }
 }
 
