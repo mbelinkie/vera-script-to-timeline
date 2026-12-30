@@ -218,17 +218,35 @@ it("never removes the other person's words with Undo or Redo, however the row ca
   });
 }, 90_000);
 
-it("#2501 refuses Undo Join when a collaborator has continued the joined paragraph", async () => {
+it.each([false, true])("#2501 refuses Undo Join when a collaborator has continued the joined paragraph (delayed: %s)", async delayed => {
   await studio(["first row", "second row"], async ({ h, rows, open }) => {
-    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    let hold = false;
+    const [a, b] = await Promise.all([open("owner", "", delayed ? page =>
+      page.routeWebSocket(/\/collaboration/u, socket => {
+        const server = socket.connectToServer();
+        const pending: (string | Buffer)[] = [];
+        server.onMessage(bytes => {
+          if (hold) pending.push(bytes);
+          else socket.send(bytes);
+        });
+        socket.onMessage(bytes => {
+          server.send(bytes);
+          if (hold && typeof bytes !== "string" && decodeMessage(bytes)?.type === "clientUpdate") {
+            hold = false;
+            for (const frame of pending) socket.send(frame);
+          }
+        });
+      }) : undefined), open("editor")]);
     await caret(a, rows[1]!, 0);
     await a.keyboard.press("Backspace");
     const joined = "first row\nsecond row";
     await shows(b, [joined]);
+    await a.locator('#next-frame[data-save="saved"]').waitFor();
+    hold = delayed;
     await caret(b, rows[0]!, joined.length);
     await b.keyboard.type(". BELL-76.");
     const kept = [joined + ". BELL-76."];
-    await shows(a, kept);
+    await shows(a, delayed ? [joined] : kept);
     await expect.poll(() => savedTexts(h)).toEqual(kept);
     await a.keyboard.press("ControlOrMeta+z");
     await shows(a, kept);

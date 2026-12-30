@@ -536,6 +536,24 @@ function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefin
 }
 
 type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
+/** Keep the precondition with the Undo bytes, including across reconnects.
+ * Outside ROOT_KEY so it never becomes a separate Undo step. */
+export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string): void {
+  const key = `${doc.clientID}:${Y.getState(doc.store, doc.clientID)}`;
+  doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text) });
+}
+
+export function staleJoinUndo(doc: Y.Doc, update: DecodedUpdate): boolean {
+  return update.structs.some(item => {
+    if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-undo-join" ||
+        item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+    const guard: unknown = item.content.getContent()[0];
+    if (!isObject(guard) || typeof guard.rowId !== "string") return true;
+    const text = findDraftRowText(doc, guard.rowId);
+    return !text || derivedUuid(text.toJSON()) !== guard.revision;
+  });
+}
+
 export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate): boolean {
   return update.structs.some(item => {
     if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
