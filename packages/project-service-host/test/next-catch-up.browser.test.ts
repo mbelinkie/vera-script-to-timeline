@@ -271,7 +271,7 @@ it("ends in the right state offline, in a second tab, for other people and for s
 
     // Lose the reply after the server has saved the bar's frozen boundary.
     const review = a.locator('#next-contributions [data-contribution-control="review"]');
-    const reviewMessage = a.locator("#next-contributions .contributions-panel > [role=status]");
+    const reviewMessage = a.locator("#next-contributions .contributions-panel > [role=status]").last();
     const reads = (url: URL) => url.pathname.endsWith("/contributions");
     await a.route(reads, route => route.abort());
     let receivedStatus: number | undefined;
