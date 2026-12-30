@@ -1346,10 +1346,17 @@ it("shows the saved passage picture only while the quote’s highlight is on", a
   const box = quoteRow.overlayEvents[0]!.quoteBox!;
   await opened(await pinnedFixture(result.document), async ({ h, open }) => {
     const revisions: string[] = [];
+    const highlight = async () => (await saved(h)).document.activeDraft.blocks
+      .flatMap(block => block.type === "narration" ? block.overlayEvents : [])
+      .find(event => event.quoteBox?.researchQuoteId === quoteId)?.quoteBox?.highlightPassage;
     const page = await open("editor", "", async page => {
       await page.route(`**/quote-pictures/${box.backgroundPayloadId}?revision=*`, async route => {
         const revision = new URL(route.request().url()).searchParams.get("revision")!;
         revisions.push(revision);
+        if (revision !== (await highlight() ? passage : top)) {
+          await route.fulfill({ status: 404 });
+          return;
+        }
         await route.fulfill({ body: revision === top ? topPng : passagePng, contentType: "image/png" });
       });
     });
@@ -1364,9 +1371,6 @@ it("shows the saved passage picture only while the quote’s highlight is on", a
     expect(await checked.getAttribute("aria-checked")).toBe("false");
     await checked.click();
     await expect.poll(() => revisions.at(-1), poll).toBe(passage);
-    const highlight = async () => (await saved(h)).document.activeDraft.blocks
-      .flatMap(block => block.type === "narration" ? block.overlayEvents : [])
-      .find(event => event.quoteBox?.researchQuoteId === quoteId)?.quoteBox?.highlightPassage;
     await expect.poll(highlight, poll).toBe(true);
     await expect.poll(() => picture.getAttribute("src"), poll).not.toBe(topSrc);
     await openMenu();
