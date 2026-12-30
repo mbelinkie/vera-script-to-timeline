@@ -76,6 +76,30 @@ it("#2503 lets the writer read, scroll, select and copy the entire refusal at an
   });
 }, 60_000);
 
+it("#2503 keeps one draft per row when typing refused words key by key", async () => {
+  await studio(["nobody", "listen here"], async ({ h, rows, open }) => {
+    await breakStash(h);
+    const page = await open("owner");
+    page.on("dialog", dialog => { void dialog.accept(); });
+    await expect.poll(() => status(page)).toBe(warning);
+    await caret(page, rows[0]!, 6);
+    await page.keyboard.type(" The");
+    const prefix = warning + " Input not applied; copy your pending text here: ";
+    await expect.poll(() => status(page)).toBe(prefix + "nobody The");
+    await caret(page, rows[1]!, 7);
+    await page.keyboard.type("right ");
+    await caret(page, rows[0]!, 6);
+    await page.keyboard.type(" buoy rang.");
+    const expected = prefix + "nobody The buoy rang.\nlisten right here";
+    await expect.poll(() => status(page)).toBe(expected);
+    await shows(page, ["nobody", "listen here"]);
+    await page.reload();
+    await ready(page);
+    await expect.poll(() => status(page)).toBe(expected);
+    expect(await savedTexts(h)).toEqual(["nobody", "listen here"]);
+  });
+}, 60_000);
+
 async function seedDrafts(page: Page, h: Fixture, legacy: boolean) {
   await page.evaluate(({ projectId, actorId, documentId, legacy }) => new Promise<void>((resolve, reject) => {
     const open = indexedDB.open("vera-authoring-waiting-edits");
