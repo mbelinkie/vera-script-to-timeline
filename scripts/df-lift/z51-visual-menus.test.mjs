@@ -458,6 +458,43 @@ const typedCardDoc = card => withRow({ ...typeDoc.activeDraft.blocks[0], text: s
     version: 8, slots: [card, selectionRow.primaryVisualSequence.slots[1]] } }, typeDoc);
 const changeIntent = basis => ({ kind: "card_type_intent", basis, slotId: "s1", payloadId: "still-payload", to: { type: "need_to_find" } });
 
+test("#2296 a stale document PUT never installs the reviewed replacement or creates Undo", async () => {
+  const original = globalThis.structuredClone(typeDoc);
+  const old = original.activeDraft.blocks[0].primaryVisualSequence.slots[0];
+  old.payload = { kind: "visual", pictureKind: "clip", payloadId: "old-payload", researchClip: { clipId: "pin" } };
+  const document = globalThis.structuredClone(original);
+  document.activeDraft.blocks[0].primaryVisualSequence.slots[0] = {
+    ...old, id: "new-slot", payload: { kind: "undefined", payloadId: "new-payload" },
+  };
+  const calls = [];
+  const dropped = [{ what: "research_clip", message: "The link was dropped." }];
+  const writer = createScriptWriter({ projectId: original.projectId, head: {
+    document: original, revision: 4, digest: "sha256:" + "0".repeat(64),
+  }, headers: {}, newId: () => "mutation", request: async (path, init) => {
+    calls.push([path, JSON.parse(init.body)]);
+    return path === "/authoring/command"
+      ? { ok: true, status: 200, json: async () => ({ ok: true, document, evidence: { dropped } }) }
+      : { ok: false, status: 409 };
+  } });
+  const basis = writer.cardTypeBasis(original, captureMoveRow(original, "r1"), old.id, old.payload.payloadId);
+  assert.ok(basis);
+  const edit = { kind: "replace_research_clip", blockId: "r1", slotId: old.id, payloadId: old.payload.payloadId,
+    newSlotId: "new-slot", newPayloadId: "new-payload", visualType: "visual_undefined" };
+  assert.equal((await writer.visual("r1", edit)).ok, false);
+  assert.deepEqual(calls, []);
+  const reviewed = writer.visual("r1", { kind: "card_type_intent", basis, slotId: edit.slotId, payloadId: edit.payloadId,
+    replacement: edit, confirmReplacement: details => {
+      assert.deepEqual(details, dropped);
+      assert.equal(calls.length, 1);
+      assert.equal(writer.read().document, original);
+      return true;
+    } }, "Change type to Visual Undefined");
+  assert.equal((await reviewed).ok, false);
+  assert.equal(calls[1][1].expectedRevision, 4);
+  assert.equal(writer.read().document, original);
+  assert.deepEqual(writer.read().undo, []);
+});
+
 test("#2226 held card type uses only the acknowledged own typing transition and sends its exact sequence version", async () => {
   const typed = typedCardDoc({ ...typeCard, version: 2 });
   const { writer, calls } = selectionWriter({ initial: typeDoc, editResult: typed });

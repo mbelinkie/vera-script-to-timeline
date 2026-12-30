@@ -558,7 +558,7 @@ function researchStashRequest(value: unknown) {
 }
 
 const VISUAL_KINDS = new Set([
-  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual",
+  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual", "replace_research_clip",
   "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_visual"]);
@@ -635,6 +635,16 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "delete_visual":
       if (!exact(value, ["kind", "blockId", "slotId"])) return null;
       break;
+    case "replace_research_clip": {
+      const keys = ["kind", "blockId", "slotId", "payloadId", "visualType"];
+      if (![value.blockId, value.slotId, value.payloadId].every(uuid)) return null;
+      if (value.visualType === "on_camera") {
+        if (!exact(value, keys)) return null;
+      } else if (!exact(value, [...keys, "newSlotId", "newPayloadId"]) ||
+          !uuid(value.newSlotId) || !uuid(value.newPayloadId) ||
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"].includes(String(value.visualType))) return null;
+      break;
+    }
     case "change_visual_type": {
       if (!exact(value, ["kind", "blockId", "slotId", "to"]) || !record(value.to)) return null;
       const to = value.to;
