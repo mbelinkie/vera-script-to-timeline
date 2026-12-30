@@ -343,7 +343,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
               const selector = state === "ready" ? "#clip-breaker[open] .cb-ready-card" : "#clip-breaker[open]";
               const bounds = (await page.locator(selector).boundingBox())!;
               const shot = await captureSide(page, { app: { selector, state: "clip-breaker-" + state } },
-                "app", `${width}x${height}`, capture.advance);
+                "app", `${width}x${height}`, ms => capture.advance(ms));
               expect(shot.base.stable).toBe(true);
               expect([shot.base.png.width, shot.base.png.height]).toEqual([Math.round(bounds.width), Math.round(bounds.height)]);
               await capture.verify();
