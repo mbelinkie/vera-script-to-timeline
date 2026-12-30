@@ -20,8 +20,16 @@ interface BuildIntentFields {
   readonly delivery: false;
 }
 /** Expects the current saved script to be this revision and digest. */
+export interface UpdateSelection {
+  readonly planJobId: string;
+  readonly planDigest: string;
+  readonly rows: "all_safe" | readonly string[];
+}
+
 export interface PreviewBuildIntent extends BuildIntentFields {
   readonly buildClass: "preview";
+  readonly jobKind?: "update_plan" | "update_apply";
+  readonly update?: UpdateSelection;
   /** The live edit the requesting page last heard was saved. The live editor always sends it;
    * without it, the saved revision and digest alone say which script is meant. */
   readonly expectedLiveSequence?: number;
@@ -71,8 +79,11 @@ function digest(value: unknown): value is string {
 export function parseBuildIntent(raw: unknown): BuildIntent {
   if (!ownObject(raw)) throw new BuildInputRefusal();
   const live = raw.buildClass === "preview" && Object.hasOwn(raw, "expectedLiveSequence");
-  if (!exactKeys(raw, [...INTENT_KEYS, ...(raw.buildClass === "release" ? ["checkpointId"] : []),
+  const updateJob = Object.hasOwn(raw, "jobKind");
+  const apply = raw.jobKind === "update_apply";
+  if (!exactKeys(raw, [...INTENT_KEYS, ...(updateJob ? ["jobKind"] : []), ...(apply ? ["update"] : []), ...(raw.buildClass === "release" ? ["checkpointId"] : []),
         ...(live ? ["expectedLiveSequence"] : [])]) ||
+      (updateJob && ((!apply && raw.jobKind !== "update_plan") || raw.buildClass !== "preview" || raw.mode !== "studio")) ||
       (live && (!Number.isSafeInteger(raw.expectedLiveSequence) || (raw.expectedLiveSequence as number) < 0)) ||
       (raw.buildClass !== "preview" && raw.buildClass !== "release") ||
       (raw.mode !== "free" && raw.mode !== "studio") ||
@@ -117,6 +128,8 @@ export function parseBuildIntent(raw: unknown): BuildIntent {
   };
   if (raw.buildClass === "preview") {
     return Object.freeze({ buildClass: raw.buildClass, ...fields,
+      ...(apply ? { jobKind: "update_apply" as const, update: parseUpdateSelection(raw.update) } :
+        updateJob ? { jobKind: "update_plan" as const } : {}),
       ...(live && { expectedLiveSequence: raw.expectedLiveSequence as number }) });
   }
   if (!uuid(raw.checkpointId)) throw new BuildInputRefusal();
@@ -126,4 +139,16 @@ export function parseBuildIntent(raw: unknown): BuildIntent {
 /** Digest of normalized intent, NOT a substitute for project/actor-scoped authorization. */
 export function buildIntentFingerprint(intent: BuildIntent): string {
   return fingerprint(parseBuildIntent(intent));
+}
+
+function parseUpdateSelection(value: unknown): UpdateSelection {
+  if (!ownObject(value) || !exactKeys(value, ["planJobId", "planDigest", "rows"]) ||
+      !uuid(value.planJobId) || !digest(value.planDigest)) throw new BuildInputRefusal();
+  const rows: unknown = value.rows;
+  if (rows !== "all_safe" && (!Array.isArray(rows) || rows.length === 0 || rows.length > 2048 ||
+      !rows.every((id: unknown): id is string => typeof id === "string" && id.trim().length > 0 &&
+        id.length <= 256 && !Array.from(id).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) ||
+      new Set(rows).size !== rows.length)) throw new BuildInputRefusal();
+  return { planJobId: value.planJobId.toLowerCase(), planDigest: value.planDigest,
+    rows: rows === "all_safe" ? rows : Object.freeze(rows.slice().sort()) };
 }

@@ -10,6 +10,7 @@ import {
 } from "@vera/contracts/authoring-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
+import { isSavedOrTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { presentationTimeBase, type PresentationTime, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type {
   OccurrenceMediaResolutionV2, PixelSizeV1, ResearchClipSnapshotV2, ResearchFrameBindingV2, RowAudioSourceV2, ScriptDocumentV2, SourceFrameMapV1,
@@ -98,7 +99,7 @@ export async function readAuthorizedClipAudioPin(
 /** The client supplies only a logged clip identity, never media or source pins. */
 export async function resolveResearchClipAudioSource(
   research: AuthoringResearchAccess, config: ResearchMediaConfig,
-  projectId: string, researchProjectId: string, clipId: string, clipVersion: number,
+  projectId: string, researchProjectId: string, clipId: string, clipVersion: number, signal?: AbortSignal,
 ): Promise<{ source: RowAudioSourceV2; durationSamples: number }> {
   if (config.projectId !== projectId || !config.exportRoot) {
     throw new ResearchReadError(503, "Verified logged clip audio is unavailable for this project.");
@@ -110,10 +111,12 @@ export async function resolveResearchClipAudioSource(
   try {
     prepared = JSON.parse((await runResearchMediaWorker(config, {
       action: "prepare_clip_audio", projectId, pin, ...(credentials && { privateResearchOrigin: credentials.origin }),
-    }, undefined, undefined, credentials?.currentBearer)).toString()) as typeof prepared;
+    }, undefined, signal, credentials?.currentBearer)).toString()) as typeof prepared;
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === 5) {
-      throw new ResearchReadError(403, "Research cut authorization was refused.");
+    signal?.throwIfAborted();
+    if (error instanceof Error && "code" in error) {
+      if (error.code === 5) throw new ResearchReadError(403, "Research cut authorization was refused.");
+      if (error.code === 7) throw new ResearchReadError(503, "Research is busy. Try again shortly.");
     }
     throw new ResearchReadError(422, "Logged clip audio is unavailable or the saved source window could not be verified.");
   }
@@ -499,7 +502,7 @@ async function authorizePresentationPin(research: AuthoringResearchAccess,
   if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
     throw new ResearchReadError(403, "Research project access was refused.");
   }
-  if (!isDeepStrictEqual(snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)), pin)) {
+  if (!isSavedOrTimedVersionV2(pin, snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)))) {
     throw new ResearchReadError(409, "The logged clip changed.");
   }
 }
@@ -601,7 +604,7 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     const evidence = await readYouTubePresentationEvidence(research, config, head.document,
       value.rowId, value.payloadId, request.signal);
     const pins = owner.payload.youtubePresentation ??
-      await port.selectedPins?.(head.document, value.rowId, value.payloadId);
+      (owner.frameBinding && owner.selectedSourceRange ? await port.selectedPins?.(head.document, value.rowId, value.payloadId) : undefined);
     const raster = pins && owner.payload.youtubePresentation?.enabled ?
       await port.readCapture?.(head.document, value.rowId, value.payloadId, pins.capture, request.signal) : undefined;
     const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster, port.watchCaptureEnabled === true);
@@ -679,7 +682,9 @@ export async function handleResearchMedia(
     const current = await research.catalog.clip(owner.pin.researchProjectId, owner.pin.clipId);
     // The cut package verifies the logged artifact identity. The catalog independently
     // authorizes the source and establishes an exact match for the current revision.
-    return isDeepStrictEqual(snapshotResearchCandidateV2(current), owner.pin);
+    // A saved cut stays usable while the clip's timed version is prepared; a new one is only made for the current clip.
+    const latest = snapshotResearchCandidateV2(current);
+    return owner.binding ? isSavedOrTimedVersionV2(owner.pin, latest) : isDeepStrictEqual(latest, owner.pin);
   };
   await research.authorizeTimelineProject(config.projectId, action === "bind" || stashTrim ? "edit_document" : "view_document");
   const saved = await read();

@@ -53,8 +53,8 @@ const note = locator => locator.evaluate(node => {
   return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
-// Not wired yet (DF-57): r36's look and focus order, no disabled state, nothing
-// happens, and "Not available yet" only on hover or keyboard focus.
+// Unwired controls retain r36's focus order and unavailable indication. #2267
+// connects the add controls without changing their resting shape or saving a draft on cancel.
 async function assertInert(root, page) {
   const before = await root.innerHTML();
   const url = page.url();
@@ -77,14 +77,53 @@ async function assertInert(root, page) {
   await page.mouse.move(0, 0);
   for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
-  assert.equal(await note(root.locator("[data-addsec]")), '"Not available yet"');
+  assert.equal(await note(root.locator("[data-addsec]")), null);
   await root.locator("[data-hidedone]").hover();
   assert.equal(await note(root.locator("[data-hidedone]")), '"Not available yet"');
   await page.mouse.move(0, 0);
   await root.locator("[data-addnote]").focus();
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
-  assert.equal(await note(root.locator("[data-addnotemenu]")), '"Not available yet"');
+  for (const control of await root.locator("[data-addnote], [data-addnotemenu], [data-addsec], [data-secmorest], [data-secnote], [data-secclip]").all()) {
+    assert.equal(await control.getAttribute("data-z44-unwired"), null);
+    assert.equal(await control.isEnabled(), true);
+  }
+  const menuTrigger = root.locator("[data-addnotemenu]");
+  assert.equal(await note(menuTrigger), null, "wired add menu has no unavailable note");
+  await page.keyboard.press("Enter");
+  await root.locator('[data-addmenu] [data-addclip]').waitFor();
+  assert.equal(await menuTrigger.getAttribute("aria-expanded"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addclip")), true);
+  await page.keyboard.press("Escape");
+  await root.locator("[data-addmenu]").waitFor({ state: "detached" });
+  assert.equal(await menuTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
+  await root.locator("[data-addsec]").click();
+  const newTitle = root.locator("[data-secnew]");
+  await newTitle.fill("Discard section draft");
+  await newTitle.press("Escape");
+  await newTitle.waitFor({ state: "detached" });
+  for (const trigger of await root.locator("[data-secmorest]").all()) {
+    await trigger.click();
+    await root.locator("[data-secact=rename]").click();
+    const title = root.locator("[data-secren]");
+    await title.fill("Discard rename draft");
+    await title.press("Escape");
+    await title.waitFor({ state: "detached" });
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+  }
+  for (const control of await root.locator("[data-addnote], [data-secnote]").all()) {
+    await control.focus();
+    assert.equal(await note(control), null);
+    await page.keyboard.press("Enter");
+    const draft = root.locator("[data-z44-new-note] [data-noteedit]");
+    await draft.waitFor();
+    assert.equal(await draft.evaluate(node => node === node.ownerDocument.activeElement), true);
+    await draft.fill("Discard this synthetic draft");
+    await page.keyboard.press("Escape");
+    await draft.waitFor({ state: "detached" });
+    assert.equal(await control.evaluate(node => node === node.ownerDocument.activeElement), true);
+  }
   await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.forEach(node => node.click()));
   for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) {
     await control.focus();

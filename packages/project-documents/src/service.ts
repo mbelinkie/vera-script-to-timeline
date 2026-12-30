@@ -2,11 +2,13 @@ import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type StashWordPlacementV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type StashWordPlacementV2, type TrustedYouTubePresentationV2, type VisualSequenceEditCommandV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import type { ReplacedShotV2 } from "@vera/contracts/authoring-v2-comments";
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
 } from "@vera/contracts/authoring-v2-local-relink";
 import { replaceResearchClipV2, type FootageReplacementTargetV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { takeUpTimedVersionV2, type TimedCutV2 } from "@vera/contracts/research-timed-version";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
@@ -332,6 +334,41 @@ export interface PutDocumentInput {
   clientMutationId: string;
   document: ScriptDocumentV2;
   writeSessionId?: string;
+  shotReplacement?: unknown;
+}
+
+function verifiedShotReplacement(before: ScriptDocumentV2, after: ScriptDocumentV2, input: unknown): ReplacedShotV2 {
+  const value = requireObject(input);
+  const id = (key: string) => {
+    const original = value[key];
+    requireUuid(original);
+    return original as string;
+  };
+  const blockId = id("blockId"), slotId = id("slotId"), payloadId = id("payloadId");
+  const base = { kind: "replace_research_clip" as const, blockId, slotId, payloadId };
+  const { visualType } = value;
+  let command: Extract<VisualSequenceEditCommandV2, { kind: "replace_research_clip" }>;
+  if (visualType === "on_camera") {
+    command = { ...base, visualType };
+  } else if (visualType === "onscreen_placeholder" || visualType === "need_to_find" ||
+      visualType === "visual_undefined" || visualType === "web_capture") {
+    command = { ...base, visualType, newSlotId: id("newSlotId"), newPayloadId: id("newPayloadId") };
+  } else throw new ProjectDocumentInputError("Invalid shot replacement.");
+  if (fingerprint(value) !== fingerprint(command)) throw new ProjectDocumentInputError("Invalid shot replacement.");
+  const sequence = (document: ScriptDocumentV2) => {
+    const row = document.activeDraft.blocks.find(block => block.id === blockId);
+    return row?.type === "narration" ? row.primaryVisualSequence : undefined;
+  };
+  const prior = sequence(before);
+  const intended = prior && applyVisualSequenceEditV2(before, prior.version, command);
+  const saved = sequence(after);
+  // The occurrence and its coverage must match the command. Narration and
+  // row versions can also change in this revision.
+  if (!intended?.ok || !saved || saved.id !== prior?.id ||
+      fingerprint(sequence(intended.document)?.slots) !== fingerprint(saved.slots)) {
+    throw new ProjectDocumentInputError("The saved shot does not match the replacement.");
+  }
+  return { blockId, slotId, payloadId };
 }
 
 export interface ResearchChoiceInput {
@@ -366,7 +403,10 @@ export interface FootageReplacementSave {
   edit: { kind: "replace"; request: FootageReplacementRequest; verified: VerifiedFootageReplacementV2 } |
     /** `savedDigest`: the revision after the original, when it was saved with a `followUp` (#2229).
      * Its Undo keeps what other people have saved since; without it, nothing else may have been. */
-    { kind: "undo"; originalRevision: number; savedDigest?: string };
+    { kind: "undo"; originalRevision: number; savedDigest?: string } |
+    /** #2465: the host verified that Research only timed this clip's words, and both cuts of a use with footage.
+     * No `cut` means the use has no footage. */
+    { kind: "timed"; occurrenceId: string; latest: ResearchClipSnapshotV2; cut?: TimedCutV2 };
 }
 /** Host port (#945): what the trusted import worker's private records prove about one pick. */
 export interface LocalFileRelinkVerifier {
@@ -2358,7 +2398,8 @@ export class ProjectDocumentService {
     const expected = requireRevision(input.expectedRevision);
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
     const document = checkedDocument(input.document, projectId);
-    const requestDigest = fingerprint({ expectedRevision: expected, document: document.document });
+    const requestDigest = fingerprint({ expectedRevision: expected, document: document.document,
+      ...(input.shotReplacement === undefined ? {} : { shotReplacement: input.shotReplacement }) });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
       const prior = await db.query<MutationRow>(
@@ -2408,8 +2449,11 @@ export class ProjectDocumentService {
         await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
       }
       assertFrozenResearchPinsOnPut(previousDocument, document.document);
+      const replacedShot = input.shotReplacement === undefined ? undefined
+        : verifiedShotReplacement(previousDocument, document.document, input.shotReplacement);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, document, undefined, false, false, { live });
+        expected, actor, mutationId, requestDigest, document, undefined, false, false,
+        { live, ...(replacedShot && { replacedShot }) });
     }, sessionId);
   }
 
@@ -2583,6 +2627,11 @@ export class ProjectDocumentService {
         const result = replaceResearchClipV2(priorHead.document, target, candidate, binding, sourceRate, duration);
         if (!result?.ok) throw conflict();
         nextDocument = result.document;
+      } else if (input.edit.kind === "timed") {
+        const { occurrenceId, latest, cut } = input.edit;
+        const updated = takeUpTimedVersionV2(priorHead.document, occurrenceId, latest, cut);
+        if (!updated) throw conflict();
+        nextDocument = updated;
       } else {
         // The host's Undo proof binds this saved original to the exact replacement digest.
         const originalRevision = requireRevision(input.edit.originalRevision);

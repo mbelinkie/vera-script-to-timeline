@@ -12,7 +12,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
   viewportSelection, selectionFromTimeline, reconcileSelection, remeasured, presentationReadBody,
-  matchesPresentationProjection, toggleBody, setAuthoredBody, acquisitionBody, captureFailureMessage } from "../browser/next/youtube-presentation-model.js";
+  matchesPresentationProjection, timingPending, toggleBody, setAuthoredBody, acquisitionBody, captureFailureMessage } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
   highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
@@ -83,6 +83,16 @@ describe("YouTube presentation editor placement projection", () => {
     expect(project(undefined, true)).toMatchObject({ canEnable: false, canAcquireCapture: true, timeline: null });
     expect(project(pins())).toMatchObject({ canEnable: true, canAcquireCapture: false, timeline: null,
       staticPreview: { crop: { x: 0, y: 0, width: 1280 } } });
+    for (const reason of ["unbound_range", "invalid_range"] as const) {
+      const invalid: PresentationEvidence = { timing: { status: "unavailable", reason }, footage: null, durationSeconds: 1.5 };
+      expect(projectYouTubePresentation(head, card.rowId, card.payloadId, invalid, undefined, undefined, true))
+        .toMatchObject({ canEnable: false, canAcquireCapture: false });
+      expect(projectYouTubePresentation(head, card.rowId, card.payloadId, invalid, pins()))
+        .toMatchObject({ canEnable: false, canAcquireCapture: false });
+    }
+    expect(projectYouTubePresentation(head, card.rowId, card.payloadId,
+      { timing: untimed.timing, footage: null }, undefined, undefined, true))
+      .toMatchObject({ canAcquireCapture: false });
   });
   it("builds acquisition only on the exact eligible saved head, without enabling ordinary save or changing footage", () => {
     const { head, row, card } = fixture();
@@ -133,6 +143,36 @@ describe("YouTube presentation editor placement projection", () => {
     expect(review.timeline).toBeNull();
     expect(placementSummary(review.saved, review.resolution, review.durationSeconds)).toMatchObject({ state: "review", total: 3 });
     expect(review.canDisable).toBe(true);
+  });
+
+  it("offers, previews and trims the default camera before the words are timed, and nothing else", () => {
+    const { head, row, card } = fixture();
+    const untimed: PresentationEvidence = { timing: { status: "unavailable", reason: "missing_clock" }, footage: null, durationSeconds: 1.5 };
+    const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, untimed, pins())!;
+    const range = { min: 0, max: 96, start: 24, end: 60, mediaReferenceId: researchId(710008) };
+    expect(project()).toMatchObject({ canEnable: true, timeline: null, cameraSamples: {}, trimRange: range,
+      staticPreview: { crop: { x: 0, y: 0, width: 1280 }, groups: [] } });
+    expect(timingPending(project())).toBe(true);
+    expect(projectYouTubePresentation(head, card.rowId, card.payloadId, untimed)).toMatchObject({ canEnable: false, staticPreview: null });
+    row.payload.youtubePresentation = { ...pins(), enabled: true, frames: [], groups: [] };
+    const on = project();
+    expect(on).toMatchObject({ canEnable: false, canDisable: true, timing: untimed.timing });
+    expect(placementSummary(on.saved, on.resolution, on.durationSeconds)).toEqual({ state: "empty", duration: "1.5 s",
+      frames: { active: 0, total: 0 }, groups: { active: 0, total: 0 } });
+    expect(previewTrim(on, on.trimRange!, { edge: "range", startFrame: 30, endFrame: 50 }))
+      .toEqual({ preview: { status: "unchanged", warning: false }, notice: null });
+    expect(compareTrimProjections(on, project())?.notice).toBeNull();
+    // Nothing to exclude is not permission to skip the saved range and its footage.
+    expect(previewTrim(on, { ...on.trimRange!, start: 25 }, { edge: "range", startFrame: 30, endFrame: 50 })).toBeNull();
+    for (const changed of [{ mediaReferenceId: "other" }, { max: 95 }]) {
+      expect(compareTrimProjections(on, { ...project(), trimRange: { ...range, ...changed } })).toBeNull();
+    }
+    // Saved camera moves are anchored to words, so they still wait for them.
+    row.payload.youtubePresentation = { ...state(), enabled: false };
+    expect(project()).toMatchObject({ canEnable: false, staticPreview: null, trimRange: null });
+    // Waiting only helps a cut that has no word clock at all.
+    expect(timingPending({ timing: { status: "cue_only" } })).toBe(false);
+    expect(timingPending({ timing })).toBe(false);
   });
 
   it("uses full logged source with leading silence, clipped words and original versioned token IDs", () => {

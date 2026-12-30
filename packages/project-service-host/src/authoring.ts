@@ -1,7 +1,9 @@
+import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
+import { isPresenterMediaRoute } from "./presenter-media.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -175,6 +177,9 @@ export const isSettingsBrowserRead = (path: string, method: string): boolean =>
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
 const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:status|pace-samples|export-sequence)|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+const PRESENTER_TAKES = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings\/takes$/u;
+export const isPresenterTakesRead = (path: string, method: string): boolean =>
+  method === "GET" && PRESENTER_TAKES.test(path);
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -551,7 +556,7 @@ function researchStashRequest(value: unknown) {
 }
 
 const VISUAL_KINDS = new Set([
-  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual",
+  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual", "replace_research_clip",
   "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_visual"]);
@@ -581,11 +586,18 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
               (value.expectedDestinationRowVersion as number) < 0))) return null;
       break;
     }
-    case "attach_visual_to_words":
-      if (!exact(value, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]) ||
-          !uuid(value.blockId) || !uuid(value.slotId) ||
+    case "attach_visual_to_words": {
+      const keys = ["kind", "blockId", "slotId", "startTokenId", "endTokenId"];
+      if (Object.hasOwn(value, "restoreCutaways")) {
+        keys.push("restoreCutaways");
+        if (!Array.isArray(value.restoreCutaways) || value.restoreCutaways.length > 1000 ||
+            !value.restoreCutaways.every(range => record(range) && exact(range, ["startTokenId", "endTokenId"]) &&
+              uuid(range.startTokenId) && uuid(range.endTokenId))) return null;
+      }
+      if (!exact(value, keys) || !uuid(value.blockId) || !uuid(value.slotId) ||
           !uuid(value.startTokenId) || !uuid(value.endTokenId)) return null;
       break;
+    }
     case "add_visual_on_selection":
       if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "startTokenId", "endTokenId", "visualType"]) ||
           !id(value.payloadId) || !id(value.startTokenId) || !id(value.endTokenId) ||
@@ -621,6 +633,16 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "delete_visual":
       if (!exact(value, ["kind", "blockId", "slotId"])) return null;
       break;
+    case "replace_research_clip": {
+      const keys = ["kind", "blockId", "slotId", "payloadId", "visualType"];
+      if (![value.blockId, value.slotId, value.payloadId].every(uuid)) return null;
+      if (value.visualType === "on_camera") {
+        if (!exact(value, keys)) return null;
+      } else if (!exact(value, [...keys, "newSlotId", "newPayloadId"]) ||
+          !uuid(value.newSlotId) || !uuid(value.newPayloadId) ||
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"].includes(String(value.visualType))) return null;
+      break;
+    }
     case "change_visual_type": {
       if (!exact(value, ["kind", "blockId", "slotId", "to"]) || !record(value.to)) return null;
       const to = value.to;
@@ -1237,6 +1259,7 @@ export function createAuthoringHandler(
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
     const imageRoute = presenterImageRoute(path, request.method);
+    const presenterMedia = isPresenterMediaRoute(path, request.method);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1289,7 +1312,10 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const resolveCheckRoute = isResolveCheckBrowserRoute(path, request.method);
+    const presenterTakes = isPresenterTakesRead(path, request.method) && request.body === null;
+    const presenterImport = isPresenterImportRoute(path, request.method);
+    const allowed = resolveCheckRoute || presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1301,7 +1327,7 @@ export function createAuthoringHandler(
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null :
-          url.search && !historyRoute && !isSettingsBrowserRead(path, request.method))) {
+          url.search && !historyRoute && !presenterMedia && !isSettingsBrowserRead(path, request.method) && !presenterTakes)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -1318,6 +1344,11 @@ export function createAuthoringHandler(
     if (!trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
+    }
+    if (resolveCheckRoute) {
+      if (request.body !== null) return Response.json({ error: "invalid_request" }, { status: 400 });
+      return await projects(new Request(origin + "/v1" + path, { method: "POST",
+        headers: { authorization }, signal: request.signal }));
     }
     if (localFileRoute) return await localFiles(request, path);
     if (restoreRoute && !trustedAccountBrowser) {
@@ -2155,13 +2186,13 @@ export function createAuthoringHandler(
                 body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion);
             } else if (body.action === "capture_clip_audio") {
               prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-                body.researchProjectId, body.clipId, body.clipVersion);
+                body.researchProjectId, body.clipId, body.clipVersion, request.signal);
             } else if (kept) {
               prepared = await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
                 kept.researchProjectId, kept.itemId, kept.itemVersion, role, kept.sourceVersion);
             } else {
               prepared = await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-                clipPin!.researchProjectId, clipPin!.clipId, clipPin!.clipVersion);
+                clipPin!.researchProjectId, clipPin!.clipId, clipPin!.clipVersion, request.signal);
             }
             if (body.action === "place_audio" && !isDeepStrictEqual(prepared.source, body.item.source)) {
               return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
@@ -2220,7 +2251,7 @@ export function createAuthoringHandler(
             ? await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
               body.researchProjectId, body.itemId, body.itemVersion, role, body.sourceVersion)
             : await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-              body.researchProjectId, body.clipId, body.clipVersion);
+              body.researchProjectId, body.clipId, body.clipVersion, request.signal);
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "audio", role, source: prepared.source }, body.afterItemId);
         } else if (body.action === "place_audio") {
@@ -2234,7 +2265,7 @@ export function createAuthoringHandler(
             ? await resolveResearchAudioSource(research, researchMedia, body.timelineProjectId,
               pin.researchProjectId, pin.itemId, pin.itemVersion, item.role, pin.sourceVersion)
             : await resolveResearchClipAudioSource(research, researchMedia, body.timelineProjectId,
-              clip!.snapshot.researchProjectId, clip!.snapshot.clipId, clip!.snapshot.clipVersion);
+              clip!.snapshot.researchProjectId, clip!.snapshot.clipId, clip!.snapshot.clipVersion, request.signal);
           if (!isDeepStrictEqual(prepared.source, item.source)) {
             return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
           }
@@ -2545,7 +2576,7 @@ export function createAuthoringHandler(
             body.cueId, body.authorizationConfirmed, policyRequest ? body.overlapPolicy : body.acknowledgeNarrationOverlap]);
           if (isResearchClipAudioPrepare) {
             prepared = await resolveResearchClipAudioSource(research, researchMedia, projectId,
-              researchProjectId, clipId, clipVersion);
+              researchProjectId, clipId, clipVersion, request.signal);
             return researchResponse(200, { ok: true, preparedReceipt: clipAudioReceipts.seal({
               identity, selection, source: prepared.source, durationSamples: prepared.durationSamples,
             }) });
@@ -2630,7 +2661,9 @@ export function createAuthoringHandler(
         let target: TransitionBuildTargetV2 | undefined;
         let inputs: unknown;
         let matchesSavedHead = false;
-        if (!trustedAccountBrowser || savedTransitions !== undefined) {
+        // A signed-in script also adds its first Cross Dissolve from prepared timing alone.
+        const curates = !trustedAccountBrowser || savedTransitions !== undefined;
+        if (curates || divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
           try {
             const readHead = () => projects(new Request(
               `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
@@ -2639,7 +2672,7 @@ export function createAuthoringHandler(
               const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
               matchesSavedHead = isDeepStrictEqual(head.document, document);
               if (matchesSavedHead) {
-                target = resolveTransitionTarget(head.document);
+                if (curates) target = resolveTransitionTarget(head.document);
                 if (divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
                   try {
                     const frozen: unknown = JSON.parse(await readFile(join(transitionEvidence.preparedInputs, "compiler-dependencies.json"), "utf8"));
@@ -2664,6 +2697,9 @@ export function createAuthoringHandler(
         const selectedDivider = divider;
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
+        // No Resolve target is the normal host. Prepared timing alone then decides whether Cross
+        // Dissolve fits, whether or not the project has saved its own transition list.
+        const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
         // Editing names an existing active Cross Dissolve at exactly this divider.
@@ -2687,6 +2723,9 @@ export function createAuthoringHandler(
             editSettings = { durationFrames: frames, alignment: resolvedAlignment };
           }
         }
+        // Say why the saved values no longer fit, so the author can fix them before a Build does.
+        const editFit = editSettings && editing?.fromRowId && divider && inputs !== undefined
+          ? resolveAuthoringTransitionSettingsV2(document, inputs, divider, editSettings) : undefined;
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
         const editQualified = transitionEvidence?.resolveTarget !== undefined;
@@ -2710,13 +2749,27 @@ export function createAuthoringHandler(
         const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
           ...entry,
           choices: (["opening", "adjacent"] as const).flatMap(placement => {
-            const short = entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
+            const timed = byTiming && entry.id === CROSS_DISSOLVE_MENU_ID &&
+              placement === (divider?.fromRowId ? "adjacent" : "opening");
+            const short = entry.id === CROSS_DISSOLVE_MENU_ID && (target?.build === "21.1.1.10" || timed) &&
               placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
               ? logicalDefault.settings.durationFrames : 12;
             const starting = savedTransitions?.entries.find(item => item.id === entry.id)?.startingDurationFrames;
             return (placement === "opening" ? [24] : [...new Set([starting ?? short, short, 12, 24])]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
+              if (timed && divider) {
+                // The same check the add command makes: this choice, already placed at this divider.
+                const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
+                  id: divider.transitionId, ...(divider.fromRowId ? { fromRowId: divider.fromRowId } : {}), toRowId: divider.toRowId,
+                  effect: "Cross Dissolve", state: "active", settings,
+                }] };
+                const fit = inputs === undefined ? { ok: false as const,
+                  reason: "Prepare current project timing and source evidence before choosing a transition." } :
+                  resolveAuthoringTransitionSettingsV2(candidate, inputs, divider, settings);
+                return { placement, settings, availability: fit.ok ? { available: true as const } :
+                  { available: false as const, reason: fit.reason } };
+              }
               return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
                 { placement, ...settings }, []) };
             });
@@ -2747,6 +2800,7 @@ export function createAuthoringHandler(
           transitionMenuEditable: editable,
           ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
           ...(editSettings ? { transitionEditSettings: editSettings } : {}),
+          ...(editFit?.ok === false ? { transitionEditProblem: editFit.reason } : {}),
           ...(editable ? {} : { transitionMenuUnavailableReason: savedTransitions ?
             "Manage the transition list in Project settings." : trustedAccountBrowser ?
               "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });
@@ -3164,6 +3218,7 @@ export function createAuthoringHandler(
               transitionEvidence?.resolveTarget !== undefined) && currentMenuHead ? {
               ...(target === undefined ? {} : { target }),
               ...(savedTransitions ? { menuIds: savedTransitions.entries.map(entry => entry.id) } : {}),
+              ...(savedTransitions && target === undefined ? { timingOnly: true } : {}),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
                   resolveTransitionTarget(candidate), choices),
@@ -3258,7 +3313,7 @@ export function createAuthoringHandler(
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
     if (historyRoute && request.headers.get(HISTORY_FIRST_NAMES) === "1") headers.set(HISTORY_FIRST_NAMES, "1");
-    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : [];
+    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : presenterMedia ? ["range"] : [];
     for (const key of assetHeaders) {
       const value = request.headers.get(key);
       if (value !== null) headers.set(key, value);
@@ -3267,11 +3322,12 @@ export function createAuthoringHandler(
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);
     }
-    const query = historyRoute || isPageAuthoring || isSettingsBrowserRead(path, request.method) ? url.search : "";
+    const query = historyRoute || isPageAuthoring || presenterMedia || isSettingsBrowserRead(path, request.method) || presenterTakes ? url.search : "";
     return await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,
+      ...((presenterMedia || presenterImport) && { signal: request.signal }),
     }));
   };
   return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody, closePreview: () => preview?.close() };

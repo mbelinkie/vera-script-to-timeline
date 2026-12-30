@@ -69,7 +69,7 @@
 .z77-added { white-space: normal; }
 .z77-note-row { display: flex; margin: 2.5px 0 -1px; }
 .z77-note-row + .z77-row { padding-bottom: 0.9px; }
-.z77-note-row > .z77-cue { margin: 0; padding: 1px 8px; line-height: 16px; white-space: pre-wrap; border-radius: 10px; }
+.z77-note-row > .z77-cue { min-width: 0; margin: 0; padding: 1px 8px; line-height: 16px; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 10px; }
 .z77-added[data-on] { padding: 2px 1px; border-radius: 3px; background: #eef0f2; box-decoration-break: clone; }
 @media (hover: none) {
   .z77-added { background: #eef0f2; }

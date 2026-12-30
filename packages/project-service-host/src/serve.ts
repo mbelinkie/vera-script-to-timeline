@@ -1,3 +1,4 @@
+import { createResolveCheckHandler, isResolveCheckApiPath } from "./resolve-check-handler.js";
 import { presentHistoryAuthors } from "./history-author-labels.js";
 import { createPresenterImageHandler } from "./presenter-image-authoring.js";
 import { CountdownStore } from "./countdown-store.js";
@@ -31,6 +32,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_P
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import { resolveResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
+import { createPresenterMediaHandler } from "./presenter-media.js";
 import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
@@ -53,6 +55,7 @@ import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
+import { localResolveCheckFromEnvironment, type ResolveCheckPort } from "./resolve-check.js";
 import { frozenWatchPagePreparer } from "./youtube-page-build.js";
 import { createYouTubePresentationCapturePorts } from "./youtube-presentation-capture.js";
 
@@ -140,6 +143,8 @@ export interface QaHostInfrastructure {
   previewVoice?: PreviewVoice | null;
   /** Add a file from this Mac (#85). Absent everywhere but the Mac install. */
   localFiles?: LocalFilesConfig;
+  /** Explicit builder-local native diagnostic, scoped to one authorized project and user. */
+  resolveCheck?: ResolveCheckPort;
 }
 
 /** Routes whose answer never comes from the current saved script: builds freeze their own
@@ -166,7 +171,7 @@ export function createProjectApiWiring(
     const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
     // Comments use the accepted live head inside their own transaction. A
     // discussion request does not materialize or revalidate the script.
-    if (!projectId || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
+    if (!projectId || isResolveCheckApiPath(pathname) || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
         isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method)) return await route(request);
     // Guarded writes must observe pending state inside their transaction.
     // Document consumers retain flush-before-read. A route with no saved
@@ -500,10 +505,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector,
         frozenPageInputPreparer(pageInfrastructure ?? {}, () =>
-          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))), watchPages)),
+          pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))), watchPages),
+        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
-    const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
+    const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability,
+      projectId => imports?.coverage(projectId));
     // It publishes from its own background job, which holds no maintenance lease.
     if (infrastructure.presenterImport && config.deploymentMode === "development-qa") {
       try {
@@ -520,6 +527,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
     }
     const presenterImport = createPresenterImportHandler(auth, identity, imports);
+    const presenterMedia = createPresenterMediaHandler(auth, identity, recordings, imports);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
@@ -537,14 +545,18 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
+    const resolveCheck = createResolveCheckHandler(auth, identity, infrastructure.resolveCheck);
     const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
+      if (isResolveCheckApiPath(path)) return await resolveCheck(request);
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
       const imageResponse = await presenterImage(request);
       if (imageResponse) return imageResponse;
       const presenterImportResponse = await presenterImport(request);
       if (presenterImportResponse) return presenterImportResponse;
+      const presenterMediaResponse = await presenterMedia(request);
+      if (presenterMediaResponse) return presenterMediaResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||
@@ -825,7 +837,9 @@ export async function serveQaFromEnvironment(
     const previewCache = cacheRoot ?? resolve(dirname(realpathSync(config.identityFile)), "preview-media-" + config.databaseName);
     const localFiles = researchCatalog &&
       localFilesFromEnvironment(env, config.identityFile, config.databaseName, protectedCheckoutRoots());
+    const resolveCheck = await localResolveCheckFromEnvironment(env, REPOSITORY_ROOT, protectedCheckoutRoots());
     return await startQaServer({ ...config, authoringToken }, {
+      ...(resolveCheck && { resolveCheck }),
       ...page,
       ...(localFiles ? { localFiles } : {}),
       problemReports,

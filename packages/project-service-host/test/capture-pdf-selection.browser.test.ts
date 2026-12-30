@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { PNG } from "pngjs";
 import { chromium, type BrowserContext } from "playwright";
 import { expect, it } from "vitest";
 import { pdfPageManifestDigest, verifyPdfPagePin, type PdfPagePinV1, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
@@ -438,14 +439,20 @@ function scriptPdf(rows: readonly { x: number; y: number; size: number; visual: 
   return Buffer.from(body, "latin1");
 }
 
+function blankRaster() {
+  // The synthetic PDFs supply the text geometry. Their white backdrop can be
+  // encoded directly without capturing a freshly opened Chromium page.
+  const image = new PNG({ ...logical });
+  image.data.fill(255);
+  return PNG.sync.write(image);
+}
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
   it(`lands releases in right-to-left and multilingual text at ${viewport.width}×${viewport.height}`, async () => {
     const browser = await chromium.launch({ headless: true });
     try {
       const context = await browser.newContext({ viewport: logical, deviceScaleFactor: 1, serviceWorkers: "block" });
       const { put, outside } = await assetsFor(context);
-      const blank = await context.newPage();
-      const raster = await blank.screenshot();
       const size = 20, advance = size * .6, right = 600;
       const hebrew = ["שלום לכולם היום", "השוק נפתח"], arabic = "مرحبا بكم جميعا", japanese = "市場は月曜日に再開した", mixed = "Café κόσμος Привет";
       const row = (value: string, y: number, rtl: boolean, x = rtl ? right - value.length * advance : 80) =>
@@ -453,7 +460,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       const rows = [row(hebrew[0]!, 100, true), row(hebrew[1]!, 130, true), row(arabic, 200, true),
         row(japanese, 300, false), row(mixed, 330, false), row("Sidebar one", 100, false, 700), row("Sidebar two", 130, false, 700),
         row("Left column", 100, false, 80), row("goes on", 130, false, 80)];
-      const { drag, quote } = await mountPdf(context, viewport, put, scriptPdf(rows), raster);
+      const { drag, quote } = await mountPdf(context, viewport, put, scriptPdf(rows), blankRaster());
       const y = (index: number) => rows[index]!.y + size / 2;
       const cases: [name: string, from: Point, to: Point, expected: string | null][] = [
         // Right-to-left lines start at x = 600 and end on the left.
@@ -479,14 +486,13 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
     try {
       const context = await browser.newContext({ viewport: logical, deviceScaleFactor: 1, serviceWorkers: "block" });
       const { put } = await assetsFor(context);
-      const raster = await (await context.newPage()).screenshot();
       // 12px letters, 20px tall: each left piece ends at 176, and a 16px gap
       // follows, narrow enough that both pieces read as one printed line.
       // The last row is ordinary words with 8px spaces, each its own piece.
       const rows = [[80, 100, "Left one"], [80, 130, "Left two"], [192, 100, "Right one"], [192, 130, "Right two"],
         [80, 200, "Market"], [160, 200, "hours"], [228, 200, "today"]] as const;
       const { drag, quote } = await mountPdf(context, viewport, put,
-        scriptPdf(rows.map(([x, y, visual]) => ({ x, y, size: 20, visual }))), raster);
+        scriptPdf(rows.map(([x, y, visual]) => ({ x, y, size: 20, visual }))), blankRaster());
       const cases: [name: string, from: Point, to: Point, expected: string | null][] = [
         ["one word, from the space before it to the space after", { x: 158, y: 210 }, { x: 222, y: 210 }, "hours"],
         ["the same word, backward", { x: 222, y: 210 }, { x: 158, y: 210 }, "hours"],
@@ -508,14 +514,13 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
     try {
       const context = await browser.newContext({ viewport: logical, deviceScaleFactor: 1, serviceWorkers: "block" });
       const { put, outside } = await assetsFor(context);
-      const raster = await (await context.newPage()).screenshot();
       const size = 20, advance = size * .6;
       const row = (visual: string, x: number, y: number) => ({ x, y, size, visual });
       // Two columns stored row by row, then an article whose short last line
       // is beside a sidebar that starts 10px lower.
       const rows = [row("Left one", 80, 100), row("Right one", 500, 100), row("Left two", 80, 130), row("Right two", 500, 130),
         row("The article goes on", 80, 300), row("and ends.", 80, 330), row("Sidebar one", 400, 340), row("Sidebar two", 400, 370), row("Sidebar three", 400, 400)];
-      const { drag, quote } = await mountPdf(context, viewport, put, scriptPdf(rows), raster);
+      const { drag, quote } = await mountPdf(context, viewport, put, scriptPdf(rows), blankRaster());
       const y = (index: number) => rows[index]!.y + size / 2;
       const at = (index: number, letters: number): Point => ({ x: rows[index]!.x + letters * advance + (letters ? -.5 : .5), y: y(index) });
       const cases: [name: string, from: Point, to: Point, expected: string | null][] = [
