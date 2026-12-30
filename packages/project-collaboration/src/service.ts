@@ -542,13 +542,19 @@ export class ProjectCollaborationService {
     const old = saved
       ? await this.documents.readLiveRevisions(db, projectId, room.documentRevision, room.ideasRevision)
       : undefined;
+    const restoreRevision = basis.documentRevision !== room.documentRevision
+      ? await this.readRestoreRevision(db, projectId, basis.documentRevision) : room.restoreRevision;
+    // A restore over an unstorable merge replaces the actual live script. A
+    // diff from the last saved revision would leave invalid live-only fields
+    // (e.g. a dangling Stash entry) in place. Ideas keep their ordinary merge.
+    const recovering = room.materialization === "unstorable" && restoreRevision !== room.restoreRevision;
     // A fresh Yjs client per save, so its characters are attributed to the saver alone.
     const fork = new Y.Doc();
     Y.applyUpdate(fork, Y.encodeStateAsUpdate(room.doc));
     const before = Y.encodeStateVector(fork);
     const changed = fork.transact(() => {
       if (!old) return upgradeRows(fork);
-      applyRootChange(fork, { document: old.document, ideas: old.ideas } as unknown as JsonObject,
+      applyRootChange(fork, { document: recovering ? readRoot(fork).document : old.document, ideas: old.ideas } as unknown as JsonObject,
         { document: basis.document, ideas: basis.ideas } as unknown as JsonObject);
       return true;
     });
@@ -561,9 +567,7 @@ export class ProjectCollaborationService {
       if (room.materialization === "current") room.materializedSequence = room.liveSequence;
       return;
     }
-    if (basis.documentRevision !== room.documentRevision) {
-      room.restoreRevision = await this.readRestoreRevision(db, projectId, basis.documentRevision);
-    }
+    room.restoreRevision = restoreRevision;
     room.documentRevision = basis.documentRevision;
     room.ideasRevision = basis.ideasRevision;
     const live = readRoot(room.doc);
@@ -950,19 +954,21 @@ export class ProjectCollaborationService {
     }
   }
 
-  async assertSavedHead(db: SqlClient, basis: SavedHeadBasis): Promise<void> {
+  async assertSavedHead(db: SqlClient, basis: SavedHeadBasis, restoreBy?: PrincipalRef): Promise<void> {
     const projectId = requireUuid(basis.projectId);
     const loaded = await this.load(db, projectId, false);
     if (!loaded) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
     const room = loaded.room;
-    if (room.materialization !== "current") {
+    const recovering = room.materialization === "unstorable" && restoreBy &&
+      (await this.auth.authorizeInTransaction(db, projectId, restoreBy, "edit_document")).role === "producer";
+    if (room.materialization !== "current" && !recovering) {
       throw new ProjectDocumentError("version_conflict", 409, { liveHead: room.materialization });
     }
     const saved = await this.documents.readLiveBasis(db, projectId);
     if (saved.documentRevision !== basis.revision || saved.documentDigest !== basis.digest ||
         room.documentRevision !== basis.revision || room.ideasRevision !== saved.ideasRevision ||
         room.liveSequence !== basis.liveSequence ||
-        room.materializedSequence !== basis.liveSequence) {
+        (!recovering && room.materializedSequence !== basis.liveSequence)) {
       throw new ProjectDocumentError("version_conflict", 409, { liveHead: "conflict" });
     }
   }

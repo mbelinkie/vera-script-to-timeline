@@ -543,6 +543,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       presenterRecordings: recordings,
       scriptLock: live,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
+      liveRestoreGuard: (db, basis, principal) => collaboration.assertSavedHead(db, basis, principal),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
     const resolveCheck = createResolveCheckHandler(auth, identity, infrastructure.resolveCheck);
