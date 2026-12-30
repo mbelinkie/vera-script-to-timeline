@@ -60,7 +60,10 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   const toggle = button(transport, "▶", "Play", () => togglePlay());
   const next = button(transport, "⏭", "Next sentence", () => step(1));
   const upcoming = add("span", "takes-player-next", "", transport);
-  const cancel = button(transport, "Cancel", "Cancel", () => dismiss(), "takes-player-cancel");
+  const cancel = button(transport, "Cancel", "Cancel", () => {
+    if (config.tight) void start({ ...config, tight: false });
+    else dismiss();
+  }, "takes-player-cancel");
   const use = button(transport, "Use", "Use", () => {
     if (!command) return;
     const action = command, label = config.label ?? "Use " + scopeName(config.range) + (config.tight ? " with Tight" : ""), source = config.source;

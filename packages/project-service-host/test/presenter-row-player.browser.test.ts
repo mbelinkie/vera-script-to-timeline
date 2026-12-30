@@ -462,7 +462,11 @@ it("auditions the alternate in Tight and saves the reading and hand framing in o
     await expect.poll(() => dialog.locator(".takes-player-warning").textContent()).toContain("Jump cut after sentence 1, after sentence 3");
     await exact(p, "Preview Tight").click();
     await expect.poll(() => dialog.locator(".takes-player-warning").textContent()).toBe("✓ No jump cuts");
+    await exact(p, "Cancel").click();
+    await exact(p, "Preview Tight").waitFor();
+    await expect.poll(() => dialog.locator(".takes-player-warning").textContent()).toContain("Jump cut after sentence 1, after sentence 3");
     expect(await h.saved()).toEqual(before);
+    await exact(p, "Preview Tight").click();
     await exact(p, "Use with Tight").click();
     await expect.poll(async () => narrationRow((await h.saved()).document, 0).presenterReadings?.map(reading => reading.readingId))
       .toEqual(expect.arrayContaining(analysis.takes[1]!.readings.slice(0, 2).map(reading => reading.readingId)));
