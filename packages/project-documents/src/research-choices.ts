@@ -15,6 +15,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 
 import { fingerprint, ProjectDocumentError, ProjectDocumentInputError, requireRevision, requireUuid } from "./model.js";
 import type { DocumentView, ProjectDocumentService, ResearchChoiceInput } from "./service.js";
+import type { ResearchFollowUpQuoteResolver, ResolvedFollowUpQuote } from "./research-follow-up.js";
 
 /** Implementations MUST reauthorize this exact principal with Research for EVERY read.
  * A process-wide development bearer, cached grant, or Timeline membership is not proof.
@@ -407,7 +408,8 @@ export class ResearchChoiceReadService {
       occurrenceId, location: occurrence.location, assessment };
   }
 
-  async choose(projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput) {
+  async choose(projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput,
+    resolveQuote?: ResearchFollowUpQuoteResolver) {
     const projectId = requireUuid(projectIdInput);
     if (input.choice !== "keep" && input.choice !== "update") {
       throw new ProjectDocumentInputError("Unknown Research choice.");
@@ -443,7 +445,17 @@ export class ResearchChoiceReadService {
         item.pinned.researchProjectId.toLowerCase() === choice.researchProjectId && item.pinned.clipId.toLowerCase() === choice.clipId);
       followUpLatest.push(await this.reviewedLatest(principal, other, choice));
     }
-    return await this.documents.applyResearchChoice(projectId, principal, input, latest, followUpLatest);
+    const reviewedQuotes = new Map<string, ResolvedFollowUpQuote>();
+    // A successful duplicate delivery is still returned by the locked receipt
+    // lookup. A different head cannot initiate a new mutation on old evidence.
+    if (document.revision === input.expectedRevision) {
+      for (const operation of input.followUp?.operations ?? []) {
+        if (operation.kind !== "restore_quote") continue;
+        if (!resolveQuote) throw unavailable();
+        reviewedQuotes.set(operation.itemId, await resolveQuote(document.document, operation));
+      }
+    }
+    return await this.documents.applyResearchChoice(projectId, principal, input, latest, followUpLatest, reviewedQuotes);
   }
 
   private async reviewedLatest(principal: PrincipalRef, occurrence: ResearchOccurrence | undefined,

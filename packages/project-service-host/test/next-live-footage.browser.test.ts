@@ -47,7 +47,8 @@ let granted = true;
 async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false,
   configure?: (document: ScriptDocumentV2) => void, imported?: ResearchImportProvenance,
   quoteTemplates?: ProjectQuoteTemplates, moreQuotes: readonly (typeof quote)[] = [],
-  reviewState?: { version: number; text: string; removed: boolean }) {
+  reviewState?: { version: number; text: string; removed: boolean },
+  rangeState?: { current: ReturnType<typeof researchCandidate> }) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
@@ -90,7 +91,12 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
       seed.document.activeDraft.blocks[1] = createResearchClipOccurrenceV2({ rowId, orderKey, payloadId: payloadId, candidate: researchCandidate() });
     }
     configure?.(seed.document);
-    await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+    await opened(await accountFixture(false, undefined,
+      rangeState ? { readCurrentClip: async (_principal, projectId, clipId) => {
+        if (projectId !== rangeState.current.projectId || clipId !== rangeState.current.id)
+          throw new Error("Unexpected fixture clip.");
+        return structuredClone(rangeState.current);
+      } } : undefined, undefined, undefined, undefined, undefined, undefined, false,
       undefined, undefined, { ...infrastructure, ...(quoteTemplates ? { quoteTemplates } : {}), accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
@@ -1182,6 +1188,156 @@ it("#2240 Sorting requires a reviewed quote choice, keeps preview private, and r
     await discard();
   }, quoteText, false, document => { document.activeDraft.blocks.push(narration("Peer text")); },
   undefined, undefined, [], review);
+}, 180_000);
+
+it("#2240 accepts a reviewed quote and changed Research clip range atomically in one Sorting trial", async () => {
+  const review = { version: quote.itemVersion, text: quoteText, removed: false };
+  const rangeState = { current: researchCandidate() };
+  let clipId = "";
+  await footage(true, async ({ h, rows, open }) => {
+    // Register before navigation; installing a route on a busy live page can race the POST.
+    let lateChange: (() => void) | undefined;
+    const page = await open("owner", "&panel=library", async page => {
+      await page.route("**/research-choices/" + clipId, async route => {
+        if (route.request().method() === "POST" && lateChange) {
+          const change = lateChange;
+          lateChange = undefined;
+          change();
+        }
+        await route.continue();
+      });
+    });
+    const read = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const initial = (await read()).document.activeDraft.blocks[0];
+    if (initial?.type !== "narration") throw new Error("Missing original narration");
+    const word = initial.tokens[0]!, poll = { timeout: 20_000 };
+    const parked = async () => (await read()).document.stashResearchItems?.find(item => item.kind === "quote");
+    await caret(page, initial.id, word.startOffset, word.endOffset);
+    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+    await page.locator("[data-q30go]").click();
+    const graphic = page.locator("[data-z33-card][data-z33-kind=overlay]").first();
+    await graphic.hover();
+    await graphic.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    await expect.poll(parked, poll).toMatchObject({ originalQuoteCue: { rowId: initial.id, tokenIds: [word.id] } });
+    const item = (await parked())!;
+    const old = await read(), lost = structuredClone(old.document);
+    lost.activeDraft.blocks = lost.activeDraft.blocks.filter(row => row.id !== initial.id);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: old.revision, clientMutationId: randomUUID(), document: lost,
+    });
+    const destination = lost.activeDraft.blocks.find(row => row.id === rows[1]);
+    if (destination?.type !== "narration") throw new Error("Missing quote destination");
+    const address = h.origin + "/next/?project=" + h.projectId + "&panel=stash&stash-view=script";
+    const ready = async () => {
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+    };
+    await ready();
+    review.version++;
+    review.text = "The newly reviewed quote.";
+    const oldRange = rangeState.current;
+    rangeState.current = { ...oldRange, version: oldRange.version + 1,
+      selection: { ...oldRange.selection, transcriptStartMs: 11000, transcriptEndMs: 14000,
+        exportStartMs: 10500, exportEndMs: 14500 } };
+    const changed = rangeState.current;
+    const before = await read();
+    const quoteRestore = page.locator(`[data-xrestore="${item.id}"]`);
+    const clipRestore = page.locator(`[data-xrestore="${clipId}"]`);
+    const dialog = page.locator("[data-z56-dialog][open]");
+    const stage = async () => {
+      await quoteRestore.click();
+      await page.locator("[data-z68-research-notice]").getByRole("button", { name: "Use current text", exact: true }).click();
+      await dialog.locator("[data-extra-attach-row]").filter({ hasText: destination.text }).click();
+      const selects = dialog.locator("[data-extra-word-picker] select");
+      await selects.nth(0).selectOption(destination.tokens[0]!.id);
+      await selects.nth(1).selectOption(destination.tokens[1]!.id);
+      await dialog.getByRole("button", { name: "Attach to these words" }).click();
+      await dialog.waitFor({ state: "detached" });
+      await clipRestore.click();
+      await page.locator('[data-z68-research-choice="update"]').click();
+      await dialog.getByRole("button", { name: /^Create visual-only row · / }).last().click();
+      await dialog.waitFor({ state: "detached" });
+      expect(await read()).toEqual(before);
+      await page.locator("[data-oback]").click();
+    };
+    const accept = page.locator("[data-oaccept]");
+    const discard = async () => {
+      page.once("dialog", prompt => prompt.accept());
+      await page.locator("[data-odiscardall]").click();
+      await quoteRestore.waitFor();
+      expect(await read()).toEqual(before);
+    };
+    const rangeSave = (response: PlaywrightResponse) => response.url().endsWith("/research-choices/" + clipId) &&
+      response.request().method() === "POST";
+    // Change the quote AFTER the stateless Sorting accept replay, just before
+    // the trusted clip-range transaction. Neither transfer may be committed.
+    await stage();
+    const reviewedText = review.text;
+    // Keep the version unchanged: the proof must bind the reviewed content too.
+    lateChange = () => { review.text = "Changed between replay and the durable save."; };
+    const refusedQuote = page.waitForResponse(rangeSave);
+    void refusedQuote.catch(() => undefined);
+    await accept.click();
+    expect((await refusedQuote).status()).toBe(409);
+    await accept.waitFor();
+    await expect.poll(() => accept.isEnabled(), poll).toBe(true);
+    expect(await read()).toEqual(before);
+    await discard();
+    // New quote choice is now required. The clip changes at the same late
+    // boundary on the next attempt, which must refuse the entire transaction.
+    review.text = reviewedText;
+    await stage();
+    lateChange = () => { rangeState.current = { ...changed, version: changed.version + 1 }; };
+    const refusedRange = page.waitForResponse(rangeSave);
+    void refusedRange.catch(() => undefined);
+    await accept.click();
+    expect((await refusedRange).status()).toBe(409);
+    await expect.poll(() => accept.isEnabled(), poll).toBe(true);
+    expect(await read()).toEqual(before);
+    await discard();
+    // Review the current versions again and land both transfers in one revision.
+    await stage();
+    const accepted = page.waitForResponse(rangeSave);
+    void accepted.catch(() => undefined);
+    await accept.click();
+    expect((await accepted).status()).toBe(200);
+    await dialog.waitFor({ state: "detached" });
+    await expect.poll(async () => (await read()).revision, poll).toBe(before.revision + 1);
+    const saved = await read();
+    expect(saved.document.stashResearchItems ?? []).toEqual([]);
+    expect(saved.document.stash ?? []).toEqual([]);
+    const row = saved.document.activeDraft.blocks.find(block => block.id === destination.id);
+    expect(row?.type === "narration" && row.overlayEvents.find(event => event.quoteBox)).toMatchObject({
+      quoteBox: { displayText: review.text, researchQuoteVersion: review.version },
+      timing: { start: { anchor: { tokenId: destination.tokens[0]!.id } },
+        end: { anchor: { tokenId: destination.tokens[1]!.id } } },
+    });
+    expect(saved.document.activeDraft.blocks.find(block => block.id === clipId)).toMatchObject({
+      type: "visual_only", researchClip: { clipVersion: rangeState.current.version,
+        loggedSelection: { exportStartMs: 10500, exportEndMs: 14500 } },
+    });
+    const reader = await open("editor", "&panel=stash&stash-view=script");
+    await reader.locator(`[data-rowid="${clipId}"]`).first().waitFor();
+    expect(await reader.locator(`[data-xrestore="${item.id}"], [data-xrestore="${clipId}"]`).count()).toBe(0);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).document.stashResearchItems, poll).toEqual(before.document.stashResearchItems);
+    const undone = await read();
+    expect(undone.revision).toBe(saved.revision + 1);
+    expect(undone.document.activeDraft).toEqual(before.document.activeDraft);
+    expect(undone.document.stash).toEqual(before.document.stash);
+    await ready();
+    await quoteRestore.waitFor();
+    await clipRestore.waitFor();
+  }, quoteText, false, document => {
+    const clip = document.activeDraft.blocks.splice(1, 1)[0];
+    if (clip?.type !== "visual_only") throw new Error("Missing fixture clip");
+    clipId = clip.id;
+    expect(clip.visualOnlyTiming?.selectedSourceRange).toBeDefined();
+    document.stash = [{ id: randomUUID(), rows: [clip], supportingItems: [],
+      originalGap: { sectionId: null, afterRowId: document.activeDraft.blocks[0]!.id, beforeRowId: document.activeDraft.blocks[1]!.id } }];
+    document.stashOutline = [{ rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null }];
+  }, undefined, undefined, [], review, rangeState);
 }, 180_000);
 
 it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, with cancel, Undo and unavailable template", async () => {

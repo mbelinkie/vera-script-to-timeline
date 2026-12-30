@@ -611,8 +611,6 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
     },
     accept() {
       const views = [...transfers.values()].flatMap(({ source }) => source.updates ?? []);
-      if (views.length && flatten(operations).some(item => item.kind === "restore_quote"))
-        return Promise.resolve(refusal("Accept the reviewed quote and changed clip ranges in separate Sorting trials. Cancel one placement first."));
       if (views.length) return acceptRanges(views);
       if (live) return acceptShared();
       return run(async () => {

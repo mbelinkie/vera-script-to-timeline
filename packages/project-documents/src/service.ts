@@ -70,7 +70,7 @@ import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersi
 import { applyExtrasHistory, undoResearchFollowUp } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand,
   canBindStashClipTrim, stashClipTrimLocked, stashClipTrimRow, supportedStashClipTrim } from "./extras-operations.js";
-import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp } from "./research-follow-up.js";
+import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp, type ResolvedFollowUpQuote } from "./research-follow-up.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
 import { assertRenderPresetChanges, viewRenderPresets, type ProjectRenderPresetsView, type ReadRenderPresetInventory } from "./render-presets.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
@@ -1945,6 +1945,7 @@ export class ProjectDocumentService {
   async applyResearchChoice(
     projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput,
     latest: ResearchClipSnapshotV2, followUpLatest: readonly ResearchClipSnapshotV2[] = [],
+    reviewedQuotes: ReadonlyMap<string, ResolvedFollowUpQuote> = new Map(),
   ): Promise<MutationReceipt | ResearchKeepReceipt> {
     const projectId = requireUuid(projectIdInput);
     const occurrenceId = requireUuid(input.occurrenceId);
@@ -2024,9 +2025,10 @@ export class ProjectDocumentService {
         const updated = followUp.choices.reduce((document, choice, index) =>
           updateResearchOccurrence(document, choice.occurrenceId, followUpLatest[index]!), next.document);
         const basis = checkedDocument(updated, projectId, current.document_id).document;
-        next = checkedDocument(applyResearchFollowUp(basis, followUp.operations), projectId, current.document_id);
+        next = checkedDocument(applyResearchFollowUp(basis, followUp.operations, reviewedQuotes), projectId, current.document_id);
         // The moves carry the reviewed clips; they never change one.
         assertFrozenResearchPinsOnPut(basis, next.document);
+        assertFrozenQuotePinsOnPut(basis, next.document);
       }
       return await this.appendDocumentHead(db, projectId, current, previous, expected,
         actor, mutationId!, requestDigest, next);

@@ -44,7 +44,7 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type FootageReplacementRequest, type YouTubePresentationSave, type ProjectDocumentService,
-  type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
+  type ResearchFollowUpQuoteOperation, type ResolvedFollowUpQuote, type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
 import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
@@ -914,6 +914,25 @@ function quoteReplayIds(seed: string): string[] {
     const h = bytes.toString("hex");
     return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
   });
+}
+/** Same review boundary as direct/ordinary Sorting, used by the atomic range transaction.
+ * The caller has checked Timeline edit permission and supplies the actual saved head.
+ */
+export async function resolveResearchFollowUpQuote(catalog: AuthoringResearchCatalog, authorization: string,
+  projectId: string, document: ScriptDocumentV2, operation: ResearchFollowUpQuoteOperation): Promise<ResolvedFollowUpQuote> {
+  const saved = document.stashResearchItems?.find(item => item.id === operation.itemId);
+  if (!authorization || document.projectId !== projectId || saved?.kind !== "quote" || !saved.originalQuoteCue)
+    throw new ProjectDocumentError("version_conflict", 409);
+  try {
+    return { resolved: await resolveQuoteTransfer(catalog, authorization, projectId, saved, operation.review),
+      ids: quoteReplayIds(operation.seed) };
+  } catch (error) {
+    if (error instanceof ResearchReadError) {
+      if (error.status === 401 || error.status === 403) throw new ProjectAuthError("action_not_allowed", 403);
+      if (error.status === 409 || error.status === 404) throw new ProjectDocumentError("version_conflict", 409);
+    }
+    throw error;
+  }
 }
 function exactOriginalQuoteTarget(document: ScriptDocumentV2, item: SavedQuote, request: ResearchQuotePlacementV2) {
   const cue = item.originalQuoteCue;
