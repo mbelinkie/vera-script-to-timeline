@@ -739,8 +739,11 @@ def test_each_fade_continues_from_whatever_already_shows() -> None:
 
 
 @pytest.mark.slow
-def test_saved_quote_passage_uses_retained_png_and_spotlight_matte(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("image_format", "mime_type"), [("PNG", "image/png"), ("JPEG", "image/jpeg")]
+)
+def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, image_format: str, mime_type: str
 ) -> None:
     from vera_timeline_agent import quote_box_inputs
     from vera_timeline_agent.prep_media_research_still import (
@@ -760,7 +763,7 @@ def test_saved_quote_passage_uses_retained_png_and_spotlight_matte(
     )
     case = _Case(tmp_path)
     passage = BytesIO()
-    Image.new("RGB", (80, 50), "white").save(passage, "PNG")
+    Image.new("RGB", (80, 50), "white").save(passage, image_format)
     data = passage.getvalue()
     digest = hashlib.sha256(data).hexdigest()
     project, quote_id, revision, use = (_id(i) for i in range(901, 905))
@@ -773,7 +776,7 @@ def test_saved_quote_passage_uses_retained_png_and_spotlight_matte(
             "versionId": "kept-passage",
             "sha256": digest,
             "byteCount": len(data),
-            "mimeType": "image/png",
+            "mimeType": mime_type,
             "width": 80,
             "height": 50,
         },

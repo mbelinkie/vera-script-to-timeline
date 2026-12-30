@@ -12,7 +12,7 @@ export function quotePassageEvidence(box: QuoteBoxV2) {
   const { picture, rectangles } = passage;
   const { width, height, mimeType } = picture.original;
   if (picture.ownerKind !== "quote" || picture.ownerId !== box.researchQuoteId ||
-      picture.researchProjectId !== box.researchProjectId || mimeType !== "image/png" ||
+      picture.researchProjectId !== box.researchProjectId || !["image/png", "image/jpeg"].includes(mimeType) ||
       !rectangles.length || rectangles.some(rect => rect.x + rect.width > width || rect.y + rect.height > height)) return null;
   return { picture, rectangles, groupId: box.researchQuoteUseId };
 }

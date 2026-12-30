@@ -816,9 +816,10 @@ export function createResearchClient(options: {
     const response = await send(`${project}/sources/${quote.sourceId}/extension-captures?role=top`,
       "application/json", undefined, 10_000, stop, quote.itemId);
     const manifest: unknown = await abortable(response.json(), stop);
-    // Older Research returns the receipt array even when given the quote header.
+    // RS#1225 adds the quote-specific manifest. The older receipt array cannot
+    // identify the selected quote's passage.
     const asset = record(manifest) ? manifest.passagePicture : null;
-    if (!record(asset) || asset.state !== "available" || asset.mimeType !== "image/png" ||
+    if (!record(asset) || asset.state !== "available" ||
         typeof asset.path !== "string" || !asset.path.startsWith(project + "/")) return null;
     const original = readKeptOriginalAsset(asset);
     const path = new URL(asset.path, origin);
@@ -826,6 +827,7 @@ export function createResearchClient(options: {
     const extension = /^\/extension-captures\/([0-9a-f-]+)\/assets\/passage$/u.exec(relative);
     const strip = /^\/saved-pages\/([0-9a-f-]+)\/strips\/(?:0|[1-9][0-9]*)$/u.exec(relative);
     const pdf = new RegExp(`^/pdfs/${quote.sourceId}/pages/[1-9][0-9]*/picture$`, "u").test(relative);
+    if (original.mimeType !== "image/png" && !(strip && original.mimeType === "image/jpeg")) return null;
     const query = extension && validId(extension[1]) && validId(asset.revisionId)
       ? new URLSearchParams({ revisionId: asset.revisionId })
       : !extension && (validId(strip?.[1]) || pdf)

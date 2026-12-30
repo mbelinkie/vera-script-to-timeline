@@ -50,7 +50,7 @@ def quote_passage_revision(box: Json) -> Json:
         picture["ownerKind"] != "quote"
         or picture["ownerId"] != box["researchQuoteId"]
         or picture["researchProjectId"] != box["researchProjectId"]
-        or original["mimeType"] != "image/png"
+        or original["mimeType"] not in {"image/png", "image/jpeg"}
         or not rectangles
         or any(
             rect["x"] + rect["width"] > width or rect["y"] + rect["height"] > height

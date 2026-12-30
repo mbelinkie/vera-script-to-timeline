@@ -237,7 +237,7 @@ def _letters(index: int) -> str:
     return chr(ord("a") + index // 26) + chr(ord("a") + index % 26)
 
 
-def spotlight_files(event: Json, given: Json, page_png: bytes) -> dict[str, bytes]:
+def spotlight_files(event: Json, given: Json, raster: bytes) -> dict[str, bytes]:
     """Package paths and exact bytes: one picture per highlight state, one recipe."""
     spotlight = event["pageSpotlight"]
     states: list[list[str]] = []
@@ -247,7 +247,7 @@ def spotlight_files(event: Json, given: Json, page_png: bytes) -> dict[str, byte
     if len(states) > 26 * 26:
         raise SpotlightPackageError("a page has too many different highlights")
     stem = native_still_stem(event["eventId"])
-    with Image.open(BytesIO(page_png), formats=["PNG"]) as image:
+    with Image.open(BytesIO(raster), formats=["PNG", "JPEG"]) as image:
         page = image.convert("RGB")
     capture = given["revision"]["capture"]
     if page.size != (capture["width"], capture["height"]):
