@@ -478,6 +478,24 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#2494 accepts the writer's own offline typing before Join when the saved source is unchanged", async () => {
+    const h = await harness(["first row", "second paragraph"]);
+    const source = h.rowIds[1]!;
+    const writer = client();
+    const connection = await link(h.hub, h.projectId, h.editor, writer);
+    try {
+      await settle(connection);
+      connection.drop();
+      editRow(writer, source, text => text + " offline");
+      joinPrevious(writer, source);
+      await settle(await link(h.hub, h.projectId, h.editor, writer));
+      expect(writer.state).toBe("synced");
+      expect(writer.retainedRestoreDrafts).toEqual([]);
+      const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
+      expect(saved.activeDraft.blocks).toMatchObject([{ type: "section" }, { text: "first row\nsecond paragraph offline" }]);
+    } finally { await h.hub.close(); }
+  });
+
   it.each([true, false])("#2494 keeps typing after a repeated offline Join (offline insert first: %s)", async first => {
     const h = await harness(["first row", "second paragraph"]);
     const [target, source] = h.rowIds as [string, string];
