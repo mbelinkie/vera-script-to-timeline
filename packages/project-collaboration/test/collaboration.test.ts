@@ -509,6 +509,37 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it.each(["offline typo", "earlier typo", "replace punctuation"])("#2501 protects appends after Backspace (%s)", async scenario => {
+    const h = await harness(["one two three."]);
+    const row = h.rowIds[0]!, tail = randomUUID();
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      if (scenario !== "earlier typo") la.drop();
+      if (scenario !== "replace punctuation") editRow(a, row, text => text + "x");
+      editRow(a, row, text => text.slice(0, -1));
+      if (scenario === "earlier typo") {
+        await settle(la, lb);
+        la.drop();
+      }
+      editRow(a, row, text => text + (scenario === "replace punctuation" ? ". LIGHT-75." : " LIGHT-75."));
+      const doc = documentOf(b);
+      const split = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: row,
+        newRowId: tail, at: { beforeTokenId: narrationOf(b, row).tokens[1]!.id } });
+      expect(split.ok).toBe(true);
+      b.change(root => { root.document = split.document as unknown as JsonObject; });
+      await settle(lb);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
+      expect(saved.activeDraft.blocks.filter(block => block.type === "narration"))
+        .toMatchObject([{ id: row, text: "one" }, { id: tail, text: "two three." }]);
+      const original = a.retainedRestoreDrafts.at(-1)?.root.document as unknown as ScriptDocumentV2;
+      expect(original.activeDraft.blocks.find(block => block.id === row)).toMatchObject({ text: "one two three. LIGHT-75." });
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 merges an offline append after removal of punctuation", async () => {
     const h = await harness(["one two."]);
     const row = h.rowIds[0]!;

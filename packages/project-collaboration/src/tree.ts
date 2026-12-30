@@ -532,8 +532,14 @@ function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefin
     const text = findDraftRowText(doc, row.id as string);
     const anchor = text && characterKey(text, source.length - 1);
     if (anchor) doc.getMap("vera-splits").set(anchor, true);
+    // An append can follow a previously backspaced character past the visible end.
+    let last = text?._start;
+    while (last?.right) last = last.right;
+    if (last?.deleted) doc.getMap("vera-splits").set(idKey(last.lastId), true);
   }
 }
+
+const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
 
 type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
 /** Keep the precondition with the Undo bytes, including across reconnects.
@@ -555,17 +561,32 @@ export function staleJoinUndo(doc: Y.Doc, update: DecodedUpdate): boolean {
 }
 
 export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate): boolean {
+  const splits = doc.getMap("vera-splits");
+  if (!incoming && !splits.size) return false;
+  const backspaced = new Map<string, Y.Item>();
+  const intentional = new Set<string>();
+  for (const part of update.structs) {
+    if (!(part instanceof Y.Item)) continue;
+    if ((part.parent as unknown) === "vera-after-split" && part.parentSub) intentional.add(part.parentSub);
+    if (part.origin && !part.rightOrigin && Y.isDeleted(update.ds, part.id)) backspaced.set(idKey(part.lastId), part);
+  }
   return update.structs.some(item => {
     if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
-        item.rightOrigin || Y.isDeleted(update.ds, item.id) || Y.isDeleted(update.ds, item.origin) ||
-        item.origin.clock >= Y.getState(doc.store, item.origin.client)) return false;
+        item.rightOrigin || Y.isDeleted(update.ds, item.id)) return false;
     if (!incoming && item.id.clock < Y.getState(doc.store, item.id.client)) return false;
-    const key = `${item.origin.client}:${item.origin.clock}`;
-    if (incoming) return Y.isDeleted(incoming.ds, item.origin) && incoming.structs.some(marker =>
-      marker instanceof Y.Item && (marker.parent as unknown) === "vera-splits" && marker.parentSub === key);
-    return doc.getMap("vera-splits").has(key) && Y.getItem(doc.store, item.origin).deleted &&
-      !update.structs.some(marker => marker instanceof Y.Item && (marker.parent as unknown) === "vera-after-split" &&
-        marker.parentSub === `${item.id.client}:${item.id.clock}`);
+    // Follow a run of offline typos back to the shared end of the row.
+    let append = item;
+    while (append.origin && !intentional.has(idKey(append.id))) {
+      const key = idKey(append.origin);
+      if (incoming ? incoming.structs.some(marker => marker instanceof Y.Item &&
+          (marker.parent as unknown) === "vera-splits" && marker.parentSub === key)
+        : splits.has(key) && append.origin.clock < Y.getState(doc.store, append.origin.client) &&
+          Y.getItem(doc.store, append.origin).deleted) return true;
+      const earlier = backspaced.get(key);
+      if (!earlier || earlier.id.client !== append.id.client || earlier.id.clock >= append.id.clock) break;
+      append = earlier;
+    }
+    return false;
   });
 }
 
