@@ -1663,9 +1663,21 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
     await page.locator("[data-stash-btn]").click();
     const saved = page.locator(`[data-z44-research-id="${kept.id}"]`);
     await saved.waitFor();
-    await page.reload();
-    await page.locator('#next-frame[data-state="ready"]').waitFor();
-    await saved.waitFor();
+    // The editor's ready frame and the restored card, not the window load
+    // event for every incidental Library resource, are the reload contract.
+    // Keep the existing readiness timeout and require a successful navigation.
+    try {
+      expect((await page.reload({ waitUntil: "commit" }))?.status()).toBe(200);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await saved.waitFor();
+    } catch (error) {
+      console.error("#2518 reload pending paths:", [...pending]);
+      console.error("#2518 reload DOM:", await page.evaluate(() => ({
+        readyState: document.readyState, frame: document.querySelector("#next-frame")?.getAttribute("data-state"),
+        status: document.querySelector("#next-status")?.textContent?.slice(0, 200),
+      })).catch(() => null));
+      throw error;
+    }
     expect((await read()).stashResearchItems).toEqual([kept]);
     await caret(page, rows[0]!, 0, 6);
     const placeQuote = saved.getByRole("button", { name: "Place on selected words", exact: true });
