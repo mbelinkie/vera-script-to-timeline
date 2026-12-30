@@ -23,6 +23,8 @@ function checkWords(document: ScriptDocumentV2, expected: Sentence[], action: st
     return { id: row.id, text: row.text };
   }));
   assert.deepEqual(stash, parked, `${action} Stash: expected ${JSON.stringify(parked)}, got ${JSON.stringify(stash)}`);
+  assert.deepEqual((document.stashOutline ?? []).map(entry => entry.rowId), parked.map(row => row.id),
+    `${action}: Stash outline differs from the intended rows`);
   assert.deepEqual(actual, expected, `${action}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 }
 
@@ -228,12 +230,19 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
     await running.documents.createCheckpoint(projectId, owner, {
       checkpointId, clientMutationId: randomUUID(), name: "Opening", sourceRevision: start.revision,
     });
-    const verify = (action: string) => {
-      assert.deepEqual(documentOf(clients[0]), documentOf(clients[1]), "clients disagree");
+    const verify = (action: string, stored?: ScriptDocumentV2) => {
+      // Read the current clients, including any replacement after a reload.
+      // Establish agreement first so a wrong-row failure shows that even
+      // the saved, converged script can be wrong.
+      const left = documentOf(clients[0]), right = documentOf(clients[1]);
+      assert.deepEqual(left, right, `${action}: clients disagree`);
+      if (stored) assert.deepEqual(content(stored), content(left), `${action}: saved script differs`);
+      checkWords(left, draft, action, parked);
+      checkWords(right, draft, action, parked);
+      if (stored) checkWords(stored, draft, `${action} stored`, parked);
       for (const client of clients) {
         assert.equal(client.state, "synced", `${action}: ${client.failure ?? client.state}`);
         assert.equal(client.updateRefusals, 0);
-        checkWords(documentOf(client), draft, action, parked);
       }
     };
 
@@ -295,11 +304,9 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
         await sync();
         const status = await running.collaboration.flush(projectId);
         await sync();
-        if (status?.materialization === "current") {
-          const head = await running.documents.getDocument(projectId, owner);
-          assert.deepEqual(content(head.document), content(documentOf(alice)), "saved script differs");
-        } else if (!replay) console.error(step, status?.diagnostics);
-        verify(step);
+        const head = status?.materialization === "current" ? await running.documents.getDocument(projectId, owner) : undefined;
+        if (!head && !replay) console.error(step, status?.diagnostics);
+        verify(step, head?.document);
         assert.equal(status?.materialization, "current", JSON.stringify(status?.diagnostics));
         continue;
       }
@@ -437,15 +444,12 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
 
     const head = await saved();
     await sync();
-    verify("save");
-    checkWords(head.document, draft, "stored", parked);
-    assert.deepEqual(content(head.document), content(documentOf(clients[0])), "saved script differs");
+    verify("save", head.document);
     clients[0].destroy();
     clients[0] = create();
     links[0] = await connect(0);
     await sync();
-    verify("reload");
-    assert.deepEqual(content(head.document), content(documentOf(clients[0])), "reloaded script differs");
+    verify("reload", head.document);
   } finally {
     for (const client of clients) client.destroy();
     await running.hub.close();
