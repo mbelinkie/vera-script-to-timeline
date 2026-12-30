@@ -3,10 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   applyCommentOperationV2, createCommentStateV2, serializeCommentStateV2, deserializeCommentStateV2,
   compactCommentStateV2, reattachmentProofV2,
-  applyRowEditV2, createRowEditSessionV2, validateScriptDocumentV2,
+  applyRowEditV2, applyVisualSequenceEditV2, createRowEditSessionV2, validateScriptDocumentV2,
   type CommentAnchorV2, type CommentOperationV2, type CommentStateV2,
 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { boundPrimaryFixture } from "./issue-367-fixture.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 const actorId = "synthetic-actor-matthew";
@@ -878,6 +879,27 @@ it("replays one reattachment inverse across compaction without changing replies 
   const resolved = apply(redone, { id: "resolve", actorId: "peer", kind: "resolve", threadId: repair.threadId });
   const reopened = apply(resolved, { id: "reopen", actorId: "peer", kind: "reopen", threadId: repair.threadId });
   expect(applyCommentOperationV2(reopened, reopened.revision, { ...inverse, id: "late-undo" }).ok).toBe(false);
+});
+
+it("can reattach a replaced shot's discussion and undo back to Shot replaced", () => {
+  const { doc, row, slot } = boundPrimaryFixture();
+  if (slot.payload.kind !== "visual") throw new Error("Missing pinned clip");
+  const replacedShot = { blockId: row.id, slotId: slot.id, payloadId: slot.payload.payloadId };
+  const replacement = applyVisualSequenceEditV2(doc, row.primaryVisualSequence!.version, {
+    kind: "replace_research_clip", ...replacedShot, visualType: "need_to_find", newSlotId: id(901), newPayloadId: id(902),
+  });
+  expect(replacement.ok).toBe(true);
+  const created = apply(createCommentStateV2(doc), create({ kind: "card", blockId: row.id, cardId: slot.id }, 1));
+  const orphaned = apply(created, { id: "replace-shot", actorId, kind: "replace_document", document: replacement.document, replacedShot });
+  expect(orphaned.threads[0]!.attachment).toMatchObject({ status: "stale", replacedShotPayloadId: slot.payload.payloadId });
+  const repair = { id: "repair", actorId, kind: "reattach", threadId: "thread-1",
+    anchor: { kind: "card", blockId: row.id, cardId: id(901) } } as const;
+  const attached = apply(orphaned, { ...repair, reattachHistory: reattachmentProofV2(orphaned, repair)! });
+  expect(attached.threads[0]!.attachment).toMatchObject({ status: "attached", anchor: repair.anchor });
+  const undone = apply(attached, { id: "undo-repair", actorId, kind: "reattach_history", threadId: repair.threadId,
+    originalOperationId: repair.id, direction: "undo" });
+  expect(undone.threads[0]!.attachment).toEqual(orphaned.threads[0]!.attachment);
+  expect(deserializeCommentStateV2(serializeCommentStateV2(undone))).toEqual(undone);
 });
 
 it("keeps graphic overlay discussions on exact occurrences through removal, Undo, and reattachment history", () => {
