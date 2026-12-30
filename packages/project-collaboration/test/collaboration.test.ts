@@ -474,6 +474,35 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it.each(["caret", "start", "end"])("#2501 preserves typing at the %s during a repeated join", async position => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      lb.drop();
+      for (const writer of [b, a]) {
+        const doc = documentOf(writer);
+        const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+          { kind: "join_rows", rowId: source, direction: "previous", words: null });
+        expect(result.ok).toBe(true);
+        writer.change(root => { root.document = result.document as unknown as JsonObject; });
+      }
+      const expected = position === "caret" ? "first row\nnew second paragraph"
+        : position === "start" ? "new first row\nsecond paragraph" : "first row\nsecond paragraph new";
+      editRow(b, target, () => expected);
+      await settle(la);
+      await settle(la, await link(h.hub, h.projectId, h.editor, b));
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: expected }]);
+      }
+      expect([a.state, b.state]).toEqual(["synced", "synced"]);
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 preserves revisions made between two joins of the same rows", async () => {
     const h = await harness(["first row", "second paragraph"]);
     const [target, source] = h.rowIds as [string, string];

@@ -607,14 +607,23 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
   if (!(row instanceof Y.Map) || row.get("type") !== "narration" || row.get("text") !== text) return;
   const seeds: unknown = row.get(TOKEN_SEEDS);
   if (!(seeds instanceof Y.Map)) return;
-  const insert = item.content.str;
+  // Typing inside the moved paragraph splits the original insertion in
+  // document order. Its pieces still occupy consecutive client clocks.
+  let insert = item.content.str;
+  while (id.clock + insert.length < Y.getState(doc.store, id.client)) {
+    const piece = Y.getItem(doc.store, Y.createID(id.client, id.clock + insert.length));
+    if (!(piece instanceof Y.Item) || piece.parent !== text || piece.deleted ||
+        !(piece.content instanceof Y.ContentString) || piece.origin?.client !== id.client ||
+        piece.origin.clock !== piece.id.clock - 1) break;
+    insert += piece.content.str;
+  }
   const first = insert.search(/[^\s[\]]/u);
   if (first < 0) return;
   const seed = (offset: number): unknown => seeds.get(`${id.client}:${id.clock + offset}`);
   const tokenId = seed(first);
   if (typeof tokenId !== "string" || !isObject(previous) || !isObject(previous.activeDraft) ||
       !keyable(previous.activeDraft.blocks)) return;
-  const joins = doc.getMap<{ source: string; client: number; clock: number }>("vera-joins");
+  const joins = doc.getMap<{ source: string; client: number; clock: number; start: Y.ID }>("vera-joins");
   const key = derivedUuid(JSON.stringify([row.get("id"), tokenId, insert]));
   const prior = joins.get(key);
   const blocks = row.parent;
@@ -628,16 +637,33 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
     // The map keeps the deleted item's ID, including after Yjs collects its content.
     const removed = blocks._map.get(source.id);
     if (removed && removed.deleted && Y.isDeleted(deleted, removed.id))
-      joins.set(key, { source: source.id, client: removed.id.client, clock: removed.id.clock });
+      joins.set(key, { source: source.id, client: removed.id.client, clock: removed.id.clock, start: id });
     return;
   }
   const before = previous.activeDraft.blocks.find(block => block.id === row.get("id"));
   if (!before || typeof before.text !== "string") return;
-  const at = Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, id), doc);
+  const position = (start: Y.ID) =>
+    Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, start), doc);
+  const at = position(id);
   if (at?.type !== text) return;
   const live = text.toJSON();
-  if (live.slice(0, at.index) + live.slice(at.index + insert.length) === before.text)
+  if (live.slice(0, at.index) + live.slice(at.index + insert.length) === before.text) {
     text.delete(at.index, insert.length);
+    return;
+  }
+  // Keep the edited copy in place, including words typed at either edge.
+  // Only remove the first copy if its exact characters are still contiguous.
+  const firstCopy = prior.start && position(prior.start);
+  if (firstCopy?.type === text && live.slice(firstCopy.index, firstCopy.index + insert.length) === insert &&
+      characterKey(text, firstCopy.index) === idKey(prior.start) &&
+      characterKey(text, firstCopy.index + insert.length - 1) === idKey(Y.createID(prior.start.client, prior.start.clock + insert.length - 1))) {
+    text.delete(firstCopy.index, insert.length);
+    joins.set(key, { ...prior, start: id });
+  } else if (live.slice(at.index, at.index + insert.length) === insert) {
+    text.delete(at.index, insert.length);
+  } else {
+    throw new Error("Both copies of the joined paragraph changed.");
+  }
 }
 
 /** Observe the visible Draft row affected by the current Yjs transaction. */
