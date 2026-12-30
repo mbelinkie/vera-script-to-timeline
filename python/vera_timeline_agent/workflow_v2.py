@@ -26,6 +26,7 @@ from time import perf_counter
 from typing import Any, TypedDict, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
+from .build_problems import BuildProblemCode
 from .music_input import SOUND_LANES, highest_sound_lane
 from .ordinary_pdf_package import (
     NATIVE_REFUSAL,
@@ -63,7 +64,11 @@ from .resolve_studio_versions import (
 )
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_graphics_runtime import BadgeBuildCopy
-from .studio_spike import _project_settings, _still_source_frame_duration
+from .studio_spike import (
+    StudioSpikeError,
+    _project_settings,
+    _still_source_frame_duration,
+)
 from .transition_delivery_v2 import (
     TransitionRefusal,
     add_edge_wipes_to_otio,
@@ -183,6 +188,10 @@ _MARKER_COLORS = {
 
 class WorkflowV2Error(ValueError):
     """The pinned v2 handoff is invalid or cannot be delivered safely."""
+
+
+class PackageChangedError(WorkflowV2Error):
+    """An attested inventory or file no longer matches its check."""
 
 
 @dataclass(frozen=True)
@@ -308,12 +317,13 @@ def _hash_regular(path: Path, label: str) -> tuple[str, int]:
             digest.update(chunk)
             total += len(chunk)
         after = os.fstat(descriptor)
-        if (before.st_dev, before.st_ino, before.st_size) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-        ) or total != before.st_size:
-            raise WorkflowV2Error(f"{label} changed while it was hashed")
+        if (
+            before.st_size != after.st_size
+            or before.st_mtime_ns != after.st_mtime_ns
+            or before.st_ctime_ns != after.st_ctime_ns
+            or total != before.st_size
+        ):
+            raise PackageChangedError(f"{label} changed while it was hashed")
         return digest.hexdigest(), total
     finally:
         os.close(descriptor)
@@ -331,8 +341,8 @@ def _inventory(root: Path) -> list[dict[str, Any]]:
     for path in paths:
         try:
             info = path.lstat()
-        except OSError as error:
-            raise WorkflowV2Error("package changed during inventory") from error
+        except FileNotFoundError as error:
+            raise PackageChangedError("package changed during inventory") from error
         if stat.S_ISLNK(info.st_mode):
             raise WorkflowV2Error("package contains a symbolic link")
         if stat.S_ISDIR(info.st_mode):
@@ -348,7 +358,7 @@ def _inventory(root: Path) -> list[dict[str, Any]]:
             }
         )
     if not entries:
-        raise WorkflowV2Error("package is empty")
+        raise PackageChangedError("attested package is now empty")
     return entries
 
 
@@ -465,7 +475,7 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     absolute = _regular_absolute(path, "attestation", directory=False)
     payload = _read_regular(absolute, "attestation", max_bytes=16 * 1024 * 1024)
     if _digest(payload) != expected_sha256:
-        raise WorkflowV2Error("attestation digest mismatch")
+        raise PackageChangedError("attestation digest mismatch")
     value = _strict_object(payload, "attestation")
     _closed(value, ATTESTATION_KEYS, "attestation")
     if (
@@ -477,7 +487,12 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     root_value = value["packageDir"]
     if not isinstance(root_value, str) or not os.path.isabs(root_value):
         raise WorkflowV2Error("attestation packageDir must be absolute")
-    root = _regular_absolute(Path(root_value), "package", directory=True)
+    try:
+        root = _regular_absolute(Path(root_value), "package", directory=True)
+    except WorkflowV2Error as error:
+        if isinstance(error.__cause__, FileNotFoundError):
+            raise PackageChangedError("attested package is missing") from error
+        raise
     if str(root) != root_value or root == Path(root.anchor):
         raise WorkflowV2Error("attestation packageDir must be canonical and non-root")
     if absolute.is_relative_to(root):
@@ -551,7 +566,7 @@ def load_verified_package_v2(
             if entry["path"] in present or not entry["path"].startswith("Media/")
         ]
     if expected_inventory != inventory:
-        raise WorkflowV2Error("package inventory changed after verification")
+        raise PackageChangedError("package inventory changed after verification")
     # A missing file keeps its attested hash, which the receipt must also match.
     inventory_by_path = {entry["path"]: entry for entry in attested}
     receipt_rel = f"{build_relative}/package-verification.json"
@@ -693,7 +708,7 @@ def load_verified_package_v2(
         == "image"
     )
     if _inventory(root) != inventory:
-        raise WorkflowV2Error("package changed while it was being loaded")
+        raise PackageChangedError("package changed while it was being loaded")
     return VerifiedPackageV2(
         root,
         manifest,
@@ -4698,6 +4713,7 @@ def run_workflow_delivery_v2(
     }
     mutation_started = False
     stage = "package validation"
+    project_created = False
     observed_stage: str | None = None
     observed_at = 0.0
 
@@ -4928,7 +4944,7 @@ def run_workflow_delivery_v2(
                 "native music at this frame rate requires a measured Studio profile"
             )
         if resolve is None:
-            raise WorkflowV2Error("Resolve did not inject an API object")
+            raise RuntimeError("Resolve did not inject an API object")
         settings = _project_settings(timeline)
         # The decimal setting is only Resolve's API label. Keep the rational
         # clock for all timing, and check the open project's label in preflight.
@@ -4958,7 +4974,18 @@ def run_workflow_delivery_v2(
             result["refusal"] = unsupported_resolve_message(
                 edition, version, build, BUILD_IDENTITIES
             )
-            raise WorkflowV2Error(result["refusal"])
+            if edition == "free" or (
+                edition == "studio"
+                and version
+                and build is not None
+                and (
+                    getattr(connected, "suffix", "")
+                    or connected_identity not in BUILD_IDENTITIES
+                )
+            ):
+                result["reasonCode"] = BuildProblemCode.UNSUPPORTED_RESOLVE
+            # An unavailable connection does not establish the edition or build.
+            raise RuntimeError(result["refusal"])
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
@@ -5123,7 +5150,7 @@ def run_workflow_delivery_v2(
                 load_verified_package_v2(attestation_path, attestation_sha256)
                 != package
             ):
-                raise WorkflowV2Error("package changed during preflight")
+                raise PackageChangedError("package changed during preflight")
             result["status"] = "preflight_passed"
             result["message"] = "The immutable v2 package passed read-only preflight."
             if has_bar_removal_candidate and bar_removal_runtime_reason is not None:
@@ -5178,7 +5205,7 @@ def run_workflow_delivery_v2(
                 load_verified_package_v2(attestation_path, attestation_sha256)
                 != package
             ):
-                raise WorkflowV2Error("package changed before first native write")
+                raise PackageChangedError("package changed before first native write")
             if native_bound_path is not None and (
                 _digest(_read_regular(native_bound_path, "native import file"))
                 != native_bound_digest
@@ -5196,6 +5223,7 @@ def run_workflow_delivery_v2(
                 attestation["projectName"],
                 label="create project",
             )
+            project_created = True
             mutate(adapter.configure_project, settings, label="configure project")
         if (
             has_bar_removal_candidate
@@ -5347,7 +5375,9 @@ def run_workflow_delivery_v2(
             )
         stage = "final package validation"
         if load_verified_package_v2(attestation_path, attestation_sha256) != package:
-            raise WorkflowV2Error("package changed during native delivery or readback")
+            raise PackageChangedError(
+                "package changed during native delivery or readback"
+            )
         observe_next(None, succeeded=not discrepancies)
         result["discrepancies"] = list(discrepancies)
         result["verified"] = not discrepancies
@@ -5408,6 +5438,22 @@ def run_workflow_delivery_v2(
                 pass
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
+        if isinstance(error, (WorkflowV2Error, StudioSpikeError)):
+            if project_created or (
+                mutation_started
+                and existing_project is None
+                and "projectName" in result
+                and isinstance(adapter, AcceptedDeliveryAdapter)
+                and adapter.created_project_name == result["projectName"]
+            ):
+                result["reasonCode"] = BuildProblemCode.STOPPED_PARTWAY
+            elif not mutation_started:
+                if isinstance(error, PackageChangedError):
+                    result["reasonCode"] = BuildProblemCode.PACKAGE_CHANGED
+                elif "buildId" in result:
+                    result.setdefault(
+                        "reasonCode", BuildProblemCode.STOPPED_BEFORE_RESOLVE
+                    )
         result["failureType"] = type(error).__name__
         result["failureStage"] = stage
         result["message"] = (

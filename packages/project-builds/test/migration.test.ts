@@ -19,6 +19,7 @@ import {
   BUILD_REFUSALS_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
+  PARTIAL_PROJECT_NAME_MIGRATION, PARTIAL_PROJECT_NAME_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
   PROJECT_BUILDS_MIGRATION_DIGEST,
   UPDATE_APPLY_MIGRATION, UPDATE_APPLY_MIGRATION_DIGEST,
@@ -164,7 +165,12 @@ describe("forward-only checksum-pinned build schema", () => {
         "WHERE migration_name=$1", [UPDATE_APPLY_MIGRATION],
     );
     expect(updateReceipt.rows[0]?.checksum).toBe(UPDATE_APPLY_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 13);
+    const partialReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations " +
+        "WHERE migration_name=$1", [PARTIAL_PROJECT_NAME_MIGRATION],
+    );
+    expect(partialReceipt.rows[0]?.checksum).toBe(PARTIAL_PROJECT_NAME_MIGRATION_DIGEST);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(predecessorReceipts + 14);
   });
 
   it("adds production notes to an existing database without touching old builds", async () => {
@@ -178,6 +184,19 @@ describe("forward-only checksum-pinned build schema", () => {
     expect((await db.query("SELECT * FROM stt_build_submissions")).rows).toEqual([{ ...before, production_notes_json: null }]);
     await expect(db.query("UPDATE stt_build_submissions SET production_notes_json='[{}]' WHERE id=$1", [id]))
       .rejects.toThrow("append-only");
+  });
+
+  it("preserves a stopped job saved before the partial project name column existed", async () => {
+    const db = await migrated();
+    await db.exec("ALTER TABLE stt_build_dispatches DROP COLUMN partial_project_name");
+    await db.query("DELETE FROM vera_schema_migrations WHERE migration_name=$1", [PARTIAL_PROJECT_NAME_MIGRATION]);
+    const { actor, project } = await actorAndProject(db);
+    const job = await submission(db, project, actor);
+    await db.query("INSERT INTO stt_build_dispatches(project_id,job_id,status,reason_code) " +
+      "VALUES($1,$2,'waiting_reconcile','local_stage_unverified')", [project, job]);
+    await applyProjectBuildsMigration(db);
+    expect((await db.query("SELECT status,reason_code,partial_project_name FROM stt_build_dispatches WHERE job_id=$1", [job])).rows)
+      .toEqual([{ status: "waiting_reconcile", reason_code: "local_stage_unverified", partial_project_name: null }]);
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {
