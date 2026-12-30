@@ -550,6 +550,31 @@ export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string, inserted:
   doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text), removal: source?.parentSub ?? null });
 }
 
+// A visible character has the same ID on every replica. Keep runs instead
+// of the words, so the server can exclude typing still in this same update.
+function rowRuns(text: Y.Text): number[][] {
+  const runs: number[][] = [];
+  for (let item = text._start; item; item = item.right) {
+    if (!item.deleted && item.countable) runs.push([item.id.client, item.id.clock, item.length]);
+  }
+  return runs;
+}
+
+function matchesRow(doc: Y.Doc, text: Y.Text, runs: unknown): boolean {
+  if (!Array.isArray(runs)) return false;
+  let live = text._start, offset = 0;
+  for (const [client, clock, length] of runs as [number, number, number][]) {
+    const known = Math.min(length, Y.getState(doc.store, client) - clock);
+    for (let i = 0; i < known; i++) {
+      while (live && (live.deleted || !live.countable)) live = live.right;
+      if (!live || live.id.client !== client || live.id.clock + offset !== clock + i) return false;
+      if (++offset === live.length) { live = live.right; offset = 0; }
+    }
+  }
+  while (live && (live.deleted || !live.countable)) live = live.right;
+  return !live;
+}
+
 export function staleRowChange(doc: Y.Doc, update: DecodedUpdate): boolean {
   // A deleted map takes even unseen concurrent text with it. Compare the
   // source before applying the deletion, including a delete + offline Undo.
@@ -562,7 +587,7 @@ export function staleRowChange(doc: Y.Doc, update: DecodedUpdate): boolean {
     const row = findDraftRow(doc, guard.rowId);
     if (!row) continue; // A concurrent Join may already have moved this row.
     const text = row.get("text");
-    if (text instanceof Y.Text && derivedUuid(text.toJSON()) !== guard.revision) return true;
+    if (!(text instanceof Y.Text) || !matchesRow(doc, text, guard.runs)) return true;
     if (item.parentSub) checked.add(item.parentSub);
   }
   return update.structs.some(item => {
@@ -853,11 +878,13 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
   // Keep bundle metadata available when a concurrent update sends a row back
   // to a bundle that another update just emptied. Empty bundles are not shown.
   if (!shape.retainRemoved) {
-    for (const [id, row] of beforeById) if (!afterIds.has(id)) {
+    for (const id of beforeById.keys()) if (!afterIds.has(id)) {
       const doc = listMap.doc;
-      if (doc && shape.element === ROW && typeof row.text === "string") {
+      const row = listMap.get(prefix + id);
+      const text: unknown = shape.element === ROW && row instanceof Y.Map && row.get("text");
+      if (doc && text instanceof Y.Text) {
         const key = `${doc.clientID}:${Y.getState(doc.store, doc.clientID)}`;
-        doc.getMap("vera-remove-row").set(key, { rowId: id, revision: derivedUuid(row.text) });
+        doc.getMap("vera-remove-row").set(key, { rowId: id, runs: rowRuns(text) });
       }
       listMap.delete(prefix + id);
     }
