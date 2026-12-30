@@ -448,6 +448,32 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#2501 saves edits alongside a join undone during one disconnect", async () => {
+    const h = await harness(["first row", "second paragraph", "third"]);
+    const [target, source, other] = h.rowIds as [string, string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      la.drop();
+      const doc = documentOf(a);
+      const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+        { kind: "join_rows", rowId: source, direction: "previous", words: null });
+      expect(result.ok).toBe(true);
+      a.change(root => { root.document = result.document as unknown as JsonObject; });
+      expect(a.undoJoin(target, rowText(a, target))).toBe(true);
+      editRow(a, other, text => text + " saved");
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      for (const current of [documentOf(b), documentOf(a), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row" }, { id: source, text: "second paragraph" },
+            { id: other, text: "third saved" }]);
+      }
+      expect(a.retainedRestoreDrafts).toEqual([]);
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 preserves revisions made between two joins of the same rows", async () => {
     const h = await harness(["first row", "second paragraph"]);
     const [target, source] = h.rowIds as [string, string];

@@ -544,9 +544,9 @@ const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
 type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
 /** Keep the precondition with the Undo bytes, including across reconnects.
  * Outside ROOT_KEY so it never becomes a separate Undo step. */
-export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string): void {
+export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string, tail: Y.ID | null): void {
   const key = `${doc.clientID}:${Y.getState(doc.store, doc.clientID)}`;
-  doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text) });
+  doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text), tailClock: tail?.client === doc.clientID ? tail.clock : null });
 }
 
 export function staleJoinUndo(doc: Y.Doc, update: DecodedUpdate): boolean {
@@ -555,6 +555,10 @@ export function staleJoinUndo(doc: Y.Doc, update: DecodedUpdate): boolean {
         item.id.clock < Y.getState(doc.store, item.id.client)) return false;
     const guard: unknown = item.content.getContent()[0];
     if (!isObject(guard) || typeof guard.rowId !== "string") return true;
+    // A Join created and undone inside this batch never existed on the
+    // server. An already accepted Join still needs the revision check.
+    if (typeof guard.tailClock === "number" && guard.tailClock >= Y.getState(doc.store, item.id.client) &&
+        guard.tailClock < item.id.clock && Y.isDeleted(update.ds, Y.createID(item.id.client, guard.tailClock))) return false;
     const text = findDraftRowText(doc, guard.rowId);
     return !text || derivedUuid(text.toJSON()) !== guard.revision;
   });
