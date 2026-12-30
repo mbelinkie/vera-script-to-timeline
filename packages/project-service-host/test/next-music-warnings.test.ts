@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createMusicWarnings } from "../browser/next/music-warnings.js";
-import { parseMusicWarnings, describeMusicWarnings } from "../browser/next/music-warnings-model.js";
+import { parseMusicWarnings, describeMusicWarnings, type MusicWarningsView } from "../browser/next/music-warnings-model.js";
 
 const documentId = "12345678-1234-1234-1234-123456789abc";
 const buildId = "abcdef01-1234-1234-1234-123456789abc";
@@ -83,7 +83,7 @@ function controllerFixture() {
   // Deliberately ignore abort: the generation and access identity must still
   // prevent a late success or failure from replacing the current display.
   const request = (path: string, options: RequestInit) => new Promise<Response>(resolve => calls.push({ path, options, resolve }));
-  const draw = vi.fn(), clear = vi.fn();
+  const draw = vi.fn<(model: MusicWarningsView) => void>(), clear = vi.fn();
   const controller = createMusicWarnings({ projectId: documentId, headers: () => headers,
     access: () => access, saved: () => basis, request, draw, clear });
   return { controller, calls, draw, clear, setBasis: (next: typeof saved | null) => { basis = next; },

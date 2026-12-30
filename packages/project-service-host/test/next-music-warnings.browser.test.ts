@@ -79,7 +79,7 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
     });
     // Install before app.js captures fetch; hold only an explicitly armed read.
     await page.addInitScript(path => {
-      const original = window.fetch;
+      const original = window.fetch.bind(window);
       let heldReport: unknown;
       window.addEventListener("test-hold-warning", event => { heldReport = (event as CustomEvent).detail; });
       window.fetch = (input, init) => {
@@ -89,7 +89,7 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
           document.documentElement.dataset.testWarningHeld = "yes";
           return new Promise<Response>(resolve => window.addEventListener("test-release-warning", () => {
             const response = new Response();
-            response.json = async () => ({ report });
+            response.json = () => Promise.resolve({ report });
             resolve(response);
           }, { once: true }));
         }
