@@ -1,4 +1,4 @@
-import { quoteBackgroundPicture } from "./quote-passage.js";
+import { quoteBackgroundPicture } from "./next/quote-passage.js";
 import { mountSpellcheckMenu } from "./spellcheck-menu.js";
 import { createSpellcheckController } from "./spellcheck-controller.js";
 import pinnedLowerThird from "./ev24-lower-third-schema.js";

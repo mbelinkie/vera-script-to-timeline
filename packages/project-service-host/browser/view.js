@@ -1,4 +1,4 @@
-import { quoteBackgroundPicture, quotePassageFor } from "./quote-passage.js";
+import { quoteBackgroundPicture, quotePassageFor } from "./next/quote-passage.js";
 import { lowerThirdCard } from "./lower-third.js";
 import { canAddWallOfText, canPromoteWordless } from "./visual-only-actions.js";
 

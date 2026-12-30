@@ -1,4 +1,4 @@
-import { quotePassageFor } from "../quote-passage.js";
+import { quotePassageFor } from "./quote-passage.js";
 import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-camera-data.js";
 import { captureMoveRow } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";

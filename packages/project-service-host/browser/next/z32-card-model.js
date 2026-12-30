@@ -1,4 +1,4 @@
-import { quoteBackgroundPicture } from "../quote-passage.js";
+import { quoteBackgroundPicture } from "./quote-passage.js";
 import { captureStashCard } from "./z51-card-action-model.js";
 import { visualOrdinals, z32Kind } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
