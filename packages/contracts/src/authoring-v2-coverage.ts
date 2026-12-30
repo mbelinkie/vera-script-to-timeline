@@ -392,16 +392,17 @@ export function setOnCameraFramingV2(
   if (!isCoverageRefusalV2(layout) && !cutaway) {
     // The control sits on the whole passage the page shows, whatever slots store it.
     const runs = rowCameraRuns(layout);
-    const index = runs.findIndex(run => run.members.some(passage => passage.slot.id === slotId));
-    const clicked = runs[index];
-    let first = index, last = index;
-    if (clicked) {
-      while (runs[first - 1]?.framing === clicked.framing && runs[first - 1]!.end === runs[first]!.start) first--;
-      while (runs[last + 1]?.framing === clicked.framing && runs[last + 1]!.start === runs[last]!.end) last++;
+    const shown = new Set<CameraRun>();
+    for (const [index, run] of runs.entries()) {
+      // One slot can appear both before and after a cutaway.
+      if (!run.members.some(passage => passage.slot.id === slotId)) continue;
+      let first = index, last = index;
+      while (runs[first - 1]?.framing === run.framing && runs[first - 1]!.end === runs[first]!.start) first--;
+      while (runs[last + 1]?.framing === run.framing && runs[last + 1]!.start === runs[last]!.end) last++;
+      for (const adjacent of runs.slice(first, last + 1)) shown.add(adjacent);
     }
-    const shown = clicked ? runs.slice(first, last + 1) : [];
-    if (shown.length > 0 && shown.every((run) => run.framing === framing && run.chosen !== "vera")) return unchanged;
-    const passages = runs.map((run): Passage => runPassage(run, shown.includes(run) ? { framing, chosen: "hand" } : {}));
+    if (shown.size > 0 && [...shown].every((run) => run.framing === framing && run.chosen !== "vera")) return unchanged;
+    const passages = runs.map((run): Passage => runPassage(run, shown.has(run) ? { framing, chosen: "hand" } : {}));
     const slots = buildSlots(row, { ...layout, passages }, layout.visuals);
     if (!isCoverageRefusalV2(slots)) return outcome(sequence.slots, slots, [], []);
   } else if (onCameraFramingV2(target.payload) === framing && target.payload.framingBy !== "vera") {
