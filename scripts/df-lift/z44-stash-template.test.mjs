@@ -241,7 +241,7 @@ test("#2430 only exact verified preview buttons bypass inert listeners in a writ
     assert.equal(unavailable.hasAttribute("data-z44-readonly-content"), true);
     assert.match(unavailable.getAttribute("title"), /no verified Research version/);
     assert.equal(unavailable.hasAttribute("data-z44-unwired"), false);
-    assert.ok(root.querySelectorAll("[data-open]")[0].hasAttribute("data-z44-unwired"));
+    assert.equal(root.querySelectorAll("[data-open]")[0].hasAttribute("data-z44-unwired"), false);
     for (const role of ["producer", "viewer", "researcher"]) {
       const readonly = renderZ44Shell(dom, viewport, { ...saved, headerContext: { role } }, populated, role !== "producer");
       for (const marker of ["data-clipopen", "data-footthumb", "data-foottitle"]) {
@@ -279,7 +279,7 @@ test("only wired writable Stash triggers are connected; saved row provenance com
     const trigger = root.querySelectorAll("[data-more]")[0];
     assert.equal(trigger.hasAttribute("data-z44-unwired"), false);
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
-    const wired = ["data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"];
+    const wired = ["data-open", "data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"];
     for (const marker of wired) assert.equal(root.querySelectorAll("[" + marker + "]").length, 1, marker);
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.hasAttribute("data-z44-unwired"), !wired.some(marker => button.hasAttribute(marker)));
@@ -287,7 +287,7 @@ test("only wired writable Stash triggers are connected; saved row provenance com
     assert.equal(root.querySelectorAll("[data-r32from]")[0].textContent, "From Opening");
     const readonly = renderZ44Shell(dom, viewport, saved, populated, false);
     assert.ok(readonly.querySelectorAll("[data-more]")[0].hasAttribute("data-z44-unwired"));
-    for (const marker of ["data-addsec", "data-secmorest"]) {
+    for (const marker of ["data-open", "data-addsec", "data-secmorest"]) {
       assert.ok(readonly.querySelectorAll("[" + marker + "]")[0].hasAttribute("data-z44-unwired"), marker);
     }
     for (const role of ["viewer", "researcher"]) {

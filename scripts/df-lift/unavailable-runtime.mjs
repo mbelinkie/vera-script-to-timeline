@@ -100,6 +100,7 @@ export function collectUnavailable(root = document) {
       case "library.quote.place.no-capability": return ctrl("data-q30place");
       case "stash.add-section.read-only": return proof(button && has("data-addsec") && stash, fact("stash-writable", stash) === "false");
       case "stash.section-menu.read-only": return proof(button && has("data-secmorest") && stash, fact("stash-writable", stash) === "false");
+      case "stash.edit-item.read-only": return proof(button && has("data-open") && stash, fact("stash-writable", stash) === "false");
       case "stash.item-menu.read-only": return proof(button && has("data-more") && stash, fact("stash-writable", stash) === "false");
       case "comments.thread.no-controller": return ctrl("data-cmt-item");
       case "script.selection.comment.no-capability": return proof(button && attr("data-cmt-selbtn") === "comment" && selection, noComment);

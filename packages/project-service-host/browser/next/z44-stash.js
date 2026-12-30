@@ -126,7 +126,7 @@ export function z44Inert(root, writable = false, checklist = null) {
       control.setAttribute("aria-description", reason);
       continue;
     }
-    if (writable && ["data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"].some(marker => control.hasAttribute(marker))) {
+    if (writable && ["data-open", "data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"].some(marker => control.hasAttribute(marker))) {
       control.setAttribute("type", "button");
       if (control.hasAttribute("data-more") || control.hasAttribute("data-addnotemenu") || control.hasAttribute("data-secmorest")) control.setAttribute("aria-expanded", "false");
       continue;
@@ -137,7 +137,7 @@ export function z44Inert(root, writable = false, checklist = null) {
       "data-addsec": condition("stash.add-section.read-only"),
       "data-hidedone": condition("stash.hide-completed.no-controller"),
       "data-done": condition("stash.complete-item.no-controller"),
-      "data-open": debt("stash.edit-item"),
+      "data-open": condition("stash.edit-item.read-only"),
       "data-more": condition("stash.item-menu.read-only"),
       "data-sechead": condition("stash.section-fold.no-controller"),
       "data-secmorest": condition("stash.section-menu.read-only"),

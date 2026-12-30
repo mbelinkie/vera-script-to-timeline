@@ -251,3 +251,11 @@
 [data-df-family="z44-stash"][data-df-variant] [data-kind="row"]:not(:has(> [data-done])) > [data-sbox] {
   grid-column: 2 / 4;
 }
+
+/* Editing the compact note replaces only its text, not its attachment or outline. */
+[data-cmt-stash] [data-open][hidden] { display: none !important; }
+[data-cmt-stash] [data-z44-edit-note] { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+[data-cmt-stash] [data-z44-edit-note] textarea,
+[data-cmt-stash] [data-z44-edit-note] [role="status"] { flex-basis: 100%; }
+[data-cmt-stash] [data-z44-edit-note] [role="status"]:empty { display: none; }
+[data-cmt-stash] [data-z44-edit-note] button { font: inherit; cursor: pointer; }

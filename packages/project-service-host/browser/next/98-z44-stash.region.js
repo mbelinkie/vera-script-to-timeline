@@ -1,4 +1,5 @@
 import { putPendingRowBack } from "./z56-pending-stash.js";
+import { rehomeStashNoteEditor } from "./z57-stash-placement.js";
 import { mountStashAdd } from "./z44-stash-add.js";
 import { syncStashSize } from "./view-preferences.js";
 import * as header from "./z40-library-header.generated.js";
@@ -134,6 +135,7 @@ export default {
         else go();
       });
       ctx.requireSlot("sidePanel").append(nextTitle, next);
+      rehomeStashNoteEditor(ctx.edits, next);
       title?.remove();
       root?.remove();
       title = nextTitle;

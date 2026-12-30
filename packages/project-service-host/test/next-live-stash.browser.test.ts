@@ -1470,6 +1470,75 @@ it("#2268 confirms populated deletion even when folded, preserves nesting and ID
   });
 }, 90_000);
 
+it("#2270 opens saved note text and saved row text, saves or cancels, and undoes without moving either", async () => {
+  await studio(["Script stays", "Saved row text", "Group first", "Group second"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved(), sectionId = randomUUID(), note = narration("A saved note");
+    let model = start.document;
+    const commands: Parameters<typeof applyRowEditV2>[2][] = [
+      { kind: "create_stash_section", sectionId, title: "Ideas" },
+      { kind: "create_stash_note", row: note, bundleId: randomUUID(), sectionId, parentRowId: null, afterRowId: null },
+      { kind: "set_stash_completion", rowId: note.id, completed: true },
+      { kind: "stash_group_rows", rowIds: [rows[2]!, rows[3]!], bundleId: randomUUID(), groupId: randomUUID(), sectionId, parentRowId: null, afterRowId: note.id },
+    ];
+    for (const command of commands) {
+      const result = applyRowEditV2(model, model.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      model = result.document;
+    }
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: model });
+    const page = await open("owner", "&panel=stash");
+    const rowId = rows[1]!;
+    await stashRow(page, rowId);
+    const before = (await saved()).document;
+    const savedRow = async (id: string) => (await saved()).document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === id);
+    const body = (id: string) => page.locator('[data-cmt-stash] [data-open="' + id + '"]');
+    expect(await body(note.id).getAttribute("data-z44-unwired")).toBeNull();
+    await body(note.id).click();
+    const form = page.locator("[data-z44-edit-note]");
+    const input = form.getByRole("textbox");
+    expect(await input.inputValue()).toBe("A saved note");
+    await input.fill("Cancelled");
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await form.waitFor({ state: "detached" });
+    expect((await saved()).document).toEqual(before);
+    await body(note.id).press("Enter");
+    await input.fill("Edited [literal] note");
+    await form.getByRole("button", { name: "Save note" }).click();
+    await form.waitFor({ state: "detached" });
+    await expect.poll(() => savedRow(note.id)).toMatchObject({
+      id: note.id, text: "Edited [literal] note", plainDirection: true, stashChecklist: { completed: true, manualRevision: 1 },
+    });
+    expect((await saved()).document.stashOutline).toEqual(before.stashOutline);
+    expect((await saved()).document.activeDraft).toEqual(before.activeDraft);
+    await page.locator("[data-undo]").click();
+    await expect.poll(() => savedRow(note.id)).toEqual(before.stash?.flatMap(bundle => bundle.rows).find(row => row.id === note.id));
+    await body(rowId).click();
+    const editor = page.locator("dialog.stash-row-editor");
+    await editor.locator("[data-narration-editor]").first().press("End");
+    await page.keyboard.type(" revised");
+    await editor.locator(".stash-row-editor__save").click();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(() => savedRow(rowId)).toMatchObject({ id: rowId, text: "Saved row text revised" });
+    await body(rows[2]!).click();
+    await expect(editor.locator("[data-narration-editor]")).toHaveCount(2);
+    await editor.locator("[data-narration-editor]").first().press("End");
+    await page.keyboard.type(" revised");
+    await editor.locator(".stash-row-editor__save").click();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(() => savedRow(rows[2]!)).toMatchObject({ id: rows[2]!, text: "Group first revised" });
+    expect((await saved()).document.stashGroups).toEqual(before.stashGroups);
+    expect((await saved()).document.stashOutline).toEqual(before.stashOutline);
+    await page.reload({ waitUntil: "commit" });
+    await body(rowId).waitFor();
+    expect(await body(rowId).textContent()).toContain("Saved row text revised");
+    const viewer = await open("viewer", "&panel=stash");
+    expect(await viewer.locator("[data-cmt-stash] [data-open]").count()).toBe(0);
+    expect(await viewer.locator("[data-z44-readonly-content]").count()).toBeGreaterThanOrEqual(2);
+  });
+}, 90_000);
+
 it("#2269 completes and reopens saved notes, filters without deleting, reloads, undoes and refuses viewer edits", async () => {
   await studio(["Script stays"], async ({ h, open, errors }) => {
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
