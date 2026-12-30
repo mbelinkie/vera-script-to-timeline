@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { caret, narration, savedTexts, shows, status, studio, type Fixture } from "./next-live-studio.js";
 
-// #2503: the real service accepts a merge whose Stash still lists a deleted row.
+// #2503: reproduce a persisted merge from before #2501 blocked new orphaned Stash entries.
 // The saved revision is intact, but even an ordinary typing command now fails.
 async function breakStash(h: Fixture) {
   const service = new ProjectCollaborationService(h.pool, h.auth, h.documents);
@@ -14,10 +14,12 @@ async function breakStash(h: Fixture) {
   try {
     const doc = new Y.Doc();
     Y.applyUpdate(doc, await service.encodeState(h.projectId));
-    const vector = Y.encodeStateVector(doc), before = readRoot(doc), after = structuredClone(before);
+    const before = readRoot(doc), after = structuredClone(before);
     (after.document as JsonObject).stashOutline = [{ rowId: randomUUID(), kind: "row", sectionId: null, parentRowId: null }];
     doc.transact(() => applyRootChange(doc, before, after));
-    const live = await service.applyUpdate(h.projectId, owner, writeSessionId!, Y.encodeStateAsUpdate(doc, vector), 0);
+    await h.db.query("UPDATE stt_live_heads SET state_base64=$2, live_sequence=live_sequence+1," +
+      " materialization='pending' WHERE project_id=$1", [h.projectId, Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")]);
+    const live = (await service.flush(h.projectId))!;
     expect(live.materialization).toBe("unstorable");
     expect(live.diagnostics).toContainEqual(expect.objectContaining({ code: "ROW_REFERENCE_INVALID" }));
     return live;
@@ -109,9 +111,10 @@ it("#2503 a Producer restores over an unstorable Stash, keeps refused words and 
     const head = await h.documents.putDocument(h.projectId, owner, {
       expectedRevision: before.revision, clientMutationId: randomUUID(), document: changed });
     const live = await breakStash(h);
-    const attempt = (who: string, liveSequence: number) => h.request(
+    const attempt = async (who: string, liveSequence: number) => h.request(
       `/authoring/projects/${h.projectId}/checkpoints/${checkpointId}/restore`, who, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json",
+          "X-VERA-Write-Session": await h.auth.openWriteSession(h.projectId, h.actors[who]!) },
         body: JSON.stringify({ expectedRevision: head.revision, clientMutationId: randomUUID(),
           liveHead: { digest: head.digest, liveSequence } }),
       });
