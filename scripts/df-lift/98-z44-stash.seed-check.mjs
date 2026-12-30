@@ -55,7 +55,7 @@ const note = locator => locator.evaluate(node => {
 
 // Unwired controls retain r36's focus order and unavailable indication. #2267
 // connects the add controls without changing their resting shape or saving a draft on cancel.
-async function assertInert(root, page) {
+async function assertInert(root, page, { empty = false } = {}) {
   const before = await root.innerHTML();
   const url = page.url();
   const state = () => root.locator("input").evaluateAll(nodes => nodes.map(input => ({
@@ -65,6 +65,7 @@ async function assertInert(root, page) {
   assert.ok(triggers.every(([unwired, expanded]) => !unwired && expanded === "false"));
   assert.ok(inputs.length >= 2);
   assert.ok(inputs.every(input => !input.disabled));
+  assert.equal(await root.locator("[data-hidedone]").count(), 1);
   for (const control of await root.locator("[data-hidedone], [data-done]").all()) {
     assert.equal(await control.getAttribute("data-z44-unwired"), null);
     assert.equal(await control.getAttribute("data-unavailable-control"), null);
@@ -73,7 +74,10 @@ async function assertInert(root, page) {
   const controls = await root.locator("button[data-z44-unwired], input[data-z44-unwired]").evaluateAll(nodes => nodes.map(node => ({
     unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
     tabIndex: node.tabIndex, type: node.getAttribute("type") })));
-  assert.ok(controls.length);
+  // #2269 wires the last unavailable control in the empty Stash. The
+  // populated seed still has inert controls whose behavior must be checked.
+  if (empty) assert.equal(controls.length, 0, "empty Stash has no unavailable controls");
+  else assert.ok(controls.length, "populated Stash retains its unavailable controls");
   for (const control of controls) {
     assert.equal(control.unwired, true);
     assert.equal(control.ariaDisabled, null);
@@ -310,7 +314,7 @@ export default {
       assert.match(await root.locator("[data-empty]").innerText(), /Stash is empty/);
       assert.equal(await root.locator("[data-sitem]").count(), 0);
       await assertHeader(next, viewport);
-      await assertInert(root, next);
+      await assertInert(root, next, { empty: true });
       await assertLiveSize(root, next);
       assert.deepEqual(await receipt(next), emptySaved);
       await assertClose(next, emptySaved);
