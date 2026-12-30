@@ -72,7 +72,7 @@ it("detects the right sentences in the wrong rows even when their reading order 
     checkWords(documentOf(client), expected, "before");
     editRow(client, first, () => "second sentence");
     editRow(client, second, () => "first sentence");
-    structural(client, { kind: "move_rows", rowIds: [second], destination: {
+    applyCommand(client, { kind: "move_rows", rowIds: [second], destination: {
       sectionId: h.document.activeDraft.blocks[0]!.id, afterRowId: null, beforeRowId: first,
     } });
     await settle(connection);
@@ -167,16 +167,16 @@ function replace(client: CollaborationClient, row: number, at: number, word: str
   const start = word === null && last ? tokens[at - 1]!.endOffset : tokens[at]?.startOffset ?? text.length;
   const end = word === null ? tokens[at + 1]?.startOffset ?? text.length : start;
   const insertedText = word === null ? "" : at === tokens.length ? " " + word : word + " ";
-  client.change(root => {
-    const document = root.document as unknown as ScriptDocumentV2;
-    const block = document.activeDraft.blocks.find(item => item.id === id)!;
-    assert.ok(block.type === "narration");
-    block.text = text.slice(0, start) + insertedText + text.slice(end);
-    block.version++;
-  }, { rowId: id, startOffset: start, endOffset: end, insertedText });
+  applyCommand(client, { kind: "edit_narration_text", rowId: id, startOffset: start, endOffset: end, insertedText, editId: randomUUID() });
 }
 
-function structural(client: CollaborationClient, command: RowEditCommandV2) {
+function append(client: CollaborationClient, row: number, insertedText: string) {
+  const { id, text } = rows(client)[row]!;
+  applyCommand(client, { kind: "edit_narration_text", rowId: id, startOffset: text.length, endOffset: text.length,
+    insertedText, editId: randomUUID() });
+}
+
+function applyCommand(client: CollaborationClient, command: RowEditCommandV2) {
   const doc = documentOf(client);
   const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0, command);
   // A whole-row join into the previous row would remove this return point.
@@ -190,7 +190,10 @@ function structural(client: CollaborationClient, command: RowEditCommandV2) {
     }
   }
   assert.ok(result.ok, JSON.stringify(result.diagnostics));
-  client.change(root => { root.document = result.document as unknown as JsonObject; });
+  // The writer reconciles word-anchored visuals with the text edit before
+  // committing the precise splice to Yjs. Raw text assignment skips that.
+  client.change(root => { root.document = result.document as unknown as JsonObject; },
+    command.kind === "edit_narration_text" ? command : undefined);
   return true;
 }
 
@@ -267,7 +270,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
         const [alice, bob] = clients;
         switch (step) {
           case "Bob adds a sentence":
-            editRow(bob, draft[1]!.id, text => text + ". Bob was here.");
+            append(bob, 1, ". Bob was here.");
             draft[1]!.text += ". Bob was here.";
             break;
           case "Alice undoes split":
@@ -278,7 +281,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
           case "Alice goes offline and appends LIGHT-75":
             links[0]!.drop();
             offline = true;
-            editRow(alice, draft[0]!.id, text => text + ". LIGHT-75.");
+            append(alice, 0, ". LIGHT-75.");
             checkWords(documentOf(alice), [{ id: draft[0]!.id, text: initial[0] + ". LIGHT-75." }, ...draft.slice(1)], step);
             continue;
           case "Alice reconnects":
@@ -289,7 +292,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
             draft[1]!.text += ". LIGHT-75.";
             break;
           case "Bob appends BELL-76":
-            editRow(bob, draft[0]!.id, text => text + ". BELL-76.");
+            append(bob, 0, ". BELL-76.");
             draft[0]!.text += ". BELL-76.";
             break;
           case "Alice undoes join": {
@@ -341,7 +344,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
         }
         case "split": {
           const newRowId = randomUUID();
-          structural(client, { kind: "split_row", rowId, newRowId, at: { beforeTokenId: blocks[row]!.tokens[at]!.id } });
+          applyCommand(client, { kind: "split_row", rowId, newRowId, at: { beforeTokenId: blocks[row]!.tokens[at]!.id } });
           const parts = sentence.text.split(/(\s+)/u);
           draft.splice(row + 1, 0, { id: newRowId, text: parts.slice(at * 2).join("") });
           sentence.text = parts.slice(0, at * 2 - 1).join("");
@@ -349,14 +352,14 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
         }
         case "join": {
           const source = Math.max(row, 1);
-          if (structural(client, { kind: "join_rows", rowId: blocks[source]!.id, direction: "previous", words: null })) {
+          if (applyCommand(client, { kind: "join_rows", rowId: blocks[source]!.id, direction: "previous", words: null })) {
             draft[source - 1]!.text += "\n" + draft.splice(source, 1)[0]!.text;
           }
           break;
         }
         case "move": {
           const first = row !== 0;
-          structural(client, { kind: "move_rows", rowIds: [rowId], destination: { sectionId,
+          applyCommand(client, { kind: "move_rows", rowIds: [rowId], destination: { sectionId,
             afterRowId: first ? null : blocks.at(-1)!.id, beforeRowId: first ? blocks[0]!.id : null } });
           draft.splice(row, 1);
           draft.splice(first ? 0 : draft.length, 0, sentence);
@@ -514,6 +517,10 @@ if (process.env.VERA_EDIT_RUNS) {
 
 it("keeps both sides of a refused join at a Stash return point", async () => {
   await runSeed(42);
+}, 15_000);
+
+it("can join again after deleting the first word of a joined paragraph", async () => {
+  await runSeed(252);
 }, 15_000);
 
 it("preserves both writers' words through seeded live editing", async () => {
