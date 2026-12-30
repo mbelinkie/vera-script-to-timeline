@@ -397,15 +397,6 @@
       ]
     },
     {
-      "id": "header.research",
-      "area": "header-navigation",
-      "control": "Switch to Research",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2460",
-      "sites": [
-        "z10-header.js#renderHeader"
-      ]
-    },
-    {
       "id": "header.toolbar.build",
       "area": "script-toolbar",
       "control": "Build",
@@ -646,15 +637,6 @@
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
       "sites": [
         "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "script.picker.open-research",
-      "area": "cards-clips",
-      "control": "Open in VERA Research, in the Add visual picker",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2460",
-      "sites": [
-        "z51-library-picker.js#refresh"
       ]
     }
   ],
