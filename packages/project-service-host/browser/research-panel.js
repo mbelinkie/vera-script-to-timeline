@@ -1508,18 +1508,22 @@ function boundInterval(owner) {
   return { min: b.loggedStartFrame, max: b.loggedEndFrame, start: s.startFrame, end: s.startFrame + s.durationFrames };
 }
 
-const mediaUnavailable = error => {
+const mediaUnavailable = (error, plain = false) => {
   switch (error?.body?.error) {
     case "relink_required": return "Relink the original in Research before use.";
     case "research_media_missing": return "Verified media is missing. Prepare media or restore the cut, then reopen this footage.";
     case "research_media_unconfigured": return "Verified media is unavailable for this project.";
-    case "research_media_changed":
-    case "research_pin_changed": return "The Research cut changed. Resolve the saved footage before playing it.";
+    case "research_pin_changed":
+      if (plain) return "This Research clip changed. Your placed version is still saved.";
+      return "The Research cut changed. Resolve the saved footage before playing it.";
+    case "research_media_changed": return "The Research cut changed. Resolve the saved footage before playing it.";
     case "research_media_stale": return "The saved script changed. Reopen this footage.";
     default: return error?.status === 403 ? "You do not have access to this footage."
       : "Verified playback is unavailable for this footage.";
   }
 };
+
+export const plainPreviewUnavailable = error => mediaUnavailable(error, true);
 
 export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt, findCard, onClose, onProposal, canTrim }) {
   const find = name => root.querySelector(`[data-occurrence-${name}]`);
@@ -1979,8 +1983,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       await player.load(action, bounds, descriptor?.sourceFrameMap.decodedPackageFrameRate, frame);
     } catch (error) {
       if (selected === target && basis === savedBasis) {
-        status.textContent = plain && error?.body?.error === "research_pin_changed" ?
-          "This Research clip changed. Your placed version is still saved." : mediaUnavailable(error);
+        status.textContent = mediaUnavailable(error, Boolean(plain));
       }
     } finally {
       if (stepping !== null && frameRequest === stepping) {

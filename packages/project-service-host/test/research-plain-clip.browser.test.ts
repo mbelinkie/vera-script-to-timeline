@@ -138,6 +138,36 @@ it("shows plain Research metadata and reports missing or changed local previews 
   }
 });
 
+it("shows each plain clip's title and times on the pending Sorting Stash card", async () => {
+  const bundle = await build({ bundle: true, write: false, format: "esm", stdin: {
+    resolveDir: fileURLToPath(new URL("../browser", import.meta.url)),
+    contents: `export { renderPendingStash } from ${browserFile("next/z56-pending-stash.js")};`,
+  } });
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const player = { ...plainPlayerClip(), title: "Hand-marked harbor" };
+    const rows = [plainOccurrence(800400), plainOccurrence(800500, player)];
+    await page.evaluate(`(async () => {
+      const url = URL.createObjectURL(new Blob([${JSON.stringify(bundle.outputFiles[0]!.text)}], { type: "text/javascript" }));
+      try {
+        const { renderPendingStash } = await import(url);
+        const rows = ${JSON.stringify(rows)};
+        document.body.append(renderPendingStash(document, {
+          document: { stash: [{ id: "pending", rows }] },
+          pendingOut: [{ bundleId: "pending", rowIds: rows.map(row => row.id) }],
+        }, false));
+      } finally { URL.revokeObjectURL(url); }
+    })()`);
+    expect(await page.locator("[data-z56-pending-text]").allTextContents()).toEqual([
+      "Boats leave · 1.000–2.500 s · Boats leave the harbor.",
+      "Hand-marked harbor · 0.000–0.900 s",
+    ]);
+  } finally {
+    await browser.close();
+  }
+});
+
 it("places each plain clip through the host, reloads it in a fresh tab, and undoes it once", async () => {
   const { doc } = researchStashFixture(false);
   const anchor = narration("Start the script here");
@@ -199,7 +229,7 @@ it("places each plain clip through the host, reloads it in a fresh tab, and undo
   }
 }, 60_000);
 
-it("plays a stored local preview from classic Stash and shows relink when it is absent", async () => {
+it.each(["classic", "rebuilt"])("plays a stored local preview from %s Stash and shows relink when it is absent", async (editor) => {
   const { doc } = researchStashFixture(false);
   const stashed = plainOccurrence(800300);
   const pin = plainLibraryClip();
@@ -227,12 +257,20 @@ it("plays a stored local preview from classic Stash and shows relink when it is 
     await context.addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11),
       url: h.origin, httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage();
-    await page.goto(h.origin + "/classic?project=" + h.projectId);
-    await page.locator("#open-stash").click();
-    const preview = page.locator(`[data-stash-row-id="${stashed.id}"]`).getByRole("button", { name: "Preview clip" });
-    await preview.click();
-    const panel = page.locator("#occurrence-footage");
+    const classic = editor === "classic";
+    await page.goto(h.origin + (classic ? "/classic?project=" : "/?project=") + h.projectId + (classic ? "" : "&panel=stash"));
+    if (classic) await page.locator("#open-stash").click();
+    const opener = classic ? page.locator(`[data-stash-row-id="${stashed.id}"]`).getByRole("button", { name: "Preview clip" })
+      : page.locator(`[data-cmt-stash] [data-more="${stashed.id}"]`);
+    const open = async () => {
+      await opener.click();
+      if (!classic) await page.locator("[data-smenu] [data-sact=open]").click();
+    };
+    await open();
+    const panel = page.locator(classic ? "#occurrence-footage" : "[data-z55-stash-player]");
     const play = panel.getByRole("button", { name: "Play source preview" });
+    expect(await play.isVisible()).toBe(true);
+    if (!classic) expect(await panel.locator("[data-footage-preview-title]").textContent()).toBe(pin.title);
     const [playback] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/authoring/research-media")),
       play.click(),
@@ -240,11 +278,11 @@ it("plays a stored local preview from classic Stash and shows relink when it is 
     expect(playback.status()).toBe(200);
     await expect.poll(() => panel.locator("video").evaluate(video => (video as HTMLVideoElement).currentTime))
       .toBeGreaterThan(0);
-    await panel.getByRole("button", { name: "Close occurrence footage" }).click();
-    expect(await preview.evaluate(button => button === document.activeElement)).toBe(true);
-    await preview.click();
+    await panel.getByRole("button", { name: classic ? "Close occurrence footage" : "Close the clip player" }).click();
+    expect(await opener.evaluate(button => button === document.activeElement)).toBe(true);
+    await open();
     await play.click();
-    await expect.poll(() => panel.locator("[data-occurrence-player-status]").textContent())
+    await expect.poll(() => panel.locator(classic ? "[data-occurrence-player-status]" : "[data-footage-player-status]").textContent())
       .toBe("Relink the original in Research before use.");
     expect(previewReads).toBe(2);
   } finally {
