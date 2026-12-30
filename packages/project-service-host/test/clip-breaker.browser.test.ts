@@ -358,8 +358,10 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
               expect(geometry).toEqual({ width: 456, padding: "28px", gap: "14px",
                 fits: true, sectionsFit: true, sectionsSeparate: true, statsFit: true, actionsFit: true });
               expect(await card.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s. 1 row, est. 4 min 48 s runtime.");
-              expect(await card.locator("[data-cb-final-score]").innerText()).toBe("0");
-              expect(await card.locator("[data-cb-final-best]").innerText()).toBe("0");
+              const score = await dialog.locator("[data-cb-score]").innerText();
+              expect(Number(score.replaceAll(",", ""))).toBeGreaterThan(0);
+              expect(await card.locator("[data-cb-final-score]").innerText()).toBe(score);
+              expect(await card.locator("[data-cb-final-best]").innerText()).toBe(score + " new");
               expect(await card.locator("[data-cb-final-level]").innerText()).toBe("Level 1");
             }
             await page.keyboard.press("Escape");
