@@ -1476,7 +1476,7 @@ it("#2268 confirms populated deletion even when folded, preserves nesting and ID
 }, 90_000);
 
 it("#2269 completes and reopens saved notes, filters without deleting, reloads, undoes and refuses viewer edits", async () => {
-  await studio(["Script stays"], async ({ h, open, errors }) => {
+  await sharedStudio(["Script stays"], async ({ h, open, errors }) => {
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
     const start = await saved(), sectionId = randomUUID();
     const parent = narration("Parent idea"), child = narration("Child idea"), loose = narration("Loose idea");
@@ -1564,7 +1564,7 @@ it("#2269 completes and reopens saved notes, filters without deleting, reloads, 
 
 it("#2269 standalone logged clip completion preserves the clip identity and source", async () => {
   const f = await researchRangeFixture({ signedIn: true });
-  const browser = await chromium.launch();
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
     await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11),
