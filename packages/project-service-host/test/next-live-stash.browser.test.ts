@@ -1522,7 +1522,7 @@ it("#2270 opens saved note text and saved row text, saves or cancels, and undoes
     await editor.waitFor({ state: "detached" });
     await expect.poll(() => savedRow(rowId)).toMatchObject({ id: rowId, text: "Saved row text revised" });
     await body(rows[2]!).click();
-    await expect(editor.locator("[data-narration-editor]")).toHaveCount(2);
+    await expect.poll(() => editor.locator("[data-narration-editor]").count()).toBe(2);
     await editor.locator("[data-narration-editor]").first().press("End");
     await page.keyboard.type(" revised");
     await editor.locator(".stash-row-editor__save").click();
