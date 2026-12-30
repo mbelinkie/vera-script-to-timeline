@@ -5,7 +5,7 @@ import { applyRowEditV2, type RowEditCommandV2 } from "@vera/contracts/authoring
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { expect, it, vi } from "vitest";
 
-import { CollaborationClient } from "../src/client.js";
+import { CollaborationClient, type RetainedRestoreDraft } from "../src/client.js";
 import { decodeMessage } from "../src/protocol.js";
 import type { JsonObject } from "../src/tree.js";
 import { editRow, harness, link, server, settle } from "./helpers.js";
@@ -16,20 +16,46 @@ function documentOf(client: CollaborationClient) {
 
 type Sentence = { id: string; text: string };
 
+class WordMismatch extends Error {
+  constructor(readonly check: string, readonly difference: string, expected: Sentence[], actual: Sentence[]) {
+    super(`${check}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+function compareRows(actual: Sentence[], expected: Sentence[], check: string) {
+  if (actual.length === expected.length && actual.every((row, i) =>
+    row.id === expected[i]!.id && row.text === expected[i]!.text)) return;
+
+  const balance = new Map<string, number>();
+  const count = (rows: Sentence[], sign: number) => {
+    for (const row of rows) for (const word of row.text.split(/\s+/u)) {
+      balance.set(word, (balance.get(word) ?? 0) + sign);
+    }
+  };
+  count(expected, 1);
+  count(actual, -1);
+  const missing = [...balance.values()].some(n => n > 0);
+  const extra = [...balance.values()].some(n => n < 0);
+  const words = (rows: Sentence[]) => rows.map(row => row.text).join(" ").replace(/\s+/gu, " ");
+  const difference = missing ? extra ? "replaced" : "missing" : extra ? "extra" :
+    words(expected) !== words(actual) ? "reordered" : "placement";
+  throw new WordMismatch(check, difference, expected, actual);
+}
+
 function checkWords(document: ScriptDocumentV2, expected: Sentence[], action: string, parked: Sentence[] = []) {
   const actual = document.activeDraft.blocks.flatMap(row => row.type === "narration" ? [{ id: row.id, text: row.text }] : []);
   const stash = (document.stash ?? []).flatMap(bundle => bundle.rows.map(row => {
     assert.ok(row.type === "narration");
     return { id: row.id, text: row.text };
   }));
-  assert.deepEqual(stash, parked, `${action} Stash: expected ${JSON.stringify(parked)}, got ${JSON.stringify(stash)}`);
+  compareRows(stash, parked, `${action} Stash`);
   assert.deepEqual((document.stashOutline ?? []).map(entry => entry.rowId), parked.map(row => row.id),
     `${action}: Stash outline differs from the intended rows`);
-  assert.deepEqual(actual, expected, `${action}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  compareRows(actual, expected, action);
 }
 
 // Corrupt real edits deliberately. Convergence alone would accept these mistakes.
-it.each(["drop", "double", "peer Undo", "reorder"])("detects %s", async fault => {
+it.each(["drop", "double", "reorder"])("detects %s", async fault => {
   const h = await harness(["start"]);
   const a = new CollaborationClient(), b = new CollaborationClient();
   try {
@@ -43,15 +69,8 @@ it.each(["drop", "double", "peer Undo", "reorder"])("detects %s", async fault =>
     await settle(left, right);
     const expected = { id: row, text: "start mine theirs" };
     checkWords(documentOf(a), [expected], "typing");
-    if (fault === "peer Undo") {
-      a.undo();
-      expected.text = "start theirs";
-      checkWords(documentOf(a), [expected], "Undo");
-      editRow(a, row, () => "start");
-    } else {
-      editRow(a, row, () => fault === "drop" ? "start mine" :
-        fault === "double" ? "start mine theirs theirs" : "start theirs mine");
-    }
+    editRow(a, row, () => fault === "drop" ? "start mine" :
+      fault === "double" ? "start mine theirs theirs" : "start theirs mine");
     await settle(left, right);
     expect(() => checkWords(documentOf(b), [expected], fault)).toThrow(`${fault}: expected`);
   } finally {
@@ -88,7 +107,7 @@ it("detects the right sentences in the wrong rows even when their reading order 
 // Row and word offsets refer to the current script, never random database IDs.
 type Gesture = {
   kind: "type" | "same" | "different" | "delete" | "split" | "join" | "move" | "stash" | "unstash" |
-    "undo" | "redo" | "offline" | "reload" | "duplicate" | "restart" | "checkpoint";
+    "undo" | "redo" | "offline" | "reload" | "duplicate" | "restart" | "checkpoint" | "refused" | "lostAck";
   by: 0 | 1;
   row: number;
   at: number;
@@ -205,7 +224,12 @@ function content(doc: ScriptDocumentV2) {
   return copy;
 }
 
-async function session(seed: number, trace: Step[], replay?: Step[]) {
+it("detects an Undo that captures the peer's insertion too", async () => {
+  const undo: Gesture = { kind: "undo", by: 0, row: 0, at: 1, id: 7 };
+  await expect(session(1, [], [undo], true)).rejects.toThrow(/undo: expected .*bob7.*got .*one two three"/u);
+}, 15_000);
+
+async function session(seed: number, trace: Step[], replay?: Step[], capturePeer = false) {
   const options = { materializeDelayMs: 60_000 };
   const opening = openings.get(seed) ?? [];
   const initial = [opening.length ? "could explain and the caretaker wrote every answer" : "one two three",
@@ -213,9 +237,14 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
   const h = await harness(initial, options);
   const { projectId, owner, editor } = h;
   let running = h as ReturnType<typeof server>;
-  const create = () => new CollaborationClient({ undoCaptureMs: 0 });
+  const keptDrafts: RetainedRestoreDraft[] = [];
+  const create = (by: 0 | 1) => new CollaborationClient({ undoCaptureMs: 0,
+    ...(by === 1 && { restoreDraftStore: {
+      load: () => keptDrafts, save: draft => { keptDrafts.push(structuredClone(draft)); },
+    } }),
+  });
   const actors = [owner, editor] as const;
-  const clients: [CollaborationClient, CollaborationClient] = [create(), create()];
+  const clients: [CollaborationClient, CollaborationClient] = [create(0), create(1)];
   const startingWords = () => initial.map((text, i) => ({ id: h.rowIds[i]!, text }));
   let draft = startingWords();
   const parked: Sentence[] = [];
@@ -236,7 +265,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
       for (const by of [0, 1] as const) {
         if (reload) {
           clients[by].destroy();
-          clients[by] = create();
+          clients[by] = create(by);
         }
         links[by] = await connect(by);
       }
@@ -268,18 +297,23 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
       assert.ok(kept);
       if (reload) {
         clients[by].destroy();
-        clients[by] = create();
+        clients[by] = create(by);
       }
       links[by] = await connect(by);
       await sync();
       if (reload) assert.ok(clients[by].adopt(kept));
     };
 
+    // An extra random recovery gesture leaves all earlier seed choices intact.
+    const generate = (i: number): Gesture => {
+      const step = next(draft, parked, i);
+      return i === opening.length + 14 ? { ...step, kind: step.by === 1 ? "refused" : "lostAck" } : step;
+    };
     let offline = false;
     let splitRow: string | undefined;
     const peerRows = new Set<string>();
-    for (let i = 0; i < (replay?.length ?? opening.length + 14); i++) {
-      const step = replay ? replay[i]! : opening[i] ?? next(draft, parked, i);
+    for (let i = 0; i < (replay?.length ?? opening.length + 15); i++) {
+      const step = replay ? replay[i]! : opening[i] ?? generate(i);
       trace.push(step);
       if (typeof step === "string") {
         const [alice, bob] = clients;
@@ -294,7 +328,11 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
             // Use the same guarded replay as /next/. Only the history adapter
             // is headless: the action and Undo stack belong to the real client.
             const writer = "../../project-service-host/browser/next/live-script.js";
-            const { replayWriterStep } = await import(writer);
+            const { replayWriterStep } = await import(writer) as {
+              replayWriterStep(this: void, binding: { readDocument(): ScriptDocumentV2; undo(): unknown;
+                dropHistory(direction: string, action: unknown): void }, direction: "undo",
+                action: unknown, entry: { created: string[] }, peers: Set<string>): boolean;
+            };
             const stack = alice.undoManager.undoStack;
             const applied = replayWriterStep({
               readDocument: () => documentOf(alice),
@@ -352,7 +390,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
       const sentence = draft[row];
       assert.ok(sentence, "invalid replay row");
       const words = sentence.text.split(/\s+/u);
-      assert.ok(available(draft.length, words.length, parked.length > 0).includes(kind), "invalid replay target");
+      assert.ok(kind === "refused" || kind === "lostAck" || available(draft.length, words.length, parked.length > 0).includes(kind), "invalid replay target");
       if (kind === "delete" || kind === "split") assert.ok(at < words.length, "invalid replay range");
       else if (!["move", "join", "stash", "unstash", "checkpoint", "restart"].includes(kind)) {
         assert.ok(at <= words.length, "invalid replay gap");
@@ -361,6 +399,42 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
       const rowId = sentence.id;
       const sectionId = h.document.activeDraft.blocks[0]!.id;
       switch (kind) {
+        case "refused": {
+          assert.equal(by, 1);
+          links[by]!.drop();
+          replace(client, row, at, word(by));
+          const refused = structuredClone(draft);
+          insert(refused[row]!, at, word(by));
+          await running.hub.setScriptLock(projectId, owner, true);
+          links[by] = await connect(by);
+          await sync();
+          assert.equal(client.lockRefusals, 1);
+          assert.equal(keptDrafts.length, 1);
+          assert.equal(keptDrafts[0]!.reason, "script_locked");
+          checkWords(keptDrafts[0]!.root.document as unknown as ScriptDocumentV2, refused, "copy", parked);
+          await running.hub.setScriptLock(projectId, owner, false);
+          links[by] = await connect(by);
+          break;
+        }
+        case "lostAck": {
+          const stored = client.storedChangeCount;
+          const receive = client.receive.bind(client);
+          const wire = vi.spyOn(client, "receive").mockImplementation(bytes => {
+            const frame = decodeMessage(bytes);
+            if (frame?.type === "status" && frame.body.ackedSeq > stored) links[by]!.drop();
+            else receive(bytes);
+          });
+          try {
+            replace(client, row, at, word(by));
+            insert(sentence, at, word(by));
+            await sync();
+            assert.equal(client.state, "offline");
+            assert.ok(client.hasUnsyncedChanges);
+            checkWords((await saved()).document, draft, "stored before reconnect", parked);
+          } finally { wire.mockRestore(); }
+          await reconnect(by, false);
+          break;
+        }
         case "type":
           replace(client, row, at, word(by));
           insert(sentence, at, word(by));
@@ -436,6 +510,12 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
           const connection = links[by]!.connection;
           const capture = kind === "duplicate" ? vi.spyOn(connection, "receive") : undefined;
           if (away) links[by]!.drop();
+          if (capturePeer) {
+            // Deliberately break Yjs ownership for this Undo. The remote
+            // insertion joins our own stack item, so Undo itself deletes both.
+            client.undoManager.addTrackedOrigin("remote");
+            client.undoManager.captureTimeout = 60_000;
+          }
           const before = sentence.text;
           replace(client, row, at, word(by));
           insert(sentence, at, word(by));
@@ -482,6 +562,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
     await restart(true);
     await sync();
     verify("reload", (await saved()).document);
+    assert.deepEqual(clients[1].retainedRestoreDrafts, keptDrafts, "refused words available after reload");
   } finally {
     for (const client of clients) client.destroy();
     await running.hub.close();
@@ -511,10 +592,30 @@ it("finds the shortest replay even when dropping one step at a time gets stuck",
   expect(result).toEqual([1, 4]);
 });
 
-function signature(error: unknown) {
+function signature(error: unknown, trace: Step[]) {
+  const step = trace.at(-1);
+  const gesture = typeof step === "object" ? [step.kind, step.id] : step;
+  return JSON.stringify([gesture, error instanceof WordMismatch
+    ? [error.check, error.difference] : failureMessage(error)]);
+}
+
+function failureMessage(error: unknown) {
   if (!(error instanceof Error)) return String(error);
   return error.message.split(/: expected |\n/u)[0]?.replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/giu, "id");
 }
+
+it("rejects a shorter replay that doubles a word or fails on another typing gesture", async () => {
+  const steps: Gesture[] = [1, 2, 3].map(id => ({ kind: "type", by: 0, row: 0, at: 0, id }));
+  const expected = [{ id: "row", text: "one two" }];
+  const failure = (trace: Gesture[]) => {
+    const text = trace.length === 1 && trace[0]!.id === 3 ? "one two two" : "one";
+    try { compareRows([{ id: "row", text }], expected, "type"); }
+    catch (error) { return signature(error, trace); }
+    throw new Error("expected a word mismatch");
+  };
+  const result = await shortest(steps, candidate => Promise.resolve(failure(candidate) === failure(steps)));
+  expect(result).toEqual([steps[0], steps[2]]);
+});
 
 // From packages/project-collaboration, VERA_EDIT_SEED alone replays one
 // session. VERA_EDIT_RUNS also exercises all four #2501 starts separately.
@@ -528,8 +629,9 @@ async function runSeed(seed: number) {
   } catch (error) {
     console.error(`VERA_EDIT_SEED=${seed} ${JSON.stringify(trace)}`, error);
     const steps = await shortest(trace, async candidate => {
-      try { await session(seed, [], candidate); }
-      catch (other) { return signature(other) === signature(error); }
+      const attempted: Step[] = [];
+      try { await session(seed, attempted, candidate); }
+      catch (other) { return signature(other, attempted) === signature(error, trace); }
       return false;
     });
     throw new Error(`VERA_EDIT_SEED=${seed} shortest steps=${JSON.stringify(steps)}`, { cause: error });
@@ -549,6 +651,13 @@ it("refuses split Undo after Bob stashes the new row and saves both writers' nex
   const steps = openings.get(250101)!;
   await session(250101, [], steps.filter(step => step !== "Bob adds a sentence"));
   await session(250101, [], steps);
+}, 15_000);
+
+it("keeps refused words to copy and stores an unacknowledged edit exactly once", async () => {
+  await session(1, [], [
+    { kind: "refused", by: 1, row: 0, at: 1, id: 0 },
+    { kind: "lostAck", by: 1, row: 0, at: 1, id: 1 },
+  ]);
 }, 15_000);
 
 it("keeps both sides of a refused join at a Stash return point", async () => {
