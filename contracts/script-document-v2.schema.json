@@ -1488,6 +1488,69 @@
         }
       ]
     },
+    "ArticlePresentationV2": {
+      "description": "Occurrence-local article camera and highlights on the exact saved capture. Word anchors are narration identities, not estimated preview timestamps.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["captureId", "captureVersion", "rasterDigest", "frames", "groups"],
+      "properties": {
+        "captureId": { "$ref": "#/$defs/EntityId" },
+        "captureVersion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rasterDigest": { "$ref": "#/$defs/ContentHash" },
+        "frames": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/ArticlePresentationFrameV2" } },
+        "groups": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/ArticlePresentationHighlightV2" } }
+      }
+    },
+    "ArticlePresentationFrameV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "first", "last", "crop", "outgoing"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "first": { "$ref": "#/$defs/WordInpointAnchor" },
+        "last": { "$ref": "#/$defs/WordInpointAnchor" },
+        "crop": { "$ref": "#/$defs/ArticlePresentationCropV2" },
+        "outgoing": { "enum": ["ease", "linear", "cut"] },
+        "preset": { "enum": ["wide", "top_center"] },
+        "automatic": { "type": "boolean" },
+        "matchedGroupIds": { "type": "array", "minItems": 1, "maxItems": 500, "uniqueItems": true, "items": { "$ref": "#/$defs/EntityId" } }
+      }
+    },
+    "ArticlePresentationCropV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 160 }
+      }
+    },
+    "ArticlePresentationBoxV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "x", "y", "width", "height"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "ArticlePresentationHighlightV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "on", "fadeInSeconds", "fadeOutSeconds", "boxes"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "on": { "$ref": "#/$defs/WordInpointAnchor" },
+        "off": { "$ref": "#/$defs/WordInpointAnchor" },
+        "fadeInSeconds": { "type": "number", "minimum": 0.1, "maximum": 2 },
+        "fadeOutSeconds": { "type": "number", "minimum": 0.1, "maximum": 2 },
+        "boxes": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/ArticlePresentationBoxV2" } }
+      }
+    },
     "YouTubePresentationV2": {
       "type": "object",
       "additionalProperties": false,
@@ -1867,6 +1930,7 @@
         "pagePin": { "$ref": "#/$defs/PagePlacementPinV2" },
         "pageCues": { "type": "array", "items": { "$ref": "#/$defs/PageSpotlightCueV2" } },
         "pageFraming": { "$ref": "#/$defs/PageFramingV2" },
+        "articlePresentation": { "$ref": "#/$defs/ArticlePresentationV2" },
         "framingPolicy": {
           "type": "string",
           "enum": [
@@ -3788,6 +3852,7 @@
         "pagePin": { "$ref": "#/$defs/PagePlacementPinV2" },
         "pageCues": { "type": "array", "items": { "$ref": "#/$defs/PageSpotlightCueV2" } },
         "pageFraming": { "$ref": "#/$defs/PageFramingV2" },
+        "articlePresentation": { "$ref": "#/$defs/ArticlePresentationV2" },
         "framingPolicy": {
           "type": "string",
           "enum": [

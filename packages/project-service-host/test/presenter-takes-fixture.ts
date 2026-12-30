@@ -28,8 +28,8 @@ function wordsOf<T>([first, ...rest]: T[]): [T, ...T[]] {
   return [first, ...rest];
 }
 
-export async function takesFixture(crowded = false, { choices, imports, review }: {
-  choices?: boolean; imports?: PresenterImportConfig; review?: boolean;
+export async function takesFixture(crowded = false, { choices, imports, audioAlternate, review }: {
+  choices?: boolean; imports?: PresenterImportConfig; audioAlternate?: boolean; review?: boolean;
 } = {}) {
   const { script: seed, submissions } = structuredClone(sample);
   if (choices) {
@@ -38,11 +38,12 @@ export async function takesFixture(crowded = false, { choices, imports, review }
     seed.activeDraft.blocks = rows;
     const { recordings } = submissions[0]!;
     const source = { ...recordings[0], separateSound: null, sync: { state: "not_needed" as const, offsetMs: null } };
+    const audio = { ...recordings[1]!, durationMs: source.durationMs };
     const sentences = presenterScript(rows).sentences.map(sentence => ({
       rowId: sentence.rowId, words: wordsOf(sentence.words.map(word => ({ id: word.wordId, text: word.text }))),
     }));
     const coverage = [review ? [0, 1, 2, 4] : [0, 1, 2, 3, 4], [1, 2, 4], [1, 2]];
-    submissions[0] = { ...submissions[0]!, sentences, recordings: [source], takes: coverage.map((indices, take) => {
+    submissions[0] = { ...submissions[0]!, sentences, recordings: audioAlternate ? [source, audio] : [source], takes: coverage.map((indices, take) => {
       const start = 24 + 180 * take;
       const readings = indices.map((sentenceIndex, position): ReadingEvidence => {
         const frame = start + position * 28;
@@ -64,7 +65,7 @@ export async function takesFixture(crowded = false, { choices, imports, review }
           })),
         };
       });
-      return { rowId: row.id, recordingSha256: source.file.sha256, order: take + 1, readings,
+      return { rowId: row.id, recordingSha256: (audioAlternate && take === 1 ? audio : source).file.sha256, order: take + 1, readings,
         span: { startFrame: start, endFrame: start + 28 * indices.length },
         said: { firstHeard: take * 30, words: wordsOf(readings.flatMap(reading => reading.said.words)) } };
     }) };
@@ -91,11 +92,18 @@ export async function takesFixture(crowded = false, { choices, imports, review }
       const { revision } = await saved();
       return h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: revision, clientMutationId: randomUUID(), document });
     },
-    async publish(index: number, keepTake: (take: PresenterAnalysisSubmissionV1["takes"][number]) => boolean = () => true) {
+    async publish(index: number, keepTake: (take: PresenterAnalysisSubmissionV1["takes"][number]) => boolean = () => true,
+      newRecording = false) {
       const { digest, revision, document } = await saved();
       const submission = { ...submissions[index]!, projectId: h.projectId,
         takes: submissions[index]!.takes.filter(keepTake),
         script: { documentId: document.id, revision, digest } };
+      if (newRecording) {
+        const sha256 = "sha256:" + "d".repeat(64);
+        const source = submission.recordings[0];
+        submission.recordings = [{ ...source, file: { ...source.file, sha256, name: "New camera.mov" } }];
+        submission.takes = submission.takes.map(take => ({ ...take, recordingSha256: sha256 }));
+      }
       const response = await fetch(h.origin + `/v1/projects/${h.projectId}/presenter-recordings/analyses`, {
         method: "POST", headers: { authorization: h.bearers.editor!, "content-type": "application/json" },
         body: JSON.stringify(submission),

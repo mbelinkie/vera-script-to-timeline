@@ -34,7 +34,7 @@ const ROWS: Record<string, string> = {
   s05: "By the time the first ferry pulled in, the lights were on and the kettle was warm.| the stove was lit",
 };
 // Its SEED, in the same order. Mira is the signed-in Editor; Dana is the Viewer.
-const THREADS: Thread[] = [
+export const THREADS: Thread[] = [
   { key: "t1", row: "s01", quote: "Its painted doors had swollen slightly in the damp,", messages: [
     { who: "viewer", at: "Tue 09:02", body: "Do we have a shot of the doors?",
       edited: { at: "Tue 09:10", body: "Do we have a shot of the doors? Otherwise this line is doing all the work." } }] },

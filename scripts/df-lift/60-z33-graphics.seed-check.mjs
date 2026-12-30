@@ -156,7 +156,7 @@ async function assertCaptureState(page, region, viewport) {
       panels: document.querySelectorAll('[data-f="float"]').length,
       notes: [...document.querySelectorAll("#z20-script *")].filter(node => {
         const after = getComputedStyle(node, "::after");
-        return after.content === '"Not available yet"' && after.display !== "none";
+        return (after.content === '"Not available yet"' || node.hasAttribute("data-z33-note")) && after.display !== "none";
       }).length,
     };
   });
@@ -225,7 +225,7 @@ async function viewerEvidence({ browser, viewer, origin, projectId, saved, readS
       assert.equal(before.menus, 0);
       assert.equal(await note(card), null);
       await card.hover();
-      assert.equal(await note(card), '"Not available yet"');
+      assert.equal(await note(card), '"You can view this graphic but not edit it."');
       await verify();
       assert.deepEqual(await snapshot(), before, "Viewer hover is inert");
       await card.click();

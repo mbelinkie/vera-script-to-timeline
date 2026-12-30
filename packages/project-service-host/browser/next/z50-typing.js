@@ -180,7 +180,7 @@ export function createEdits({ document, status, remount }) {
   };
   let restoreTyping, paintTyping;
   // Session-only selection survives the writer’s region remount.
-  let footage = null;
+  let footage = null, article = null;
   let audioCueId = null;
   // #1839: the one trim whose first save failed. Attaching a writer ends it.
   let unsavedTrim = null;
@@ -347,7 +347,7 @@ export function createEdits({ document, status, remount }) {
     const pending = pendingBlur;
     if (!pending) return;
     await writer.settled();
-    if (pending !== pendingBlur || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
+    if (pending !== pendingBlur || writing || blurHolds.size || footage || article || editableProse(document.activeElement) ||
         selectionControl(document.activeElement) || historyControl(document.activeElement) ||
         wallControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
@@ -460,7 +460,7 @@ export function createEdits({ document, status, remount }) {
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
-    retrySave(kind = "write") {
+    async retrySave(kind = "write") {
       const owner = writer;
       const state = owner?.read();
       if (kind === "draft-read") {
@@ -468,7 +468,8 @@ export function createEdits({ document, status, remount }) {
         return owner.retryRestoreDraftLoad();
       }
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
-      return owner.retry();
+      const result = await owner.retry();
+      if (owner === writer && result?.redraw) await redraw();
     },
     resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
     cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
@@ -549,10 +550,22 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, "Audio settings changed.");
       return result;
     },
+    get article() { return article; },
+    beginArticle() {
+      if (!writer || !edits.writable || article || footage) return null;
+      article = { owner: writer };
+      return article;
+    },
+    endArticle(token, changed = false) {
+      if (article !== token) return;
+      article = null;
+      if (changed && token.owner === writer) void redraw(null);
+      else if (writer?.live) writer.redrawSoon();
+    },
     get footage() { return footage; },
     closeFootage() { footage = null; },
     async openFootage(card, trim = false) {
-      if (!writer || !edits.writable) return;
+      if (!writer || !edits.writable || article) return;
       footage = { card, trim, editor: false };
       await writer.settled();
       if (footage?.card === card) await redraw();
@@ -584,6 +597,22 @@ export function createEdits({ document, status, remount }) {
       receiptSequence += 1;
       const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
+    },
+    articlePresentation: (card, signal) => writer?.articlePresentation(card, signal),
+    async setArticlePresentation(card, projection, frames, groups, label, focus) {
+      const owner = writer;
+      if (!owner) return { ok: false };
+      const result = await owner.setArticlePresentation(card, projection, frames, groups, label, focus);
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen Page presentation." };
+    },
+    articleHistoryAvailable(card, direction) {
+      return !!writer?.articleHistoryAvailable(card, direction);
+    },
+    async articleHistory(card, projection, direction) {
+      const owner = writer;
+      if (!owner || !["undo", "redo"].includes(direction)) return { ok: false };
+      const result = await owner.articleHistory(card, projection, direction, owner.read().undoEpoch);
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen Page presentation." };
     },
     pageCapture(occurrenceId, command, expectedPayload) {
       return writer?.read().writable ? writer.pageCapture(occurrenceId, command, expectedPayload) : Promise.resolve({ ok: false });
@@ -692,10 +721,13 @@ export function createEdits({ document, status, remount }) {
     holdBlurRefresh() {
       const token = {};
       blurHolds.add(token);
-      return (focus) => {
+      return async (focus) => {
         if (!blurHolds.delete(token)) return;
         if (pendingBlur && focus) pendingBlur.focus = focus;
-        return drainBlur();
+        await drainBlur();
+        // leave() may have claimed this same blur first; its redraw is still
+        // running then, and would destroy whatever the caller opens next.
+        await remounting;
       };
     },
     /** Retry an existing blur when the History dialog loses focus or closes. */
@@ -1211,6 +1243,10 @@ export function mountHistoryBlur(document, edits) {
   const pointerdown = event => {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
+    // The Stash preview controller holds this exact native gesture itself and
+    // awaits the blur redraw before opening its player on the new mount. A
+    // second page hold would defer that redraw until after the player opens.
+    if (edits.writable && event.target?.closest?.('[data-cmt-stash] button:is([data-clipopen], [data-footthumb], [data-foottitle])[data-z44-preview-row][data-z44-preview-identity]:not(:disabled):not([data-z44-unwired]):not([data-z44-readonly-content])')) return;
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
         !wallControl(event.target) && !wallControl(document.activeElement) &&
         !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&

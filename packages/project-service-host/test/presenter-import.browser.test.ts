@@ -18,7 +18,7 @@ const worker = fileURLToPath(new URL("./presenter-import-worker.py", import.meta
 const noise = (seconds: number, seed: number) => ["-f", "lavfi", "-i",
   `anoisesrc=d=${seconds}:r=48000:a=0.3:seed=${seed},volume=0:enable='lt(t,2.5)+gt(mod(t,3),2.4)'`];
 const picture = (seconds: number) => ["-f", "lavfi", "-i", `color=s=64x36:r=25:d=${seconds}`];
-// Clips without colour tags still import and sync. The service suite tests private preview generation.
+// The import and sync cases also cover clips without colour tags.
 const encode = ["-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest"];
 const ffmpeg = (...args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
 const names = { paired: "Camera.mov", sound: "Sound.wav", first: "First.wav", unused: "Unused.wav", unmatched: "Unmatched.mov", bad: "Damaged.mov" };
@@ -104,6 +104,39 @@ function assertFits(page: Page) {
     return document.documentElement.scrollWidth === innerWidth && button.right <= bar.right + 1;
   });
 }
+
+it("plays a recorded picture through the private preview route in Chromium", async () => {
+  const name = "NTSC.mov";
+  ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x36:r=30000/1001:d=19",
+    "-ss", "0.5", "-i", join(media, names.sound), "-vf", "drawbox=c=white:t=fill:enable='gte(n,30)'", ...encode,
+    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+    join(media, name));
+  const h = await host();
+  const page = await open(h);
+  try {
+    h.setSelection(name, names.sound);
+    await addRecordings(page);
+    const files = async () => (await h.status()).files;
+    await expect.poll(async () => (await files()).map(file => file.status), { timeout: 30_000 }).toEqual(["done", "done"]);
+    const recording = (await files()).find(file => file.name === name)!;
+    expect(recording.previewProblem).toBeNull();
+    const { recordingId } = recording.published!;
+    const mediaPath = `/authoring/projects/${h.projectId}/presenter-recordings/${recordingId}/preview`;
+    const csrfToken = h.sessions.get(h.cookies.editor!)!.csrfToken;
+    const width = await page.evaluate(async ({ mediaPath, csrfToken }) => {
+      const metadata = await fetch(mediaPath, { headers: { "x-vera-csrf": csrfToken, "x-vera-authoring": "1" } });
+      if (!metadata.ok) throw new Error(`Could not read presenter metadata (${metadata.status}): ${await metadata.text()}`);
+      await metadata.json();
+      const clip = window.document.createElement("video");
+      clip.muted = true;
+      window.document.body.append(clip);
+      clip.src = mediaPath + "/video";
+      await clip.play();
+      return clip.videoWidth;
+    }, { mediaPath, csrfToken });
+    expect(width).toBe(64);
+  } finally { await page.context().close(); await h.stop(); }
+});
 
 it("shows import and ready in the toolbar, resumes the list on reload, and stops polling when ready", async () => {
   const h = await host();

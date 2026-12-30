@@ -286,9 +286,112 @@ class _Case:
         return target, build
 
 
-@pytest.mark.slow
-def test_frozen_page_inputs_reach_verified_stage_receipts(tmp_path: Path) -> None:
+def test_frozen_article_without_legacy_cues_reads_exact_raster(tmp_path: Path) -> None:
     case = _Case(tmp_path)
+    source = case.payload["source"]
+    case.payload.pop("pageCues")
+    case.payload["pagePin"]["cuedGroupIds"] = []
+    case.entry.pop("spotlight")
+    case.payload["articlePresentation"] = {
+        "captureId": source["captureId"],
+        "captureVersion": source["revisionHash"],
+        "rasterDigest": source["rasterDigest"],
+        "frames": [],
+        "groups": [],
+    }
+    authored = canonical_json_bytes(case.document)
+    deps = canonical_json_bytes(case.dependencies)
+    digest = identity_hash("article submission")
+    manifest = {"documentJson": authored.decode(), "snapshotDigest": digest}
+    with pytest.raises(AgentTransportRefusal, match="prepared page inputs unavailable"):
+        _freeze_page_inputs(manifest, deps, case.inputs, None)
+
+    def read_page(payload_id: str) -> Json:
+        assert payload_id == case.payload["payloadId"]
+        return {
+            "snapshotDigest": digest,
+            "pageInputs": {
+                "projectRoot": str(case.project),
+                "handoff": {
+                    "schemaVersion": "page-capture-handoff/v1",
+                    "projectId": case.document["projectId"],
+                    "documentId": case.document["id"],
+                    "contentHash": case.document["liveContentHash"],
+                    "captures": [case.entry],
+                },
+            },
+        }
+
+    bound, files = _freeze_page_inputs(manifest, deps, case.inputs, read_page)
+    (descriptor,) = json.loads(bound)["occurrenceResolutions"]
+    assert descriptor["selectedPage"] == source
+    assert (
+        files[f"source:{descriptor['mediaReferenceId']}"].read_bytes()
+        == Path(case.entry["rasterPath"]).read_bytes()
+    )
+    assert not json.loads(bound).get("pageSpotlights")
+    projected = json.loads(files["build-document"].read_bytes())
+    payload = projected["activeDraft"]["blocks"][0]["primaryVisualSequence"]["slots"][
+        0
+    ]["payload"]
+    assert payload["articlePresentation"] == case.payload["articlePresentation"]
+    assert payload["imageMotion"] == {"mode": "none"}
+    assert canonical_json_bytes(case.document) == authored
+    case.dependencies["ordinaryPdfDeliveries"] = [
+        {"payloadId": case.payload["payloadId"]}
+    ]
+    with pytest.raises(AgentTransportRefusal, match="cannot use ordinary PDF delivery"):
+        _freeze_page_inputs(
+            manifest, canonical_json_bytes(case.dependencies), case.inputs, read_page
+        )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("article", [False, True], ids=["legacy", "article"])
+def test_frozen_page_inputs_reach_verified_stage_receipts(
+    tmp_path: Path, article: bool
+) -> None:
+    case = _Case(tmp_path)
+    if article:
+        # Two word holds separated by a recorded word: an eased zoom with a
+        # highlight that fades in during the move. Keep the old cue provenance.
+        first, middle, last = [case._cue(i, {})["anchor"] for i in range(3)]
+        source = case.payload["source"]
+        case.payload["articlePresentation"] = {
+            "captureId": source["captureId"],
+            "captureVersion": source["revisionHash"],
+            "rasterDigest": source["rasterDigest"],
+            "frames": [
+                {
+                    "id": _id(880),
+                    "first": first,
+                    "last": first,
+                    "crop": {"x": 0, "y": 0, "width": 1280},
+                    "outgoing": "ease",
+                },
+                {
+                    "id": _id(881),
+                    "first": last,
+                    "last": last,
+                    "crop": {"x": 120, "y": 40, "width": 800},
+                    "outgoing": "ease",
+                },
+            ],
+            "groups": [
+                {
+                    "id": _id(882),
+                    "on": middle,
+                    "fadeInSeconds": 0.3,
+                    "fadeOutSeconds": 0.3,
+                    "boxes": [
+                        {"id": _id(883), "x": 160, "y": 100, "width": 200, "height": 60}
+                    ],
+                }
+            ],
+        }
+        del case.document["liveContentHash"]
+        case.document["liveContentHash"] = _compiler_hash(case.document)
+        case.dependencies["document"]["contentHash"] = case.document["liveContentHash"]
     authored = canonical_json_bytes(case.document)
     dependencies = canonical_json_bytes(case.dependencies)
     digest = identity_hash("submission")
@@ -416,11 +519,35 @@ def test_frozen_page_inputs_reach_verified_stage_receipts(tmp_path: Path) -> Non
         for event in compiled["events"]
         if event["provenance"]["payloadId"] == case.payload["payloadId"]
     )
-    assert page["pageSpotlight"]["appearance"] == APPEARANCE
-    with pytest.raises(WorkflowV2Error, match=re.escape(SPOTLIGHT_REFUSAL)):
-        attest_package_v2(
-            package_root(context, snapshot), tmp_path / "attestation.json"
+    root = package_root(context, snapshot)
+    if article:
+        from vera_timeline_agent.article_frame_package import (
+            NATIVE_REFUSAL,
+            sequence_frame_location,
         )
+
+        assert "pageSpotlight" not in page
+        shot = page["articleFrameComposite"]["shot"]
+        assert shot["captureId"] == case.payload["articlePresentation"]["captureId"]
+        assert verify_v2_package(root).build_id == snapshot.build_id
+        first_frame = root / sequence_frame_location(page["eventId"], 0)[1]
+        last_frame = (
+            root / sequence_frame_location(page["eventId"], shot["frameCount"] - 1)[1]
+        )
+        with (
+            Image.open(first_frame) as first_picture,
+            Image.open(last_frame) as last_picture,
+        ):
+            assert first_picture.size == last_picture.size
+            assert first_picture.tobytes() != last_picture.tobytes()
+            # Outside the highlight the page is dimmed on the final frame.
+            assert first_picture.getpixel((0, 0)) != last_picture.getpixel((0, 0))
+        with pytest.raises(WorkflowV2Error, match=re.escape(NATIVE_REFUSAL)):
+            attest_package_v2(root, tmp_path / "attestation.json")
+    else:
+        assert page["pageSpotlight"]["appearance"] == APPEARANCE
+        with pytest.raises(WorkflowV2Error, match=re.escape(SPOTLIGHT_REFUSAL)):
+            attest_package_v2(root, tmp_path / "attestation.json")
 
 
 @pytest.fixture(autouse=True)

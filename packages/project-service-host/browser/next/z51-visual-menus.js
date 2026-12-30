@@ -4,6 +4,7 @@ import { cardAnchorFor } from "./z45-comments-model.js";
 import { capturePlacement, captureStashCard, graphicOverlayFor, captureGraphicOverlay, removeGraphicOverlayFor, captureQuoteStash } from "./z51-card-action-model.js";
 import { canAddWallOfText } from "../visual-only-actions.js";
 import { canReselect } from "./z51-reselect-model.js";
+import { bracketEndpoints } from "./z22-data.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
 // carries them. Every menu is r36's one popover ([data-menu-pop], lifted: its box,
@@ -47,7 +48,7 @@ export function visualOf(savedDocument, rowId, slotId) {
   const rows = savedDocument.activeDraft.blocks.filter(block => block.id === rowId);
   if (rows.length !== 1) return null;
   const row = rows[0];
-  let payload, pin, placement, cutaway = false, words = false;
+  let payload, pin, placement, cutaway = false, words = false, replacePinned = false;
   if (row.type === "narration") {
     const placed = (row.primaryVisualSequence?.slots ?? []).filter(item => item.id === slotId);
     const waiting = (row.unattachedVisuals ?? []).filter(item => item.slotId === slotId);
@@ -69,6 +70,8 @@ export function visualOf(savedDocument, rowId, slotId) {
       placement = "placed";
       cutaway = slot.relation?.kind === "cutaway";
       words = (row.tokens ?? []).some(token => token.spoken !== false);
+      replacePinned = !!payload?.researchClip && !row.attachedFootage && !payload.youtubePresentation &&
+        !!captureMoveRow(savedDocument, rowId) && bracketEndpoints(row).some(bracket => bracket.slotId === slotId);
     } else {
       payload = waiting[0].payload;
       placement = "waiting";
@@ -96,6 +99,7 @@ export function visualOf(savedDocument, rowId, slotId) {
   const stashBasis = STASHABLE.includes(kind) && captureStashCard(savedDocument, rowId, slotId, payloadId);
   const stashRefused = placement !== "standalone" && kind === "capture" && payload.pageCues?.length;
   return { rowId, slotId, kind, words, cutaway, pinned: !!(pin || payload?.researchStill), placement,
+    ...(replacePinned ? { replacePinned } : {}),
     ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}),
     ...(stashBasis ? { stashBasis } : {}), ...(stashRefused ? { stashRefused: true } : {}) };
 }
@@ -106,18 +110,17 @@ export function visualOf(savedDocument, rowId, slotId) {
 const canDelete = visual => !!visual && (visual.kind !== "oc" || !!visual.cutaway) && !["standalone", "overlay"].includes(visual.placement);
 // On Camera isn't a saved visual: a new type is a new visual on exactly its words, so only types with no source to pick.
 const CAMERA_TO = { capture: "web_capture", placeholder: "onscreen_placeholder", needfind: "need_to_find", undefined: "visual_undefined" };
-const canChange = (visual, type) => visual?.kind === "oc" ? !!visual.camera && Object.hasOwn(CAMERA_TO, type) : canDelete(visual) && !visual.pinned &&
-  Object.hasOwn(CHANGE_TO, type) && !(visual.placement === "waiting" && ["undefined", "oc"].includes(type)) && !(visual.cutaway && type === "oc");
+function canChange(visual, type) {
+  if (visual?.kind === "oc") return !!visual.camera && Object.hasOwn(CAMERA_TO, type);
+  if (!canDelete(visual) || visual.cutaway && type === "oc") return false;
+  if (visual.pinned) return visual.replacePinned && (type === "oc" || Object.hasOwn(CAMERA_TO, type));
+  return Object.hasOwn(CHANGE_TO, type) && !(visual.placement === "waiting" && ["undefined", "oc"].includes(type));
+}
 
 const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { meta } : {}) });
 
-/**
- * r36 "vmore": the card's ⋯. The model keeps On Camera as what fills uncovered
- * words, so it has no type to change, and it can only be deleted in the middle of a visual; and a plain save may
- * not change a pinned Research clip in place (research-choices.ts
- * assertFrozenResearchPinsOnPut). Those items wait, unwired.
- */
-export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete, quoteStashBasis, quote }) {
+/** r36 "vmore": the card's ⋯. Pinned clips use a new occurrence when their type changes. */
+export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete, quoteStashBasis, quote }) {
   if (placement === "overlay") return { label: quote ? "Quote actions" : "Graphic actions", items: [
     ...(quoteStashBasis ? [entry("Stash", "stash")] : []),
     ...(commentAnchor ? [entry("Comment", "comment")] : []),
@@ -129,7 +132,7 @@ export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = f
   if (named) items.push(entry("Rename…", renameBasis ? "rename" : null, "this placement only; the source file keeps its name"));
   if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
-  items.push(entry("Change type…", (kind === "oc" ? camera : visual && !pinned) ? "type" : null));
+  items.push(entry("Change type…", (kind === "oc" ? camera : visual && (!pinned || replacePinned)) ? "type" : null));
   if (stashBasis) items.push(entry("Stash", "stash"));
   else if (stashRefused) items.push(entry("Stash", null, "Stash the whole row to keep this page picture’s saved pin, cues and framing."));
   if (commentAnchor !== null) items.push(entry("Comment", commentAnchor ? "comment" : null));
@@ -139,9 +142,10 @@ export function cardMenu({ kind, words, cutaway, pinned, placement, reselect = f
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
-export function typeMenu({ kind, cutaway, pinned, placement, camera }) {
-  return { label: "Change type", items: ADD_ORDER.filter(type => type !== kind && !(cutaway && type === "oc"))
-    .filter(type => canChange({ kind, pinned, placement, camera }, type)).map(type => entry(KIND_NAME[type], "change:" + type)) };
+export function typeMenu(visual) {
+  return { label: "Change type", items: ADD_ORDER.filter(type => type !== visual.kind && canChange(visual, type))
+    .map(type => entry(KIND_NAME[type], "change:" + type)),
+    ...(visual.replacePinned && { note: "Still Image, Graphic and Footage need a source picked." }) };
 }
 
 /** r36 "add": + Visual. Only a row with no words can save a new visual with no words chosen. */
@@ -187,6 +191,12 @@ export function menuAction(action, { visual, rowId, wallAllowed }, newId) {
   }
   const [verb, type] = String(action).split(":");
   if (verb === "change" && canChange(visual, type)) {
+    if (visual.replacePinned) {
+      return { command: { kind: "replace_research_clip", blockId: visual.rowId, slotId: visual.slotId,
+        payloadId: visual.payloadId, visualType: CHANGE_TO[type].type,
+        ...(type === "oc" ? {} : { newSlotId: newId(), newPayloadId: newId() }) },
+        label: "Change type to " + KIND_NAME[type] };
+    }
     return { command: { kind: "change_visual_type", blockId: visual.rowId, slotId: visual.slotId, to: CHANGE_TO[type] },
       label: "Change type to " + KIND_NAME[type] };
   }
@@ -223,6 +233,7 @@ export function renderMenu(document, viewport, menu) {
     else node.setAttribute("aria-disabled", "true");
     root.append(node);
   }
+  if (menu.note) root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.note }));
   return root;
 }
 
@@ -606,14 +617,18 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const picked = menuAction(action, live, () => window.crypto.randomUUID());
       if (!picked) return;
       // Queue before releasing the hold. Do not steal focus after dismissal.
+      const replacement = picked.command.kind === "replace_research_clip";
       const command = action.startsWith("change:") && trigger.basis && live.visual?.payloadId
         ? { kind: "card_type_intent", basis: edits.cardTypeBasis(savedDocument, trigger.basis, live.visual.slotId, live.visual.payloadId),
-          slotId: live.visual.slotId, payloadId: live.visual.payloadId, to: picked.command.to } : picked.command;
+          slotId: live.visual.slotId, payloadId: live.visual.payloadId, to: picked.command.to,
+          ...(replacement && { replacement: picked.command,
+            confirmReplacement: dropped => window.confirm(picked.label + "?\n\n" + dropped.map(detail => detail.message).join("\n")) }) }
+        : picked.command;
       const result = edits.visual(trigger.rowId, command, picked.label,
         stillOpen ? (action === "stash" ? { selector: "#next-z11-row2 [data-stash-btn]" }
           : action === "add:wall" ? { selector: '[data-rowid="' + CSS.escape(trigger.rowId) + '"] [data-wall-copy] summary' }
           // Changed, On Camera is a new visual under a new name, so its own ⋯ is gone too.
-          : focusFor(trigger, action === "delete" || live.visual?.kind === "oc")) : undefined);
+          : focusFor(trigger, replacement || action === "delete" || live.visual?.kind === "oc")) : undefined);
       if (action === "stash") void result.then(saved => { if (saved?.ok) onStashed?.(live.visual?.quote === true); });
       if (stillOpen) close(false);
     } finally {

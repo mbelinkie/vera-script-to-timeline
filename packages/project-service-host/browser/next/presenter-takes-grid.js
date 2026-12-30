@@ -31,6 +31,10 @@ export function renderTakesGrid(panel, view, row, number, actions) {
 
   const header = add("header", "takes-panel-header");
   const title = add("h2", "", "Row " + number + " · " + row.takes.length + (row.takes.length === 1 ? " take" : " takes"));
+  const playRow = add("button", "takes-action takes-play-row", "▶ Play row " + number);
+  playRow.type = "button";
+  playRow.setAttribute("aria-label", "Play row " + number);
+  playRow.addEventListener("click", () => actions.play({ kind: "current", source: playRow }));
   const status = [
     row.allChosen && "✓ All readings chosen",
     row.missing > 0 && row.missing + (row.missing === 1 ? " sentence needs a take" : " sentences need takes"),
@@ -43,6 +47,7 @@ export function renderTakesGrid(panel, view, row, number, actions) {
     row.allChosen ? " takes-badge-ok" : ""), status));
   else if (row.takes.length) header.append(add("span", "takes-badge", "Choose a take"));
   else header.append(add("span", "takes-badge", "No takes for this row"));
+  header.append(playRow);
 
   const key = add("div", "takes-key");
   key.append(add("strong", "", "Key"));
@@ -191,10 +196,15 @@ export function renderTakesGrid(panel, view, row, number, actions) {
     const group = table.createTBody();
     heading(group, "Suggested", "by VERA · not chosen");
     for (const take of suggested.filter(take => !actions.editable || !shortlisted.includes(take))) takeLine(group, take);
+    const cell = group.insertRow().insertCell();
+    cell.colSpan = row.sentences.length + 1;
+    cell.className = "takes-suggested";
+    const trySuggestion = add("button", "takes-action", "▶ Play suggestion");
+    trySuggestion.type = "button";
+    trySuggestion.setAttribute("aria-label", "Play suggestion");
+    trySuggestion.addEventListener("click", () => actions.play({ kind: "suggested", source: trySuggestion }));
+    cell.append(trySuggestion);
     if (actions.editable) {
-      const cell = group.insertRow().insertCell();
-      cell.colSpan = row.sentences.length + 1;
-      cell.className = "takes-suggested";
       const button = add("button", "takes-action primary",
         suggested.length === 1 ? "Use suggested take" : "Use suggested readings");
       const reason = add("small", "takes-choice-note");
@@ -229,5 +239,5 @@ export function renderTakesGrid(panel, view, row, number, actions) {
   }
   scroll.append(table);
   panel.replaceChildren(header, key, scroll);
-  return wireTakesSelection(panel, scroll, row, actions);
+  return { playRow, selection: wireTakesSelection(panel, scroll, row, actions) };
 }

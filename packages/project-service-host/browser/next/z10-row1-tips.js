@@ -5,10 +5,11 @@
 // does the note say so. This file binds the design's words and places them.
 import * as gearTip from "./z10-gear-tip.generated.js";
 import * as naTip from "./z10-na-tip.generated.js";
+import { researchMissing } from "./open-research.js";
 
 export const tipTemplates = [gearTip, naTip];
 
-/** Row-1 controls with no behaviour in /next/ yet, in row order. */
+/** Row-1 controls that can have nothing to do here, in row order. Research has only when this page knows its address (#2460). */
 export const unwiredControls = ["[data-vera-home]", '[data-mode="research"]', "[data-vs-btn]"];
 
 export function renderGearTip(document, viewport) {
@@ -19,8 +20,8 @@ export function renderGearTip(document, viewport) {
   return element;
 }
 
-export function renderUnwiredTip(document, viewport) {
-  const element = naTip.instantiate(document, viewport, { "0:id": "na-tip", "0.0:text": "Not available yet" });
+export function renderUnwiredTip(document, viewport, text = "Not available yet") {
+  const element = naTip.instantiate(document, viewport, { "0:id": "na-tip", "0.0:text": text });
   element.setAttribute("role", "tooltip");
   return element;
 }
@@ -58,7 +59,7 @@ export function wireRowTips({ document, host, row, viewport }) {
       parent = control.closest('[data-popwrap="settings"]');
     } else {
       const place = placeFor(control, host);
-      tip = renderUnwiredTip(document, viewport);
+      tip = renderUnwiredTip(document, viewport, control.matches('[data-mode="research"]') ? researchMissing : undefined);
       parent = place.parent;
       if (place.left) Object.assign(tip.style, { left: "0px", right: "auto" });
     }
