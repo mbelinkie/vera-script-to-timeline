@@ -5,7 +5,11 @@ import { PNG } from "pngjs";
 import { assertApprovedRevisionFrame, assertMountedClipBreaker, clipBreakerMeasurementFailures, isFixtureBuildRead, makeSyntheticDisplay, playClipBreakerSample, readSavedClipBreakerDocument } from "./clip-breaker-fidelity-state.mjs";
 import { captureRegionApp, compareCaptures, settle } from "./visual-fidelity-capture.mjs";
 import { loadFidelityInputs, validateRegionMap } from "./visual-fidelity.mjs";
-import { matchingBuild, advanceOffer, stageDisplay } from "../packages/project-service-host/browser/clip-breaker-model.js";
+import { matchingBuild, advanceOffer, stageDisplay, makeWall } from "../packages/project-service-host/browser/clip-breaker-model.js";
+
+import { buildClipBreakerDocument } from "../packages/project-service-host/test/clip-breaker-fidelity-fixture.ts";
+import { scriptSegments } from "../packages/project-service-host/browser/clip-breaker-segments.js";
+import { runtimeParts } from "../packages/project-service-host/browser/next/footer.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const expected = { projectId, revision: 0, digest: "fixture-digest" };
@@ -233,4 +237,22 @@ test("sample play uses real steps, stops after a collision and refuses a no-hit 
   steps = 0;
   await assert.rejects(playClipBreakerSample(step, async () => 0), /did not clear a brick/);
   assert.equal(steps, 16);
+});
+
+test("long fidelity script projects saved narration, quote and graphic rows into the first passage", () => {
+  const document = buildClipBreakerDocument("long");
+  assert.equal(document.activeDraft.blocks.length, 6);
+  assert.deepEqual(runtimeParts(document), { words: 118, seconds: 6, untimed: 0 });
+  const segments = scriptSegments(document);
+  assert.deepEqual(segments.map(segment => segment.kind), ["gfx", "vo", "quote", "gfx", "vo", "quote", "gfx", "vo", "quote"]);
+  const wall = makeWall(segments);
+  assert.equal(wall.kind, "long");
+  assert.equal(wall.rows.length, 6);
+  assert.ok(wall.levels > 1);
+  assert.deepEqual(new Set(wall.rows.flat().map(brick => brick.kind)), new Set(["gfx", "vo", "quote"]));
+  for (const [variant, rows] of [["short", 6], ["empty", 3]]) {
+    const sample = makeWall(scriptSegments(buildClipBreakerDocument(variant)));
+    assert.equal(sample.kind, variant);
+    assert.equal(sample.rows.length, rows);
+  }
 });

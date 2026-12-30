@@ -329,6 +329,11 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
           if (state !== "offer") {
             const dialog = page.locator("#clip-breaker");
             expect((await dialog.boundingBox())?.width).toBe(982);
+            if (state === "long" || state === "ready") {
+              expect(await dialog.locator(".cb-brick.cb-gfx").count()).toBeGreaterThan(0);
+              expect(await dialog.locator(".cb-brick.cb-quote").count()).toBeGreaterThan(0);
+              expect(await dialog.locator(".cb-brick.cb-vo").count()).toBeGreaterThan(0);
+            }
             if (state === "ready") {
               const card = dialog.getByRole("region", { name: "Timeline ready" });
               const open = card.getByRole("button", { name: "Open timeline" });
@@ -357,7 +362,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
               });
               expect(geometry).toEqual({ width: 456, padding: "28px", gap: "14px",
                 fits: true, sectionsFit: true, sectionsSeparate: true, statsFit: true, actionsFit: true });
-              expect(await card.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s. 1 row, est. 4 min 48 s runtime.");
+              expect(await card.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s. 6 rows, est. 53 s runtime.");
               const score = await dialog.locator("[data-cb-score]").innerText();
               expect(Number(score.replaceAll(",", ""))).toBeGreaterThan(0);
               expect(await card.locator("[data-cb-final-score]").innerText()).toBe(score);
