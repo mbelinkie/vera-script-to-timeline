@@ -31,7 +31,7 @@ function wordsOf<T>([first, ...rest]: T[]): [T, ...T[]] {
 
 export async function takesFixture(crowded = false, { choices, imports, audioAlternate, playbackRows, review, voice }: {
   choices?: boolean; imports?: PresenterImportConfig; audioAlternate?: boolean; review?: boolean;
-  playbackRows?: { text: string; frames: number; otherDay?: boolean }[]; voice?: PreviewVoice;
+  playbackRows?: { text: string; frames?: number; otherDay?: boolean }[]; voice?: PreviewVoice;
 } = {}) {
   const { script: seed, submissions } = structuredClone(sample);
   if (choices) {
@@ -81,8 +81,9 @@ export async function takesFixture(crowded = false, { choices, imports, audioAlt
     const sentences = presenterScript(rows).sentences.map(sentence => ({
       rowId: sentence.rowId, words: wordsOf(sentence.words.map(word => ({ id: word.wordId, text: word.text }))),
     }));
-    submissions[0] = { ...source, recordings: [camera, other], sentences, takes: rows.map((row, index) => {
+    submissions[0] = { ...source, recordings: [camera, other], sentences, takes: rows.flatMap((row, index) => {
       const { frames, otherDay } = playbackRows[index]!;
+      if (frames === undefined) return [];
       const sentenceIndex = sentences.findIndex(sentence => sentence.rowId === row.id);
       const tokens = sentences[sentenceIndex]!.words;
       const from = 24;
@@ -93,8 +94,8 @@ export async function takesFixture(crowded = false, { choices, imports, audioAlt
         return { scriptWordId: id, camera: "on", heard: { first: said.firstHeard + word, last: said.firstHeard + word },
           timing: "measured", startMs, endMs: startMs + frames * 1001 / 24 / tokens.length };
       }));
-      return { rowId: row.id, recordingSha256: (otherDay ? other : camera).file.sha256, order: index + 1, said, span: cut,
-        readings: [{ sentenceIndex, quietGaps: [], differences: [], reachesStart: true, reachesEnd: true, cut, noCutReason: null, said, words }] };
+      return [{ rowId: row.id, recordingSha256: (otherDay ? other : camera).file.sha256, order: index + 1, said, span: cut,
+        readings: [{ sentenceIndex, quietGaps: [], differences: [], reachesStart: true, reachesEnd: true, cut, noCutReason: null, said, words }] }];
     }) };
   }
   if (crowded) {

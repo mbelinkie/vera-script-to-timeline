@@ -7,7 +7,7 @@ import { previewSoundResponse, type PreviewNarration } from "./preview-narration
 
 const ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const PLAN = new RegExp(`^/projects/(${ID})/preview-plan(?:/from/(${ID}))?$`, "u");
-const CACHED = new RegExp(`^/projects/(${ID})/preview-plan/cached/from/(${ID})$`, "u");
+const CACHED = new RegExp(`^/projects/(${ID})/preview-plan/cached(?:/from/(${ID}))?$`, "u");
 const SOUND = new RegExp(`^/projects/(${ID})/(?:preview-narration|preview-plan/cached/audio)/(generated|computer)/([0-9a-f-]{36,64})$`, "u");
 
 /**

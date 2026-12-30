@@ -282,7 +282,11 @@ it("removes the sound unused for longest when the folder is full", async () => {
   await utimes(file, new Date(0), new Date(0));
   await narrator.plan(base({ ...document, activeDraft: { ...document.activeDraft, blocks: document.activeDraft.blocks.slice(0, 2) } }));
   await narrator.settled();
-  expect(Object.keys(await everyFile(join(directory, "voice")))).toHaveLength(2);
+  const files = Object.keys(await everyFile(join(directory, "voice")));
+  expect(files.filter(path => path.endsWith(".wav"))).toHaveLength(2);
+  for (const row of document.activeDraft.blocks.slice(0, 2)) {
+    expect(files).toContain(join(document.projectId, `${row.id}.json`));
+  }
   expect(await narrator.file(document.projectId, "computer", old!.audioId)).toBeNull();
 });
 
@@ -386,4 +390,27 @@ it("reads already made speech in the cached plan without starting the voice", as
     expect(after.plan.sounds).toMatchObject([{ rowId: rows[0]!.id, kind: "narration", voice: "computer" }]);
     expect(voice.spoken).toHaveLength(2);
   } finally { await preview.close(); }
+});
+
+it("retains only verified sentence ranges after a rewrite and a restart", async () => {
+  const { document, rows } = script("The gate opened. The last light faded.");
+  const row = rows[0]!;
+  const original = service({ voice: fakeVoice() });
+  const [sound] = narrationSounds((await heard(original, document)).sounds);
+  await original.close();
+
+  const edited = retyped(document, row, "The door opened. The last light faded.");
+  const editedRow = edited.activeDraft.blocks[0] as NarrationBlockV2;
+  const voice = fakeVoice();
+  const restarted = service({ voice });
+  const cached = await restarted.plan(base(edited), undefined, true);
+  expect(cached.plan.sounds).toEqual([]);
+  expect(cached.cachedSentences).toEqual({ [row.id]: [{
+    startTokenId: editedRow.tokens[3]!.id, endTokenId: editedRow.tokens.at(-1)!.id,
+    audioId: sound!.audioId, startSample: 14400, endSample: 33600,
+  }] });
+  await rm((await restarted.file(document.projectId, "computer", sound!.audioId))!);
+  expect((await restarted.plan(base(edited), undefined, true)).cachedSentences).toEqual({});
+  expect(voice.spoken).toEqual([]);
+  await restarted.close();
 });

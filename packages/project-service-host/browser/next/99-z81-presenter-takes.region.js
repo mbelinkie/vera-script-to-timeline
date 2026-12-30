@@ -63,7 +63,7 @@ export default {
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
     let rowLifetime, selection, player, refreshing, writing = false;
-    let rowInHand, passage, activeSentence, noteTimer, pendingNote, deferredRefresh, closing = false;
+    let rowInHand, playStartRow, passage, activeSentence, noteTimer, pendingNote, deferredRefresh, closing = false;
     let all, playRows = [], playRange, paintPosition, pausedTag;
     let recordingsChanged = false, importsShowing = false;
     const recordings = mountRecordings(ctx, { bar, body, done, before: review.issues, back: () => void finish(),
@@ -193,7 +193,7 @@ export default {
       request?.abort();
       all?.player.close(false);
       openedAt = result = selected = null;
-      passage = rowInHand = null;
+      passage = rowInHand = playStartRow = null;
       closing = false;
       deferredRefresh = null;
       view.clearTimeout(noteTimer);
@@ -260,10 +260,10 @@ export default {
     done.addEventListener("click", () => void finish());
 
     function paintPlayAll() {
-      const start = playRows.find(({ row }) => row.rowId === selected);
+      const start = playRows.find(({ row }) => row.rowId === playStartRow);
       playAll.hidden = importsShowing || !playRows.length || done.textContent !== "Done";
       playAll.textContent = all ? "■ Stop all" : "▶ Play all";
-      const from = start ? "row " + start.number + (playRange ? ", sentence " + playRange.from : "") : "the start";
+      const from = start ? "row " + start.number + (start.row.rowId === selected && playRange ? ", sentence " + playRange.from : "") : "the start";
       const label = all ? "Stop Play all" : "Play all from " + from + " to the end of the " +
         (playRows.length < result?.edit.rows.length ? "filtered rows" : "script");
       playAll.setAttribute("aria-label", label);
@@ -305,7 +305,7 @@ export default {
         }
         showRow({ node, row, number });
       }
-      all.player.showSequence(playRows, row.rowId, all.startLabel);
+      all.player.showSequence(playRows, row.rowId, all.startLabel, result);
       const basis = openedAt;
       async function answers(scope, signal) {
         const response = await read(basis, scope, signal);
@@ -325,7 +325,7 @@ export default {
       paintHold(position.play === false);
     }
     function moveAll(direction, ended) {
-      if (!all) return;
+      if (!all || all.refreshFailed || (!ended && refreshing)) return;
       if (ended && !all.player.position().play) return;
       if (ended && (refreshing || ctx.scriptRemountToken || !stillCurrent() || !matches(openedAt, result?.script))) {
         all.atEnd = true;
@@ -344,7 +344,7 @@ export default {
       if (!all.player.root.isConnected) body().append(all.player.root);
       const current = playRows.find(({ row }) => row.rowId === all.rowId);
       if (current) {
-        all.player.showSequence(playRows, all.rowId, all.startLabel);
+        all.player.showSequence(playRows, all.rowId, all.startLabel, result);
         if (all.atEnd && stillCurrent()) {
           if (!refreshing) moveAll(1, true);
         } else if (all.result !== result) {
@@ -364,14 +364,22 @@ export default {
     }
     playAll.addEventListener("click", () => {
       if (all) { all.player.close(); return; }
-      const start = playRows.find(({ row }) => row.rowId === selected) ?? playRows[0];
+      const picked = playRows.find(({ row }) => row.rowId === playStartRow);
+      const start = picked ?? playRows[0];
       if (!start || !stillCurrent()) return;
-      const sentence = playRange?.from;
+      const sentence = picked?.row.rowId === selected ? playRange?.from : undefined;
       player?.close(false);
       selection?.clear();
       const sequencePlayer = createPresenterRowPlayer({
         host: body(), path: path.replace(/\/takes$/u, ""), headers: saved.requestHeaders,
-        sequence: { move: moveAll, onHold: paintHold },
+        sequence: { move: moveAll, onHold: paintHold, resume() {
+          if (!all.refreshFailed) return false;
+          const session = all;
+          void reload(UPDATED, true).then(loaded => {
+            if (loaded && all === session && !session.player.position().play) session.player.toggle();
+          });
+          return true;
+        } },
         onPosition(moment, fraction) {
           all.fraction = fraction;
           paintAllMoment(moment, fraction);
@@ -388,7 +396,7 @@ export default {
           if (source) playAll.focus({ preventScroll: true });
         },
       });
-      all = { player: sequencePlayer, startLabel: "from row " + start.number, fraction: 0 };
+      all = { player: sequencePlayer, startLabel: picked ? "from row " + start.number : "from the start", fraction: 0 };
       playCurrent(start, { sentence });
       paintPlayAll();
       sequencePlayer.focus();
@@ -431,6 +439,7 @@ export default {
         rowInHand = null;
         paintReview();
       }
+      playStartRow = target.rowId;
       passage = { rowId: target.rowId, pickupId: target.kind ? undefined : target.id, startTokenId: sentence.startTokenId };
       showRow(entry, focusNote);
       const prose = entry.node.querySelector("[data-prose]");
@@ -556,6 +565,7 @@ export default {
         const words = highlight(node, row, range);
         if (trying) return words;
         playRange = range;
+        if (range && !restoring) playStartRow = row.rowId;
         if (all && !all.player.position().play) paintHold(true);
         paintPlayAll();
         dock?.remove();
@@ -664,6 +674,7 @@ export default {
         selector.addEventListener("click", () => {
           if (all) return;
           passage = null;
+          playStartRow = row.rowId;
           if (rowInHand && rowInHand !== row.rowId) {
             clearSelection();
             rowInHand = null;
@@ -710,15 +721,15 @@ export default {
       recordingsChanged = false;
       request?.abort();
       const pending = request = new AbortController();
-      const stale = () => { if (!all) notice(STALE); };
+      const stale = () => { if (!all) notice(STALE); return false; };
       try {
         const response = await read(basis, {}, pending.signal);
         if (pending.signal.aborted) return;
-        if (response.status === 409) { stale(); return; }
+        if (response.status === 409) return stale();
         if (!response.ok) throw new Error("Takes unavailable");
         const answer = await response.json();
         if (pending.signal.aborted) return;
-        if (!stillCurrent() || !matches(basis, answer.script)) { stale(); return; }
+        if (!stillCurrent() || !matches(basis, answer.script)) return stale();
         if (answer.projectId !== saved.project.projectId) throw new Error("Wrong project");
         const failures = answer.recordingsNeedingAttention;
         recordings?.setTakesAttention(failures);
@@ -732,11 +743,14 @@ export default {
           notice("No takes found in the presenter recordings."); return;
         }
         result = answer;
+        if (all) all.refreshFailed = false;
         status.textContent = [message, answer.edit.readingsNotFound.length && "Some chosen readings are missing."].filter(Boolean).join(" ");
         if (!ctx.scriptRemountToken) refreshRows(keepFocus);
         if (hasDraftNotes() && !writing) scheduleNotes();
+        return true;
       } catch {
-        if (!pending.signal.aborted) notice("Presenter takes couldn’t be loaded.");
+        if (!pending.signal.aborted && !all) notice("Presenter takes couldn’t be loaded.");
+        return false;
       }
     }
     async function open() {
@@ -761,21 +775,34 @@ export default {
       content.setAttribute("aria-busy", "true");
       refreshing = Promise.resolve().then(async () => {
         let attempted = opening;
-        try {
-          if (catchUp && !await ctx.edits?.refreshPresenterHead()) {
-            if (openedAt === opening && !all) notice(STALE);
-            return;
+        const session = all;
+        let triedTakes = false;
+        async function tryLoad(needsHead) {
+          if (needsHead && !await ctx.edits?.refreshPresenterHead()) {
+            if (openedAt && !all) notice(STALE);
+            return false;
           }
-          if (openedAt !== opening) return;
+          if (openedAt !== attempted || (session && all !== session)) return false;
           const basis = script();
-          if (!basis.ready) { if (!all) notice(STALE); return; }
+          if (!basis.ready) { if (!all) notice(STALE); return false; }
           attempted = basis;
-          await load(basis, message, restoreFocus);
+          triedTakes = true;
+          return await load(basis, message, restoreFocus);
+        }
+        try {
+          let loaded = await tryLoad(catchUp);
+          if (loaded === false && session && all === session && triedTakes) loaded = await tryLoad(true);
+          if (loaded === false && session && all === session) {
+            session.refreshFailed = true;
+            session.player.hold();
+            status.textContent = "Presenter takes couldn’t be refreshed. Press Resume to try again.";
+          }
+          return loaded;
         } finally {
           refreshing = null;
           if (!writing) content.removeAttribute("aria-busy");
           const current = script();
-          if (all && current.ready && !sameHead(current, attempted)) followSavedHead();
+          if (all && !all.refreshFailed && current.ready && !sameHead(current, attempted)) followSavedHead();
           else if (all?.atEnd && stillCurrent()) moveAll(1, true);
           refreshRecordings();
         }

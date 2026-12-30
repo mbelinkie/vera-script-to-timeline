@@ -1,4 +1,4 @@
-import { planPresenterRow } from "./presenter-row-plan.js";
+import { planPresenterRow, presenterRowPieces } from "./presenter-row-plan.js";
 import { createPreviewPlayer } from "./script-preview-player.js";
 import { nameOfTake, takesElement } from "./presenter-takes-grid.js";
 
@@ -76,6 +76,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
   let closed = false, config, command, loading, player, audio, active, playing, stripCells = [], built;
   let wanted = true, failed = false, resumeFrame = 0, startSentence, currentRow, sequenceStart, rowTrack = [];
   const waveforms = new Map();
+  let sequenceRows = [], sequenceSpeech, sequenceResult, totalFrames = 0, priorFrames = 0;
   const request = (url, init = {}) => view.fetch(url, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store",
     headers: { ...headers, ...init.headers } });
   async function read(url, signal) {
@@ -128,6 +129,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
   function togglePlay() {
     if (sequence) {
       if (wanted) { hold(); return; }
+      if (sequence.resume()) return;
       wanted = true;
       sequence.onHold(false);
       if (failed) { void start({ ...config, play: true }); return; }
@@ -256,7 +258,12 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       currentRow?.style.setProperty("--takes-row-playhead", frame / plan.durationFrames * 100 + "%");
       onPosition(moment, Math.min(1, (frame - moment.sentenceStart) / moment.sentenceLength), config.range);
     }
-    setText(time, formatTime(frame / plan.frameRate.numerator) + " / " + formatTime(plan.durationFrames / plan.frameRate.numerator));
+    paintClock(frame, plan);
+  }
+  function paintClock(frame, plan) {
+    const rate = plan.frameRate.numerator;
+    setText(time, formatTime((frame + (sequence ? priorFrames : 0)) / rate) + " / " +
+      formatTime((sequence ? totalFrames : plan.durationFrames) / rate));
   }
   function drawStrip(moments, range) {
     strip.replaceChildren();
@@ -271,7 +278,29 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       return { node, start, end };
     });
   }
-  function showSequence(rows, rowId, startLabel) {
+  function sizeSequence(rowId, result, speech) {
+    totalFrames = priorFrames = 0;
+    let before = true;
+    for (const [index, { row }] of sequenceRows.entries()) {
+      const spans = result.playbackByRow[row.rowId] ?? [];
+      const pieces = presenterRowPieces({ playback: { spans }, recordings: result.recordings, row, cached: speech });
+      const frames = pieces.reduce((sum, piece) => sum + piece.length, 0);
+      const cell = stripCells[index];
+      cell.node.style.flexGrow = String(frames);
+      let at = 0;
+      for (const piece of pieces) {
+        const mark = cell.gaps.get(piece.sentence);
+        if (mark && piece.kind === "slate") mark.style.left = (at + piece.length / 2) / frames * 100 + "%";
+        at += piece.length;
+      }
+      if (row.rowId === rowId) before = false;
+      if (before) priorFrames += frames;
+      totalFrames += frames;
+    }
+  }
+  function showSequence(rows, rowId, startLabel, result) {
+    const layoutChanged = rows !== rowTrack || rowId !== currentRow?.dataset.rowId || result !== sequenceResult;
+    sequenceRows = rows;
     if (rows !== rowTrack) {
       rowTrack = rows;
       strip.replaceChildren();
@@ -279,16 +308,22 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       stripCells = rows.map(({ row, number }) => {
         const node = add("span", "", "", strip);
         node.title = "Row " + number;
-        node.style.flexGrow = String(row.sentences.length);
+        node.dataset.rowId = row.rowId;
+        const marks = new Map();
         for (const [index, sentence] of row.sentences.entries()) {
           if (sentence.state === "plays") continue;
           gaps++;
           const mark = add("i", "takes-all-gap", "", node);
           mark.style.left = (index + 0.5) / row.sentences.length * 100 + "%";
+          marks.set(index + 1, mark);
         }
-        return { rowId: row.rowId, node };
+        return { rowId: row.rowId, node, gaps: marks };
       });
       setText(gapNote, gaps ? gaps + (gaps === 1 ? " sentence needs a take" : " sentences need takes") : "");
+    }
+    if (layoutChanged) {
+      sizeSequence(rowId, result, sequenceResult === result ? sequenceSpeech : null);
+      if (player && config.row.rowId === rowId) paintClock(player.state().frame, built.plan);
     }
     currentRow?.removeAttribute("aria-current");
     currentRow = stripCells.find(cell => cell.rowId === rowId)?.node;
@@ -349,12 +384,18 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       if (audio.state !== "running") void audio.resume().catch(() => {});
     } catch { /* The player shows its blocked-sound control. */ }
     try {
+      const cachedPath = path.replace(/\/presenter-recordings$/u, "/preview-plan/cached");
       const [answer, cached] = await Promise.all([answers(scope, signal),
-        read(path.replace(/\/presenter-recordings$/u, "/preview-plan/cached/from/") + row.rowId, signal).catch(() => null)]);
+        sequence && sequenceResult === result ? sequenceSpeech :
+          read(sequence ? cachedPath : cachedPath + "/from/" + row.rowId, signal).catch(() => null)]);
       if (signal.aborted || (sequence && answer === null)) return;
       if (!answer?.playback) throw new Error("This reading can’t be played at these cuts.");
       const basis = result.script;
       const speech = cached?.revision === basis.revision && cached?.digest === basis.digest ? cached : null;
+      if (sequence) {
+        if (speech) { sequenceResult = result; sequenceSpeech = speech; }
+        sizeSequence(row.rowId, result, speech);
+      }
       const project = path.replace(/\/presenter-recordings$/u, "");
       let timeline = speech?.timeline;
       if (!timeline) {

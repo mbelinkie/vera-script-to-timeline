@@ -386,7 +386,7 @@ it("plays and displays a suggestion published after the grid opened", async () =
 });
 
 const allPlayer = (page: Page) => page.getByRole("dialog", { name: "Play all player" });
-const startAll = (page: Page) => page.getByRole("button", { name: /^Play all from row /u });
+const startAll = (page: Page) => page.getByRole("button", { name: /^Play all from /u });
 const currentRow = (page: Page) => allPlayer(page).locator('.takes-all-progress [aria-current="true"]');
 const playhead = (page: Page) => currentRow(page).evaluate(node => Number.parseFloat((node as HTMLElement).style.getPropertyValue("--takes-row-playhead")));
 
@@ -402,6 +402,137 @@ async function choosePublished(h: Awaited<ReturnType<typeof takesFixture>>) {
   await h.save(document);
   return { analysis, rows: document.activeDraft.blocks.map(row => row.id) };
 }
+
+it("starts at an opening missing sentence until the editor picks a row", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "This opening still needs a take." },
+    { text: "The first camera rolled.", frames: 96 },
+  ] });
+  let page: Page | undefined;
+  try {
+    const { analysis } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page, dialog = allPlayer(p);
+    expect(await p.locator("[data-takes-selected] .takes-row-button").getAttribute("aria-label")).toBe("Show takes for row 2");
+    await p.getByRole("button", { name: "Play all from the start to the end of the script" }).press("Enter");
+    await expect.poll(() => dialog.locator(".takes-player-missing").innerText()).toContain("This opening still needs a take.");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
+    await p.keyboard.press("Escape");
+    await exact(p, "Show takes for row 2").press("Enter");
+    await p.getByRole("button", { name: "Play all from row 2 to the end of the script" }).press("Enter");
+    await expect.poll(() => dialog.locator(".takes-player-now").textContent()).toContain("Row 2");
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("shows the whole script clock and sizes the highlight by playback duration", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 72 },
+    { text: "The second camera rolled.", frames: 144 },
+  ] });
+  let page: Page | undefined;
+  try {
+    const { analysis } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page, dialog = allPlayer(p), time = dialog.locator(".takes-player-time");
+    await startAll(p).press("Enter");
+    await expect.poll(() => time.textContent()).toBe("0:00 / 0:09");
+    await dialog.getByRole("button", { name: "Pause", exact: true }).click();
+    await dialog.getByRole("button", { name: "Next row", exact: true }).press("Enter");
+    await expect.poll(() => time.textContent()).toBe("0:03 / 0:09");
+    const widths = await dialog.locator(".takes-all-progress span").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
+    expect(widths[1]! / widths[0]!).toBeCloseTo(2, 1);
+    expect(await currentRow(p).count()).toBe(1);
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 2");
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it.each([1, 2])("preserves a playing row after %i lost takes refresh responses", async (failures) => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 320 },
+    { text: "The second camera rolled.", frames: 96 },
+  ] });
+  let page: Page | undefined, editor: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const { revision } = await h.saved();
+    page = await open(h, analysis.recordings);
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator('#next-frame[data-state="ready"]').waitFor();
+    const p = page, dialog = allPlayer(p);
+    let dropped = 0;
+    await p.route(url => url.pathname.endsWith("/presenter-recordings/takes") && !url.searchParams.has("play") &&
+      Number(url.searchParams.get("expectedRevision")) > revision, route => {
+      if (dropped >= failures) return route.continue();
+      dropped++;
+      return route.abort();
+    });
+    await startAll(p).press("Enter");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(5);
+    const beforeEdit = await playhead(p);
+    await caret(editor, rows[1]!, 4, 10);
+    await editor.keyboard.insertText("other");
+    const status = p.locator(".takes-bar-status");
+    if (failures === 2) {
+      await expect.poll(() => status.textContent()).toContain("Press Resume to try again.");
+      expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
+      expect(await playhead(p)).toBeGreaterThanOrEqual(beforeEdit);
+      await dialog.getByRole("button", { name: "Resume", exact: true }).press("Enter");
+    }
+    await expect.poll(() => status.textContent()).toContain("Presenter takes are up to date");
+    expect(dropped).toBe(failures);
+    await expect.poll(() => playhead(p)).toBeGreaterThan(beforeEdit);
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
+  } finally {
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
+});
+
+it("plays cached narration for only the unchanged neighboring sentence", async () => {
+  const spoken: string[] = [];
+  const h = await takesFixture(false, {
+    playbackRows: [
+      { text: "The gate opened. The last light faded." },
+      { text: "The camera rolled.", frames: 96 },
+    ],
+    voice: { id: "synthetic-neighbors", async speak(words, path) {
+      spoken.push(words);
+      await writeFile(path, audio);
+    } },
+  });
+  let page: Page | undefined, editor: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const plan = "/authoring/projects/" + h.projectId + "/preview-plan";
+    await expect.poll(async () => (await (await h.request(plan, "owner")).json() as { preparing: number }).preparing).toBe(0);
+    expect(spoken).toHaveLength(2);
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator('#next-frame[data-state="ready"]').waitFor();
+    const { revision } = await h.saved();
+    await caret(editor, rows[0]!, 4, 8);
+    await editor.keyboard.insertText("door");
+    await expect.poll(async () => (await h.saved()).revision).toBeGreaterThan(revision);
+    page = await open(h, analysis.recordings);
+    const p = page, slate = allPlayer(p).locator(".takes-player-missing");
+    const routes: string[] = [];
+    p.on("request", request => routes.push(new URL(request.url()).pathname));
+    await startAll(p).press("Enter");
+    await expect.poll(() => slate.innerText()).toMatch(/The door opened\.[\s\S]*Silent slate/u);
+    await expect.poll(() => slate.innerText()).toMatch(/The last light faded\.[\s\S]*Temp narration/u);
+    await expect.poll(() => routes.some(path => path.includes("/preview-plan/cached/audio/"))).toBe(true);
+    expect(routes.filter(path => /provider|narration|\/preview-plan(?:\/from\/[^/]+)?$/iu.test(path))).toEqual([]);
+    expect(spoken).toHaveLength(2);
+  } finally {
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
+});
 
 it("starts in hand, holds the current row on click, and plays cached speech, an offline gap and a live rewrite in order", async () => {
   const spoken: string[] = [];
@@ -670,6 +801,7 @@ it("follows only the rows in the shoot-day filter", async () => {
     await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 1");
     await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 3");
     expect(await allPlayer(p).locator(".takes-all-progress > span").count()).toBe(2);
+    await expect.poll(() => allPlayer(p).locator(".takes-player-time").textContent()).toMatch(/\/ 0:03$/u);
     await allPlayer(p).waitFor({ state: "detached" });
     expect(requested).toEqual([rows[0], rows[2]]);
   } finally { await page?.context().close(); await h.stop(); }
