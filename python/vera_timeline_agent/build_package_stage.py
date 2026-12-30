@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from .article_frame_package import article_package_files
+from .build_compile_stage import CompileStagePort
 from .build_composition import (
     EffectState,
     FrozenBuildSnapshot,
@@ -37,13 +39,19 @@ def package_inputs(
     context: StageContext, snapshot: FrozenBuildSnapshot
 ) -> dict[str, Path]:
     root = snapshot.write_root / context.job_id
-    return {
+    result = {
         "manifest": root / "compiling" / "timeline-manifest.json",
         "report": root / "compiling" / "build-report.json",
         snapshot.build_document_key: snapshot.build_document,
         "dependencies": root / "resolving_media" / "compiler-dependencies.json",
         "preparationPaths": root / "resolving_media" / "preparation-paths.json",
     }
+    article = CompileStagePort.article_input_paths(context, snapshot)
+    if article:
+        result["baseDependencies"] = result["dependencies"]
+        result["dependencies"] = article["articleDependencies"]
+        result["articleFrameInventory"] = article["articleFrameInventory"]
+    return result
 
 
 def package_receipt(context: StageContext, snapshot: FrozenBuildSnapshot) -> Path:
@@ -115,6 +123,21 @@ class PackageStagePort:
         result: dict[str, Path] = {
             key: snapshot.file(name) for key, name in self.extra_media.items()
         }
+        article = CompileStagePort.article_input_paths(context, snapshot)
+        if article:
+            inputs = package_inputs(context, snapshot)
+            dependencies = json.loads(inputs["dependencies"].read_bytes())
+            result.update(
+                {
+                    key: path
+                    for key, (path, _, _) in article_package_files(
+                        manifest,
+                        dependencies,
+                        article["articleFrameInventory"],
+                        inputs["baseDependencies"],
+                    ).items()
+                }
+            )
         needs_voice = any(
             source.get("narrationAudio") is not None for source in manifest["sources"]
         )
@@ -242,7 +265,17 @@ class PackageStagePort:
             hash_file(path)
         return result
 
+    @staticmethod
+    def _verify_article_inputs(
+        context: StageContext, snapshot: FrozenBuildSnapshot
+    ) -> None:
+        if CompileStagePort.article_input_paths(context, snapshot):
+            # Never trust a derived JSON file or staged frames on existence alone.
+            # Recheck from the frozen document and original prepared dependencies.
+            CompileStagePort.verified_inputs(context, snapshot, verify_only=True)
+
     def _verify(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> Path:
+        self._verify_article_inputs(context, snapshot)
         root = package_root(context, snapshot)
         result = verify_v2_package(root)
         if result.build_id != snapshot.build_id:
@@ -286,6 +319,7 @@ class PackageStagePort:
 
     def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
         context.renew_lease()
+        self._verify_article_inputs(context, snapshot)
         inputs = package_inputs(context, snapshot)
         prep = self._preparations(context, snapshot)
         media = self._media(context, snapshot, prep)

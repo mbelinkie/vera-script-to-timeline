@@ -103,6 +103,12 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
       return (await readPinnedResearchPage({ exactPageRaster: () => Promise.resolve(result) },
         pageSource(key.researchProjectId, result.revision))).revision;
     }),
+    readResearchPicture: (principal, source) => checked(async () => {
+      if (!infra.researchFor) throw new Error("No Research Page authority.");
+      const client = await infra.researchFor(principal);
+      const { revision, bytes } = await readPinnedResearchPage(client, source);
+      return { revision, rasterBase64: bytes.toString("base64") };
+    }),
     latestResearch: (principal, key) => checked(async () => {
       if (!infra.researchFor) throw new Error("No Research Page authority.");
       const client = await infra.researchFor(principal);
@@ -197,25 +203,28 @@ export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root
   watchPage?: FrozenWatchPagePreparer): PrepareFrozenPageInputs {
   return async (input) => {
     const { projectId, payloadId, principal, document, revision, digest, settings, signal } = input;
-    const cued = document.activeDraft.blocks.some(block => {
-      if ("resolveCut" in block && block.resolveCut) return false;
+    const payload = document.activeDraft.blocks.flatMap(block => {
+      if ("resolveCut" in block && block.resolveCut) return [];
       const payloads = block.type === "visual_only" ? [block.payload, ...(block.additionalVisuals ?? []).map(item => item.payload)]
         : block.type === "narration" && block.state === "active" ? [
           ...(block.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.payload.kind === "visual" ? [slot.payload] : []),
           ...block.overlayEvents.filter(item => !item.quoteBox && !item.lowerThird && !item.table).map(item => item.payload),
         ] : [];
-      return payloads.some(payload => payload.payloadId === payloadId && payload.pictureKind === "capture" &&
-        payload.source.kind === "research_page_revision" && payload.pageCues?.length);
-    });
-    if (!cued) return await watchPage?.(input, root);
+      return payloads;
+    }).find(payload => payload.payloadId === payloadId && payload.pictureKind === "capture");
+    if (!payload) return await watchPage?.(input, root);
+    const legacyCues = payload.source.kind === "research_page_revision" && !!payload.pageCues?.length;
+    const article = !!payload.articlePresentation && (payload.source.kind === "research_page_revision" ||
+      (payload.source.kind === "capture_revision" && !!payload.source.identity));
+    if (!legacyCues && !article) return await watchPage?.(input, root);
     const appearance = "highlightAppearance" in settings ? settings.highlightAppearance : undefined;
-    if (!appearance) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "highlight_settings_unavailable" });
+    if (legacyCues && !appearance) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "highlight_settings_unavailable" });
     const projectRoot = await root();
     const inputDirectory = await mkdtemp(join(projectRoot, "handoff-"));
     try {
       await preparePageBuildInputs({ getDocument: () => Promise.resolve({ document, revision, digest }) }, infra, {
         projectId, principal, expectedRevision: revision, expectedDigest: digest, projectRoot, inputDirectory,
-        highlightAppearance: appearance, only: new Set([payloadId]), signal,
+        ...(appearance && { highlightAppearance: appearance }), only: new Set([payloadId]), signal,
       });
       const handoff = JSON.parse(await readFile(join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE), "utf8")) as {
         captures: { status: string }[];
