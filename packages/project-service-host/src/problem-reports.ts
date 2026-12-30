@@ -3,6 +3,7 @@
  * an issue in a PRIVATE intake repository: reports may carry project names,
  * script text or personal details, so they never go to this public repository.
  */
+import { createHash } from "node:crypto";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 
 /** What the app's own browser calls; the gateways forward it to the API path with the user's credentials. */
@@ -28,6 +29,7 @@ export interface ProblemReportConfig {
 }
 
 interface ProblemReport {
+  submissionId?: string;
   projectId: string;
   description: string;
   mode: "authoring" | "research";
@@ -52,7 +54,8 @@ function contextLine(value: unknown, max: number): string | null {
 
 /** Reads only the fields a client may set; anything else, such as a role, is ignored. */
 function parseReport(input: unknown): ProblemReport | null {
-  const body = input as { projectId?: unknown; description?: unknown; context?: Record<string, unknown> } | null;
+  const body = input as { submissionId?: unknown; projectId?: unknown; description?: unknown;
+    context?: Record<string, unknown> } | null;
   // Measured as sent, so trailing whitespace cannot stretch the limit.
   const description = typeof body?.description === "string" ? body.description : "";
   const mode = body?.context?.mode;
@@ -60,7 +63,27 @@ function parseReport(input: unknown): ProblemReport | null {
   const appVersion = contextLine(body?.context?.appVersion, 100);
   if (typeof body?.projectId !== "string" || !description.trim() || characters(description) > MAX_DESCRIPTION ||
       (mode !== "authoring" && mode !== "research") || !page || !appVersion) return null;
-  return { projectId: body.projectId, description, mode, page, appVersion };
+  const { submissionId } = body;
+  if (submissionId !== undefined && (typeof submissionId !== "string" ||
+      !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(submissionId))) return null;
+  return { projectId: body.projectId, description, mode, page, appVersion,
+    ...(submissionId !== undefined && { submissionId: submissionId.toLowerCase() }) };
+}
+
+export function problemReportsConfigured(config?: ProblemReportConfig): boolean {
+  return Boolean(config?.token);
+}
+
+/** Read the repository directly, including closed issues. Search indexing can lag a new issue. */
+async function alreadyFiled(github: (suffix: string, init: RequestInit) => Promise<Response>, marker: string): Promise<boolean> {
+  for (let page = 1; ; page += 1) {
+    const response = await github(`?state=all&per_page=100&page=${page}`, { method: "GET" });
+    if (!response.ok) throw new Error("Issue listing failed");
+    const issues = await response.json() as { body?: unknown; pull_request?: unknown }[];
+    if (!Array.isArray(issues)) throw new Error("Issue listing failed");
+    if (issues.some(issue => !issue.pull_request && typeof issue.body === "string" && issue.body.endsWith("\n" + marker))) return true;
+    if (issues.length < 100) return false;
+  }
 }
 
 /** A code fence longer than any backtick run in `text`, so nothing typed can close it. */
@@ -79,7 +102,8 @@ export function createProblemReportHandler(
   config: ProblemReportConfig = {},
 ): (request: Request) => Promise<Response> {
   // Held in memory: restarting this single-process host resets the allowance.
-  let recent: { actorId: string; at: number }[] = [];
+  let recent: { actorId: string; at: number; marker?: string; sent?: boolean }[] = [];
+  const inFlight = new Map<string, Promise<boolean>>();
 
   return async (request) => {
     if (request.method !== "POST") return refuse(404, "not_found", "Not found.");
@@ -94,18 +118,30 @@ export function createProblemReportHandler(
         return refuse(503, "problem_reports_unavailable", "Problem reports aren't set up on this server.");
       }
 
+      // Scope the marker to the verified account and project. It is appended outside the
+      // report's text fence so a reporter cannot impersonate another submission in their text.
+      const marker = report.submissionId && `<!-- vera-report:${createHash("sha256")
+        .update(JSON.stringify([principal.principalId, report.projectId.toLowerCase(), report.submissionId]))
+        .digest("hex")} -->`;
+      const result = (sent: boolean) => sent ? Response.json({ status: "sent" }, { status: 201 }) :
+        refuse(502, "problem_report_not_sent", "Your report couldn't be sent. Try again.");
+      const pending = marker ? inFlight.get(marker) : undefined;
+      if (pending) return result(await pending);
       const at = (config.now ?? Date.now)();
       recent = recent.filter((entry) => at - entry.at < DAY_MS);
+      const prior = marker ? recent.find((entry) => entry.marker === marker) : undefined;
+      if (prior?.sent) return result(true);
       const mine = recent.filter((entry) => entry.actorId === principal.principalId && at - entry.at < HOUR_MS);
-      if (mine.length >= PER_USER_PER_HOUR) {
+      if (!prior && mine.length >= PER_USER_PER_HOUR) {
         return refuse(429, "too_many_reports", "You've sent 5 reports in the last hour. Try again later.");
       }
-      if (recent.length >= ALL_USERS_PER_DAY) {
+      if (!prior && recent.length >= ALL_USERS_PER_DAY) {
         return refuse(429, "too_many_reports", "Today's limit for problem reports has been reached. Try again tomorrow.");
       }
       // Take the slot before the slow call so parallel requests cannot overshoot.
-      const slot = { actorId: principal.principalId, at };
-      recent.push(slot);
+      const slot = prior ?? { actorId: principal.principalId, at, marker, sent: false };
+      if (!prior) recent.push(slot);
+      const releaseSlot = () => { recent = recent.filter((entry) => entry !== slot); };
 
       // Fenced, the description is filed exactly as typed, and typed HTML or Markdown
       // (such as an unclosed comment or fence) cannot hide the context block below.
@@ -124,11 +160,11 @@ export function createProblemReportHandler(
         `project ID: ${report.projectId}`,
         `reporter account ID: ${principal.principalId}`,
         "```",
+        ...(marker ? ["", marker] : []),
       ].join("\n");
-      const answer = await (config.fetch ?? fetch)(
-        `https://api.github.com/repos/${config.repository || DEFAULT_REPOSITORY}/issues`,
-        {
-          method: "POST",
+      const github = (suffix: string, init: RequestInit) => (config.fetch ?? fetch)(
+        `https://api.github.com/repos/${config.repository || DEFAULT_REPOSITORY}/issues${suffix}`,
+        { ...init,
           headers: {
             accept: "application/vnd.github+json",
             authorization: `Bearer ${token}`,
@@ -136,21 +172,37 @@ export function createProblemReportHandler(
             "user-agent": "vera-problem-reports",
             "x-github-api-version": "2022-11-28",
           },
-          body: JSON.stringify({
-            title: title(report.description),
-            body,
-            labels: ["source:in-app-report", `mode:${report.mode}`],
-          }),
           redirect: "error",
           signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
         },
-      ).catch(() => null);
-      if (answer?.status !== 201) {
-        // A refusal means nothing was filed, so it doesn't count. With no answer, it may have been.
-        if (answer) recent = recent.filter((entry) => entry !== slot);
-        return refuse(502, "problem_report_not_sent", "Your report couldn't be sent. Try again.");
+      );
+      const delivery = (async () => {
+        if (marker) {
+          const found = await alreadyFiled(github, marker).catch(() => undefined);
+          if (found === true) return slot.sent = true;
+          if (found === undefined) {
+            if (!prior) releaseSlot();
+            return false;
+          }
+        }
+        try {
+          const answer = await github("", { method: "POST", body: JSON.stringify({
+            title: title(report.description), body, labels: ["source:in-app-report", `mode:${report.mode}`],
+          }) });
+          if (answer.status === 201) return slot.sent = true;
+          // A 5xx may have happened after creation. Keep its reservation for the retry.
+          if (!prior && (!marker || answer.status < 500)) releaseSlot();
+        } catch {
+          // No answer may mean GitHub filed it. The next try will reconcile it.
+        }
+        return false;
+      })();
+      if (marker) inFlight.set(marker, delivery);
+      try {
+        return result(await delivery);
+      } finally {
+        if (marker) inFlight.delete(marker);
       }
-      return Response.json({ status: "sent" }, { status: 201 });
     } catch (error) {
       if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
       return refuse(503, "problem_reports_unavailable", "Your report couldn't be sent. Try again.");

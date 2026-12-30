@@ -304,12 +304,23 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
         `project ID: ${project}`, `reporter account ID: ${actor}`, "```"].join("\n"),
       labels: ["source:in-app-report", `mode:${mode}`],
     } });
+    const configured = async (value: boolean) => {
+      const path = "/next/app.js";
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: signed(path) });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-vera-problem-reports-configured")).toBe(String(value));
+      await response.body?.cancel();
+    };
+    const intake = { VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("intake.token") };
     await withHost({}, async () => {
+      await configured(false);
+      await writeFile(at("intake.token"), token + "\n", { mode: 0o600 });
+      await configured(false);
       expect(await report(personId, projectId, "authoring")).toMatchObject({ status: 503, body: { error: "problem_reports_unavailable" } });
       expect(await captured()).toEqual([]);
     });
-    await writeFile(at("intake.token"), token + "\n", { mode: 0o600 });
-    await withHost({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("intake.token") }, async () => {
+    await withHost(intake, async () => {
+      await configured(true);
       const viewerIssue = expected(personId, projectId, "authoring", "viewer");
       const researchIssue = expected(researcher, researchProject, "research", "researcher");
       expect(await report(personId, projectId, "authoring")).toEqual({ status: 201, body: { status: "sent" } });

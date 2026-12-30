@@ -99,6 +99,7 @@ export function createReportController({ document, context, request = fetch, nav
   let wrap = null;
   let viewport = "1280x800";
   let token = 0;
+  let submission = null;
   let shownState = null;
   let aim = null;
 
@@ -144,10 +145,13 @@ export function createReportController({ document, context, request = fetch, nav
   }
 
   function close(focusButton) {
-    token += 1;
     const patch = { open: false, tip: false };
     // Cancel discards the text; a sent report starts afresh next time.
-    if (focusButton === "cancel" || data.phase === "sent") Object.assign(patch, { text: "", phase: "idle" });
+    if (focusButton === "cancel" || data.phase === "sent") {
+      token += 1;
+      submission = null;
+      Object.assign(patch, { text: "", phase: "idle" });
+    }
     set(patch, focusButton ? "button" : undefined);
   }
 
@@ -158,16 +162,21 @@ export function createReportController({ document, context, request = fetch, nav
     let ok = false;
     try {
       const { projectId, headers } = context();
+      const description = data.text;
+      if (submission?.projectId !== projectId || submission?.description !== description) {
+        submission = { projectId, description, submissionId: crypto.randomUUID() };
+      }
       const response = await request(REPORT_PATH, {
         method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, description: data.text,
+        body: JSON.stringify({ ...submission,
           context: { mode: "authoring", page: location.pathname + location.search, appVersion: APP_VERSION } }),
       });
       ok = response.status === 201;
     } catch { ok = false; }
     if (mine !== token || data.phase !== "sending") return;
     if (!ok) { set({ phase: "failed" }, "box"); return; }
+    submission = null;
     set({ phase: "sent" }, "busy");
     timers.setTimeout(() => {
       if (mine !== token || data.phase !== "sent") return;

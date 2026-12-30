@@ -149,7 +149,9 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
     assert.equal(call.init.method, "POST");
     assert.equal(call.init.credentials, "same-origin");
     assert.deepEqual(call.init.headers, { "X-VERA-Authoring": "1", "X-VERA-CSRF": "token", "Content-Type": "application/json" });
-    assert.deepEqual(call.init.body, { projectId: "11111111-2222-4333-8444-555555555555", description: "The build stalled.",
+    const { submissionId, ...report } = call.init.body;
+    assert.match(submissionId, /^[0-9a-f-]{36}$/u);
+    assert.deepEqual(report, { projectId: "11111111-2222-4333-8444-555555555555", description: "The build stalled.",
       context: { mode: "authoring", page: "/next/?project=x", appVersion: "authoring-next" } });
 
     await page.evaluate(() => window.answer.resolve({ status: 502 }));
@@ -167,6 +169,7 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
 
     await page.locator("[data-report-retry]").click();
     assert.equal(await shown(), "sending");
+    assert.equal(await page.evaluate(() => window.calls.at(-1).init.body.submissionId), submissionId);
     await page.evaluate(() => window.answer.resolve({ status: 201 }));
     await page.waitForFunction(() => window.report.state().shown === "sent");
     assert.match(await page.locator("[data-report-sent]").textContent(), /Thanks, it’s been sent\./u);
@@ -193,6 +196,7 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
     await bug.click();
     await page.keyboard.type("Second");
     await page.locator("[data-report-send]").click();
+    assert.notEqual(await page.evaluate(() => window.calls.at(-1).init.body.submissionId), submissionId);
     await page.evaluate(() => window.answer.reject(new Error("offline")));
     await page.waitForFunction(() => window.report.state().shown === "failed");
     await page.keyboard.type("!");

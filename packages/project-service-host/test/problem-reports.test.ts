@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { problemReportsFromEnvironment, type ProblemReportConfig } from "../src/problem-reports.js";
@@ -11,7 +12,9 @@ interface FiledIssue { title: string; body: string; labels: string[] }
 /** Stands in for GitHub's create-issue call; nothing leaves the machine. */
 function fakeGitHub() {
   const fake = {
-    status: 201 as number | "unreachable",
+    status: 201 as number | "unreachable" | "reply lost",
+    listingStatus: 200,
+    listings: [] as string[],
     clock: Date.parse("2026-12-09T12:00:00Z"),
     issues: [] as FiledIssue[],
     requests: [] as { url: string; authorization: string | null }[],
@@ -22,9 +25,15 @@ function fakeGitHub() {
     repository: "example/intake",
     now: () => fake.clock,
     fetch: (input, init) => {
+      if (init?.method === "GET") {
+        const page = Number(new URL(input as string).searchParams.get("page"));
+        fake.listings.push(input as string);
+        return Promise.resolve(Response.json(fake.issues.slice((page - 1) * 100, page * 100), { status: fake.listingStatus }));
+      }
       fake.requests.push({ url: input as string, authorization: new Headers(init?.headers).get("authorization") });
       if (fake.status === "unreachable") return Promise.reject(new Error("unreachable"));
-      if (fake.status === 201) fake.issues.push(JSON.parse(init?.body as string) as FiledIssue);
+      if (fake.status === 201 || fake.status === "reply lost") fake.issues.push(JSON.parse(init?.body as string) as FiledIssue);
+      if (fake.status === "reply lost") return Promise.reject(new Error("reply lost"));
       return Promise.resolve(new Response("{}", { status: fake.status }));
     },
   };
@@ -47,6 +56,48 @@ async function reportFixture() {
     });
   return { h, github, send };
 }
+
+it("finds a report after GitHub loses the reply, and never reposts it when the lookup fails", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const fields = { submissionId: randomUUID() };
+    // Even a report behind a full page is found by its marker.
+    github.issues.push(...Array.from({ length: 100 }, () => ({ title: "Other report", body: "", labels: [] })));
+    github.status = "reply lost";
+    expect((await send("owner", fields)).status).toBe(502);
+    github.listingStatus = 503;
+    expect((await send("owner", fields)).status).toBe(502);
+    github.listingStatus = 200;
+    github.status = 201;
+    const sent = await send("owner", fields);
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toEqual({ status: "sent" });
+    expect((await send("owner", fields)).status).toBe(201);
+    expect(github.requests).toHaveLength(1);
+    expect(github.issues).toHaveLength(101);
+    expect(github.listings.at(-1)).toContain("page=2");
+
+    // Another member or a new submission of the same text can still file their own report.
+    expect((await send("editor", fields)).status).toBe(201);
+    expect((await send("owner", { submissionId: randomUUID() })).status).toBe(201);
+    expect(github.issues).toHaveLength(103);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("files once when the first attempt never reaches GitHub and retries overlap", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const fields = { submissionId: randomUUID() };
+    github.status = "unreachable";
+    expect((await send("owner", fields)).status).toBe(502);
+    expect(github.issues).toHaveLength(0);
+    github.status = 201;
+    const retries = await Promise.all([send("owner", fields), send("owner", fields)]);
+    expect(retries.map(response => response.status)).toEqual([201, 201]);
+    expect(github.requests).toHaveLength(2);
+    expect(github.issues).toHaveLength(1);
+  } finally { await h.stop(); }
+}, 90_000);
 
 it("files a member's report with server-owned context and refuses everyone else", async () => {
   const { h, github, send } = await reportFixture();
