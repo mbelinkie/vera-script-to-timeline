@@ -286,6 +286,21 @@ describe("standalone contribution controls, real browser fixture", () => {
     });
   });
 
+  it("reads the bar again after a failed read, also when newer work has arrived meanwhile (#793)", async () => {
+    await withPanel(1280, 5, true, async page => {
+      const error = page.getByText("Couldn’t load contributions.", {exact: false});
+      await page.evaluate(() => { (window as unknown as {fixture: Fixture}).fixture.filterMode = "reject"; });
+      await control(page, "actor:dana").click();
+      await error.waitFor();
+      expect(await control(page, "actor:dana").count()).toBe(0);
+      await alter(page, {pending: 6, token: "frozen-6"});
+      await control(page, "actor:dana").waitFor();
+      expect(await error.count()).toBe(0);
+      // Still at the boundary the bar showed, so the newer work stays pending.
+      expect((await fixture(page)).at(-1)).toMatchObject({boundaryToken: "frozen-5"});
+    });
+  });
+
   it("ignores stale filter settlements after a newer failure or successful projection", async () => {
     await withPanel(1024, 5, true, async page => {
       const loading = page.getByText("Loading contributions…", {exact: true});

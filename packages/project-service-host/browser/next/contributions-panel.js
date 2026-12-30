@@ -347,7 +347,8 @@ export function mountContributionsPanel({
         if (range !== "rev" && (!frozen || !wasOpen && !wasSorting)) reread = true;
         else if (!frozen || !wasOpen && !wasSorting || next.projection.boundaryToken === frozen && !awaitingProjection && !actorId && range === "rev") {
           ++filterVersion; acceptProjection(next.projection);
-        } else if (filterError && next.projection.boundaryToken === frozen) {
+        } else if (filterError) {
+          // Back after a failed read, often with newer work too: read what was on show again.
           publish(true); return;
         }
       }
