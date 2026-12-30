@@ -56,3 +56,10 @@ it("reduced motion removes directly; off clears display without guidance", async
   const f = fixture(); f.reduced(); await f.advance(10000); await f.c.tick(); await f.advance(12000); expect(f.fade).not.toHaveBeenCalled(); expect(f.remove).toHaveBeenCalledTimes(1);
   const g = fixture(); await g.advance(10000); await g.c.tick(); g.c.setEnabled(false); await g.advance(20000); expect(g.remove).toHaveBeenCalledWith(false); expect(g.guidance).not.toHaveBeenCalled();
 });
+it("goes on asking after the switch is turned off here, so turning it on in another tab brings cards back", async () => {
+  const f = fixture(); f.claim.mockResolvedValue(null); f.c.setEnabled(false);
+  await f.advance(10000); expect(f.claim).toHaveBeenCalledTimes(1); expect(f.show).not.toHaveBeenCalled();
+  f.claim.mockResolvedValue({ ...card, comment: { ...card.comment, publishedAt: new Date(epoch + 300000).toISOString() } });
+  f.present.mockResolvedValue({ ...card, comment: { ...card.comment, publishedAt: new Date(epoch + 300000).toISOString() } });
+  await f.advance(300000); await f.c.tick(); expect(f.show).toHaveBeenCalledTimes(1);
+});

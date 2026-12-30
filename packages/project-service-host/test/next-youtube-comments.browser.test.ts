@@ -199,6 +199,7 @@ it("shares account preference and admission across modes, preserves focus and re
 
     // The other person has their own hourly admission. The actual Authoring
     // overlay opens without stealing focus or interpreting comment HTML.
+    fake.card.showGuidance = true;
     const eligible = await open("editor", true);
     const eligibleTrigger = eligible.page.locator("[data-acct-btn]");
     await eligibleTrigger.focus();
@@ -215,12 +216,17 @@ it("shares account preference and admission across modes, preserves focus and re
     expect(await card.evaluate(element => getComputedStyle(element).animationName)).toBe("none");
     // Closed from the keyboard, focus goes back to where it was just before the card, not to where it was when the card appeared.
     const elsewhere = eligible.page.getByRole("button", { name: "History", exact: true });
+    await eligible.page.keyboard.press("Tab");
     await elsewhere.focus();
     await card.getByRole("link").focus();
     await card.getByRole("button", { name: "Close YouTube notification" }).focus();
     await eligible.page.keyboard.press("Enter");
     await expect.poll(() => card.count()).toBe(0);
     expect(await elsewhere.evaluate(element => element === document.activeElement)).toBe(true);
+    // The keys that reached and closed it were not typing, so the note follows without the 30-second wait.
+    await card.getByText("You can turn these off in Your settings").waitFor({ timeout: 12_000 });
+    await eligible.page.keyboard.press("Escape");
+    await expect.poll(() => card.count()).toBe(0);
     expect(fake.state(other).presented).toBe(true);
     await eligible.context.close();
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);

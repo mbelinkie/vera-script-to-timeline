@@ -13,12 +13,12 @@ export function createYouTubeCommentsController({ makeClient, current, idle, now
   }
   function reset() {
     clear();
-    if (disposed || !enabled) return;
+    if (disposed) return;
     const abort = new AbortController();
     const g = generation = { abort, next: now() + FIRST_CLAIM_AFTER, busy: false, pending: null, shown: null, guidanceAt: null };
     g.client = makeClient(abort.signal, () => live(g));
   }
-  const live = g => !disposed && enabled && generation === g && !g.abort.signal.aborted && current();
+  const live = g => !disposed && generation === g && !g.abort.signal.aborted && current();
   function dismiss(g, item, normal = true) {
     if (g.shown !== item) return;
     g.shown = null;
@@ -80,6 +80,8 @@ export function createYouTubeCommentsController({ makeClient, current, idle, now
     finally { g.busy = false; }
   }
   reset();
+  // Changing the switch drops what is on show or on its way. The server refuses cards while it is off,
+  // so go on asking: it may be turned on again in another tab or in Research.
   return { tick, reset, setEnabled(value) { if (typeof value !== "boolean" || enabled === value) return; enabled = value; reset(); },
     suspend: clear, dispose() { disposed = true; clear(); } };
 }
@@ -182,11 +184,16 @@ function renderCard(document, card, actions) {
 export function mountYouTubeComments({ document, actorId, current }) {
   const view = document.defaultView, life = new AbortController();
   let lastKey = -Infinity, composing = false;
-  const note = () => { lastKey = Date.now(); };
+  const note = event => {
+    // Closing the card, or going to it with Tab, is not typing. In text, Tab edits the script.
+    if (event.type === "keydown" && (event.key === "Escape" || event.target.closest?.(".yt-comment-card") ||
+      event.key === "Tab" && !event.target.isContentEditable)) return;
+    lastKey = Date.now();
+  };
   const listen = (name, action) => document.addEventListener(name, action, { capture: true, signal: life.signal });
   listen("keydown", note); listen("beforeinput", note);
-  listen("compositionstart", () => { composing = true; note(); });
-  listen("compositionend", () => { composing = false; note(); });
+  listen("compositionstart", event => { composing = true; note(event); });
+  listen("compositionend", event => { composing = false; note(event); });
   const controller = createYouTubeCommentsController({ current,
     makeClient: (lifetime, active) => createYouTubeCommentsClient({ actorId, supported: true, current: active, lifetime }),
     idle: () => canShowComment({ now: Date.now(), lastKey, composing, playing: occupied(document), windowOpen: false, visible: document.visibilityState === "visible" }),
