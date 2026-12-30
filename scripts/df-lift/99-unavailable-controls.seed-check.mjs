@@ -162,7 +162,8 @@ async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixtu
   await page.locator(menu + ' [data-z51-action="pick:clip"]').click();
   await page.locator("[data-z51-library-picker] [data-z51-picker-row]").first().waitFor();
   await record("footage-picker");
-  assert.ok(receipts.at(-1).controls.some(control => control.id === "script.picker.open-research"), "the picker's own status is collected");
+  // This page isn't at VERA's own address, so the picker says why instead of linking to Research (#2460).
+  assert.equal(await page.locator("[data-z51-picker-research] span").textContent(), "Research isn’t connected to this page");
   await page.keyboard.press("Escape");
   await page.locator("[data-z51-library-picker]").waitFor({ state: "detached" });
   const wordless = saved.document.activeDraft.blocks.find(block => block.type === "visual_only" && block.state !== "excluded");

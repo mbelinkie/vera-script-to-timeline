@@ -1242,7 +1242,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     // Restore reloads this page once it is confirmed.
     const { sorting, restoreLocked } = writer.read();
     if (sorting || restoreLocked) return true;
-    if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
+    if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage || edits.article ||
         !drawn() || overlayOpen(document)) return true;
     const active = document.activeElement;
     if (wallEditing(document)) return true;
