@@ -226,7 +226,7 @@ describe("a PDF attempt that fails inside the worker", () => {
 
 describe("a PDF step that starts late in the attempt", () => {
   // Measured from the end of the watch attempt, which is longer than an article's.
-  const attempt = youTubeWatchAdapter("fixture0123").attemptMilliseconds!;
+  const attempt = youTubeWatchAdapter("fixture0123", () => {}).attemptMilliseconds!;
   /** The attempt clock jumps while the page settles, leaving at most this much of the attempt. */
   function slowPage(remaining: number): () => Promise<void> {
     const milliseconds = attempt - remaining;
