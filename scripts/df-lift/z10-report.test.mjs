@@ -81,37 +81,41 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
   try {
     const page = await browser.newPage();
     await page.goto(server.baseUrl + "/package.json");
-    await page.setContent("<!doctype html><div id=host></div><p id=outside>outside</p>");
     const run = (body) => page.evaluate(body);
-    await run(async () => {
-      const base = "/packages/project-service-host/browser/next/";
-      const { renderHeader } = await import(base + "z10-header.js");
-      const { headerModel } = await import(base + "z10-header-model.js");
-      const { createReportController } = await import(base + "z10-report.js");
-      const receipt = { project: { title: "Saved title", projectId: "11111111-2222-4333-8444-555555555555" },
-        headerContext: { mode: "account", role: "viewer" } };
-      const host = document.getElementById("host");
-      host.append(renderHeader(document, "1280x800", headerModel(receipt)));
-      const timers = [];
-      window.calls = [];
-      window.answer = null;
-      window.online = true;
-      const report = createReportController({
-        document,
-        context: () => ({ projectId: receipt.project.projectId, headers: { "X-VERA-Authoring": "1", "X-VERA-CSRF": "token" } }),
-        request: (path, init) => new Promise((resolve, reject) => {
-          window.calls.push({ path, init: { ...init, body: JSON.parse(init.body) } });
-          window.answer = { resolve, reject };
-        }),
-        navigator: { get onLine() { return window.online; } },
-        timers: { setTimeout: (fn) => timers.push(fn) },
-        location: { pathname: "/next/", search: "?project=x" },
+    const mount = async () => {
+      await page.setContent("<!doctype html><div id=host></div><p id=outside>outside</p>");
+      await run(async () => {
+        const base = "/packages/project-service-host/browser/next/";
+        const { renderHeader } = await import(base + "z10-header.js");
+        const { headerModel } = await import(base + "z10-header-model.js");
+        const { createReportController } = await import(base + "z10-report.js");
+        const receipt = { project: { title: "Saved title", projectId: "11111111-2222-4333-8444-555555555555" },
+          headerContext: { mode: "account", role: "viewer" } };
+        const host = document.getElementById("host");
+        host.append(renderHeader(document, "1280x800", headerModel(receipt)));
+        const timers = [];
+        window.calls = [];
+        window.answer = null;
+        window.online = true;
+        const report = createReportController({
+          document,
+          context: () => ({ projectId: receipt.project.projectId, headers: { "X-VERA-Authoring": "1", "X-VERA-CSRF": "token" } }),
+          request: (path, init) => new Promise((resolve, reject) => {
+            window.calls.push({ path, init: { ...init, body: JSON.parse(init.body) } });
+            window.answer = { resolve, reject };
+          }),
+          navigator: { get onLine() { return window.online; } },
+          timers: { setTimeout: (fn) => timers.push(fn) },
+          location: { pathname: "/next/", search: "?project=x" },
+        });
+        report.attach(host.querySelector('[data-popwrap="report"]'), "1280x800");
+        report.start();
+        window.report = report;
+        window.flushTimers = () => timers.splice(0).forEach(fn => fn());
       });
-      report.attach(host.querySelector('[data-popwrap="report"]'), "1280x800");
-      report.start();
-      window.report = report;
-      window.flushTimers = () => timers.splice(0).forEach(fn => fn());
-    });
+    };
+    await mount();
+    const waitForCalls = (count) => page.waitForFunction(n => window.calls.length === n, count);
     const shown = () => page.evaluate(() => window.report.state().shown);
     const bug = page.locator("[data-report]");
     assert.equal(await bug.getAttribute("aria-disabled"), null, "a Viewer can report");
@@ -144,6 +148,7 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
     await page.locator("[data-report-send]").click();
     assert.equal(await shown(), "sending");
     assert.ok(await page.locator("[data-report-text]").evaluate(el => el.readOnly));
+    await waitForCalls(1);
     const [call] = await page.evaluate(() => window.calls);
     assert.equal(call.path, "/api/problem-reports");
     assert.equal(call.init.method, "POST");
@@ -169,6 +174,18 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
 
     await page.locator("[data-report-retry]").click();
     assert.equal(await shown(), "sending");
+    await waitForCalls(2);
+    assert.equal(await page.evaluate(() => window.calls.at(-1).init.body.submissionId), submissionId);
+    await page.evaluate(() => window.answer.resolve({ status: 502 }));
+    await page.waitForFunction(() => window.report.state().shown === "failed");
+
+    await page.reload();
+    await mount();
+    await bug.click();
+    assert.equal(await shown(), "empty", "report text was kept out of storage");
+    await box.fill("The build stalled.");
+    await page.locator("[data-report-send]").click();
+    await waitForCalls(1);
     assert.equal(await page.evaluate(() => window.calls.at(-1).init.body.submissionId), submissionId);
     await page.evaluate(() => window.answer.resolve({ status: 201 }));
     await page.waitForFunction(() => window.report.state().shown === "sent");
@@ -194,12 +211,13 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
 
     // A network error is a failed send too; Escape closes and keeps the text; Cancel discards it.
     await bug.click();
-    await page.keyboard.type("Second");
+    await box.fill("The build stalled.");
     await page.locator("[data-report-send]").click();
+    await waitForCalls(2);
     assert.notEqual(await page.evaluate(() => window.calls.at(-1).init.body.submissionId), submissionId);
     await page.evaluate(() => window.answer.reject(new Error("offline")));
     await page.waitForFunction(() => window.report.state().shown === "failed");
-    await page.keyboard.type("!");
+    await box.fill("Second!");
     assert.equal(await shown(), "typing", "typing after a failure clears it");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator('[data-pop="report"]').count(), 0);
@@ -218,7 +236,7 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     assert.ok(await page.locator("[data-report-text]").evaluate(el => el === document.activeElement));
-    assert.equal(await page.evaluate(() => window.calls.length), 3, "send, Try again, second send");
+    assert.equal(await page.evaluate(() => window.calls.length), 2, "retry after reload and new send");
   } finally {
     await browser.close();
     await server.close();
