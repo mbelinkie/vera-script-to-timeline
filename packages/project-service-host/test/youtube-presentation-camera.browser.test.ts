@@ -50,7 +50,7 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
     row.visualOnlyTiming.selectedSourceRange = { startFrame: trim.start, durationFrames: trim.end - trim.start };
     if (trim.extendFirst) initial.frames[0]!.last = anchor(2);
   }
-  let payload = row.payload;
+  let payload: Pick<typeof row.payload, "youtubePresentation"> = row.payload;
   let advanceVersion = () => { row.version++; };
   if (options.narrated) {
     const primary = boundPrimaryFixture();

@@ -42,6 +42,7 @@ type PresentationHistory = { originalMutationId: string; originalCommand: YouTub
 export function narrationEditorProjection(projection: YouTubePresentationProjection): YouTubePresentationProjection;
 export function narrationAuthored(projection: YouTubePresentationProjection, frames: YouTubePresentationV2["frames"],
   groups: YouTubePresentationV2["groups"]): NarrationEdit | null;
+export function withAuthoredPresentation(saved: YouTubePresentationV2, edit: Extract<YouTubePresentationCommandV2["edit"], { kind: "set_authored" | "set_narration_authored" }>): YouTubePresentationV2;
 export function setAuthoredBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
   frames: YouTubePresentationV2["frames"] | NarrationCues["frames"], groups: YouTubePresentationV2["groups"] | NarrationCues["groups"], clientMutationId: string, kind?: "set_authored" | "set_narration_authored", history?: PresentationHistory):
   Omit<ReadBody, "rowId" | "payloadId" | "action"> & { clientMutationId: string; command: YouTubePresentationCommandV2; history?: PresentationHistory } | null;
