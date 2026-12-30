@@ -1615,7 +1615,10 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
   await opened(host, async ({ h, open, rows }) => {
     let opening: Page | undefined;
     const pending = new Set<string>();
-    const page = await open("owner", "&panel=library", page => {
+    // Exercise capture from the normal Library tab after the editor has
+    // finished starting. The deep-link bootstrap also waits for optional
+    // thumbnail reads; do not race that separate path against this Stash test.
+    const page = await open("owner", "&panel=stash", page => {
       opening = page;
       page.on("request", request => pending.add(new URL(request.url()).pathname));
       page.on("requestfinished", request => pending.delete(new URL(request.url()).pathname));
@@ -1635,6 +1638,9 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
       throw error;
     });
     const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await page.locator("[data-foot-btn]").click();
+    await card.waitFor();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
     const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
     const before = await read();
     await card.getByRole("button", { name: "Add quote to Stash", exact: true }).click();
@@ -1706,10 +1712,12 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
       const viewer = await context.newPage();
       viewer.setDefaultTimeout(10_000);
       const url = h.origin + "/next/?project=" + h.projectId;
-      await viewer.goto(url + "&panel=library");
+      await viewer.goto(url + "&panel=stash");
       await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      await viewer.locator("[data-foot-btn]").click();
       const viewerCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
       await viewerCard.waitFor();
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
       expect(await viewerCard.getByRole("button", { name: "Add quote to Stash", exact: true }).count()).toBe(0);
       await viewer.locator("[data-stash-btn]").click();
       const visible = viewer.locator(`[data-z44-research-id="${kept.id}"]`);
