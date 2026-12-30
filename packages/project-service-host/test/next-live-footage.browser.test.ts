@@ -1613,11 +1613,25 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
   const host = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
     undefined, undefined, { accountResearchCatalog: () => catalog }, doc);
   await opened(host, async ({ h, open, rows }) => {
+    let opening: Page | undefined;
+    const pending = new Set<string>();
     const page = await open("owner", "&panel=library", async page => {
+      opening = page;
+      page.on("request", request => pending.add(new URL(request.url()).pathname));
+      page.on("requestfinished", request => pending.delete(new URL(request.url()).pathname));
+      page.on("requestfailed", request => pending.delete(new URL(request.url()).pathname));
       page.on("pageerror", error => console.error("#2518 startup page error:", error.message));
       page.on("response", response => {
         if (response.status() >= 400) console.error("#2518 HTTP:", response.status(), new URL(response.url()).pathname);
       });
+    }).catch(async error => {
+      console.error("#2518 startup pending paths:", [...pending]);
+      console.error("#2518 startup DOM:", await opening?.evaluate(() => ({
+        readyState: document.readyState, frame: document.querySelector("#next-frame")?.getAttribute("data-state"),
+        status: document.querySelector("#next-status")?.textContent?.slice(0, 200),
+        rendered: !!document.querySelector("[data-prose]"),
+      })).catch(() => null));
+      throw error;
     });
     const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
     const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
