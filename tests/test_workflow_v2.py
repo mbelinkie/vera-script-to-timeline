@@ -2403,18 +2403,33 @@ def test_music_at_25_fps_without_a_measured_picture_tells_the_user_why(
 
 
 @pytest.mark.parametrize(
-    ("graphics", "sounds", "found"),
+    ("identity", "graphics", "sounds", "found"),
     [
-        (["table"], ["music"], "a Table and Music"),
-        (["quote_box"], ["music"], "a quote box and Music"),
-        (["lower_third"], ["music"], "a lower third and Music"),
-        (["table", "quote_box"], ["music"], "a quote box and a Table and Music"),
-        (["table"], ["row_audio"], "a Table and sounds added to a row"),
+        (("21.2.0", "6"), ["table"], ["music"], "a Table and Music"),
+        (("21.2.0", "6"), ["quote_box"], ["music"], "a quote box and Music"),
+        (("21.2.0", "6"), ["lower_third"], ["music"], "a lower third and Music"),
+        (
+            ("21.2.0", "6"),
+            ["table", "quote_box"],
+            ["music"],
+            "a quote box and a Table and Music",
+        ),
+        (
+            ("21.2.0", "6"),
+            ["table"],
+            ["row_audio"],
+            "a Table and sounds added to a row",
+        ),
+        # The older build takes another branch; there only the Table is refused.
+        (("21.1.1", "10"), ["table"], ["music"], "a Table and Music"),
+        (("21.1.1", "10"), ["table", "quote_box"], ["music"], "a Table and Music"),
+        (("21.1.0", "14"), ["table"], ["music"], "a Table and Music"),
     ],
 )
 def test_music_with_a_graphic_says_they_cannot_be_built_together_yet(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
     graphics: list[str],
     sounds: list[str],
     found: str,
@@ -2433,7 +2448,7 @@ def test_music_with_a_graphic_says_they_cannot_be_built_together_yet(
     result, adapter = _issue769_run(
         tmp_path,
         monkeypatch,
-        ("21.2.0", "6"),
+        identity,
         [],
         action="preflight",
         source_audio=True,

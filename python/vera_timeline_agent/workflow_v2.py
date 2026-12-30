@@ -5117,6 +5117,18 @@ def run_workflow_delivery_v2(
             and connected_identity in IMAGE_MOTION_IDENTITIES
             and connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
         ):
+            if has_music and has_tables:
+                # Only the Table; quote boxes and lower thirds keep their route here.
+                result["refusal"] = _music_graphics_refusal(
+                    [
+                        event
+                        for event in view["events"]
+                        if event["kind"] == "table" or event["kind"] in _SOUND_KINDS
+                    ]
+                )
+                raise WorkflowV2Error(
+                    "native OTIO treatment lacks qualification on this Studio build"
+                )
             if package.prepared_motion_sources or (
                 _frame_rate(timeline) != (24, 1)
                 and any(
