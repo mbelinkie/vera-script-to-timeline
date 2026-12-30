@@ -1407,7 +1407,7 @@ export function createAuthoringHandler(
     if (isResearchMedia) {
       if (!researchMedia || !research) return researchResponse(404, { error: "research_media_unconfigured" });
       try {
-        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation);
+        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation, speech?.narration);
       } catch (error) {
         request.signal.throwIfAborted();
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });

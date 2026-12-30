@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
-  snapshotResearchCandidateV2, validateScriptDocumentV2,
+  snapshotResearchCandidateV2, validateScriptDocumentV2, youtubePresentationModeV2, spokenTokensV2,
 } from "@vera/contracts/authoring-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
@@ -19,6 +19,8 @@ import type {
 import { ProjectAuthError } from "@vera/project-authorization";
 import { videoFormatTimeline, type SettingsView } from "@vera/project-documents";
 
+import { presentationPreviewPlan } from "./preview-authoring.js";
+import type { PreviewNarration } from "./preview-narration.js";
 import type { AuthoringResearchAccess } from "./authoring.js";
 import { presentationOwner, projectYouTubePresentation,
   type PresentationEvidence, type PresentationReadPort } from "./youtube-presentation-projection.js";
@@ -472,6 +474,7 @@ function describePresentationTiming(
   owner: Pick<NonNullable<ReturnType<typeof target>>, "binding" | "range" | "narrated" | "audioPolicy" | "independentDuration">,
   verified: Awaited<ReturnType<typeof resolveResearchMedia>>,
   transcript: ResearchCutTranscript | null | undefined,
+  retainedSourceIntent = false,
 ): ResearchPresentationTiming {
   if (!owner.binding || !owner.range) return { status: "unavailable", reason: "unbound_range" };
   const clock = verified.transcriptClock;
@@ -486,6 +489,9 @@ function describePresentationTiming(
     const evidence = { sourceBasis, sourceTrackRole };
     // Evidence describes the pinned source, not project narration or an alternative
     // spoken track. Never automatically use it when the playback context is ambiguous.
+    // Existing populated source cues already express the choice. Their exact
+    // versioned track and word witnesses still have to pass the source resolver.
+    if (retainedSourceIntent) return { ...evidence, status: "word" };
     if (owner.narrated) return { ...evidence, status: "needs_choice", reason: "narrated_placement" };
     if (owner.audioPolicy !== "full") return { ...evidence, status: "needs_choice", reason: "source_audio_not_full" };
     if (owner.independentDuration) return { ...evidence, status: "needs_choice", reason: "independent_playout_duration" };
@@ -522,9 +528,15 @@ export async function readYouTubePresentationEvidence(
   const authorize = () => authorizePresentationPin(research, document.projectId, pin);
   await authorize();
   const includeTiming = build?.includeTiming ?? true;
-  const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, includeTiming, signal, undefined, !!build);
+  const saved = owner.payload.youtubePresentation;
+  const retainedSourceIntent = !!(saved?.frames.length || saved?.groups.length);
+  const narrated = youtubePresentationModeV2(saved,
+    owner.row.type === "narration" && spokenTokensV2(owner.row).length > 0) === "narration";
+  // The clip and its binding are still verified even when its transcript is irrelevant.
+  const includeSourceTiming = includeTiming && !narrated;
+  const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, includeSourceTiming, signal, undefined, !!build);
   if (!isDeepStrictEqual(binding, verified.binding)) throw new ResearchReadError(409, "The verified binding changed.");
-  const transcript = verified.transcriptClock ?
+  const transcript = includeSourceTiming && verified.transcriptClock ?
     await research.catalog.matchedCutTranscript?.(pin, verified.transcriptClock, signal) : null;
   await authorize();
   signal.throwIfAborted();
@@ -536,7 +548,7 @@ export async function readYouTubePresentationEvidence(
   const timing = describePresentationTiming({
     binding, range, narrated: owner.row.type === "narration", audioPolicy: owner.payload.audioPolicy,
     independentDuration: !!(wordless?.visualOnlyTiming.placementDuration || wordless?.visualOnlyTiming.matchAudioDuration),
-  }, verified, transcript);
+  }, verified, transcript, retainedSourceIntent);
   // Derive the full logged span from the same rational evidence, not the
   // first spoken word or the current trim. Preserve leading silence.
   let footage: PresentationEvidence["footage"] = null;
@@ -572,7 +584,7 @@ type SavedHead = { revision: number; digest: string; document: ScriptDocumentV2 
  * No client-supplied pin, path, timing, or provider identity is accepted. */
 async function handlePresentationRead(request: Request, value: Record<string, unknown>,
   config: ResearchMediaConfig, research: AuthoringResearchAccess,
-  projects: (request: Request) => Promise<Response>, authorization: string, port: PresentationReadPort) {
+  projects: (request: Request) => Promise<Response>, authorization: string, port: PresentationReadPort, narration?: PreviewNarration) {
   const keys = ["timelineProjectId", "rowId", "payloadId", "expectedRevision", "expectedDigest",
     "expectedRowEditRevision", "action"];
   if (Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key)) ||
@@ -607,21 +619,29 @@ async function handlePresentationRead(request: Request, value: Record<string, un
       (owner.frameBinding && owner.selectedSourceRange ? await port.selectedPins?.(head.document, value.rowId, value.payloadId) : undefined);
     const raster = pins && owner.payload.youtubePresentation?.enabled ?
       await port.readCapture?.(head.document, value.rowId, value.payloadId, pins.capture, request.signal) : undefined;
-    const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster);
-    if (projection?.capture) {
-      // This advisory read uses the same project and authorization as the
-      // saved document. A missing format must not block the editor.
+    // Read the same effective settings as script preview, after authorizing the
+    // exact head. Do not start speech generation just to open an editor.
+    const narrated = youtubePresentationModeV2(owner.payload.youtubePresentation,
+      owner.row.type === "narration" && spokenTokensV2(owner.row).length > 0) === "narration";
+    let settings: SettingsView | undefined;
+    if (narrated || raster) {
       const settingsUrl = new URL(`/v1/projects/${config.projectId}/settings`, request.url);
-      const outputRaster = await projects(new Request(settingsUrl, { headers: { authorization }, signal: request.signal }))
-        .then(async (result) => {
-          if (!result.ok) return undefined;
-          const settings = await result.json() as SettingsView;
-          if (settings.projectId !== config.projectId || !settings.effective?.videoFormat) return undefined;
-          const { width, height } = videoFormatTimeline(settings.effective.videoFormat);
-          return { width, height };
-        })
-        .catch(() => undefined);
-      if (outputRaster) projection.outputRaster = outputRaster;
+      try {
+        const result = await projects(new Request(settingsUrl, { headers: { authorization }, signal: request.signal }));
+        if (result.ok) {
+          const view = await result.json() as SettingsView;
+          if (view.projectId === config.projectId && view.effective?.videoFormat) settings = view;
+        }
+      } catch {
+        request.signal.throwIfAborted();
+        // Advisory raster sizing and preview timing do not authorize the media.
+      }
+    }
+    const preview = narrated && settings ? await presentationPreviewPlan(head.document, settings.settings, settings.effective, narration) : undefined;
+    const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster, preview);
+    if (projection?.capture && settings) {
+      const { width, height } = videoFormatTimeline(settings.effective.videoFormat);
+      projection.outputRaster = { width, height };
     }
     // Provider reads can be slow. Recheck BOTH authorities and saved basis
     // before releasing any projection or capture bytes.
@@ -643,14 +663,14 @@ async function handlePresentationRead(request: Request, value: Record<string, un
 
 export async function handleResearchMedia(
   request: Request, config: ResearchMediaConfig, research: AuthoringResearchAccess,
-  projects: (request: Request) => Promise<Response>, authorization: string, presentation?: PresentationReadPort,
+  projects: (request: Request) => Promise<Response>, authorization: string, presentation?: PresentationReadPort, narration?: PreviewNarration,
 ) {
   const input: unknown = await request.json().catch(() => null);
   if (!input || typeof input !== "object" || Array.isArray(input)) return response(400, { error: "invalid_request" });
   const value = input as Record<string, unknown>;
   if (value.action === "presentation") {
     if (!presentation) return response(503, { error: "youtube_presentation_unavailable" });
-    return handlePresentationRead(request, value, config, research, projects, authorization, presentation);
+    return handlePresentationRead(request, value, config, research, projects, authorization, presentation, narration);
   }
   const selector = Object.hasOwn(value, "stashClipRowId") ? "stashClipRowId" :
     Object.hasOwn(value, "additionalPayloadId") ? "additionalPayloadId" :

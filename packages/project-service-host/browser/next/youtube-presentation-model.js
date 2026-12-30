@@ -38,20 +38,22 @@ export function appliedInspectorWidth(preferred, available, minimumCanvas, divid
 export function placementSummary(saved, resolution, durationSeconds) {
   const duration = Number.isFinite(durationSeconds) && durationSeconds > 0
     ? durationSeconds.toFixed(1) + " s" : null;
-  const total = saved ? saved.frames.length + saved.groups.length : 0;
+  const frames = saved?.frames?.length ? saved.frames : saved?.narration?.frames ?? [];
+  const groups = saved?.groups?.length ? saved.groups : saved?.narration?.groups ?? [];
+  const total = frames.length + groups.length;
   if (!saved?.enabled) return { state: total ? "kept" : "off", total, duration };
   // The default camera has no words to review, timed or not.
   if (total && resolution?.status !== "ready") return { state: "review", total, duration };
   const count = items => (items ?? []).filter(p => p.status === "active" || p.status === "clipped").length;
   return { state: total ? "active" : "empty", duration,
-    frames: { active: count(resolution?.frames), total: saved.frames.length },
-    groups: { active: count(resolution?.groups), total: saved.groups.length } };
+    frames: { active: count(resolution?.frames), total: frames.length },
+    groups: { active: count(resolution?.groups), total: groups.length } };
 }
 
 // Research times a logged clip's words overnight. A cut with no word clock was
 // made before that; any other gap in the evidence will not fix itself by waiting.
 export function timingPending(projection) {
-  return projection?.timing?.status === "unavailable" && projection.timing.reason === "missing_clock";
+  return !projection?.narrationClock && projection?.timing?.status === "unavailable" && projection.timing.reason === "missing_clock";
 }
 
 // A viewport box is not a timeline group; never identify either by its label.
@@ -134,18 +136,92 @@ export function toggleBody(projectId, head, card, projection, enabled, clientMut
       expectedSlotVersion: i.slotVersion, edit: { kind: "set_enabled", enabled } } };
 }
 
+// Only the shared editor sees these transient word references. The saved
+// document and every request retain the original WordInpointAnchor.
+export function narrationEditorProjection(projection) {
+  const clock = projection?.narrationClock;
+  if (!clock) return projection;
+  const { plan, frameRate, editorResolution, staleIds } = clock;
+  if (!plan || !frameRate || !editorResolution || !projection.saved) return projection;
+  const track = { transcriptVersionId: projection.identity.documentId, trackId: projection.identity.rowId, trackVersion: 1 };
+  const rational = frame => ({ numerator: frame * frameRate.denominator, denominator: frameRate.numerator });
+  const holds = plan.words.map(word => ({ ref: { ...track, tokenId: word.tokenId }, text: word.text,
+    loggedHold: { start: rational(word.startFrame), end: rational(word.endFrame) },
+    playerOnset: rational(word.startFrame) }));
+  const word = anchor => {
+    const ordinal = plan.words.findIndex(item => item.anchor.blockId === anchor.blockId &&
+      item.tokenId === anchor.tokenId && item.text === anchor.quotedWord && anchor.affinity === "before");
+    // A stale witness is displayable/selectable, but never becomes a new word.
+    return { ref: { ...track, trackId: anchor.blockId, tokenId: anchor.tokenId }, text: anchor.quotedWord, ordinal };
+  };
+  const cues = projection.saved.narration ?? { frames: [], groups: [] };
+  const frames = cues.frames.map(frame => ({ ...frame, first: word(frame.first), last: word(frame.last) }));
+  const groups = cues.groups.map(({ off, ...group }) => ({ ...group, on: word(group.on), ...(off && { off: word(off) }) }));
+  return { ...projection, saved: { ...projection.saved, frames, groups, narrationReviewIds: staleIds },
+    timing: { status: "word", sourceBasis: { track, holds } },
+    resolution: editorResolution, notice: staleIds.length ? "Timing needs review. Saved cues are kept until you repair or remove them." : "" };
+}
+
+export function narrationAuthored(projection, frames, groups) {
+  const clock = projection?.narrationClock;
+  const adapter = narrationEditorProjection(projection);
+  if (!clock?.plan || !clock.editorResolution || !adapter?.saved || !Array.isArray(frames) || !Array.isArray(groups)) return null;
+  const prior = projection.saved.narration ?? { frames: [], groups: [] };
+  const track = adapter.timing.sourceBasis.track;
+  const resolve = (word, oldWord, oldAnchor) => {
+    // Keep exact historical anchors, including stale ones, unless the person
+    // actually changes that edge. No matching by spelling or old ordinal.
+    if (oldAnchor && same(word, oldWord)) return oldAnchor;
+    const current = clock.plan.words[word?.ordinal];
+    if (!current || !same(word.ref, { ...track, tokenId: current.tokenId }) || word.text !== current.text)
+      throw new RangeError("Unknown narration word");
+    return current.anchor;
+  };
+  try {
+    return { kind: "set_narration_authored", frames: frames.map(frame => {
+      const old = prior.frames.find(item => item.id === frame.id);
+      const witness = adapter.saved.frames.find(item => item.id === frame.id);
+      return { ...frame, first: resolve(frame.first, witness?.first, old?.first),
+        last: resolve(frame.last, witness?.last, old?.last) };
+    }), groups: groups.map(({ off, ...group }) => {
+      const old = prior.groups.find(item => item.id === group.id);
+      const witness = adapter.saved.groups.find(item => item.id === group.id);
+      return { ...group, on: resolve(group.on, witness?.on, old?.on),
+        ...(off && { off: resolve(off, witness?.off, old?.off) }) };
+    }) };
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return null;
+  }
+}
+
+/** Exact expected receipt, including absence of optional narration data. */
+export function withAuthoredPresentation(saved, edit) {
+  const next = { ...saved };
+  if (edit.kind === "set_narration_authored") {
+    if (edit.frames.length || edit.groups.length) next.narration = { frames: edit.frames, groups: edit.groups };
+    else delete next.narration;
+  } else {
+    next.frames = edit.frames; next.groups = edit.groups;
+  }
+  return next;
+}
+
 // Exact acknowledged basis; do not submit pins, timing or other client evidence.
-export function setAuthoredBody(projectId, head, card, projection, frames, groups, clientMutationId) {
+export function setAuthoredBody(projectId, head, card, projection, frames, groups, clientMutationId, kind = "set_authored") {
+  const narrated = kind === "set_narration_authored";
+  const editable = narrated ? !!projection?.narrationClock?.editorResolution : projection?.resolution?.status === "ready";
+  const edit = { kind, frames, groups };
   if (!matchesPresentationProjection(head, card, projection) || head.document.projectId !== projectId ||
-      !projection.saved?.enabled || projection.resolution?.status !== "ready" ||
+      !projection.saved?.enabled || !editable ||
       typeof clientMutationId !== "string" || !Array.isArray(frames) || !Array.isArray(groups) ||
-      (same(frames, projection.saved.frames) && same(groups, projection.saved.groups))) return null;
+      same(withAuthoredPresentation(projection.saved, edit), projection.saved)) return null;
   const i = projection.identity;
   return { timelineProjectId: projectId, expectedRevision: i.revision, expectedDigest: i.digest,
     expectedRowEditRevision: i.rowEditRevision, clientMutationId,
     command: { kind: "edit_youtube_presentation", rowId: i.rowId, payloadId: i.payloadId,
       expectedRowVersion: i.rowVersion, expectedSequenceVersion: i.sequenceVersion,
-      expectedSlotVersion: i.slotVersion, edit: { kind: "set_authored", frames, groups } } };
+      expectedSlotVersion: i.slotVersion, edit } };
 }
 
 // Turning a page on may measure it again: only its measurements may differ from what was saved.

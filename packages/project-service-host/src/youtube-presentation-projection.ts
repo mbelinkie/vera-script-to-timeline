@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { findYouTubePresentationOwnerV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, evaluateYouTubePresentation,
-  DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT, validateScriptDocumentV2, type YouTubePresentationResolutionV2 } from "@vera/contracts/authoring-v2";
+  DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT, validateScriptDocumentV2, type YouTubePresentationResolutionV2, youtubePresentationModeV2, youtubeNarrationCoverageV2, spokenTokensV2 } from "@vera/contracts/authoring-v2";
 import type { ResearchPresentationTiming, PresentationTime } from "@vera/contracts/research-presentation-timing";
 import type { ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { youTubeCameraPresets, type YouTubeCameraPreset } from "@vera/contracts/youtube-camera-presets";
 import { resolveYouTubePlayer } from "@vera/contracts/youtube-page-composite";
+import type { PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { planYouTubeNarrationTiming, youtubeVisibleRanges, type YouTubeNarrationPlan } from "@vera/contracts/youtube-narration-timing";
 import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
 import { validateTimeline, wordAction, type SourceSpan, type TimelineInput } from "../browser/next/youtube-timeline-model.js";
 
@@ -61,6 +63,13 @@ export type YouTubePresentationProjection = {
   timing: ResearchPresentationTiming;
   resolution: YouTubePresentationResolutionV2 | null;
   timeline: TimelineInput | null;
+  /** Editor-only program clock. Never used as Research source or Build evidence. */
+  narrationClock?: {
+    plan: Extract<YouTubeNarrationPlan, { status: "ready" }> | null;
+    frameRate: PreviewPlanV2["frameRate"] | null;
+    editorResolution: Extract<YouTubePresentationResolutionV2, { status: "ready" }> | null;
+    staleIds: string[];
+  };
   cameraSamples: Record<string, ReturnType<typeof evaluateYouTubeCamera>["crop"]>;
   staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null;
   pageWidth: number;
@@ -79,7 +88,7 @@ export type YouTubePresentationProjection = {
 };
 
 export function projectYouTubePresentation(head: PresentationHead, rowId: string, payloadId: string,
-  evidence: PresentationEvidence, selectedPins?: PresentationPins, raster?: CaptureRaster): YouTubePresentationProjection | null {
+  evidence: PresentationEvidence, selectedPins?: PresentationPins, raster?: CaptureRaster, preview?: PreviewPlanV2): YouTubePresentationProjection | null {
   const owner = presentationOwner(head.document, rowId, payloadId);
   if (!owner) return null;
   const saved = owner.payload.youtubePresentation ?? null;
@@ -97,12 +106,15 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
   }
   const { timing, footage } = evidence;
   const defaultMove = !!candidate && validCandidate && isDefaultYouTubeMoveV2(candidate);
-  const resolution = candidate && validCandidate ? resolveYouTubePresentationV2(candidate, timing) : null;
+  const narrated = youtubePresentationModeV2(saved ?? undefined,
+    owner.row.type === "narration" && spokenTokensV2(owner.row).length > 0) === "narration";
+  let resolution = candidate && validCandidate && !narrated ? resolveYouTubePresentationV2(candidate, timing) : null;
+  let narrationClock: YouTubePresentationProjection["narrationClock"];
   const use = timing.status === "word" || timing.status === "needs_choice" ? span(timing.sourceBasis.playerRange) : null;
   let timeline: ReturnType<typeof validateTimeline> = null;
   const cameraSamples: YouTubePresentationProjection["cameraSamples"] = {};
   let staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null = null;
-  if (timing.status === "word" && footage && use && resolution?.status === "ready") {
+  if (!narrated && timing.status === "word" && footage && use && resolution?.status === "ready") {
     const { input, frames, groups } = resolution;
     const laneLabel = (items: typeof frames, id: string) => {
       const { label, status } = items.find(item => item.id === id)!;
@@ -129,13 +141,70 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
       }
     }
   }
+  if (narrated) {
+    narrationClock = { plan: null, frameRate: preview?.frameRate ?? null, editorResolution: null, staleIds: [] };
+    if (candidate && validCandidate && owner.row.type === "narration" && owner.slot && preview?.documentId === head.document.id) {
+      const row = owner.row;
+      const picture = preview.pictures.find(item => item.id === owner.slot!.id && item.rowId === row.id && item.payloadId === payloadId);
+      const words = preview.rows.find(item => item.rowId === row.id);
+      if (picture && words) {
+        const coverage = youtubeNarrationCoverageV2(head.document, rowId, owner.slot.id, payloadId);
+        const options = { row, coverage, words: words.words, picture,
+          visible: youtubeVisibleRanges(picture, preview.pictures.filter(item => picture.layer === "main" && item.rowId === rowId && item.layer === "cutaway")),
+          frameRate: preview.frameRate, timing: words.wordTiming === "measured" ? picture.timing : "estimated" as const };
+        const result = planYouTubeNarrationTiming({ ...options, state: candidate });
+        // The full resolution stays in review. A separate editing projection
+        // exposes only the valid cues so the user can repair a stale cue without
+        // dropping unrelated saved work or pretending the full plan is ready.
+        const staleIds = result.status === "review" ? [...new Set(result.issues.map(issue => issue.id))] : [];
+        const editing = result.status === "ready" ? result : planYouTubeNarrationTiming({ ...options, state: {
+          ...candidate, narration: {
+            frames: (candidate.narration?.frames ?? []).filter(frame => !staleIds.includes(frame.id)),
+            groups: (candidate.narration?.groups ?? []).filter(group => !staleIds.includes(group.id)),
+          },
+        } });
+        narrationClock.staleIds = staleIds;
+        if (result.status === "review") resolution = result;
+        if (editing.status === "ready") {
+          const input = editing.input;
+          const sample = evaluateYouTubePresentation(input, input.use.startSeconds);
+          const labels = (items: typeof sample.frames, ids: string[]) => ids.map((id, index) => ({
+            ...items.find(item => item.id === id)!, rank: index + 1, label: String(index + 1),
+          }));
+          const frames = labels(sample.frames, [...input.frames].sort((a, b) => a.hold.startSeconds - b.hold.startSeconds).map(frame => frame.id));
+          const groups = labels(sample.groups, [...input.groups].sort((a, b) => a.onSeconds - b.onSeconds).map(group => group.id));
+          const editorResolution = { status: "ready" as const, input, frames, groups };
+          narrationClock = { ...narrationClock, plan: editing, editorResolution };
+          if (result.status === "ready") resolution = editorResolution;
+          const sec = (frame: number) => frame * preview.frameRate.denominator / preview.frameRate.numerator;
+          timeline = validateTimeline({
+            clock: "narration", footage: input.use, use: input.use,
+            words: editing.words.map(word => ({ id: word.tokenId, text: word.text, startSeconds: sec(word.startFrame),
+              endSeconds: sec(word.endFrame), onsetSeconds: sec(word.startFrame) })),
+            holds: input.frames.map(frame => ({ ...frames.find(item => item.id === frame.id)!, ...frame.hold })),
+            highlights: input.groups.map(group => ({
+              ...groups.find(item => item.id === group.id)!, startSeconds: group.onSeconds,
+              endSeconds: Math.min(input.use.endSeconds, group.offSeconds === undefined ? Infinity :
+                group.offSeconds === group.onSeconds ? group.onSeconds : group.offSeconds + (group.fadeOutSeconds ?? DEFAULT_FADE_SECONDS)),
+            })),
+          });
+          if (timeline) {
+            staticPreview = sample;
+            for (const word of timeline.words) if (wordAction(timeline, word.id, "camera", true))
+              cameraSamples[word.id] = evaluateYouTubeCamera(input, word.startSeconds).crop;
+          }
+        }
+      }
+    }
+    resolution ??= { status: "review", issues: [{ id: "presentation", edge: "narration", reason: "invalid_timing" }] };
+  }
   // The default camera never moves, so any instant of any range shows it.
   if (!staticPreview && defaultMove) {
     staticPreview = evaluateYouTubePresentation({ use: { startSeconds: 0, endSeconds: 1 }, frames: [], groups: [] }, 0);
   }
   const binding = owner.frameBinding;
   const range = owner.selectedSourceRange;
-  const trimRange = binding && range && (defaultMove || (timing.status === "word" && timeline)) ? {
+  const trimRange = binding && range && (defaultMove || narrated || (timing.status === "word" && timeline)) ? {
     min: binding.loggedStartFrame, max: binding.loggedEndFrame,
     start: range.startFrame, end: range.startFrame + range.durationFrames,
     mediaReferenceId: binding.mediaReferenceId,
@@ -150,6 +219,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
       researchProjectId: owner.researchClip.researchProjectId, clipId: owner.researchClip.clipId,
       clipVersion: owner.researchClip.clipVersion },
     saved, timing, resolution, timeline, cameraSamples, staticPreview, trimRange,
+    ...(narrationClock && { narrationClock }),
     pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT, capture,
     framings: candidate && player ? youTubeCameraPresets(candidate) : [],
     videoCenterY: player ? player.y + player.height / 2 : null,

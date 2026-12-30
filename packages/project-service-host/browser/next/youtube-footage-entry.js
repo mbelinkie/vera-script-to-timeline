@@ -1,3 +1,4 @@
+import { createArticlePreviewClock, paintArticleFrame } from "./article-presentation-player.js";
 import { mountYouTubePresentationEditor } from "./youtube-presentation-editor.js";
 import { mountOccurrenceFootage } from "../research-panel.js";
 import { cueExcerpt } from "../footage-trim-timing.js";
@@ -475,6 +476,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     trim.close(false);
     const editorCard = projectionCard;
     disposeEditor = mountYouTubePresentationEditor({ frame, card: editorCard, projection, current, onDone: closeEditor,
+      ...(projection.narrationClock && { articlePreview: { createClock: createArticlePreviewClock, paint: paintArticleFrame } }),
       commit: (before, frames, groups, label) => transact(before,
         () => edits.setAuthoredPresentation(editorCard, before, frames, groups, label, focus)),
       history: (before, direction) => transact(before, () => edits.presentationHistory(editorCard, before, direction)),

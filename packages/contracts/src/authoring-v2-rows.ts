@@ -2585,7 +2585,8 @@ export function applyRowEditV2(
       const mode = youtubePresentationModeV2(old, row.type === "narration" && spokenTokensV2(row).length > 0);
       if (edit.kind === "set_narration_authored") {
         if (mode !== "narration") return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "Clear existing source cues before authoring narration cues.");
-        candidate.narration = { frames: structuredClone(edit.frames), groups: structuredClone(edit.groups) };
+        if (edit.frames.length || edit.groups.length) candidate.narration = { frames: structuredClone(edit.frames), groups: structuredClone(edit.groups) };
+        else delete candidate.narration;
       } else {
         if (mode !== "source") return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "This placement uses narration cues.");
         candidate.frames = structuredClone(edit.frames);

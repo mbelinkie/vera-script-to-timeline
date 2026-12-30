@@ -3,7 +3,9 @@ import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { LEGACY_VISUAL_HOLD_MS } from "@vera/contracts/authoring-v2";
 import { videoFormatTimeline, type EffectiveProjectSettings, type DocumentView } from "@vera/project-documents";
 
-import { previewSoundResponse, type PreviewNarration } from "./preview-narration.js";
+import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { previewSoundResponse, type PreviewNarration, type PreviewPlanBase } from "./preview-narration.js";
 
 const ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const PLAN = new RegExp(`^/projects/(${ID})/preview-plan(?:/from/(${ID}))?$`, "u");
@@ -40,16 +42,28 @@ export async function handlePreview(request: Request, path: string, narration: P
     if (!stored.ok) return stored;
     const { document, revision, digest } = await saved.json() as DocumentView;
     const { settings, effective } = await stored.json() as { settings: { visualOnlyStillDurationMs?: number } | null; effective: EffectiveProjectSettings };
-    const { narrationPace: pace, wallOfTextCountdown: countdown } = effective;
-    try { lowerThirdText ??= readEv24AutomaticText(); } catch { /* The plan names the graphic without its automatic text. */ }
-    const speech = await narration.plan({
-      document,
-      frameRate: videoFormatTimeline(effective.videoFormat).frameRate,
-      wordsPerMinute: pace.source === "measured" && pace.measured ? pace.measured.wordsPerMinute : pace.manualWordsPerMinute,
-      visualOnlyStillDurationMs: settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS,
-      ...(lowerThirdText ? { lowerThirdText } : {}),
-      ...(countdown ? { countdownAssetFrames: countdown.frameCount } : {}),
-    }, fromRowId);
+    const countdown = effective.wallOfTextCountdown;
+    const speech = await narration.plan(previewBase(document, settings, effective), fromRowId);
     return Response.json({ revision, digest, ...speech, ...(countdown ? { countdownAssetId: countdown.assetId } : {}) }, { headers: { "Cache-Control": "no-store" } });
   } catch { return unavailable(); }
+}
+
+/** One settings/clock basis for script playback and the read-only cue editor.
+ * Opening the editor never starts a computer voice job. */
+function previewBase(document: ScriptDocumentV2, settings: { visualOnlyStillDurationMs?: number } | null,
+  effective: EffectiveProjectSettings): PreviewPlanBase {
+  const { narrationPace: pace, wallOfTextCountdown: countdown } = effective;
+  try { lowerThirdText ??= readEv24AutomaticText(); } catch { /* optional graphic text */ }
+  return { document, frameRate: videoFormatTimeline(effective.videoFormat).frameRate,
+    wordsPerMinute: pace.source === "measured" && pace.measured ? pace.measured.wordsPerMinute : pace.manualWordsPerMinute,
+    visualOnlyStillDurationMs: settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS,
+    ...(lowerThirdText ? { lowerThirdText } : {}),
+    ...(countdown ? { countdownAssetFrames: countdown.frameCount } : {}) };
+}
+
+export async function presentationPreviewPlan(document: ScriptDocumentV2,
+  settings: { visualOnlyStillDurationMs?: number } | null, effective: EffectiveProjectSettings,
+  narration?: PreviewNarration) {
+  const base = previewBase(document, settings, effective);
+  return narration ? (await narration.plan(base, undefined, true)).plan : buildPreviewPlanV2(base);
 }

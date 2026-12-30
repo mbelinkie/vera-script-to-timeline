@@ -16,7 +16,7 @@ import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, res
 import { documentStashSnapshot, captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { articleEdit, articleProjectionMatches } from "./article-presentation-model.js";
-import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
+import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody, narrationAuthored, withAuthoredPresentation } from "./youtube-presentation-model.js";
 
 import { rangeChoiceBody, rangeFailure, rangeRefusal, savedRangeUse } from "./z36-range-model.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
@@ -958,9 +958,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     group = null;
     refusal = "";
     if (!live && !await acknowledged()) return refuse("Finish saving before changing presentation.");
-    const authored = edit.kind === "set_authored";
+    const authored = edit.kind === "set_authored" || edit.kind === "set_narration_authored";
     const body = authored
-      ? setAuthoredBody(projectId, headNow(), card, projection, edit.frames, edit.groups, newId())
+      ? setAuthoredBody(projectId, headNow(), card, projection, edit.frames, edit.groups, newId(), edit.kind)
       : toggleBody(projectId, headNow(), card, projection, edit.enabled, newId());
     if (!body) return refuse("The saved footage changed or presentation is unavailable. Reopen this footage.");
     const prior = presentationOf(document, card);
@@ -971,7 +971,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const expected = authored ? structuredClone(document) : null;
     if (expected) {
       const owner = presentationOwner(expected, card);
-      owner.payload.youtubePresentation = { ...prior, frames: edit.frames, groups: edit.groups };
+      owner.payload.youtubePresentation = withAuthoredPresentation(prior, edit);
       expected.rowEditRevision = body.expectedRowEditRevision + 1;
       if (owner.sequence && owner.slot) { owner.sequence.version++; owner.slot.version++; }
       else owner.row.version++;
@@ -1464,7 +1464,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const { card, expected, desired, pin, kind } = entry.presentation;
     if (!same(projection.saved, expected) || !same(presentationPin(projection), pin))
       return { ...refuse("The saved presentation changed. Reopen this footage."), incompatible: true };
-    const edit = kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
+    const edit = kind === "set_narration_authored" ? { kind, frames: desired.narration?.frames ?? [], groups: desired.narration?.groups ?? [] }
+      : kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
       : { kind: "set_enabled", enabled: desired.enabled };
     const result = await savePresentation(card, projection, edit);
     // Turning the page back on can bring in measurements during replay.
@@ -1661,7 +1662,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
 
   const presentationHistoryEntry = (card, direction) => {
     const entry = (live ? live.top(direction) : (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1))?.presentation;
-    return entry?.kind === "set_authored" && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
+    return ["set_authored", "set_narration_authored"].includes(entry?.kind) && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
   };
 
   // The chooser's availability and the removal confirmation belong to one
@@ -1835,8 +1836,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // queue. Freeze only the authored basis, not the large capture raster.
       const target = structuredClone(card);
       const basis = projection && structuredClone({ identity: projection.identity, saved: projection.saved,
-        resolution: { status: projection.resolution?.status } });
-      const edit = structuredClone({ kind: "set_authored", frames, groups });
+        resolution: { status: projection.resolution?.status }, narrationClock: projection.narrationClock });
+      const edit = structuredClone(projection?.narrationClock ? narrationAuthored(projection, frames, groups) : { kind: "set_authored", frames, groups });
+      if (!edit) return Promise.resolve(refuse("The narration words changed. Reopen this footage."));
       return run(async () => {
         const prior = presentationOf(document, target);
         const result = await savePresentation(target, basis, edit);
