@@ -42,16 +42,8 @@ export async function opened(h: Fixture, work: (s: Studio) => Promise<void>) {
       browsers.push(browser);
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      await context.addInitScript(() => {
-        const Native = window.WebSocket;
-        window.WebSocket = class extends Native {
-          constructor(url: string | URL, protocols?: string | string[]) {
-            super(url, protocols);
-            window.addEventListener("test-cut-sockets", () => { this.close(); });
-          }
-        };
-      });
       const page = await context.newPage();
+      await watchSockets(page);
       page.setDefaultTimeout(10_000);
       page.on("pageerror", error => errors.push(who + ": " + error.message));
       await beforeLoad?.(page);
@@ -64,6 +56,20 @@ export async function opened(h: Fixture, work: (s: Studio) => Promise<void>) {
     await Promise.all(browsers.map(browser => browser.close()));
     await h.stop();
   }
+}
+
+export async function watchSockets(page: Page) {
+  await page.addInitScript(() => {
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        const cut = () => { this.close(); };
+      window.addEventListener("test-cut-sockets", cut);
+      this.addEventListener("close", () => { window.removeEventListener("test-cut-sockets", cut); }, { once: true });
+      }
+    };
+  });
 }
 
 export const prose = (page: Page, rowId: string) => page.locator(`[data-prose="${rowId}"]`);
