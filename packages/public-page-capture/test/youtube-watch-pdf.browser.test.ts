@@ -13,6 +13,7 @@ import { validateCaptureObservationProvenance } from "../src/contracts.js";
 import { sha256 } from "../src/crypto.js";
 import { MemoryImmutableObjectStore, ObjectStoreError } from "../src/object-store.js";
 import { popplerPdfInspector } from "../src/pdf-inspector.js";
+import { youTubeWatchAdapter } from "../src/youtube-watch.js";
 import { pdfInspectionRefusal, type PdfInspection, type PdfObservationQualification } from "../src/pdf-observation.js";
 import type { CaptureService } from "../src/service.js";
 import {
@@ -224,8 +225,11 @@ describe("a PDF attempt that fails inside the worker", () => {
 });
 
 describe("a PDF step that starts late in the attempt", () => {
-  /** The attempt clock jumps while the page settles, as if the page had been slow. */
-  function slowPage(milliseconds: number): () => Promise<void> {
+  // Measured from the end of the watch attempt, which is longer than an article's.
+  const attempt = youTubeWatchAdapter("fixture0123", () => {}).attemptMilliseconds!;
+  /** The attempt clock jumps while the page settles, leaving at most this much of the attempt. */
+  function slowPage(remaining: number): () => Promise<void> {
+    const milliseconds = attempt - remaining;
     const clock = performance.now.bind(performance);
     return () => {
       vi.spyOn(performance, "now").mockImplementation(() => clock() + milliseconds);
@@ -236,7 +240,7 @@ describe("a PDF step that starts late in the attempt", () => {
 
   it("keeps the finished PNG when the PDF step hangs near the attempt deadline", async () => {
     const inspect = vi.fn(() => new Promise<PdfInspection>(() => {}));
-    const captured = await captureWatch(watchPage(), { settle: slowPage(22_000), inspect });
+    const captured = await captureWatch(watchPage(), { settle: slowPage(8_000), inspect });
     expect(inspect).toHaveBeenCalledOnce();
     expect(captured.saved.manifest).toMatchObject({ outcome: "raster_only", reason: "resource_limit" });
     expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
@@ -245,7 +249,7 @@ describe("a PDF step that starts late in the attempt", () => {
 
   it("does not start the PDF step when no time is left for it", async () => {
     const prepare = vi.fn(() => Promise.resolve(true));
-    const captured = await captureWatch(watchPage(), { settle: slowPage(28_000), prepare });
+    const captured = await captureWatch(watchPage(), { settle: slowPage(2_000), prepare });
     expect(prepare).not.toHaveBeenCalled();
     expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
     expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
@@ -253,7 +257,7 @@ describe("a PDF step that starts late in the attempt", () => {
 
   it("keeps the finished PNG when printing blocks the page itself", async () => {
     const captured = await captureWatch(watchPage({ script: "addEventListener('beforeprint', () => { for (;;); });" }),
-      { settle: slowPage(22_000) });
+      { settle: slowPage(8_000) });
     expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
     expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
   }, 60_000);

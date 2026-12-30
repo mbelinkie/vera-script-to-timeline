@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   applyPdfRepresentationMigration,
+  pdfRepresentationMigrationInstalled,
   applyPublicCaptureMigration,
   DatabaseMigrationError,
   PDF_REPRESENTATION_MIGRATION_NAME,
@@ -200,13 +201,16 @@ describe("public_page_capture_v1_expand", () => {
   it("adds the opt-in PDF representation once, keeps v1 verifiable, and refuses rollback or changed bytes", async () => {
     const db = await database();
     const first = await applyPublicCaptureMigration(db);
+    expect(await pdfRepresentationMigrationInstalled(db)).toBe(false);
     await applyPdfRepresentationMigration(db);
     await applyPdfRepresentationMigration(db);
+    expect(await pdfRepresentationMigrationInstalled(db)).toBe(true);
     expect((await applyPublicCaptureMigration(db)).checksum).toBe(first.checksum);
     await expect(revertEmptyPublicCaptureMigration(db))
       .rejects.toMatchObject({ code: "rollback_data_exists" });
     await db.query("UPDATE vera_schema_migrations SET checksum = decode(repeat('00', 32), 'hex') WHERE migration_name = $1",
       [PDF_REPRESENTATION_MIGRATION_NAME]);
+    expect(await pdfRepresentationMigrationInstalled(db)).toBe(false);
     await expect(applyPdfRepresentationMigration(db)).rejects.toMatchObject({ code: "migration_checksum_mismatch" });
   }, 30_000);
 

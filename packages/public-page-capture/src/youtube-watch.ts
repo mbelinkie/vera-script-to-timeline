@@ -26,7 +26,7 @@ const MAX_READ_BODY_BYTES = 64 * 1024;
  */
 const MAX_SCRIPT_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
-const ATTEMPT_MILLISECONDS = 60_000;
+export const YOUTUBE_WATCH_ATTEMPT_MILLISECONDS = 60_000;
 // The page also fetches about 90 button icons, past the profile's 128 subresources.
 const MAX_SUBRESOURCE_REQUESTS = 300;
 // Room above that for the page itself and its frames.
@@ -124,7 +124,7 @@ export function youTubeWatchAdapter(
     maxTotalBytes: MAX_TOTAL_BYTES,
     maxSubresourceRequests: MAX_SUBRESOURCE_REQUESTS,
     maxTotalRequests: MAX_TOTAL_REQUESTS,
-    attemptMilliseconds: ATTEMPT_MILLISECONDS,
+    attemptMilliseconds: YOUTUBE_WATCH_ATTEMPT_MILLISECONDS,
     prepareViewport: async (page) => onBounds(await prepareYouTubeWatchPage(page, videoId)),
     ...(pdfQualification && {
       capturePdf: async (page: Page, raster: Buffer) => {

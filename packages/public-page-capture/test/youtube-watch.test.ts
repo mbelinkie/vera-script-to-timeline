@@ -7,9 +7,36 @@ import { gzipSync } from "node:zlib";
 import type { Request } from "playwright";
 import { expect, it, vi } from "vitest";
 
+import { CAPTURE_PROFILE_V1_DIGEST, CAPTURE_PROFILE_V2_DIGEST, YOUTUBE_WATCH_CAPTURE_PROFILE } from "../src/profile.js";
+import { LocalPublicPageCaptureWorker, type CaptureWorkerProtocolPort } from "../src/worker.js";
 import { NodePinnedTransport, PublicEgressGuard } from "../src/policy.js";
 import { youTubeWatchAdapter, youTubeWatchReadAdmission } from "../src/youtube-watch.js";
 import { nextLiveCheckDirectory } from "./support/youtube-watch-check.js";
+
+it.each([
+  ["live", "process", undefined, false],
+  ["live", "process", true, true],
+  ["live", "container", true, true],
+  ["live", "synthetic_fixture", true, false],
+  ["synthetic", "process", true, false],
+  ["synthetic", "synthetic_fixture", undefined, true],
+  ["synthetic", "synthetic_fixture", false, false],
+] as const)("advertises the watch profile only for admitted %s/%s with flag %s", async (evidenceClass, sandbox, enabled, expected) => {
+  const sentinel = new Error("no queued work");
+  const claimLease = vi.fn(() => Promise.reject(sentinel));
+  const worker = new LocalPublicPageCaptureWorker({
+    protocol: { claimLease } as unknown as CaptureWorkerProtocolPort,
+    ...(enabled === undefined ? {} : { youtubeWatchCaptureEnabled: enabled }),
+    guardFactory: () => { throw new Error("unexpected network"); },
+    runtime: { browserBuild: "fixture", evidenceClass, sandbox, installationId: "18181818-1818-4818-8818-181818181818",
+      os: "fixture", resolverName: "fixture", workerBuildDigest: "sha256:" + "0".repeat(64), workerBuildId: "fixture" },
+  });
+  await expect(worker.runOnce()).rejects.toBe(sentinel);
+  expect(claimLease).toHaveBeenCalledWith(expect.objectContaining({
+    supportedProfileDigests: [CAPTURE_PROFILE_V1_DIGEST, CAPTURE_PROFILE_V2_DIGEST,
+      ...(expected ? [YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest] : [])],
+  }));
+});
 
 const videoId = "fixture0123";
 const readUrl = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
