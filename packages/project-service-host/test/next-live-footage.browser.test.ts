@@ -1604,7 +1604,6 @@ it("replaces footage from a normal signed-in project link and keeps Undo after a
 it("#2518 adds a Research quote to Stash without selected words, reloads and undoes once", async () => {
   await footage(true, async ({ h, open }) => {
     const page = await open("owner", "&panel=library");
-    const viewer = await open("viewer", "&panel=library");
     const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
     const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
     const before = await read();
@@ -1616,12 +1615,28 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
     expect(added).toMatchObject({ kind: "quote", sectionId: null, noteRowId: null,
       quote: { researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion } });
     expect(after.activeDraft).toEqual(before.activeDraft);
-    await viewer.reload({ waitUntil: "commit" });
-    const viewerCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
-    await viewerCard.waitFor();
-    expect(await viewerCard.getByRole("button", { name: "Add quote to Stash", exact: true }).count()).toBe(0);
-    const reloaded = await open("viewer", "&panel=stash");
-    await reloaded.locator(`[data-z44-research-id="${added.id}"]`).waitFor();
+    // Reuse the running Chromium, with a fresh isolated viewer context.
+    const context = await page.context().browser()!.newContext({ viewport: { width: 1280, height: 800 } });
+    try {
+      await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+      const viewer = await context.newPage();
+      viewer.setDefaultTimeout(10_000);
+      const url = h.origin + "/next/?project=" + h.projectId;
+      await viewer.goto(url + "&panel=library");
+      const viewerCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
+      await viewerCard.waitFor();
+      expect(await viewerCard.getByRole("button", { name: "Add quote to Stash", exact: true }).count()).toBe(0);
+      await viewer.goto(url + "&panel=stash");
+      await viewer.locator(`[data-z44-research-id="${added.id}"]`).waitFor();
+      const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+      const response = await h.request("/authoring/research-stash", "viewer", { method: "POST",
+        headers: { "content-type": "application/json", "x-vera-write-session": lease },
+        body: JSON.stringify({ action: "capture_quote", timelineProjectId: h.projectId, document: after,
+          expectedDocumentRevision: after.rowEditRevision ?? 0, researchProjectId: researchCandidate().projectId,
+          itemId: quote.itemId, itemVersion: quote.itemVersion, location: { sectionId: null, noteRowId: null, afterItemId: added.id } }) });
+      expect(response.status).toBe(403);
+      expect(await read()).toEqual(after);
+    } finally { await context.close(); }
     await page.locator("[data-undo]").click();
     await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual(before.stashResearchItems ?? []);
   });
