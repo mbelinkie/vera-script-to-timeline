@@ -269,10 +269,33 @@ it("ends in the right state offline, in a second tab, for other people and for s
     await expect.poll(async () => (await state(a)).pendingCount, { timeout: 15_000 }).toBe(mine.pendingCount! + 1);
     expect((await state(a)).status).toBe("ready");
 
-    // The answer is lost after the save: the page can't claim it was saved, and trying again is harmless.
-    await a.route("**/contributions/review", async route => { await route.fetch(); await route.abort(); });
-    expect(await acknowledge(a, mine.boundary!)).toBe(0);
+    // Lose the reply after the server has saved the bar's frozen boundary.
+    const review = a.locator('#next-contributions [data-contribution-control="review"]');
+    const reviewMessage = a.locator("#next-contributions .contributions-panel > [role=status]");
+    const reads = (url: URL) => url.pathname.endsWith("/contributions");
+    await a.route(reads, route => route.abort());
+    let receivedStatus: number | undefined;
+    const editor = h.actors.editor!.principalId;
+    let cursorBeforeAbort: string | undefined;
+    await a.route("**/contributions/review", async route => {
+      const response = await route.fetch({
+        headers: { ...await route.request().allHeaders(), origin: h.origin, "sec-fetch-site": "same-origin" },
+      });
+      receivedStatus = response.status();
+      cursorBeforeAbort = (await positions(h))[editor];
+      await route.abort();
+    });
+    await review.click();
+    await expect.poll(() => reviewMessage.innerText()).toBe("Couldn’t confirm your review. You can try again.");
     await a.unroute("**/contributions/review");
+    expect(receivedStatus).toBe(200);
+    expect(cursorBeforeAbort).toBeDefined();
+    expect(cursorBeforeAbort).not.toBe(before[editor]);
+    expect(await state(a)).toMatchObject({ status: "offline", pendingCount: mine.pendingCount! + 1 });
+    await a.unroute(reads);
+    expect((await look(a)).pendingCount).toBe(1);
+    await expect.poll(() => reviewMessage.innerText()).toBe("");
+    // Retrying the confirmed cutoff cannot consume the later comment.
     expect(await acknowledge(a, mine.boundary!)).toBe("saved");
     await shown(a, 1);
 

@@ -104,10 +104,10 @@ it.each(sizes)("lets A put B's changes off, fail to save, lose the connection an
     expect(await pending(a)).toBe(waiting);
     expect(await positions(h)).toEqual(before);
 
-    // Offline: the same answer. B goes on working, and the bar still holds what A was shown.
+    // Offline: the save cannot be confirmed. B goes on working while the bar holds its cutoff.
     await a.context().setOffline(true);
     await control(a, "review").click();
-    await expect.poll(() => said(a).innerText()).toBe("Couldn’t save your review. Nothing was marked reviewed. Try again.");
+    await expect.poll(() => said(a).innerText()).toBe("Couldn’t confirm your review. You can try again.");
     expect(await pending(a)).toBe(waiting);
     await type(h, b, rows[2]!, " eight");
     await a.context().setOffline(false);
@@ -252,6 +252,8 @@ it.each(sizes)("keeps the real clip player's playback, trim and scrolling reacha
       await expect.poll(apart).toBeGreaterThanOrEqual(8);
       await player.getByRole("button", { name: "Close the clip player" }).click();
       await expect.poll(() => player.count()).toBe(0);
+      // The Library trim is a preview and has not changed the saved script.
+      expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document).toEqual(script);
 
       // The Inspector of footage placed in the script keeps clear of the bar too, wherever it is dragged.
       await control(a, "close").click();
@@ -284,18 +286,40 @@ it.each(sizes)("keeps the real clip player's playback, trim and scrolling reacha
         await reachable(inspector.locator(`[data-occurrence-${name}]`), "Inspector: " + name);
       await picture(a, "inspector-tallest");
       await control(a, "timeframe").click();
+
+      await inspector.locator("[data-occurrence-play]").click();
+      const video = inspector.locator('video[aria-label="Logged cut video"]');
+      await video.waitFor({ timeout: 20_000 });
+      await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).currentTime), { timeout: 20_000 }).toBeGreaterThan(0);
+      expect(await inspectorApart()).toBeGreaterThanOrEqual(8);
+
+      const out = inspector.locator("#occurrence-out");
+      await expect.poll(() => out.isEnabled(), { timeout: 20_000 }).toBe(true);
+      await out.press("ArrowRight");
+      await out.press("Tab");
+      const savedRange = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!))
+        .document.activeDraft.blocks.find(row => row.type === "visual_only")?.visualOnlyTiming.selectedSourceRange;
+      await expect.poll(savedRange, { timeout: 15_000 }).toEqual({ startFrame: 1, durationFrames: 3 });
+      await expect.poll(inspectorApart).toBeGreaterThanOrEqual(8);
       await inspector.locator("[data-occurrence-preview-close]").click();
       await inspector.waitFor({ state: "detached" });
+      await a.locator("[data-undo]").click();
+      await expect.poll(savedRange, { timeout: 15_000 }).toEqual({ startFrame: 1, durationFrames: 2 });
 
       // The last row scrolls clear of the bar.
       const last = prose(a, rows[2]!);
       await a.locator("#next-frame [data-scroller]").first().evaluate(node => { node.scrollTop = node.scrollHeight; });
       await reachable(last, "last row");
 
-      // Looking at and trimming footage reviewed nothing and saved nothing to the script.
+      // Playing, trimming and undoing footage reviewed nothing and restored the script content.
       expect(await pending(a)).toBe(waiting);
       expect(await positions(h)).toEqual(before);
-      expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document).toEqual(script);
+      const { document: undone } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const originalClip = script.activeDraft.blocks.find(row => row.type === "visual_only")!;
+      const restoredClip = undone.activeDraft.blocks.find(row => row.id === originalClip.id)!;
+      const expected = { ...script.activeDraft, blocks: script.activeDraft.blocks.map(row =>
+        row.id === originalClip.id ? { ...row, version: restoredClip.version } : row) };
+      expect(undone.activeDraft).toEqual(expected);
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
