@@ -296,6 +296,7 @@ export default {
     }
     function playCurrent({ row, number, node }, position = {}) {
       all.rowId = row.rowId;
+      all.atEnd = false;
       all.result = result;
       if (selected !== row.rowId) {
         if (rowInHand && rowInHand !== row.rowId) {
@@ -336,7 +337,6 @@ export default {
         if (ended) all.player.close();
         return;
       }
-      all.atEnd = false;
       playCurrent(next, { play: all.player.position().play });
     }
     function updateAll(previous) {
@@ -349,7 +349,6 @@ export default {
           if (!refreshing) moveAll(1, true);
         } else if (all.result !== result) {
           const position = all.player.position();
-          all.atEnd = false;
           playCurrent(current, position);
         } else {
           paintAllMoment(all.player.currentMoment(), all.fraction, true);

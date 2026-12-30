@@ -600,6 +600,47 @@ it("keeps the playing row through two saves that supersede a takes refresh", asy
   }
 });
 
+it("plays the next surviving row when a deleted playing row ends during refresh", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 84 },
+    { text: "The second camera rolled.", frames: 44 },
+    { text: "The last camera rolled.", frames: 44 },
+  ] });
+  let page: Page | undefined;
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const { document, revision } = await h.saved();
+    page = await open(h, analysis.recordings);
+    const p = page;
+    let held = false;
+    await p.route(url => url.pathname.endsWith("/presenter-recordings/takes") &&
+      !url.searchParams.has("play") && url.searchParams.get("expectedRevision") === String(revision + 1), async route => {
+      held = true;
+      await gate;
+      await route.continue();
+    });
+    await startAll(p).press("Enter");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(0);
+    document.activeDraft.blocks = document.activeDraft.blocks.filter(row => row.id !== rows[0]);
+    await h.save(document);
+    await expect.poll(() => held).toBe(true);
+    await expect.poll(() => playhead(p)).toBeCloseTo(100, 2);
+    release();
+    const selected = p.locator("[data-takes-selected]");
+    await expect.poll(() => selected.getAttribute("data-rowband")).toBe(rows[1]);
+    await expect.poll(() => playhead(p)).toBeGreaterThan(0);
+    expect(await selected.getAttribute("data-rowband")).toBe(rows[1]);
+    await expect.poll(() => selected.getAttribute("data-rowband")).toBe(rows[2]);
+    await allPlayer(p).waitFor({ state: "detached" });
+  } finally {
+    release();
+    await page?.context().close();
+    await h.stop();
+  }
+});
+
 it("follows only the rows in the shoot-day filter", async () => {
   const h = await takesFixture(false, { playbackRows: [
     { text: "The first camera rolled.", frames: 44 },
