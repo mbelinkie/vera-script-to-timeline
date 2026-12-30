@@ -152,6 +152,28 @@ it.each(sizes)("lets A put B's changes off, fail to save, lose the connection an
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, signingKey()));
 });
 
+it("brings people back after a lost connection with no newer work", async () => {
+  await studio(["one two"], async ({ h, rows, open }) => {
+    const first = await open("editor");
+    await ready(first);
+    await first.close();
+    await type(h, await open("owner"), rows[0]!, " seven");
+    const a = await open("editor"), person = control(a, "actor:" + h.actors.owner!.principalId);
+    await person.waitFor();
+    const failure = a.locator("#next-contributions").getByText("Couldn’t load contributions");
+
+    await a.context().setOffline(true);
+    await person.click();
+    await failure.waitFor();
+    expect(await person.count()).toBe(0);
+
+    await a.context().setOffline(false);
+    await person.waitFor();
+    await expect.poll(() => failure.count()).toBe(0);
+  }, await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, signingKey()));
+});
+
 it.each(sizes)("keeps the real clip player's playback, trim and scrolling reachable beside the bar ($width x $height)", async size => {
   const root = await mkdtemp(join(tmpdir(), "vera-793-player-"));
   try {
