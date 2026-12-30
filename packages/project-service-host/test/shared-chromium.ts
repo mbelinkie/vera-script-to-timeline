@@ -12,7 +12,10 @@ export function shareChromium(): () => Promise<ContextBrowser> {
   });
 
   return async () => {
-    opening ??= chromium.launch().catch(error => {
+    opening ??= chromium.launch().then(browser => {
+      browser.once("disconnected", () => { opening = undefined; });
+      return browser;
+    }, error => {
       opening = undefined;
       throw error;
     });
