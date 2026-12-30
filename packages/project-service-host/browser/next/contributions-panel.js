@@ -77,6 +77,11 @@ export function mountContributionsPanel({
   };
 
   function acceptProjection(next) {
+    if (frozen && next.boundaryToken === frozen && next.pendingCount === 0) {
+      // Another tab marked what is on show reviewed (#793). Go on to whatever has arrived since.
+      reviewed = frozen; frozen = null;
+      if (range === "rev" && latestProjection.boundaryToken !== reviewed) next = latestProjection;
+    }
     projection = next;
     awaitingProjection = false;
     filterError = "";
@@ -85,6 +90,12 @@ export function mountContributionsPanel({
       actorId = null; index = 0;
     }
     index = Math.min(index, Math.max(0, references().length - 1));
+  }
+  /** Something on show is no longer pending in this newer look: another tab may have marked it reviewed. */
+  function lostSome(next) {
+    const left = new Set(next.visibleReferences.map(ref => ref.referenceId));
+    return next.pendingCount !== projection.pendingCount && next.boundaryToken === frozen ||
+      projection.visibleReferences.some(ref => !left.has(ref.referenceId));
   }
   function applyFilterResult(next) {
     const previousActor = actorId;
@@ -350,6 +361,12 @@ export function mountContributionsPanel({
         } else if (filterError) {
           // Back after a failed read, often with newer work too: read what was on show again.
           publish(true); return;
+        } else if (range === "rev" && next.projection.pendingCount === 0) {
+          reviewed = frozen; frozen = null;
+          ++filterVersion; acceptProjection(next.projection);
+        } else if (range === "rev" && !busy && lostSome(next.projection)) {
+          // Ask what is left of what is on show. Only the server knows how far the review went.
+          capture(); publish(false, true); return;
         }
       }
       capture();

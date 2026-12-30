@@ -129,7 +129,12 @@ it.each(sizes)("lets A put B's changes off, fail to save, lose the connection an
     await bar(a).waitFor();
     expect(await pending(a)).toBe(later);
 
-    // Another tab marks the rest. This one learns of it, and has nothing left to mark.
+    // Another tab marks the rest. This one learns of it, and has nothing left to mark,
+    // though its bar was closed, opened again and is on B's changes.
+    await control(a, "close").click();
+    await button(a).click();
+    await control(a, "actor:" + other).click();
+    await bar(a).getByText(" · change 1 of ").waitFor();
     const tab = await a.context().newPage();
     await tab.setViewportSize(size);
     await tab.goto(a.url());
@@ -138,6 +143,9 @@ it.each(sizes)("lets A put B's changes off, fail to save, lose the connection an
     await expect.poll(() => pending(tab)).toBe(0);
     await look(a);
     await expect.poll(() => pending(a)).toBe(0);
+    expect(await control(a, "review").count()).toBe(0);
+    expect(await control(a, "actor:" + other).count()).toBe(0);
+    expect(await bar(a).getByText(" · change ").count()).toBe(0);
     await tab.close();
 
     // Removed from the project: the bar goes, with everything it showed.
@@ -244,6 +252,40 @@ it.each(sizes)("keeps the real clip player's playback, trim and scrolling reacha
       await expect.poll(apart).toBeGreaterThanOrEqual(8);
       await player.getByRole("button", { name: "Close the clip player" }).click();
       await expect.poll(() => player.count()).toBe(0);
+
+      // The Inspector of footage placed in the script keeps clear of the bar too, wherever it is dragged.
+      await control(a, "close").click();
+      await a.locator("[data-z31-footage]").first().click();
+      const inspector = a.locator("[data-next-occurrence-footage]");
+      await inspector.waitFor();
+      const inspectorApart = () => a.evaluate(() => document.querySelector("[data-cxbar]")!.getBoundingClientRect().top -
+        document.querySelector("[data-next-occurrence-footage]")!.getBoundingClientRect().bottom);
+      const dragDown = async () => {
+        const heading = (await inspector.locator(".footage-panel__preview-heading").boundingBox())!;
+        await a.mouse.move(heading.x + 12, heading.y + heading.height / 2);
+        await a.mouse.down();
+        await a.mouse.move(size.width / 2 - 200, size.height - 20, { steps: 8 });
+        await a.mouse.up();
+      };
+      await inspector.locator("[data-occurrence-toggle]").click();
+      await expect.poll(() => inspector.locator("#occurrence-out").isEnabled(), { timeout: 20_000 }).toBe(true);
+      await dragDown();
+      // Opening the bar moves it out of the way, and dragging it back stops above the bar.
+      await button(a).click();
+      await bar(a).waitFor();
+      await expect.poll(inspectorApart).toBeGreaterThanOrEqual(8);
+      await dragDown();
+      expect(await inspectorApart()).toBeGreaterThanOrEqual(8);
+      await control(a, "actor:" + h.actors.owner!.principalId).click();
+      await control(a, "timeframe").click();
+      await expect.poll(inspectorApart).toBeGreaterThanOrEqual(8);
+      for (const name of ["close", "timeframe", "review"]) await reachable(control(a, name), "Inspector open: bar " + name);
+      for (const name of ["toggle", "play", "set-in", "set-out", "preview-close"])
+        await reachable(inspector.locator(`[data-occurrence-${name}]`), "Inspector: " + name);
+      await picture(a, "inspector-tallest");
+      await control(a, "timeframe").click();
+      await inspector.locator("[data-occurrence-preview-close]").click();
+      await inspector.waitFor({ state: "detached" });
 
       // The last row scrolls clear of the bar.
       const last = prose(a, rows[2]!);

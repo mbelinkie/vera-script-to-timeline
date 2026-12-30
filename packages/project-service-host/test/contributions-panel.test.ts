@@ -36,7 +36,7 @@ interface Fixture {
   pending: number;
   token: string;
   panel: { update(context: object): void; destroy(): void };
-  project(): ContributionsProjection;
+  project: () => ContributionsProjection;
 }
 const fixture = (page: Page) => page.evaluate(() => (window as unknown as { fixture: Fixture }).fixture.filters);
 const control = (page: Page, key: string) => page.locator('[data-contribution-control="' + key + '"]');
@@ -298,6 +298,50 @@ describe("standalone contribution controls, real browser fixture", () => {
       expect(await error.count()).toBe(0);
       // Still at the boundary the bar showed, so the newer work stays pending.
       expect((await fixture(page)).at(-1)).toMatchObject({boundaryToken: "frozen-5"});
+    });
+  });
+
+  it("drops what another tab marked reviewed, also with a person chosen and newer work (#793)", async () => {
+    await withPanel(1280, 5, true, async page => {
+      const status = page.getByText(" · change ", {exact: false});
+      // Another tab marked everything reviewed; nothing new has been written. This bar was opened by hand, so it stays.
+      await control(page, "close").click();
+      await control(page, "toggle").click();
+      await control(page, "actor:dana").click();
+      await status.waitFor();
+      await alter(page, {pending: 0});
+      expect(await page.getByRole("region", {name: "Contributions"}).count()).toBe(1);
+      expect(await control(page, "review").count()).toBe(0);
+      expect(await control(page, "actor:dana").count()).toBe(0);
+      expect(await status.count()).toBe(0);
+    });
+    await withPanel(1280, 5, true, async page => {
+      // Reviewed there, and one change has arrived since: only that one is left here.
+      const look = (ids: string[]) => page.evaluate(ids => {
+        const f = (window as unknown as {fixture: Fixture}).fixture, project = f.project;
+        f.project = () => {
+          const next = project();
+          return {...next, visibleReferences: next.visibleReferences.map(item => ({...item, referenceId: item.semanticId}))
+            .filter(item => !ids.length || ids.includes(item.semanticId))};
+        };
+        f.panel.update({projection: f.project()});
+      }, ids);
+      await look([]);
+      await control(page, "actor:dana").click();
+      expect(await page.getByText("change 1 of 2", {exact: false}).count()).toBe(1);
+      // The server answers for the boundary on show: nothing in it is pending any more.
+      await page.evaluate(() => {
+        const f = (window as unknown as {fixture: Fixture & {query: ContributionFilter}}).fixture, project = f.project;
+        f.pending = 1; f.token = "frozen-6";
+        const newest = f.project();
+        f.project = () => f.query.boundaryToken === "frozen-5" ?
+          {...project(), boundaryToken: "frozen-5", pendingCount: 0, rangeCount: 0, contributors: [], visibleReferences: []} : newest;
+        f.panel.update({projection: newest});
+      });
+      await expect.poll(() => page.getByText("change 1 of 1", {exact: false}).count()).toBe(1);
+      expect(await page.evaluate(() => (window as unknown as {fixture: Fixture}).fixture.submitted)).toEqual([]);
+      await control(page, "review").click();
+      expect(await page.evaluate(() => (window as unknown as {fixture: Fixture}).fixture.submitted)).toEqual(["frozen-6"]);
     });
   });
 

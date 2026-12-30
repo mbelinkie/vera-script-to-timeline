@@ -1,5 +1,8 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
+import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { Page } from "playwright";
 import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -89,6 +92,31 @@ async function stash(page: Page, rowId: string) {
   await page.locator('[data-cmt-rm-item="stash"]').click();
   await prose(page, rowId).waitFor({ state: "detached" });
 }
+/** The timeline this saved script builds, with half a second of synthetic narration for each word. */
+function compiled(document: ScriptDocumentV2) {
+  const digest = (value: string) => "sha256:" + createHash("sha256").update(value).digest("hex");
+  const { dependencies } = JSON.parse(readFileSync(new URL(
+    "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { dependencies: CompilerDependenciesV2 };
+  const spoken = document.activeDraft.blocks.flatMap(row => row.type === "narration" ? [row] : []);
+  dependencies.document = { ...dependencies.document, documentId: document.id, projectId: document.projectId,
+    liveHeadSequence: document.liveHeadSequence, contentHash: document.liveContentHash, textHash: digest(spoken.map(row => row.text).join("\n")) };
+  dependencies.occurrenceResolutions = [];
+  dependencies.preparedMedia = [];
+  dependencies.narrationTimingMaps = spoken.map(row => {
+    const words = row.tokens.filter(token => token.spoken !== false), audioHash = digest("audio " + row.text), timingHash = digest("timing " + row.text);
+    const time = (quarters: number) => ({ numerator: quarters / (quarters % 2 ? 1 : quarters % 4 ? 2 : 4), denominator: quarters % 4 ? quarters % 2 ? 4 : 2 : 1 });
+    return { blockId: row.id, blockRevision: row.version, textHash: digest(row.text), tokenizationVersion: "script-document/v2-frozen-tokens",
+      narrationAssetId: row.id, audioHash, timingHash, alignmentVersion: "synthetic/v1", precision: "audible_word_marks",
+      audio: { narrationAssetId: row.id, audioHash, timingHash, cacheAssetId: "a".repeat(64), locator: `narration/${row.id}.wav`,
+        durationSamples: words.length * 24000, sampleRate: 48000, channels: 1 },
+      tokens: words.map((token, at) => ({ tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
+        startTime: time(at * 2), audibleEnd: time(at * 2 + 1), endBasis: "evidenced_audible_end" as const })) };
+  }) as unknown as CompilerDependenciesV2["narrationTimingMaps"];
+  const result = compileTimelineV2(document, dependencies);
+  // Two refusals would be equal too.
+  if (!result.ok) throw new Error("The saved script did not compile: " + JSON.stringify(result.diagnostics));
+  return result;
+}
 /** Everything the host stores, except each person's own reviewed and visited position. */
 async function everythingElse(h: Fixture) {
   const { rows } = await h.db.query<{ name: string }>(
@@ -100,7 +128,7 @@ async function everythingElse(h: Fixture) {
   }
   for (const name of ["stt_document_heads", "stt_document_revisions", "stt_live_updates", "stt_comment_heads"]) expect(stored[name], name).toBeTruthy();
   const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
-  return { stored, prompter: exportPrompter(document, { includeSectionNavigation: true, includeBeatNumbers: true }) };
+  return { stored, compiled: compiled(document), prompter: exportPrompter(document, { includeSectionNavigation: true, includeBeatNumbers: true }) };
 }
 const positions = async (h: Fixture) => (await h.db.query<{ actor_id: string; reviewed: string }>(
   "SELECT actor_id,concat_ws('/',coalesce(reviewed_live,-1),reviewed_document,coalesce(reviewed_comment,-1)) AS reviewed FROM stt_contribution_review")).rows
@@ -194,7 +222,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(await acknowledge(a, captured.boundary!)).toBe("saved");
       expect(await state(a)).toMatchObject({ status: "ready", pendingCount: 1, kinds: ["comment"], actors: [other] });
       await shown(a, 1);
-      // Only A's own position moved. The script, its history, Stash, comments and export did not.
+      // Only A's own position moved. The script, its history, Stash, comments, compiled timeline and export did not.
       expect(await everythingElse(h)).toEqual(unchanged);
       const after = await positions(h);
       expect(after[self]).not.toBe(position[self]);

@@ -299,6 +299,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       disposePanel(); node.focus();
     }, commit: (basis, command) => edits.trimFootage(basis, command, focus, projection),
     bind: (basis, owner) => edits.bindFootage(basis, owner, focus) });
+  frame.addEventListener("vera-contributions-bar", trim.position, { signal: controller.signal });
   if (!selection.editor) trim.show(card.rowId, card.placementId, selection.trim);
   panel.querySelector("[data-occurrence-toggle]").addEventListener("click", event => {
     selection.trim = event.currentTarget.getAttribute("aria-expanded") === "true";
