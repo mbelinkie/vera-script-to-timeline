@@ -17,10 +17,12 @@ async function restyledOnInput(page: Page) {
   });
   await session.send("Tracing.start", { categories: "devtools.timeline" });
   await page.evaluate(() => {
-    const row = document.querySelector("[data-prose]")!;
-    (row as HTMLElement).focus();
+    const row = document.querySelector<HTMLElement>("[data-prose]")!;
+    row.focus();
     // A word arrives inside its own span.
-    const word = document.createElement("span"); word.textContent = " more"; row.append(word);
+    const word = document.createElement("span");
+    word.textContent = " more";
+    row.append(word);
     void row.getBoundingClientRect();
   });
   const done = new Promise<void>(resolve => session.once("Tracing.tracingComplete", () => resolve()));
@@ -37,8 +39,8 @@ for (const stash of [false, true]) {
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage();
-      const styles = ["frame", "z20-row-frame", "z20-section-controls", "z32-cards", "z51-visual-menus", "z57-stash-actions", "z63-contributions", "z33-graphics",
-        ...(stash ? ["z44-stash"] : [])];
+      const styles = ["frame", "z20-row-frame", "z20-section-controls", "z32-cards", "z51-visual-menus",
+        "z57-stash-actions", "z63-contributions", "z33-graphics", ...(stash ? ["z44-stash"] : [])];
       const css = await Promise.all(styles.map(file => readFile(new URL(`../browser/next/${file}.css`, import.meta.url), "utf8")));
       const row = `<div data-rowband><p data-prose contenteditable>words</p>
         <div class="z20-gap"><button data-z20-gap-action="add-row">Add row</button>
@@ -46,7 +48,7 @@ for (const stash of [false, true]) {
         <button data-z20-gap-action="add-transition">Add transition</button></div></div>`;
       await page.setContent(`<style>${css.join("\n")}</style><div id="next-frame"><div id="next-body-row">
         <div id="z20-script"><span data-z31-unwired></span>${row.repeat(rows)}</div>
-        ${stash ? "<div data-cmt-stash><div data-stashctl></div><div data-tree></div></div>" : ""}
+        ${stash ? "<div data-cmt-stash><div data-stashctl></div><div data-empty></div><div data-ostashdrop></div><div data-tree></div></div>" : ""}
         </div><p id="next-status"></p></div>`);
       const gap = page.locator(".z20-gap").first();
       const more = gap.locator("[data-z20-gap-more]");
@@ -63,7 +65,7 @@ for (const stash of [false, true]) {
           el.append(picker);
         });
         expect(await panel.evaluate(el => Array.from(el.children, item => getComputedStyle(item).display === "none")))
-          .toEqual([true, true, false]);
+          .toEqual([true, true, true, true, false]);
         await panel.locator("[data-picker]").evaluate(el => el.remove());
       }
       await page.evaluate(() => document.body.offsetHeight);
