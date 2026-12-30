@@ -957,7 +957,7 @@ export function bindSortList(body, sections, interaction) {
 export function chooseExtraDestination(document, trial, source) {
   if (!trial?.read().writable || !trial.read().held.some(item => item.id === source.id)) return;
   const basis = trial.read().document;
-  const modal = sortDialog(document, (source.kind === "clip" || source.visualCue) ? "Attach to row…" : "Choose a place…");
+  const modal = sortDialog(document, (source.kind === "clip" || source.visualCue || source.quoteCue) ? "Attach to row…" : "Choose a place…");
   if (!modal) return;
   const { dialog, button, close } = modal;
   const status = document.createElement("p");

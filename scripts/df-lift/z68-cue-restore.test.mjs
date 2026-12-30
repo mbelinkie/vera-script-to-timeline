@@ -334,3 +334,92 @@ test("a restored cutaway may only take back its own words, from the picture arou
   assert.equal(matchesExtraCueRestore(before, batch, reply(2)), true);
   assert.equal(matchesExtraCueRestore(before, batch, reply(null)), false, "the neighbour must survive on its own word");
 });
+
+test("#2240 historical quote classification, exact review and attach-only replay", async () => {
+  const { captureExtraSource, resolveQuoteCueRestore, extraTransferOperations, matchesQuoteRestore } =
+    await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const { resolveExtraQuote } = await import("../../packages/project-service-host/browser/next/z68-research.js");
+  const { createSortingTrial } = await import("../../packages/project-service-host/browser/next/sorting-trial.js");
+  const doc = fixture();
+  const origin = doc.stash[0].originalVisualCue;
+  delete doc.stash; delete doc.stashOutline;
+  const quote = { researchProjectId: "rp", researchSourceId: "source", researchQuoteId: "quote",
+    researchQuoteVersion: 7, displayText: "Kept text", speakerName: "Speaker", speakerTitle: "Title",
+    citationText: "Citation", italicSpan: null, templateRevision: "template" };
+  doc.stashResearchItems = [{ id: "saved", kind: "quote", sectionId: null, noteRowId: null, quote, originalQuoteCue: origin }];
+  assert.deepEqual(projectZ68(doc).counts, { notes: 0, script: 1, all: 1 });
+  assert.equal(item(doc).kind, "quote");
+  assert.equal(item(doc).sectionTitle, "Original section");
+  const intent = captureExtraRestore(doc, "saved"), source = captureExtraSource(doc, "saved");
+  assert.equal(intent.kind, "restore_quote_cue");
+  const placement = resolveQuoteCueRestore(doc, intent).placement;
+  const proof = "e".repeat(64);
+  const current = { ...quote, researchQuoteVersion: 8, displayText: "Current text", speakerTitle: "New title" };
+  const comparison = { itemId: "saved", saved: quote, current, version: 8, kind: "changed", proof };
+  const resolve = (choice, response = comparison) => resolveExtraQuote({ source, state: () => ({ document: doc }),
+    compare: async () => response, decide: async () => choice });
+  assert.equal((await resolve("cancel")).ok, false);
+  assert.equal((await resolve("use_current", { ...comparison, current: { ...current, researchSourceId: "wrong" } })).ok, false);
+  for (const choice of ["use_current", "keep_saved", "restore_removed"]) {
+    const reviewed = await resolve(choice, choice === "restore_removed"
+      ? { itemId: "saved", saved: quote, kind: "removed", proof } : comparison);
+    assert.equal(reviewed.ok, true, reviewed.message);
+    const selected = reviewed.source;
+    assert.equal(selected.quoteExpected.displayText, choice === "use_current" ? "Current text" : "Kept text");
+    assert.equal(selected.quoteExpected.sourceRemoved, choice === "restore_removed" ? true : undefined);
+    assert.equal(extraTransferOperations(doc, selected, { gap: { sectionId: null } }, () => assert.fail("gap")), null);
+    assert.equal(extraTransferOperations(doc, source, { cue: intent.cue }, () => assert.fail("unreviewed")), null);
+    const operation = extraTransferOperations(doc, selected, { cue: intent.cue }, () => "seed");
+    assert.deepEqual(operation, { kind: "restore_quote", itemId: "saved", placement, review: selected.quoteReview, seed: "seed" });
+    const next = structuredClone(doc);
+    delete next.stashResearchItems;
+    next.rowEditRevision++;
+    target(next).overlayEvents = [{ id: "restored", quoteBox: selected.quoteExpected, timing: {
+      kind: "timed", start: { kind: "word", anchor: { blockId: "receiving-row", tokenId: "word-0", affinity: "before" } },
+      end: { kind: "audible_word_end", anchor: { blockId: "receiving-row", tokenId: "word-2", affinity: "after" } },
+    } }];
+    assert.ok(matchesQuoteRestore(doc, next, selected, placement));
+    const wrong = structuredClone(next);
+    target(wrong).overlayEvents[0].quoteBox.researchSourceId = "other";
+    assert.equal(matchesQuoteRestore(doc, wrong, selected, placement), false);
+    const calls = [];
+    const request = async (path, init) => {
+      const body = JSON.parse(init.body); calls.push({ path, method: init.method, body });
+      if (init.method === "PUT") return Response.json({ revision: 5, digest: digest(5) });
+      if (path.endsWith("/sorting-trial")) {
+        const placed = body.action !== "discard" && body.operations.length > 0;
+        return Response.json({ ok: true, document: placed ? next : doc, movedRowIds: [],
+          undoDepth: placed ? 1 : 0, changed: placed });
+      }
+      assert.equal(body.action, "place");
+      assert.deepEqual(body.review, selected.quoteReview);
+      return Response.json({ ok: true, document: next });
+    };
+    const headers = { "X-VERA-Authoring": "1", "X-VERA-Session": "a".repeat(64) };
+    const head = { projectId, document: doc, revision: 4, digest: digest(4) };
+    const writer = createScriptWriter({ projectId, head, headers, request, newId: () => "seed" });
+    const trial = createSortingTrial({ projectId, head, context: { role: "producer", mode: "local" },
+      headers, writer, request, newId: () => "seed" });
+    assert.ok(trial.holdExtra(selected));
+    assert.equal((await trial.stageExtra(source.id, { cue: intent.cue })).ok, true, trial.read().message);
+    assert.deepEqual(trial.read().placed, ["saved"]);
+    assert.deepEqual(writer.read().document, doc);
+    assert.equal((await trial.cancelExtra(source.id)).ok, true, trial.read().message);
+    assert.deepEqual(trial.read().document, doc);
+    assert.ok(trial.holdExtra(selected));
+    assert.equal((await trial.stageExtra(source.id, { cue: intent.cue })).ok, true, trial.read().message);
+    assert.equal((await trial.discard()).ok, true);
+    assert.deepEqual(writer.read().document, doc);
+    assert.ok(calls.every(call => call.method === "POST"));
+    const direct = createScriptWriter({ projectId, head, headers, request, newId: () => "seed" });
+    const restored = await direct.restoreQuoteCue(intent, selected, "Restore quote");
+    assert.equal(restored.ok, true, restored.message);
+    assert.deepEqual(direct.read().document, next);
+    assert.equal(calls.filter(call => call.method === "PUT").length, 1);
+  }
+  target(doc).tokens[1].id = "different";
+  assert.equal(resolveQuoteCueRestore(doc, intent).chooseDestination, true);
+  assert.equal(item(doc).restore, "Restore in Sorting…");
+  doc.stashResearchItems[0].quote.displayText = "Peer changed";
+  assert.equal((await resolve("keep_saved")).ok, false);
+});

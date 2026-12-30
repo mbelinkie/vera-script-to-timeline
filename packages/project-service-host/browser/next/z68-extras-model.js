@@ -9,6 +9,7 @@ import { captureSavedPlacement, captureStashGroupPlacement } from "../stash-acti
 import { captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
 import { projectReturnCards } from "./z35-data.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
+import { matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { rowHasApproximateTimes } from "./approximate-times.js";
 import { plainResearchCard } from "../plain-research-card.js";
 
@@ -76,7 +77,7 @@ function directRestore(document, entry, members, gap, gapOf) {
 export function captureExtraRestore(document, rowId) {
   const plan = projectZ68(document)?.extras.find(item => item.id === rowId)?.restorePlan;
   if (!plan) return null;
-  if (plan.kind === "restore_visual_cue") {
+  if (plan.kind === "restore_visual_cue" || plan.kind === "restore_quote_cue") {
     const source = captureExtraSource(document, rowId);
     return source && Object.freeze({ ...plan, rowIds: Object.freeze(plan.rowIds),
       source: Object.freeze({ ...source, ids: Object.freeze(source.ids) }) });
@@ -190,6 +191,27 @@ export function projectZ68(document) {
     };
   });
 
+  for (const saved of stash.scriptResearch ?? []) {
+    const origin = saved.originalQuoteCue, sectionId = origin.sectionId ?? null;
+    const sectionTitle = title(sectionId), deleted = sectionId !== null && !sectionById.has(sectionId);
+    const anchor = script.rows.find(live => live.id === origin.rowId);
+    const cue = originalCueSelection(document, origin);
+    const where = cue ? "On " + Q(cue.text.slice(cue.startOffset, cue.endOffset)) + " in " + Q(rowLabel(anchor.row)) +
+      (anchor.sectionId !== sectionId ? " · its row is now in " + title(anchor.sectionId) : "") : "Its original words or row are gone or changed";
+    const text = saved.quote.displayText, sum = "Quote " + Q(OPEN(text, 6));
+    items.push({
+      id: saved.id, kind: "quote", quoteCue: true, sectionId, sectionTitle, deleted, sectionEmpty: false,
+      index: items.length, order: anchor ? liveIndex.get(anchor.id) : Infinity, badge: "QUOTE", text,
+      detail: [saved.quote.speakerName, saved.quote.speakerTitle, saved.quote.citationText].filter(Boolean).join(" · "),
+      sourceRemoved: saved.quote.sourceRemoved === true,
+      sum, where, restorePlan: cue ? { kind: "restore_quote_cue", rowIds: [saved.id], cue } : null,
+      restore: cue ? "Restore" : "Restore in Sorting…", restoreAria: (cue ? "Restore: " : "Restore in Sorting. ") + sum,
+      why: cue ? "" : "Sorting opens with it waiting for a row; choose one, then its words.",
+      aria: "From " + sectionTitle + ". " + sum + ". " + where, rows: 1, visual: false,
+    });
+    all++;
+  }
+
   // TL1107 ordered(): script order of the section (deleted last), then the anchor's place.
   const sectionOrder = id => id === null ? -1 : sectionById.has(id) ? script.sections.findIndex(section => section.id === id) : 100;
   items.sort((a, b) => sectionOrder(a.sectionId) - sectionOrder(b.sectionId) || a.order - b.order || a.index - b.index);
@@ -211,15 +233,16 @@ export function projectZ68(document) {
 
 // TL1107 breakdown() for the From the script view.
 export function extrasBreakdown(extras) {
-  const c = { row: 0, vo: 0, grp: 0, inGrp: 0, clip: 0 };
+  const c = { row: 0, vo: 0, grp: 0, inGrp: 0, clip: 0, quote: 0 };
   for (const item of extras) {
-    if (item.kind === "group") { c.grp++; c.inGrp += item.rows; } else if (item.kind === "clip") c.clip++; else if (item.visual) c.vo++; else c.row++;
+    if (item.kind === "group") { c.grp++; c.inGrp += item.rows; } else if (item.kind === "clip") c.clip++; else if (item.kind === "quote") c.quote++; else if (item.visual) c.vo++; else c.row++;
   }
   const parts = [];
   if (c.row) parts.push(pl(c.row, "row", "rows"));
   if (c.vo) parts.push(pl(c.vo, "visual-only row", "visual-only rows"));
   if (c.grp) parts.push(pl(c.grp, "group", "groups") + " (" + c.inGrp + " rows inside)");
   if (c.clip) parts.push(pl(c.clip, "clip", "clips"));
+  if (c.quote) parts.push(pl(c.quote, "quote", "quotes"));
   return parts.length ? "From the script · " + pl(extras.length, "saved item", "saved items") + ": " + parts.join(" · ") +
     (c.grp ? ". A group counts as one item." : "") : "Nothing here";
 }
@@ -237,6 +260,11 @@ export function extrasCountLine(model, section, canEdit) {
 export function captureExtraSource(document, id) {
   const item = projectZ68(document)?.extras.find(candidate => candidate.id === id);
   if (!item) return null;
+  if (item.quoteCue) {
+    const quote = document.stashResearchItems?.find(saved => saved.id === id && saved.kind === "quote" && saved.originalQuoteCue);
+    return quote && { projectId: document.projectId, documentId: document.id, id, ids: [id],
+      groupId: null, kind: "quote", quoteCue: true, label: item.sum, snapshot: JSON.stringify(quote) };
+  }
   const group = document.stashGroups?.find(group => group.rowIds.includes(id));
   const ids = group?.rowIds ?? [id];
   const bundles = (document.stash ?? []).filter(bundle => bundle.rows.some(row => ids.includes(row.id)));
@@ -249,7 +277,8 @@ export function captureExtraSource(document, id) {
 export function sameExtraSource(document, source) {
   const fresh = source && captureExtraSource(document, source.id);
   return !!fresh && fresh.projectId === source.projectId && fresh.documentId === source.documentId &&
-    fresh.snapshot === source.snapshot;
+    fresh.kind === source.kind && fresh.quoteCue === source.quoteCue && fresh.visualCue === source.visualCue &&
+    same(fresh.ids, source.ids) && fresh.groupId === source.groupId && fresh.snapshot === source.snapshot;
 }
 
 export function extraMenuItems(document, id, trial, writable) {
@@ -261,16 +290,16 @@ export function extraMenuItems(document, id, trial, writable) {
   const held = trial?.held?.some(source => source.id === id);
   const action = (key, label, sub) => ({ key, label, wired: true, ...(sub ? { sub } : {}) });
   if (placed || held) return [
-    ...(held ? [action("choose", (item.kind === "clip" || item.visualCue) ? "Attach to row…" : "Choose a place…")] : []),
+    ...(held ? [action("choose", (item.kind === "clip" || item.visualCue || item.quoteCue) ? "Attach to row…" : "Choose a place…")] : []),
     action("cancel-extra", "Cancel placement"),
   ];
   if (trial) return [action("add-extra", "Add to Sorting")];
   const back = item.restorePlan
     ? item.sectionEmpty ? "Back in " + item.sectionTitle : "Back " + item.where.charAt(0).toLowerCase() + item.where.slice(1)
-    : (item.kind === "clip" || item.visualCue) && !item.deleted ? "Choose a row and its words in Sorting" : "Its place is gone; choose one in Sorting";
+    : (item.kind === "clip" || item.visualCue || item.quoteCue) && !item.deleted ? "Choose a row and its words in Sorting" : "Its place is gone; choose one in Sorting";
   return [action("restore-extra", item.restore, back),
-    action("elsewhere", "Place elsewhere in Sorting…", (item.kind === "clip" || item.visualCue) ? "Choose a different row and words" : "Choose a different row"),
-    action("duplicate-extra", "Duplicate"), action("delete", "Delete")];
+    action("elsewhere", "Place elsewhere in Sorting…", (item.kind === "clip" || item.visualCue || item.quoteCue) ? "Choose a different row and words" : "Choose a different row"),
+    ...(!item.quoteCue ? [action("duplicate-extra", "Duplicate"), action("delete", "Delete")] : [])];
 }
 
 export function extraCueRows(document) {
@@ -317,14 +346,52 @@ export function resolveExtraCueRestore(document, intent, makeId) {
   return batch ? { ok: true, batch } : { ok: false, message: "The saved visual could not be restored." };
 }
 
+export function resolveQuoteCueRestore(document, intent) {
+  if (intent?.kind !== "restore_quote_cue" || !sameExtraSource(document, intent.source))
+    return { ok: false, message: "The saved quote changed. Choose it again." };
+  const fresh = captureExtraRestore(document, intent.source.id);
+  const placement = fresh && same(fresh.cue, intent.cue) && selectedDropPlacement(document, intent.cue);
+  return placement ? { ok: true, placement } :
+    { ok: false, chooseDestination: true, message: "The original words changed. Choose a row and its words in Sorting." };
+}
+
+export function matchesQuoteRestore(before, next, source, placement) {
+  if (!sameExtraSource(before, source) || !source.quoteExpected ||
+      next?.id !== before.id || next.projectId !== before.projectId ||
+      !same(next.activeDraft?.blocks.map(row => row.id), before.activeDraft.blocks.map(row => row.id)) ||
+      !same(next.stashResearchItems ?? [], before.stashResearchItems.filter(item => item.id !== source.id))) return false;
+  const priorIds = new Set(before.activeDraft.blocks.flatMap(row => (row.overlayEvents ?? []).map(event => event.id)));
+  const additions = next.activeDraft.blocks.flatMap(row => (row.overlayEvents ?? [])
+    .filter(event => !priorIds.has(event.id)).map(event => ({ row, event })));
+  if (additions.length !== 1) return false;
+  const { row, event } = additions[0], box = event.quoteBox, expected = source.quoteExpected;
+  const start = event.timing?.start, end = event.timing?.end;
+  return placement?.kind === "selected_words" && event.timing?.kind === "timed" &&
+    start?.kind === "word" && end?.kind === "audible_word_end" &&
+    start.anchor?.blockId === row.id && end.anchor?.blockId === row.id &&
+    start.anchor.affinity === "before" && end.anchor.affinity === "after" && !!box && ["researchProjectId", "researchSourceId", "researchQuoteId", "researchQuoteVersion",
+    "displayText", "speakerName", "speakerTitle", "citationText", "italicSpan", "templateRevision",
+    "templateProjectRevisionId", "citationOverridden", "sourceRemoved"].every(key => same(box[key], expected[key])) &&
+    matchesQuoteDestination(before, placement, row, event, next);
+}
+
 export function canAttachExtraToWords(row, source) {
+  if (source.quoteCue) return true;
   return !source.groupId && !!row && (row.type === "visual_only" && !row.clearedNarration &&
     !row.additionalVisuals?.length || !!stashedStill(row));
 }
 
 export function extraTransferOperations(document, source, choice, makeId) {
   if (!sameExtraSource(document, source)) return null;
-  const bundle = document.stash.find(bundle => bundle.rows.some(row => row.id === source.id));
+  if (source.quoteCue) {
+    const placement = choice?.cue && selectedDropPlacement(document, choice.cue);
+    const review = source.quoteReview;
+    if (!placement || !review || !/^[0-9a-f]{64}$/u.test(review.proof ?? "") ||
+        !["current", "changed", "removed"].includes(review.kind) ||
+        review.kind === "changed" && !["use_current", "keep_saved"].includes(review.choice)) return null;
+    return { kind: "restore_quote", itemId: source.id, placement, review: structuredClone(review), seed: makeId() };
+  }
+  const bundle = document.stash?.find(bundle => bundle.rows.some(row => row.id === source.id));
   const row = bundle?.rows.find(row => row.id === source.id);
   if (choice?.cue) {
     if (!canAttachExtraToWords(row, source)) return null;
