@@ -595,10 +595,8 @@ it("commits a watch PNG through the leased worker after more than 30 seconds", a
   expect(protocol.events).toEqual(["claim", "start", "navigate", "commit"]);
   expect(protocol.committedRaster).not.toBeNull();
   expect(protocol.committedPdf).toEqual({ outcome: "raster_only", reason: "not_qualified" });
-  expect(protocol.committedProvenance).toMatchObject({ timing: {
-    durationMilliseconds: expect.any(Number),
-  } });
   const provenance = protocol.committedProvenance as { timing: { durationMilliseconds: number } };
+  expect(typeof provenance.timing.durationMilliseconds).toBe("number");
   expect(provenance.timing.durationMilliseconds).toBeGreaterThan(30_000);
   expect(provenance.timing.durationMilliseconds).toBeLessThan(60_000);
 }, 75_000);
