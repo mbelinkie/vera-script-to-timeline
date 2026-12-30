@@ -83,6 +83,20 @@ it("#2503 keeps refused input across reload for its author only until a full cop
     await ready(page);
     await expect.poll(() => status(page)).toContain(words);
     await selectWords(page, "rang.");
+    // The same writer left copy-only drafts in a different script and project.
+    await page.evaluate(({ projectId, actorId, documentId }) => new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open("vera-authoring-waiting-edits");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction("edits", "readwrite");
+        for (const scope of [{ projectId, documentId: crypto.randomUUID() }, { projectId: crypto.randomUUID(), documentId }]) {
+          tx.objectStore("edits").put({ ...scope, actorId, id: crypto.randomUUID(), stamp: crypto.randomUUID(),
+            refused: true, copyOnly: true, counted: true, items: [{ text: "Other script" }] });
+        }
+        tx.oncomplete = () => { open.result.close(); resolve(); };
+        tx.onabort = () => reject(tx.error);
+      };
+    }), { projectId: h.projectId, actorId: h.actors.owner!.principalId, documentId: h.document.id });
     const signIn = async (who: string) => {
       await page.context().addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       await page.reload();
@@ -92,7 +106,9 @@ it("#2503 keeps refused input across reload for its author only until a full cop
     expect(await status(page)).toBe(warning);
     await signIn("owner");
     await expect.poll(() => status(page)).toContain(words);
+    expect(await status(page)).not.toContain("Other script");
     await selectWords(page, "nobody" + words);
+    await expect.poll(() => status(page)).toBe(warning);
     await page.reload();
     await ready(page);
     expect(await status(page)).toBe(warning);
