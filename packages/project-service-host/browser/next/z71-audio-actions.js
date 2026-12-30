@@ -86,7 +86,7 @@ export function mountAudioActions(ctx) {
     if (!current()) return;
     for (const node of frame.querySelectorAll("[data-z41-card]")) {
       const card = ownedLibraryCard(node);
-      if (buttons.has(node) || !card || card.startMs === null) continue;
+      if (buttons.has(node) || !card || card.form || card.startMs === null) continue;
       button(node, "Place audio only", () => ({ kind: "clip", researchProjectId: card.projectId,
         clipId: card.clipId, clipVersion: card.clipVersion }));
     }

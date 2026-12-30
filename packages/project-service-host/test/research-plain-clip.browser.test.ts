@@ -1,4 +1,9 @@
-import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
@@ -6,13 +11,13 @@ import { chromium } from "playwright";
 import { expect, it } from "vitest";
 
 import { insertResearchClipBrowserV2 } from "@vera/contracts/authoring-v2";
-import { ResearchReadError } from "@vera/contracts/research-clip-client";
+import { createResearchClient, ResearchReadError } from "@vera/contracts/research-clip-client";
 import type { VisualOnlyBlockV2 } from "@vera/contracts/v2";
 
-import { plainLibraryClip, plainOccurrence, plainPlayerClip, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
+import { libraryResearchCandidate, plainLibraryClip, plainOccurrence, plainPlayerClip, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 
 import { accountFixture } from "./account-fixture.js";
-import { narration } from "./next-live-studio.js";
+import { narration, opened } from "./next-live-studio.js";
 
 const browserFile = (name: string) => JSON.stringify(fileURLToPath(new URL(`../browser/${name}`, import.meta.url)));
 
@@ -290,3 +295,86 @@ it.each(["classic", "rebuilt"])("plays a stored local preview from %s Stash and 
     await h.stop();
   }
 }, 45_000);
+
+it("lists Library-only and hand-marked clips in the Library panel and places them for both people (#1015)", async () => {
+  const { doc } = researchStashFixture(false);
+  doc.activeDraft.blocks = [narration("Start the script here")];
+  const project = libraryResearchCandidate().projectId;
+  const kept = libraryResearchCandidate();
+  const hidden = { ...kept, id: randomUUID(), title: "Hidden reel", hidden: true };
+  const player = plainPlayerClip();
+  const marked = { id: player.clipId, projectId: project, version: player.clipVersion, catalogVideoId: player.sourceId,
+    video: { youtubeVideoId: "synthetic", canonicalUrl: "https://youtu.be/synthetic", title: "Pier interview" },
+    selection: { selectionType: "player_time_range", sourceStartMs: 0, sourceEndMs: 900, exportStartMs: 0, exportEndMs: 900,
+      origin: "manual_player", speechStatus: "transcript_unavailable" }, notes: "Marked by hand", tags: [] };
+  // Research over HTTP, read by the product's own client.
+  const research = createServer((request, response) => {
+    const { pathname } = new URL(request.url!, "http://research.test");
+    const body = pathname === "/api/projects" ? [{ id: project, name: "Fixture Research" }] :
+      pathname.endsWith("/clip-catalog") ? { projectId: project, clips: [kept, hidden, marked], nextCursor: null, syncCursor: "1" } :
+        pathname.endsWith("/library-clips/" + kept.id) ? kept : pathname.endsWith("/clips/" + marked.id) ? marked :
+          pathname.endsWith("/items") ? [] : null;
+    response.writeHead(body ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(body));
+  }).listen(0, "127.0.0.1");
+  await once(research, "listening");
+  try {
+    const client = createResearchClient({ url: `http://127.0.0.1:${(research.address() as AddressInfo).port}`, bearer: "synthetic" });
+    const catalog = { ...client, quotes: () => Promise.resolve({ quotes: [], nextOffset: null }),
+      quotePicture: () => Promise.resolve(null), quoteThumbnail: () => Promise.resolve(null), retainedQuotePicture: () => Promise.resolve(null) };
+    const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      false, undefined, undefined, { accountResearchCatalog: () => catalog }, doc);
+    await opened(h, async ({ open }) => {
+      const page = await open("editor", "&panel=library");
+      const other = await open("owner", "&panel=library");
+      const card = (id: string, on = page) => on.locator(`[data-z41-card="${id}"]`);
+      const clips = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks
+        .flatMap(row => row.type === "visual_only" && row.researchClip ? [row.researchClip] : []);
+      const shots = process.env.VERA_TEST_SCREENSHOTS;
+      if (shots) await mkdir(shots, { recursive: true });
+      for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+        await page.setViewportSize(viewport);
+        await card(kept.id).waitFor();
+        expect(await page.locator("[data-z41-card]").count()).toBe(2);
+        expect(await page.getByText("Hidden reel").count()).toBe(0);
+        const text = await card(kept.id).innerText();
+        for (const words of ["Boats leave", "1.5s · 1.000–2.500 s", "Boats leave the harbor."]) expect(text).toContain(words);
+        const byHand = await card(marked.id).innerText();
+        for (const words of ["Pier interview", "0.9s · 0.000–0.900 s", "No saved transcript"]) expect(byHand).toContain(words);
+        // Labels, sound and cutting need a logged transcript clip.
+        for (const id of [kept.id, marked.id]) {
+          expect(await card(id).locator("[data-flabadd]").count()).toBe(0);
+          expect(await card(id).getByRole("button", { name: "Place audio only" }).count()).toBe(0);
+        }
+        if (shots) await page.screenshot({ path: join(shots, `library-plain-${viewport.width}.png`) });
+        for (const [id, form] of [[kept.id, "library_item"], [marked.id, "player_range"]] as const) {
+          await card(id).locator("[data-fplace]").click();
+          const dialog = page.getByRole("dialog", { name: "Place in script" });
+          await dialog.getByRole("radio", { name: /At the start, before/ }).check();
+          await dialog.locator("[data-placego]").click();
+          await dialog.waitFor({ state: "hidden" });
+          await expect.poll(clips, { timeout: 15_000 }).toMatchObject([{ clipId: id, form, transcriptEvidence: "none" }]);
+          await expect.poll(() => card(id).locator("[data-fpill]").innerText()).toBe("Used once");
+          await other.locator("[data-z31-footage]").first().waitFor({ timeout: 15_000 });
+          if (shots && id === kept.id) await page.screenshot({ path: join(shots, `library-plain-placed-${viewport.width}.png`) });
+          await page.locator("[data-undo]").click();
+          await expect.poll(clips, { timeout: 15_000 }).toEqual([]);
+        }
+      }
+      const viewer = await open("viewer", "&panel=library");
+      await card(kept.id, viewer).waitFor();
+      expect(await viewer.locator("[data-z41-card]").count()).toBe(2);
+      expect(await viewer.locator("[data-fplace]").count()).toBe(0);
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+      const denied = await h.request("/authoring/research-insert", "viewer", { method: "POST",
+        headers: { "content-type": "application/json", "x-vera-write-session": lease },
+        body: JSON.stringify({ timelineProjectId: h.projectId, document, researchProjectId: project, clipId: kept.id,
+          clipVersion: kept.version, form: "library_item", expectedDocumentRevision: document.rowEditRevision ?? 0,
+          placement: { kind: "gap", destination: { sectionId: null, afterRowId: null, beforeRowId: document.activeDraft.blocks[0]!.id } } }) });
+      expect(denied.status).toBe(403);
+      expect(await clips()).toEqual([]);
+    });
+  } finally {
+    await new Promise(done => research.close(done));
+  }
+}, 150_000);
