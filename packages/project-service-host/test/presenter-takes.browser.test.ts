@@ -918,13 +918,25 @@ it("shares the cover with an Editor, keeps the Viewer read-only, and undoes the 
       // A second editor's independent write must survive the first editor's Undo.
       await editor.getByRole("checkbox", { name: "Shortlist Take 3", exact: true }).click();
       await untilSaved(editor);
+      await editor.getByRole("button", { name: "Jump cut after 3", exact: true }).click();
+      const second = editor.getByRole("region", { name: "Jump cut after 3", exact: true });
+      await second.getByRole("button", { name: "Cover with footage later", exact: true }).click();
+      const secondFixed = editor.getByRole("region", { name: "Join after 3", exact: true });
+      await secondFixed.getByText(/Cover card added/u).waitFor();
+      const peerLink = narrationRow((await fixture.saved()).document, 0).presenterCuts!.find(cut => cut.coverPayloadId !== linked);
+      expect(peerLink?.coverPayloadId).toBeTruthy();
       await fixed(owner).getByRole("button", { name: "Undo", exact: true }).click();
       await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).waitFor();
       const undone = narrationRow((await fixture.saved()).document, 0);
       expect(undone.presenterShortlist).toContainEqual({ id: analysis.takes[2]!.takeId });
-      expect(undone.presenterCuts).toBeUndefined();
+      expect(undone.presenterCuts).toEqual([peerLink]);
       expect(undone.primaryVisualSequence!.slots.some(slot => slot.kind === "content" && "payloadId" in slot.payload &&
         slot.payload.payloadId === linked)).toBe(false);
+      expect(undone.primaryVisualSequence!.slots.some(slot => slot.kind === "content" && "payloadId" in slot.payload &&
+        slot.payload.payloadId === peerLink?.coverPayloadId)).toBe(true);
+      await secondFixed.getByRole("button", { name: "Undo", exact: true }).click();
+      await second.getByRole("button", { name: "Cover with footage later", exact: true }).waitFor();
+      await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).waitFor();
 
       await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).click();
       await fixed(owner).getByText(/Cover card added/u).waitFor();

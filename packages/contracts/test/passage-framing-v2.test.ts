@@ -205,16 +205,16 @@ describe("TL#1963 Wide, Tight, Wide in one passage", () => {
     expect(refusedWith(hand, frame(hand, 0, 5, "wide", "vera"))).toBe("FRAMING_SET_BY_HAND");
   });
 
-  it("merges neighbours that end up with the same framing, and by hand wins", () => {
+  it("shows matching framing together while preserving who set each passage", () => {
     const doc = documentOf("wwTTww");
     const merged = apply(doc, frame(doc, 2, 3, "wide"));
-    expect(storedWords(merged)).toBe("WWWWWW");
-    expect(slotsIn(merged)).toHaveLength(1);
+    expect(storedWords(merged)).toBe("wwWWww");
+    expect(slotsIn(merged)).toHaveLength(3);
+    expect(cards(merged)).toEqual(["wide 0-6"]);
     const legacy = documentOf("wwWW..");
     expect(cards(legacy)).toEqual(["wide 0-6"]);
-    const normalized = structuredClone(legacy);
-    rowIn(normalized).primaryVisualSequence!.slots = normalizeCoverageV2(rowIn(legacy))!;
-    expect(storedWords(normalized)).toBe("WWWWWW");
+    expect(normalizeCoverageV2(rowIn(legacy))).toBeNull();
+    expect(storedWords(legacy)).toBe("wwWW..");
   });
 
   it("changes the same saved framing from the card and from a run of words", () => {
@@ -224,7 +224,7 @@ describe("TL#1963 Wide, Tight, Wide in one passage", () => {
     const split = apply(doc, frame(doc, 2, 3, "tight"));
     // Wide on the middle card undoes the run's choice; Wide on a piece VERA wrote out makes it the writer's.
     const middle = slotsIn(split)[1]!.id;
-    expect(storedWords(apply(split, { ...whole, slotId: middle, framing: "wide" }))).toBe("WWWWWW");
+    expect(storedWords(apply(split, { ...whole, slotId: middle, framing: "wide" }))).toBe("wwWWww");
     expect(storedWords(apply(split, { ...whole, slotId: slotsIn(split)[0]!.id, framing: "wide" }))).toBe("WWTTww");
     // An older unmerged row: the control changes the whole card it sits on.
     const older = documentOf("..TT");

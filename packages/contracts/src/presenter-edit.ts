@@ -610,13 +610,17 @@ function wordPictures(document: ScriptDocumentV2): Map<string, WordPicture> {
       slot.kind === "content" && slot.payload.kind === "on_camera" && slot.payload.framing ? [[slot.id, slot.payload.framingBy ?? "hand" as const]] : []));
     for (const appearance of projected.appearances) {
       const words = projected.tokens.slice(appearance.startTokenIndex, appearance.endTokenIndexExclusive);
-      const by = words.flatMap((word) => chosenBy.get(word.primarySlotId ?? "") ?? []);
-      const picture: WordPicture = {
+      const base = {
         shows: appearance.hostState === "on_camera" ? "on_camera" : "visual", framing: appearance.framing,
-        framingBy: by.includes("hand") ? "hand" : by[0] ?? null, payloadId: appearance.payloadId,
+        payloadId: appearance.payloadId,
         toFill: unfilled.has(appearance.payloadId ?? ""),
-      };
-      for (const word of words) pictures.set(word.tokenId, picture);
+      } as const;
+      let picture: WordPicture | undefined;
+      for (const word of words) {
+        const framingBy = chosenBy.get(word.primarySlotId ?? "") ?? null;
+        if (!picture || picture.framingBy !== framingBy) picture = { ...base, framingBy };
+        pictures.set(word.tokenId, picture);
+      }
     }
   }
   return pictures;
@@ -1441,21 +1445,39 @@ function tryFraming(document: ScriptDocumentV2, takes: PresenterTakes, edit: Pre
 export function avoidNewPresenterJumpCuts(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
   settings: PresenterJumpCutSettings): PresenterChoicesCommandV2 {
   if (settings.allowJumpCuts || !command.changes.some(change => change.kind === "use_reading")) return command;
+  return frameNewPresenterCuts(document, takes, command, settings, "vera") ?? command;
+}
+
+/** A manual audition is offered only when Tight resolves every new jump in this choice. */
+export function presenterChoiceWithTight(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
+  settings: PresenterJumpCutSettings): PresenterChoicesCommandV2 | undefined {
+  return frameNewPresenterCuts(document, takes, command, settings, "hand");
+}
+
+function frameNewPresenterCuts(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
+  settings: PresenterJumpCutSettings, by: "hand" | "vera"): PresenterChoicesCommandV2 | undefined {
   const before = warningsOf(presenterEdit(document, takes));
   let current = changedPresenterEdit(document, takes, command);
-  if (!current) return command;
+  if (!current) return;
   const changes = [...command.changes];
   for (const cut of warningsOf(current.edit)) {
     if (before.some(old => sameCut(old.at, cut.at)) || !warningsOf(current.edit).some(item => sameCut(item.at, cut.at))) continue;
-    for (const offer of cutFramingChoices(current.document, current.edit, cut, takes, settings)) {
-      if (!offer.fits || offer.byHand) continue;
-      const next = tryFraming(current.document, takes, current.edit, cut, offer.change);
+    const choices = cutFramingChoices(current.document, current.edit, cut, takes, settings);
+    // Audition the new reading in Tight first, leaving the surrounding edit alone where possible.
+    if (by === "hand" && !command.changes.some(change => change.kind === "use_reading" &&
+      change.readingId === cut.to?.readingId)) choices.reverse();
+    for (const offer of choices) {
+      if (!offer.fits || offer.byHand || by === "hand" && offer.framing !== "tight") continue;
+      const change = { ...offer.change, by };
+      const next = tryFraming(current.document, takes, current.edit, cut, change);
       if (!next) continue;
-      changes.push(offer.change);
+      changes.push(change);
       current = next;
       break;
     }
   }
+  if (changes.length === command.changes.length || by === "hand" &&
+    warningsOf(current.edit).some(cut => !before.some(old => sameCut(old.at, cut.at)))) return;
   return choiceCommand(changes);
 }
 

@@ -22,9 +22,7 @@ import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
  * whole sequence back in one canonical shape:
  *
  * - every spoken word is covered by exactly one visible slot;
- * - adjacent On Camera coverage is one slot per framing: a passage nobody
- *   framed joins its neighbour, and only two explicit, different framings stay
- *   apart (TL#1963);
+ * - adjacent On Camera passages keep their framing and ownership boundaries;
  * - a return exists only where its parent really resumes with words;
  * - On Camera chosen in the middle of a visual is a cutaway of that visual, in
  *   the form any other cutaway uses, so the visual resumes after it (#2330).
@@ -454,7 +452,7 @@ export function setOnCameraFramingRangeV2(
     if (!changing.includes(run)) return [runPassage(run)];
     const start = Math.max(run.start, first);
     const end = Math.min(run.end, last + 1);
-    const rest = { chosen: run.chosen ?? "vera" as const };
+    const rest = { chosen: run.chosen ?? (run.framing === framing ? null : "vera" as const) };
     return [
       ...(run.start < start ? [runPassage(run, { ...rest, end: start })] : []),
       runPassage(run, { start, end, framing, chosen }),
@@ -484,6 +482,67 @@ export function setOnCameraFramingRangeV2(
  */
 export function normalizeCoverageV2(row: NarrationBlockV2): Slot[] | null {
   return normalizeSlots(row);
+}
+
+/** Replay a cover placement against newer word coverage. Slot boundaries and returns
+ * can move when a neighbouring card is added, even when its words are disjoint. */
+export function replayCoverCoverageV2(row: NarrationBlockV2, expected: NarrationBlockV2, desired: NarrationBlockV2): boolean {
+  const sequence = row.primaryVisualSequence;
+  if (!sequence || sequence.version >= Number.MAX_SAFE_INTEGER ||
+      sequence.id !== expected.primaryVisualSequence?.id || sequence.id !== desired.primaryVisualSequence?.id ||
+      !sameAuthoringJsonV2(row.tokens, expected.tokens) || !sameAuthoringJsonV2(row.tokens, desired.tokens)) return false;
+  const live = readLayout(row), before = readLayout(expected), after = readLayout(desired);
+  if (isCoverageRefusalV2(live) || isCoverageRefusalV2(before) || isCoverageRefusalV2(after)) return false;
+  const byId = (layout: RowLayout) => new Map(layout.visuals.map(visual => [visual.slot.id, visual]));
+  const current = byId(live), old = byId(before), replacement = byId(after);
+  const shape = (visual: PlacedVisual | undefined) => visual && {
+    start: visual.start, end: visual.end, parentId: visual.parentId, payload: visual.slot.payload,
+  };
+  for (const id of new Set([...old.keys(), ...replacement.keys()])) {
+    const from = shape(old.get(id)), to = shape(replacement.get(id));
+    if (sameAuthoringJsonV2(from, to)) continue;
+    if (!sameAuthoringJsonV2(shape(current.get(id)), from)) return false;
+    const target = replacement.get(id);
+    if (target) current.set(id, target);
+    else current.delete(id);
+  }
+  const waiting = new Map((row.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  const oldWaiting = new Map((expected.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  const newWaiting = new Map((desired.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  for (const id of new Set([...oldWaiting.keys(), ...newWaiting.keys()])) {
+    const from = oldWaiting.get(id), to = newWaiting.get(id);
+    if (sameAuthoringJsonV2(from, to)) continue;
+    if (!sameAuthoringJsonV2(waiting.get(id), from)) return false;
+    if (to) waiting.set(id, to);
+    else waiting.delete(id);
+  }
+  const words = (layout: RowLayout) => {
+    const passages = Array<Passage | undefined>(layout.wordCount).fill(undefined);
+    for (const passage of layout.passages) passages.fill(passage, passage.start, passage.end);
+    return passages;
+  };
+  const oldWords = words(before), newWords = words(after), currentWords = words(live);
+  const passages: Passage[] = [];
+  let previous: Passage | undefined;
+  for (const [index, currentWord] of currentWords.entries()) {
+    const from = oldWords[index], to = newWords[index];
+    const changed = !sameAuthoringJsonV2(from?.slot.payload, to?.slot.payload);
+    if (changed && !sameAuthoringJsonV2(currentWord?.slot.payload, from?.slot.payload)) return false;
+    const word = changed ? to : currentWord;
+    if (word && word === previous) passages.at(-1)!.end++;
+    else if (word) passages.push({ ...word, start: index, end: index + 1 });
+    previous = word;
+  }
+  const visuals = [...current.values()];
+  // A peer's new picture must not consume words restored by this inverse.
+  if (visuals.some(visual => passages.some(passage => visual.start < passage.end && passage.start < visual.end))) return false;
+  const slots = buildSlots(row, { ...live, passages }, visuals);
+  if (isCoverageRefusalV2(slots)) return false;
+  sequence.slots = slots;
+  sequence.version++;
+  if (waiting.size) row.unattachedVisuals = [...waiting.values()];
+  else delete row.unattachedVisuals;
+  return true;
 }
 
 /** A stable identity derived from existing ones, so replaying an edit writes the same document. */
@@ -962,7 +1021,8 @@ function joinCameraCutaways(visuals: PlacedVisual[], stored: ReadonlySet<string>
   for (const visual of visuals.filter((item) => isCamera(item) && item.parentId).sort((left, right) => left.start - right.start)) {
     const one = before && cameraShot(before.slot), two = cameraShot(visual.slot);
     if (!before || !one || before.parentId !== visual.parentId || before.end !== visual.start ||
-        one.presenterChoiceId !== two.presenterChoiceId || one.chosen && two.chosen && one.framing !== two.framing) {
+        one.presenterChoiceId !== two.presenterChoiceId || (one.framing === two.framing
+          ? one.chosen !== two.chosen : one.chosen && two.chosen)) {
       before = visual;
       continue;
     }
@@ -1060,26 +1120,24 @@ function settleNesting(visuals: PlacedVisual[]): CoverageRefusalV2 | null {
 }
 
 /**
- * The shots in one stretch of On Camera words. A new run starts only where an
- * explicit framing meets a different explicit one; a passage with no framing,
- * and words a removed visual left behind, stay with the run before them. The
- * projection and the script page apply this same rule.
+ * The shots in one stretch of On Camera words. Keep stored framing and ownership
+ * boundaries. Words a removed visual left behind stay with the run before them.
  */
 function cameraRuns(passages: Passage[], start: number, end: number): CameraRun[] {
   const groups: { start: number; members: Passage[] }[] = [{ start, members: [] }];
-  let framing: OnCameraFramingV2 | null = null;
+  let previous: Passage | undefined;
   let reached = start;
   const covering = passages.filter((passage) => passage.start < end && passage.end > start)
     .sort((left, right) => left.start - right.start);
   for (const passage of covering) {
-    if (passage.chosen && framing && passage.framing !== framing) {
+    if (previous && (passage.framing === previous.framing
+      ? passage.chosen !== previous.chosen : passage.chosen !== null && previous.chosen !== null)) {
       // Joining words can leave two passages on one word; the earlier keeps it.
       const cut = Math.max(passage.start, reached);
       if (cut >= Math.min(passage.end, end)) continue;
       groups.push({ start: cut, members: [] });
-      framing = null;
     }
-    if (passage.chosen) framing = passage.framing;
+    previous = passage;
     groups.at(-1)!.members.push(passage);
     reached = Math.max(reached, passage.end);
   }
@@ -1274,7 +1332,7 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, placed: PlacedVisu
     const returns = closing > index + 1 && resumed?.kind === "camera" &&
       resumed.framing === segment.framing && resumed.presenterChoiceId === segment.presenterChoiceId &&
       // One slot has one author: a framing set by hand on one side must not be lost, or claimed for the other.
-      (resumed.chosen === "hand") === (segment.chosen === "hand");
+      resumed.chosen === segment.chosen;
     const chosen = segment.chosen ?? (returns ? resumed.chosen : null);
     // Words a visual left behind show Wide without saying so, as they always have.
     const explicit = segment.framing !== "wide" || segment.identity !== null || (returns && resumed.identity !== null);

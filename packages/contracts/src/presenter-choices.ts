@@ -470,6 +470,10 @@ function endChangedCuts(document: ScriptDocumentV2, changed: ReadonlySet<string>
     });
     if (kept.length !== row.presenterCuts.length) writeLists(row, { presenterCuts: kept });
   }
+  removeUnusedPresenterCovers(document, endedCovers);
+}
+
+function removeUnusedPresenterCovers(document: ScriptDocumentV2, endedCovers: Set<string>): void {
   if (!endedCovers.size) return;
   for (const row of document.activeDraft.blocks) {
     if (row.type !== "narration") continue;
@@ -658,6 +662,8 @@ export function applyPresenterChoicesV2(
         const others = lists.presenterCuts.filter((item) => !same(item));
         if (decided) others.splice(at < 0 ? others.length : at, 0, cut);
         writeLists(row, { presenterCuts: others });
+        if (adding) removeUnusedPresenterCovers(working, new Set(existing.flatMap(item =>
+          item.coverPayloadId ? [item.coverPayloadId] : [])));
         break;
       }
     }

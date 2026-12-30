@@ -15,6 +15,7 @@ import type {
 import type { OnCameraFramingV2 } from "./authoring-v2-coverage.js";
 
 export type { OnCameraFramingV2 } from "./authoring-v2-coverage.js";
+export { replayCoverCoverageV2 } from "./authoring-v2-coverage.js";
 
 export type WordBoundaryAnchorV2 = WordInpointAnchor | WordAudibleEndAnchor;
 export {

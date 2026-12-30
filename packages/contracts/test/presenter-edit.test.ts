@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  applyRowEditV2, applyVisualSequenceEditV2, type PresenterChoiceChangeV2, type RowEditCommandV2, type VisualSequenceEditCommandV2,
+  applyRowEditV2, applyVisualSequenceEditV2, replayCoverCoverageV2, type PresenterChoiceChangeV2, type RowEditCommandV2, type VisualSequenceEditCommandV2,
 } from "../src/authoring-v2.js";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
@@ -1203,6 +1203,64 @@ describe("r5G jump cut repairs", () => {
     const next = apply(hand);
     expect(rowAt(next).primaryVisualSequence).toEqual(rowAt(hand).primaryVisualSequence);
     expect(presenterEdit(next, takes).cuts[0]!.jumpCut).toBe("warns");
+  });
+
+  it("offers and applies Tight after when only the preceding Wide was set by hand", () => {
+    const hand = frame(start, "wide", 1, 3);
+    const document = choose(hand, takes, [4, 4, 4, 7, 7]);
+    expect(presenterEdit(document, takes).cuts[0]).toMatchObject({
+      from: { framing: "wide", framingBy: "hand" }, to: { framing: "wide", framingBy: null },
+    });
+    expect(offers(document).framing.map(offer => offer.side)).toEqual(["after"]);
+    const first = choose(hand, takes, [4, 4, 4, null, null]);
+    const { takeId } = presenterEdit(first, takes).rows[0]!.takes.find(take => take.number === 7)!;
+    const option = presenterChoiceOptions(first, takes, { rowId: rowAt(first).id, takeId, from: 4, to: 5 }, fresh).use!;
+    if (!("command" in option)) throw new Error("Expected a use command");
+    const chosen = edit(first, avoidNewPresenterJumpCuts(first, takes, option.command, settings));
+    expect(presenterEdit(chosen, takes).cuts[0]).toMatchObject({
+      jumpCut: null, from: { framing: "wide", framingBy: "hand" }, to: { framing: "tight", framingBy: "vera" },
+    });
+  });
+
+  it.each([false, true])("retires a superseded moved cover only when empty (filled: %s)", filled => {
+    const document = saved();
+    const command = offers(document).cover!;
+    const placement = command.changes[0]!;
+    if (placement.kind !== "cover_cut") throw new Error("Expected a cover");
+    const { slotId, rowId } = placement;
+    const covered = edit(document, command);
+    const last = presenterEdit(covered, takes).rows[0]!.sentences[4]!;
+    let moved = visual(covered, { kind: "set_visual_range", blockId: rowId, slotId,
+      startTokenId: last.startTokenId, endTokenId: last.endTokenId });
+    if (filled) moved = visual(moved, { kind: "change_visual_type", blockId: rowId, slotId,
+      to: { type: "onscreen_placeholder", text: "Synthetic cover" } });
+    const replaced = edit(moved, offers(moved).cover!);
+    const joined = edit(replaced, offers(document).reading!.command);
+    const cards = (script: ScriptDocumentV2) => rowAt(script).primaryVisualSequence!.slots
+      .filter(slot => slot.kind === "content" && slot.payload.kind === "visual").map(slot => slot.id);
+    expect(cards(replaced)).toHaveLength(filled ? 2 : 1);
+    expect(cards(joined)).toEqual(filled ? [slotId] : []);
+  });
+
+  it("replays a cover inverse alongside a disjoint visual, and refuses a change to the original card", () => {
+    const document = saved();
+    const command = offers(document).cover!;
+    const placement = command.changes[0]!;
+    if (placement.kind !== "cover_cut") throw new Error("Expected a cover");
+    const covered = edit(document, command);
+    const last = presenterEdit(covered, takes).rows[0]!.sentences[4]!;
+    const peerId = fresh();
+    const peer = cover(covered, last.startTokenId, last.endTokenId, peerId);
+    expect(replayCoverCoverageV2(rowAt(peer), rowAt(covered), rowAt(document))).toBe(true);
+    const pictureIds = rowAt(peer).primaryVisualSequence!.slots.flatMap(slot =>
+      slot.kind === "content" && slot.payload.kind === "visual" ? [slot.payload.payloadId] : []);
+    expect(pictureIds).toEqual([peerId]);
+    expect(replayCoverCoverageV2(rowAt(peer), rowAt(document), rowAt(covered))).toBe(true);
+    const filled = visual(covered, { kind: "change_visual_type", blockId: placement.rowId, slotId: placement.slotId,
+      to: { type: "onscreen_placeholder", text: "Peer’s card edit" } });
+    const prior = structuredClone(filled);
+    expect(replayCoverCoverageV2(rowAt(filled), rowAt(covered), rowAt(document))).toBe(false);
+    expect(filled).toEqual(prior);
   });
 
   it("adds a linked Need to Find card, brings back warnings on move or delete, and only removes empty cards when a cut goes", () => {
