@@ -14,11 +14,13 @@ function documentOf(client: CollaborationClient) {
   return client.read().document as unknown as ScriptDocumentV2;
 }
 
-function checkWords(document: ScriptDocumentV2, expected: string[][], action: string, parked: string[][] = []) {
-  const actual = document.activeDraft.blocks.flatMap(row => row.type === "narration" ? [row.text.split(/\s+/u)] : []);
+type Sentence = { id: string; text: string };
+
+function checkWords(document: ScriptDocumentV2, expected: Sentence[], action: string, parked: Sentence[] = []) {
+  const actual = document.activeDraft.blocks.flatMap(row => row.type === "narration" ? [{ id: row.id, text: row.text }] : []);
   const stash = (document.stash ?? []).flatMap(bundle => bundle.rows.map(row => {
     assert.ok(row.type === "narration");
-    return row.text.split(/\s+/u);
+    return { id: row.id, text: row.text };
   }));
   assert.deepEqual(stash, parked, `${action} Stash: expected ${JSON.stringify(parked)}, got ${JSON.stringify(stash)}`);
   assert.deepEqual(actual, expected, `${action}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
@@ -37,11 +39,11 @@ it.each(["drop", "double", "peer Undo", "reorder"])("detects %s", async fault =>
     await settle(left, right);
     editRow(b, row, text => text + " theirs");
     await settle(left, right);
-    const expected = ["start", "mine", "theirs"];
+    const expected = { id: row, text: "start mine theirs" };
     checkWords(documentOf(a), [expected], "typing");
     if (fault === "peer Undo") {
       a.undo();
-      expected.splice(1, 1);
+      expected.text = "start theirs";
       checkWords(documentOf(a), [expected], "Undo");
       editRow(a, row, () => "start");
     } else {
@@ -85,9 +87,9 @@ function generator(seed: number) {
     state ^= state << 5;
     return (state >>> 0) % bound;
   }
-  return (draft: string[][], parked: string[][], id: number): Step => {
+  return (draft: Sentence[], parked: Sentence[], id: number): Step => {
     const row = pick(draft.length);
-    const count = draft[row]!.length;
+    const count = draft[row]!.text.split(/\s+/u).length;
     const choices = available(draft.length, count, parked.length > 0);
     const kind = choices[pick(choices.length)]!;
     const at = kind === "split" ? 1 + pick(count - 1) : kind === "delete" ? pick(count) : pick(count + 1);
@@ -96,7 +98,15 @@ function generator(seed: number) {
 }
 
 const initial = ["one two three", "four five six", "seven eight nine"];
-const startingWords = () => initial.map(text => text.split(" "));
+
+// Independent of the editor's tokens and offsets. Keep paragraph breaks on
+// joins and compare the entire sentence, including its row ID and separators.
+function insert(sentence: Sentence, at: number, word: string) {
+  const parts = sentence.text.split(/(\s+)/u);
+  if (at * 2 > parts.length) parts.push(" ", word);
+  else parts.splice(at * 2, 0, word, " ");
+  sentence.text = parts.join("");
+}
 
 function rows(client: CollaborationClient) {
   return documentOf(client).activeDraft.blocks.filter(row => row.type === "narration");
@@ -140,8 +150,9 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
   const create = () => new CollaborationClient({ undoCaptureMs: 0 });
   const actors = [owner, editor] as const;
   const clients: [CollaborationClient, CollaborationClient] = [create(), create()];
+  const startingWords = () => initial.map((text, i) => ({ id: h.rowIds[i]!, text }));
   let draft = startingWords();
-  const parked: string[][] = [];
+  const parked: Sentence[] = [];
   const checkpointId = randomUUID();
   const next = generator(seed);
   const connect = (by: 0 | 1) => link(running.hub, projectId, actors[by], clients[by]);
@@ -176,33 +187,41 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
       const word = (who: number) => (who === 0 ? "alice" : "bob") + id;
       // Removing a step can also remove a later gesture's target. Never
       // report an invalid replay (e.g. appending past the end) as a witness.
-      const words = draft[row];
-      assert.ok(words && available(draft.length, words.length, parked.length > 0).includes(kind), "invalid replay target");
+      const sentence = draft[row];
+      assert.ok(sentence, "invalid replay row");
+      const words = sentence.text.split(/\s+/u);
+      assert.ok(available(draft.length, words.length, parked.length > 0).includes(kind), "invalid replay target");
       if (kind === "delete" || kind === "split") assert.ok(at < words.length, "invalid replay range");
       else if (!["move", "join", "stash", "unstash", "checkpoint", "restart"].includes(kind)) {
         assert.ok(at <= words.length, "invalid replay gap");
       }
       const blocks = rows(client);
-      const rowId = blocks[row]!.id;
+      const rowId = sentence.id;
       const sectionId = h.document.activeDraft.blocks[0]!.id;
       switch (kind) {
         case "type":
           replace(client, row, at, word(by));
-          words.splice(at, 0, word(by));
+          insert(sentence, at, word(by));
           break;
-        case "delete":
+        case "delete": {
           replace(client, row, at, null);
-          words.splice(at, 1);
+          const parts = sentence.text.split(/(\s+)/u);
+          parts.splice(Math.min(at * 2, parts.length - 2), 2);
+          sentence.text = parts.join("");
           break;
-        case "split":
-          structural(client, { kind: "split_row", rowId, newRowId: randomUUID(),
-            at: { beforeTokenId: blocks[row]!.tokens[at]!.id } });
-          draft.splice(row + 1, 0, words.splice(at));
+        }
+        case "split": {
+          const newRowId = randomUUID();
+          structural(client, { kind: "split_row", rowId, newRowId, at: { beforeTokenId: blocks[row]!.tokens[at]!.id } });
+          const parts = sentence.text.split(/(\s+)/u);
+          draft.splice(row + 1, 0, { id: newRowId, text: parts.slice(at * 2).join("") });
+          sentence.text = parts.slice(0, at * 2 - 1).join("");
           break;
+        }
         case "join": {
           const source = Math.max(row, 1);
           structural(client, { kind: "join_rows", rowId: blocks[source]!.id, direction: "previous", words: null });
-          draft[source - 1]!.push(...draft.splice(source, 1)[0]!);
+          draft[source - 1]!.text += "\n" + draft.splice(source, 1)[0]!.text;
           break;
         }
         case "move": {
@@ -210,7 +229,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
           structural(client, { kind: "move_rows", rowIds: [rowId], destination: { sectionId,
             afterRowId: first ? null : blocks.at(-1)!.id, beforeRowId: first ? blocks[0]!.id : null } });
           draft.splice(row, 1);
-          draft.splice(first ? 0 : draft.length, 0, words);
+          draft.splice(first ? 0 : draft.length, 0, sentence);
           break;
         }
         case "stash":
@@ -256,13 +275,14 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
           const connection = links[by]!.connection;
           const capture = kind === "duplicate" ? vi.spyOn(connection, "receive") : undefined;
           if (away) links[by]!.drop();
+          const before = sentence.text;
           replace(client, row, at, word(by));
-          words.splice(at, 0, word(by));
+          insert(sentence, at, word(by));
           const target = kind === "different" ? (row + 1) % blocks.length : row;
           const front = at !== 0;
           replace(peer, target, front ? 0 : blocks[target]!.tokens.length, word(other));
           const theirs = draft[target]!;
-          theirs.splice(front ? 0 : theirs.length, 0, word(other));
+          theirs.text = front ? word(other) + " " + theirs.text : theirs.text + " " + word(other);
           if (away) {
             await sync();
             const kept = client.unsentUpdate();
@@ -285,14 +305,14 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
           if (kind === "undo" || kind === "redo") {
             await sync();
             verify("before Undo");
-            const index = words.indexOf(word(by));
+            const both = sentence.text;
             client.undo();
-            words.splice(index, 1);
+            sentence.text = front ? word(other) + " " + before : before + " " + word(other);
             if (kind === "redo") {
               await sync();
               verify("Undo");
               client.redo();
-              words.splice(index, 0, word(by));
+              sentence.text = both;
             }
           }
           break;
@@ -305,6 +325,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
     const head = await saved();
     await sync();
     verify("save");
+    checkWords(head.document, draft, "stored", parked);
     assert.deepEqual(content(head.document), content(documentOf(clients[0])), "saved script differs");
     clients[0].destroy();
     clients[0] = create();
