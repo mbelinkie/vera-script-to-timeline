@@ -331,9 +331,10 @@ async function liveStillGapFixture() {
   const fixture = stillGapFixture();
   const { initial, model, prepare, put, saved } = fixture;
   const history = { undo: [], redo: [] };
+  let locked = false;
   const live = {
     document: () => structuredClone(saved().document),
-    state: () => ({ ...saved(), writable: true, save: "saved" }),
+    state: () => ({ ...saved(), writable: !locked, lock: locked, save: "saved" }),
     labels: direction => history[direction].map(({ label }) => ({ label })),
     settledHead: async () => saved(), acknowledged: async () => true,
     arrived: async revision => saved().revision === revision,
@@ -372,7 +373,7 @@ async function liveStillGapFixture() {
     const response = put({ document, expectedRevision: at.revision, clientMutationId: fresh(300 + at.revision) });
     assert.equal(response.ok, true);
   }
-  return { ...fixture, writer, teammateEdit };
+  return { ...fixture, writer, teammateEdit, setLocked: value => { locked = value; } };
 }
 
 test("a confirmed live gap save records one guarded Undo and Redo", async () => {
@@ -435,6 +436,28 @@ test("Undo refuses a changed gap still with a plain message and leaves the edit 
   assert.equal(result.ok, false);
   assert.match(result.message, /still image.*changed|changed.*still image/i);
   assert.deepEqual(saved(), afterEdit);
+});
+
+test("Undo refuses a removed gap still without removing its neighbour", async () => {
+  const { intent, saved, writer, teammateEdit } = await liveStillGapFixture();
+  assert.equal((await writer.drag(intent)).ok, true);
+  teammateEdit(blocks => blocks.splice(1, 1));
+  const afterEdit = saved();
+  const result = await writer.undo();
+  assert.equal(result.ok, false);
+  assert.match(result.message, /still image row changed or was removed/i);
+  assert.deepEqual(saved(), afterEdit);
+});
+
+test("a locked script keeps the gap still and can undo it once unlocked", async () => {
+  const { intent, saved, writer, setLocked } = await liveStillGapFixture();
+  assert.equal((await writer.drag(intent)).ok, true);
+  const afterPlacement = saved();
+  setLocked(true);
+  assert.equal((await writer.undo()).ok, false);
+  assert.deepEqual(saved(), afterPlacement);
+  setLocked(false);
+  assert.equal((await writer.undo()).ok, true);
 });
 
 test("Redo refuses when a new row occupies the original still gap", async () => {
