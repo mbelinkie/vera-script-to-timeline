@@ -252,8 +252,6 @@ it.each(sizes)("keeps the real clip player's playback, trim and scrolling reacha
       await expect.poll(apart).toBeGreaterThanOrEqual(8);
       await player.getByRole("button", { name: "Close the clip player" }).click();
       await expect.poll(() => player.count()).toBe(0);
-      // The Library trim is a preview and has not changed the saved script.
-      expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document).toEqual(script);
 
       // The Inspector of footage placed in the script keeps clear of the bar too, wherever it is dragged.
       await control(a, "close").click();
@@ -292,6 +290,8 @@ it.each(sizes)("keeps the real clip player's playback, trim and scrolling reacha
       await video.waitFor({ timeout: 20_000 });
       await expect.poll(() => video.evaluate(node => (node as HTMLVideoElement).currentTime), { timeout: 20_000 }).toBeGreaterThan(0);
       expect(await inspectorApart()).toBeGreaterThanOrEqual(8);
+      // The Library preview trim and Inspector playback leave the saved script alone.
+      expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document).toEqual(script);
 
       const out = inspector.locator("#occurrence-out");
       await expect.poll(() => out.isEnabled(), { timeout: 20_000 }).toBe(true);
