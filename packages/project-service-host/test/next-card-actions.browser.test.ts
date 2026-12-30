@@ -455,6 +455,46 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
   });
 }, 120_000);
 
+it("#2519 a Research still credit saves, reloads, turns off and undoes once", async () => {
+  await withClip(async ({ h, rows, open }) => {
+    const rowId = rows[0]!, before = await saved(h);
+    const document = structuredClone(before.document), row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Missing row");
+    const slot = row.primaryVisualSequence!.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing visual");
+    const payload = slot.payload = { kind: "visual" as const, payloadId: slot.payload.payloadId, pictureKind: "image" as const,
+      source: { kind: "media_reference" as const, mediaReferenceId: randomUUID() }, sourceUsage: null, audioPolicy: "mute" as const,
+      researchStill: { researchProjectId: randomUUID(), itemId: randomUUID(), itemVersion: 3, sourceId: randomUUID(),
+        title: "Harbor at dawn", credit: "Synthetic archive", licence: "CC BY",
+        provenance: { kind: "url" as const, sourceUrl: "https://offline.example.invalid/still.webp", inputSha256: "a".repeat(64) },
+        original: { versionId: "original-v1", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp" as const, width: 1, height: 1 } } };
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: before.revision, clientMutationId: randomUUID(), document });
+    const seeded = await saved(h);
+    const current = clip(h, rowId);
+    const page = await openCard(open, "editor");
+    const card = page.locator(`[data-z32-row="${rowId}"][data-z32-occurrence="${slot.id}"][data-z32-kind="still"]`);
+    await card.waitFor();
+    const checkbox = card.getByRole("checkbox", { name: "Show credit on screen", exact: true });
+    await expect.poll(() => checkbox.count()).toBe(1);
+    expect(await checkbox.isEnabled()).toBe(true);
+    expect(await checkbox.isChecked()).toBe(false);
+    await checkbox.check();
+    await expect.poll(current, poll).toMatchObject({ payload: { ...payload, showResearchStillCredit: true } });
+    await expect.poll(async () => (await saved(h)).revision, poll).toBe(seeded.revision + 1);
+    await reload(page);
+    expect(await checkbox.isChecked()).toBe(true);
+    await checkbox.uncheck();
+    await expect.poll(current, poll).toMatchObject({ payload: { ...payload, showResearchStillCredit: false } });
+    await expect.poll(async () => (await saved(h)).revision, poll).toBe(seeded.revision + 2);
+    await undo(page);
+    await expect.poll(current, poll).toMatchObject({ payload: { ...payload, showResearchStillCredit: true } });
+    await expect.poll(() => checkbox.isChecked(), poll).toBe(true);
+    const final = await saved(h);
+    expect(final.revision).toBe(seeded.revision + 3);
+    const finalRow = final.document.activeDraft.blocks.find(item => item.id === rowId);
+    expect(finalRow).toMatchObject({ text: row.text, tokens: row.tokens });
+  });
+});
 it("#2343 a Research still on words is stashed and placed again with its Research record, reload and one Undo", async () => {
   await withClip(async ({ h, rows, open }) => {
     const rowId = rows[0]!, destinationId = rows.at(-1)!, before = await saved(h);
