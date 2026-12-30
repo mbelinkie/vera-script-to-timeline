@@ -1,3 +1,5 @@
+import { putPendingRowBack } from "./z56-pending-stash.js";
+import { mountStashAdd } from "./z44-stash-add.js";
 import { syncStashSize } from "./view-preferences.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
@@ -32,6 +34,7 @@ export default {
     const firstMount = !mounted.has(ctx);
     mounted.add(ctx);
     const saved = ctx.savedProject;
+    const trial = saved.sortTrial;
     const pictures = new Map();
     const owner = ctx.edits ?? ctx;
     const key = saved.head.document.projectId + ":" + saved.head.document.id;
@@ -83,8 +86,8 @@ export default {
     const render = () => {
       if (disposed) return;
       viewport = ctx.viewport();
-      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures, preferences, folding);
-      if (["viewer", "researcher"].includes(saved.headerContext?.role)) {
+      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(!trial && ctx.edits?.writable), pictures, preferences, folding, trial?.read(), id => putPendingRowBack(ctx.document, saved, id));
+      if (trial || ["viewer", "researcher"].includes(saved.headerContext?.role)) {
         const picker = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
         picker.setAttribute("type", "button");
         picker.setAttribute("data-z44-readonly-extras", "");
@@ -115,6 +118,8 @@ export default {
     };
     render();
     ctx.onResize(render);
+    if (trial) ctx.defer(trial.subscribe(render));
+    if (!trial && ctx.edits?.writable && ctx.edits.stashCommand) ctx.defer(mountStashAdd({ host: ctx.frame, edits: ctx.edits, onResize: ctx.onResize }));
     if (!saved.pictures?.loadClipPicture) return;
     const reads = new Map();
     for (const section of projectZ44(saved.head.document).sections) {

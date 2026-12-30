@@ -588,12 +588,12 @@ async function start() {
         if (sortTrial) edits.attach(writer);
       } else edits.attach(writer);
     }
-    // Guard the provisional trial as well as ordinary unsaved typing, even
-    // while optional region reads are still settling.
+    // Guard pending work even while optional region reads are still settling.
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
       warnForUnsentComments(event, commentAccount, savedProject?.commentDiscussions?.view);
-      if (projectSettings?.hasUnsavedName() || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      if (runtime.hasUnsavedChanges() || projectSettings?.hasUnsavedName() ||
+          (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity } from "../../packages/project-service-host/browser/next/z54-quote-placement-model.js";
+import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, quoteTargetFromSelection } from "../../packages/project-service-host/browser/next/z54-quote-placement-model.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const row = { id: id(3), type: "narration", state: "active", text: "First line. Next line!",
@@ -147,7 +147,9 @@ function domFixture() {
     activeElement: null, getSelection: () => selection,
     addEventListener(k, fn) { listeners.set(k, fn); },
     removeEventListener(k, fn) { if (listeners.get(k) === fn) listeners.delete(k); },
+    dispatchEvent() {}, querySelector: () => ({ getBoundingClientRect: () => rect }),
     defaultView: {
+      location: { href: "http://localhost/next/" }, CustomEvent: class {},
       addEventListener(k, fn) { viewListeners.set(k, fn); },
       removeEventListener(k) { viewListeners.delete(k); },
       requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId; },
@@ -231,7 +233,7 @@ function domFixture() {
   }
   const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
   const click = async node => { fire(node,"click"); await tick(); };
-  return { doc, root, prose, band, scroller, cardRoot, button, card, controller, fire, choose, click, tick, captured, writes,
+  return { doc, root, prose, band, scroller, cardRoot, button, card, controller, edits, fire, choose, click, tick, captured, writes,
     moveBand(top) { Object.assign(rect, { top, bottom: top + rect.height }); },
     caretAt(offset) {
       doc.elementFromPoint = () => prose;
@@ -627,4 +629,110 @@ test("confirmation describes the exact committed destination without internal id
   assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(11))), "before “Next line!…”");
   assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(22))), "at the end of “First line. Next…”");
   assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(1, 10))), "on “First line.” (2 words)");
+});
+
+test("#2249 menu picker freezes exact selected words, never re-captures a different caret", async () => {
+  const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
+  const { beginVisualPicker, currentVisualPicker, cancelVisualPicker } =
+    await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  let doc = structuredClone(model);
+  const edits = { writable: true, state: () => ({ document: doc }) };
+  const document = { defaultView: { location: { href: "http://localhost/next/" }, CustomEvent: class {} },
+    dispatchEvent() {}, querySelector() { return { getBoundingClientRect: () => ({ left: 10, top: 20 }) }; } };
+  const ctx = { edits, document, savedProject: {} };
+  const selected = captureSelection(doc, at(1,10));
+  assert.ok(selected);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, { ...selected, startTokenId: id(99) }), false);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, captureSelection(doc, at(12))), false);
+  assert.equal(beginVisualPicker(ctx, "quote", id(99), selected), false);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, selected), true);
+  const pick = currentVisualPicker(edits);
+  assert.deepEqual(pick.target, quoteTargetFromSelection(doc, selected));
+  assert.deepEqual(resolveQuoteTarget(doc, pick.target), {
+    kind: "selected_words", rowId: row.id, expectedRowVersion: 3, expectedSequenceVersion: 5,
+    startTokenId: id(10), endTokenId: id(11),
+  });
+  doc.activeDraft.blocks[0].version++;
+  assert.equal(quoteTargetFromSelection(doc, selected), null);
+  assert.equal(resolveQuoteTarget(doc, pick.target), null);
+  assert.equal(currentVisualPicker(edits), pick, "stale intent must not silently fall back to the latest caret");
+  cancelVisualPicker(edits, document);
+  assert.equal(currentVisualPicker(edits), null);
+  doc = structuredClone(model);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, selected), true);
+  edits.writable = false;
+  assert.equal(currentVisualPicker(edits), null);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, selected), false);
+  edits.writable = true;
+  assert.equal(currentVisualPicker(edits), null);
+});
+
+test("#2249 the real placement controller confirms only the menu picker anchors or refuses a stale picker", async () => {
+  const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
+  const { beginVisualPicker, currentVisualPicker, cancelVisualPicker } = await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  for (const scenario of ["attach", "cancel", "stale", "cancel-before-confirm", "role-revoked"]) {
+    const f = domFixture();
+    const ctx = { edits: f.edits, document: f.doc, savedProject: {} };
+    assert.equal(beginVisualPicker(ctx, "quote", row.id, captureSelection(model, at(1,10))), true);
+    const pick = currentVisualPicker(f.edits);
+    f.choose(12);
+    if (scenario === "stale") f.change();
+    f.fire(f.button, "pointerdown");
+    await f.click(f.button);
+    const dialog = f.doc.body.querySelector("[data-q30dlg]");
+    const go = dialog.querySelector("[data-q30go]");
+    if (scenario === "stale") {
+      assert.equal(go, undefined);
+      assert.match(dialog.querySelector("[data-z54-destination]").children[1].textContent, /selected words changed/u);
+    } else {
+      assert.equal(go.textContent, "Attach quote");
+    }
+    if (scenario === "cancel-before-confirm") cancelVisualPicker(f.edits, f.doc);
+    if (scenario === "role-revoked") f.readOnly();
+    await f.click(["attach", "cancel-before-confirm", "role-revoked"].includes(scenario) ? go : dialog.querySelector("[data-q30cancel]"));
+    assert.equal(f.writes.length, scenario === "attach" ? 1 : 0);
+    if (scenario === "attach") {
+      assert.deepEqual(f.writes[0].snapshot, pick.target);
+      assert.equal(f.writes[0].current, true);
+    }
+    assert.equal(currentVisualPicker(f.edits), null);
+    assert.equal(f.holds, 0);
+    f.controller.dispose();
+  }
+});
+
+test("#2249 dismissing or refusing a confirmation keeps the picker's words; cancelling or a committed placement lets them go", async () => {
+  const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
+  const { beginVisualPicker, currentVisualPicker } = await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  const go = f => f.click(f.doc.body.querySelector("[data-q30go]"));
+  const answer = result => f => { f.edits.placeQuote = async () => result; return go(f); };
+  const keeps = [
+    f => f.fire(f.doc, "pointerdown", { target: f.prose }),
+    f => f.fire(f.doc.defaultView, "blur"),
+    f => scriptScroll(f),
+    f => f.controller.close(false),
+    answer({ ok: false }),
+  ];
+  const releases = [
+    f => f.fire(f.doc, "keydown", { key: "Escape" }),
+    f => f.click(f.doc.body.querySelector("[data-q30cancel]")),
+    answer({ ok: true }),
+    // Saved in this page, but the host has not answered yet: placing again would duplicate it.
+    answer({ ok: false, committed: true }),
+  ];
+  for (const leave of [...keeps, ...releases]) {
+    const f = domFixture();
+    assert.equal(beginVisualPicker({ edits: f.edits, document: f.doc, savedProject: {} }, "quote", row.id,
+      captureSelection(model, at(1, 10))), true);
+    const pick = currentVisualPicker(f.edits);
+    f.choose(12); // the caret is now at another place
+    await f.click(f.button);
+    await leave(f); await f.tick();
+    assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+    assert.equal(f.holds, 0);
+    assert.equal(currentVisualPicker(f.edits), keeps.includes(leave) ? pick : null);
+    await f.click(f.button);
+    assert.equal(f.doc.body.querySelector("[data-q30go]").textContent, keeps.includes(leave) ? "Attach quote" : "Insert quote");
+    f.controller.dispose();
+  }
 });

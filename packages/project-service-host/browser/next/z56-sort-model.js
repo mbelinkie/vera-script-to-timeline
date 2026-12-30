@@ -77,6 +77,19 @@ export function distinctPhrase(words, others) {
   return words.slice(shared, shared + 5).join(" ").replace(/[.,;:!?]+$/u, "");
 }
 
+// Full inspection comes from the same trial block as the summary, preserving
+// whitespace, camera coverage and all visual beats rather than an excerpt.
+export function rowSummaryDetail(block, row) {
+  if (!block || block.id !== row.id) return null;
+  if (row.kind === "clip") {
+    const transcript = text(block.researchClip?.englishText) ?? text(block.researchClip?.loggedSelection?.text);
+    return { runs: [{ kind: "narration", text: transcript ?? "" }], beats: row.beats };
+  }
+  const runs = typeof block.text === "string" && block.text.length
+    ? narrationRuns(block) : [];
+  return { runs, beats: row.beats };
+}
+
 // r36 srtShort: the name Sorting gives a row in labels.
 export function rowName(row) {
   if (row.kind === "visual-only") return "Visual only · " + (row.beats[0]?.name ?? "no visual");

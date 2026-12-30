@@ -1,5 +1,6 @@
-import { condition, markUnavailable } from "./unavailable-control.js";
 import { scriptPageRole } from "./authoring-role.js";
+import { showPresenterOnCards } from "./presenter-image.js";
+import { condition, markUnavailable } from "./unavailable-control.js";
 import { cardOwner, insertCard, insertRightChrome, z32Kind } from "./z20-card-order.js";
 import { PRESENTER, wireFraming } from "./z30-on-camera.js";
 import { cameraAppearances } from "./z30-on-camera-data.js";
@@ -137,7 +138,7 @@ function cardGaps(right) {
 
 // Validate the whole row join before publishing any owned element. Other
 // regions own the row frame, strip, full cards and their insertion gaps.
-export function mountZ35(root, savedDocument, viewport, templates, edits) {
+export function mountZ35(root, savedDocument, viewport, templates, edits, presenter) {
   if (root.id !== "z20-script" || root.querySelector("[data-z35-return]") ||
       root.querySelector("[data-z35-addzone]") || root.querySelector("[data-z35-card-gap]")) throw Error("Invalid or already populated Z35 root");
   const blocks = savedDocument.activeDraft.blocks;
@@ -181,9 +182,13 @@ export function mountZ35(root, savedDocument, viewport, templates, edits) {
     if (card) wireFraming({ element, edits, savedDocument, rowId, card, stopped: () => disposed,
       within: '[data-z35-return=' + JSON.stringify(element.getAttribute("data-z35-return")) + ']' });
   }
+  const frames = mounts.flatMap(({ nodes }) => nodes.filter(node => node.hasAttribute("data-z35-framing"))
+    .map(node => ({ frame: node.children[1].children[1], framing: node.getAttribute("data-z35-framing") })));
+  const stopPictures = showPresenterOnCards(presenter, frames);
   const gaps = [];
   const dispose = () => {
     disposed = true;
+    stopPictures();
     for (const { nodes } of mounts) for (const node of nodes) node.remove();
     for (const { gap } of gaps.splice(0)) gap.remove();
   };

@@ -15,6 +15,7 @@ import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from 
 import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
 import { singleTable, tableDocument, tableIds, tableRows, tokenId, wordAnchor } from "../../contracts/test/table-fixtures.js";
 import { checkTable } from "../browser/table-paste.js";
+import { matchesExtraCueRestore } from "../browser/next/z68-extras-model.js";
 import type { TableLimits } from "../browser/table-paste.js";
 import { applyRowEditV2, createResearchClipOccurrenceV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, snapshotResearchCandidateV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
@@ -685,6 +686,80 @@ describe("browser Sorting trial HTTP boundary", () => {
     expect(narration(sorting.document).text).toBe(source.text);
   });
 
+  it("#2239 restores the original cue in an authorized atomic batch; stale or denied replay writes nothing", async () => {
+    const f = fixture();
+    const row = f.head.document.activeDraft.blocks.find(block => block.id === f.source.id);
+    if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("fixture narration missing");
+    const slot = row.primaryVisualSequence.slots.find(item => item.kind === "content" && item.payload.kind === "visual");
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture visual missing");
+    slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
+    slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+    const stashRowId = randomUUID(), bundleId = randomUUID(), destinationSlotId = randomUUID();
+    const stashed = applyRowEditV2(f.head.document, f.head.document.rowEditRevision ?? 0, {
+      kind: "stash_visual", rowId: row.id, slotId: slot.id, bundleId, stashRowId,
+      sectionId: null, parentRowId: null, afterRowId: null,
+    });
+    expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+    const saved = checkedDocument(stashed.document, f.head.projectId);
+    f.head.document = saved.document;
+    f.head.digest = saved.digest;
+    const before = structuredClone(saved.document);
+    const originCue = before.stash?.find(bundle => bundle.id === bundleId)?.originalVisualCue;
+    if (!originCue) throw new Error("original cue missing");
+    expect(originCue.rowId).toBe(row.id);
+    const receiving = before.activeDraft.blocks.find(block => block.id === row.id);
+    if (receiving?.type !== "narration" || !receiving.primaryVisualSequence) throw new Error("receiver missing");
+    const insert = { kind: "command", command: { kind: "insert_stash_visual", stashRowId,
+      destinationRowId: row.id, destinationSlotId } };
+    const attach = { kind: "visual", expectedSequenceVersion: receiving.primaryVisualSequence.version + 1,
+      command: { kind: "attach_visual_to_words", blockId: row.id, slotId: destinationSlotId,
+        startTokenId: originCue.startTokenId, endTokenId: originCue.endTokenId, restoreCutaways: originCue.cameraCutaways ?? [] } };
+    const batch = { kind: "batch", operations: [insert, attach] };
+    const body = { expectedRevision: f.head.revision, expectedDigest: f.head.digest, operations: [batch],
+      action: "accept", outcome: "all" };
+    const origin = "http://127.0.0.1:38429";
+    let role = "viewer";
+    const projects = vi.fn((request: Request) => {
+      expect(request.method).toBe("GET");
+      if (new URL(request.url).pathname.endsWith("/access")) return Promise.resolve(Response.json({ role }));
+      expect(new URL(request.url).pathname).toBe(`/v1/projects/${f.head.projectId}/document`);
+      return Promise.resolve(Response.json(f.head));
+    });
+    const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, undefined, true);
+    const post = async (payload: unknown) => {
+      const response = await host.handle(new Request(`${origin}/authoring/${f.path}`, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+          "Sec-Fetch-Site": "same-origin", Origin: origin }, body: JSON.stringify(payload),
+      }));
+      if (!response) throw new Error("Missing account response");
+      return response;
+    };
+    expect((await post(body)).status).toBe(403);
+    expect(projects).toHaveBeenCalledTimes(1);
+    role = "editor";
+    expect((await post({ ...body, expectedRevision: f.head.revision - 1 })).status).toBe(409);
+    const bad = await post({ ...body, operations: [{ ...batch, operations: [insert,
+      { ...attach, expectedSequenceVersion: attach.expectedSequenceVersion + 1 }] }] });
+    expect(await bad.json()).toMatchObject({ ok: false, diagnostics: [{ code: "SEQUENCE_VERSION_STALE" }] });
+    expect(f.head.document).toEqual(before);
+    const accepted = await (await post(body)).json() as CommandResult & { changed: boolean };
+    expect(accepted.ok, JSON.stringify(accepted.diagnostics)).toBe(true);
+    expect(matchesExtraCueRestore(before, batch, accepted)).toBe(true);
+    expect(accepted.changed).toBe(true);
+    expect(accepted.document.rowEditRevision).toBe((before.rowEditRevision ?? 0) + 1);
+    expect(accepted.document.stash?.some(bundle => bundle.id === bundleId)).not.toBe(true);
+    const cards = projectPrimarySequenceV2(accepted.document).rows.find(item => item.blockId === row.id)?.cards;
+    const first = receiving.tokens.filter(token => token.spoken !== false).findIndex(token => token.id === originCue.startTokenId);
+    const last = receiving.tokens.filter(token => token.spoken !== false).findIndex(token => token.id === originCue.endTokenId);
+    expect(cards?.find(card => card.slotId === destinationSlotId)).toMatchObject({
+      startTokenIndex: first, endTokenIndexExclusive: last + 1,
+    });
+    // No PUT was made by the replay and even the refused second operation left the source intact.
+    expect(f.head.document).toEqual(before);
+    role = "viewer";
+    expect((await post(body)).status).toBe(403);
+  });
+
   it("keeps an independently inserted Stash visual with sorting-only and restores it with edits-only", async () => {
     const f = fixture();
     const source = f.head.document.activeDraft.blocks.find((row) => row.id === f.source.id);
@@ -1289,6 +1364,15 @@ describe("browser transition menu commands (#1033)", () => {
     } };
     expect([...transitionMenu.inMenu, ...transitionMenu.outsideMenu].find(entry => entry.id === cross)?.recoveries,
       "retained edit recoveries").toContainEqual(settings);
+    // #1178: the author hears why saved values stopped fitting, and nothing while they still fit.
+    const fit = async (next: ScriptDocumentV2) => await (await authorized("projection", { document: next, includeTransitionMenu: true,
+      transitionDivider: { transitionId: pair.transitionId, fromRowId: source.id, toRowId: narrated.id } })).json() as Record<string, unknown>;
+    expect(await fit(curated.document)).not.toHaveProperty("transitionEditProblem");
+    const tooLong = structuredClone(curated.document);
+    tooLong.rowTransitions![0]!.settings = { durationFrames: 200, alignment: "center" };
+    saved.set(++revision, tooLong);
+    expect(await fit(tooLong)).toMatchObject({ transitionEditSettings: { durationFrames: 200, alignment: "center" },
+      transitionEditProblem: expect.stringMatching(/^Insufficient source handles/u) as unknown });
   });
 
   it("refuses a geometry-legal edit that the current Build target cannot deliver", async () => {
@@ -3096,6 +3180,16 @@ describe("protected Research quote placement", () => {
         edit,
       } });
     };
+    // #2461: the speaker belongs to this use too, and either line can be empty. One field at a time.
+    const named = await (await editOverlay(editResult, { speakerName: "S. Producer" })).json() as CommandResult;
+    const untitled = await (await editOverlay(named, { speakerTitle: "" })).json() as CommandResult;
+    expect(untitled.ok, JSON.stringify(untitled.diagnostics)).toBe(true);
+    const speaker = (untitled.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
+    expect(speaker).toEqual({ ...editedRow.overlayEvents[0]!, version: editedRow.overlayEvents[0]!.version + 2,
+      quoteBox: { ...editedRow.overlayEvents[0]!.quoteBox, speakerName: "S. Producer", speakerTitle: "" } });
+    for (const edit of [{ speakerName: 7 }, { speakerTitle: "\u0000" }, { speakerName: "A", speakerTitle: "B" }]) {
+      expect((await editOverlay(editResult, edit)).status).toBe(400);
+    }
     const first = row.tokens[0]!.id;
     const last = row.tokens.at(-1)!.id;
     expect((await editOverlay(editResult, { range: { startTokenId: last, endTokenId: first } })).status).toBe(409);

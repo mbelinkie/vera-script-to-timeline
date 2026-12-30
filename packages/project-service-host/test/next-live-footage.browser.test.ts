@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadError, type ResearchImportProvenance, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
-import type { FootageReplacementRequest } from "@vera/project-documents";
+import type { FootageReplacementRequest, ProjectQuoteTemplates } from "@vera/project-documents";
 import type { Locator, Page, Response as PlaywrightResponse } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
@@ -45,19 +45,20 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
 const longTranscript = "A documentary transcript about the harbor. ".repeat(12) + "Hidden lighthouse discovery.";
 let granted = true;
 async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false,
-  configure?: (document: ScriptDocumentV2) => void, imported?: ResearchImportProvenance) {
+  configure?: (document: ScriptDocumentV2) => void, imported?: ResearchImportProvenance,
+  quoteTemplates?: ProjectQuoteTemplates, moreQuotes: readonly (typeof quote)[] = []) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
     seed.document.activeDraft.blocks.push(narration("Another row"));
     const [project] = await researchCatalog!.projects();
-    const quotes = [{ ...quote, text: said, displayText: said, researchProjectId: project!.id,
-      ...(imported ? { importProvenance: imported } : {}) }];
+    const quotes = [{ ...quote, text: said, displayText: said }, ...moreQuotes].map(item => ({ ...item, researchProjectId: project!.id,
+      ...(imported ? { importProvenance: imported } : {}) }));
     const metadataClips = metadata ? (await researchCatalog!.clips(project!.id))
       .map(clip => ({ ...clip, englishText: longTranscript, notes: "Original notes", tags: ["Harbor", "Fog"],
         ...(imported ? { importProvenance: imported } : {}) })) : [];
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
-      quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null),
+      quote: (_project: string, id: string) => Promise.resolve(structuredClone(quotes.find(item => item.itemId === id) ?? quotes[0]!)), quotePicture: () => Promise.resolve(null),
       ...(imported ? { audioSelections: () => Promise.resolve({ audio: [undefined, imported].map((importProvenance, index) => ({
         status: "candidate" as const, ...(importProvenance ? { importProvenance } : {}),
         selection: { researchProjectId: project!.id, itemId: randomUUID(), itemVersion: 1, sourceId: randomUUID(), sourceVersion: 1,
@@ -83,7 +84,7 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
     }
     configure?.(seed.document);
     await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
-      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
+      undefined, undefined, { ...infrastructure, ...(quoteTemplates ? { quoteTemplates } : {}), accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -917,6 +918,410 @@ it("attaches a quote to words while the other person types in another row", asyn
     await a.locator("[data-undo]").click();
     await expect.poll(boxes, { timeout: 15_000 }).toEqual([before, 0, "Another row and B types on"]);
     expect(await status(a)).toBe("");
+  });
+}, 120_000);
+
+it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, with cancel, Undo and unavailable template", async () => {
+  const projectRevisionId = "revision_" + "b".repeat(24);
+  const settingSha256 = "sha256:" + "c".repeat(64);
+  let templateAvailable = true;
+  await footage(true, async ({ h, rows, open, errors }) => {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v2", id: randomUUID(), projectId: h.projectId,
+        version: 1, settingsHash: "sha256:" + "a".repeat(64), quoteTemplateProjectRevisionId: projectRevisionId } });
+    // Closed-Library startup waits for the hidden count read (whose own
+    // deadline is 60 s). This workflow test is not a startup speed test.
+    // Allow that bounded setup to settle, then restore the ordinary 10 s
+    // interaction default. Explicit assertion/poll deadlines stay unchanged.
+    let openingPage: Page | undefined;
+    let countRead = "not observed";
+    const page = await open("editor", "&panel=closed", opening => {
+      openingPage = opening;
+      opening.setDefaultTimeout(75_000);
+      opening.on("request", request => {
+        if (new URL(request.url()).pathname.endsWith("/library-counts")) countRead = "pending";
+      });
+      opening.on("response", response => {
+        if (new URL(response.url()).pathname.endsWith("/library-counts")) countRead = `HTTP ${response.status()}`;
+      });
+      opening.on("requestfailed", request => {
+        if (new URL(request.url()).pathname.endsWith("/library-counts")) countRead = request.failure()?.errorText ?? "failed";
+      });
+      return Promise.resolve();
+    }).catch(async (error: unknown) => {
+      const state = await openingPage?.locator("#next-frame").getAttribute("data-state", { timeout: 1_000 }).catch(() => "unavailable");
+      throw new Error(`Closed Library startup: frame=${state ?? "missing"}; count read=${countRead}; page errors=${JSON.stringify(errors)}`, { cause: error });
+    });
+    page.setDefaultTimeout(10_000);
+    const before = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const row = before.activeDraft.blocks.find(block => block.id === rows[0])!;
+    if (row.type !== "narration") throw new Error("Missing narration");
+    const token = row.tokens[0]!;
+    const read = async () => {
+      const document = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+      const current = document.activeDraft.blocks.find(block => block.id === row.id);
+      if (current?.type !== "narration") throw new Error("Missing narration");
+      return { text: current.text, tokens: current.tokens, boxes: current.overlayEvents.filter(event => event.quoteBox) };
+    };
+    const choose = async () => {
+      await caret(page, row.id, token.startOffset, token.endOffset);
+      await prose(page, row.id).dispatchEvent("mouseup");
+      await page.locator('[data-cmt-selbtn="visual"]').click();
+      await page.locator('[data-z51-selection-menu] [data-z51-action="select:graphic"]').click();
+      // Before #2249 this exact menu item is absent.
+      await page.getByRole("menuitem", { name: /EV24 Quote Box/ }).click();
+      await page.locator("[data-z51-quote-picker]").waitFor();
+    };
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await choose();
+    await page.locator("[data-z51-quote-picker]").getByRole("button", { name: "Cancel" }).click();
+    expect(await read()).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
+    await choose();
+    // Moving the native caret to a different row must not retarget the picker.
+    await caret(page, rows[2]!, 0);
+    await card.locator("[data-q30place]").click();
+    expect(await page.locator("[data-q30destlabel]").innerText()).toBe("Attach quote · narration unchanged");
+    await page.locator("[data-q30cancel]").click();
+    await page.locator("[data-z51-quote-picker]").waitFor({ state: "hidden" });
+    expect(await read()).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
+    await choose();
+    await caret(page, rows[2]!, 0);
+    await card.locator("[data-q30place]").click();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(async () => (await read()).boxes.length, { timeout: 15_000 }).toBe(1);
+    const placed = await read();
+    expect(placed.text).toBe(row.text);
+    expect(placed.tokens).toEqual(row.tokens);
+    expect(placed.boxes[0]).toMatchObject({
+      timing: { start: { anchor: { tokenId: token.id } }, end: { anchor: { tokenId: token.id } } },
+      quoteBox: { researchQuoteId: quote.itemId, displayText: quoteText, speakerName: quote.speakerName,
+        speakerTitle: quote.speakerTitle, citationText, templateProjectRevisionId: projectRevisionId, templateRevision: settingSha256 },
+    });
+    const backgroundId = placed.boxes[0]!.quoteBox!.backgroundPayloadId;
+    const savedRow = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === row.id);
+    expect(savedRow?.type === "narration" && savedRow.primaryVisualSequence?.slots.some(slot =>
+      slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === backgroundId)).toBe(true);
+    await page.locator("[data-undo]").click();
+    await expect.poll(read, { timeout: 15_000 }).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
+    templateAvailable = false;
+    await choose();
+    await card.locator("[data-q30place]").click();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(() => status(page)).toContain("The saved quote template is unavailable");
+    expect(await read()).toEqual({ text: row.text, tokens: row.tokens, boxes: [] });
+    const viewer = await open("viewer", "&panel=library");
+    const viewCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
+    await viewCard.waitFor();
+    expect(await viewCard.locator("[data-q30place]").count()).toBe(0);
+    expect(await prose(viewer, row.id).getAttribute("contenteditable")).not.toBe("true");
+    expect(await viewer.locator("[data-z51-quote-picker]").count()).toBe(0);
+  }, quoteText, false, undefined, undefined, { listSelectableQuoteTemplates: (_actor, projectId) => ({ ok: true,
+    value: templateAvailable ? [{ projectId, projectRevisionId, settingSha256, displayName: "Synthetic configured quote",
+      revisionLabel: "2", attribution: "separate" }] : [] }) });
+}, 120_000);
+
+it("#2249 keeps the words chosen for EV24 Quote Box while switching between quotes, until cancel, Escape or a placement", async () => {
+  // Logged later, so it is listed above the first quote and clear of its confirmation.
+  const other = { ...quote, itemId: randomUUID(), sourceId: randomUUID(), text: "The harbor kept its secret.",
+    displayText: "The harbor kept its secret.", createdAt: "2026-11-26T16:00:00.000Z" };
+  const projectRevisionId = "revision_" + "b".repeat(24), settingSha256 = "sha256:" + "c".repeat(64);
+  let templateAvailable = true;
+  await footage(true, async ({ h, rows, open }) => {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v2", id: randomUUID(), projectId: h.projectId,
+        version: 1, settingsHash: "sha256:" + "a".repeat(64), quoteTemplateProjectRevisionId: projectRevisionId } });
+    const page = await open("editor", "&panel=library");
+    page.on("dialog", dialog => { void dialog.accept(); });
+    const chosen = rows[0]!, elsewhere = rows[2]!;
+    const picker = page.locator("[data-z51-quote-picker]"), dialog = page.locator("[data-q30dlg]");
+    const label = page.locator("[data-q30destlabel]"), describes = page.locator("[data-z54-destination]");
+    const press = (id: string) => page.locator(`[data-z42-card="${id}"] [data-q30place]`).click();
+    await page.locator(`[data-z42-card="${other.itemId}"]`).waitFor({ timeout: 20_000 });
+    const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks
+      .map(row => row.type !== "narration" ? row.type : { id: row.id, text: row.text, boxes: row.overlayEvents.flatMap(event =>
+        event.quoteBox ? [[event.quoteBox.researchQuoteId, event.timing.start, event.timing.end]] : []) });
+    const word = async () => {
+      const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(item => item.id === chosen);
+      if (row?.type !== "narration") throw new Error("Missing narration");
+      return row.tokens[0]!;
+    };
+    const before = await read(), token = await word();
+    /** Choose the words, open the picker, then leave the caret at the start of another row. */
+    const choose = async () => {
+      const { startOffset, endOffset } = await word();
+      await caret(page, chosen, startOffset, endOffset);
+      await prose(page, chosen).dispatchEvent("mouseup");
+      await page.locator('[data-cmt-selbtn="visual"]').click();
+      await page.locator('[data-z51-selection-menu] [data-z51-action="select:graphic"]').click();
+      await page.getByRole("menuitem", { name: /EV24 Quote Box/ }).click();
+      await picker.waitFor();
+      await caret(page, elsewhere, 0);
+    };
+    const onChosenWords = async (value = token.value) => {
+      await dialog.waitFor();
+      expect(await label.innerText()).toBe("Attach quote · narration unchanged");
+      expect(await describes.innerText()).toContain(`on “${value}” (1 word)`);
+      expect(await picker.count()).toBe(1);
+    };
+
+    // The picker shows every saved quote, even when the Library's From filter (#1259) was hiding them.
+    await page.locator("[data-fp-from]").selectOption("this");
+    await page.locator(`[data-z42-card="${other.itemId}"]`).waitFor({ state: "hidden" });
+
+    // The review finding: a second visible quote closes the first confirmation.
+    await choose();
+    await press(quote.itemId);
+    await onChosenWords();
+    await press(other.itemId);
+    await onChosenWords();
+    expect(await dialog.innerText()).toContain(other.displayText);
+    await press(quote.itemId);
+    await onChosenWords();
+
+    // Clicking elsewhere closes only the confirmation.
+    await prose(page, elsewhere).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(await picker.count()).toBe(1);
+    await caret(page, elsewhere, 0);
+    await press(other.itemId);
+    await onChosenWords();
+
+    // Cancel and Escape let the words go: the next quote is an ordinary one for the caret.
+    for (const leave of [() => page.locator("[data-q30cancel]").click(), () => page.keyboard.press("Escape")]) {
+      await leave();
+      await dialog.waitFor({ state: "detached" });
+      await picker.waitFor({ state: "detached" });
+      await caret(page, elsewhere, 0);
+      await press(quote.itemId);
+      await dialog.waitFor();
+      expect(await label.innerText()).toBe("Insert quote");
+      await page.locator("[data-q30cancel]").click();
+      await choose();
+      await press(other.itemId);
+      await onChosenWords();
+    }
+    expect(await read()).toEqual(before);
+
+    // Closing the Library closes the picker, so opening it again does not bring the words back.
+    await prose(page, elsewhere).click();
+    await page.locator("#next-side-panel [data-cmt-side-close]").click();
+    await expect.poll(() => page.locator("#next-side-panel").isVisible()).toBe(false);
+    await page.goBack();
+    await page.locator(`[data-z42-card="${quote.itemId}"]`).waitFor();
+    expect(await picker.count()).toBe(0);
+    await choose();
+
+    // A refused placement is not a placement: the words stay for another try.
+    templateAvailable = false;
+    await press(other.itemId);
+    await onChosenWords();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(() => status(page)).toContain("The saved quote template is unavailable");
+    await dialog.waitFor({ state: "detached" });
+    expect(await read()).toEqual(before);
+    templateAvailable = true;
+    await caret(page, elsewhere, 0);
+    await press(quote.itemId);
+    await onChosenWords();
+    await press(other.itemId);
+    await onChosenWords();
+
+    // The second quote lands on the chosen words, and one Undo takes it away.
+    await page.locator("[data-q30go]").click();
+    await expect.poll(async () => JSON.stringify(await read()), { timeout: 15_000 }).toContain(other.itemId);
+    const placed = await read();
+    expect(placed).toEqual(before.map(row => typeof row === "string" || row.id !== chosen ? row : { ...row, boxes: [[other.itemId,
+      expect.objectContaining({ anchor: expect.objectContaining({ tokenId: token.id }) as unknown }),
+      expect.objectContaining({ anchor: expect.objectContaining({ tokenId: token.id }) as unknown })]] }));
+    await picker.waitFor({ state: "detached" });
+    await page.locator("[data-undo]").click();
+    await expect.poll(read, { timeout: 15_000 }).toEqual(before);
+
+    // Changed words, then a deleted row: neither quote may fall back to the caret.
+    const refusesBoth = async () => {
+      for (const id of [quote.itemId, other.itemId]) {
+        await press(id);
+        await dialog.waitFor();
+        expect(await label.innerText()).toBe("No place chosen in the script");
+        expect(await describes.innerText()).toContain("The selected words changed");
+        expect(await page.locator("[data-q30go]").count()).toBe(0);
+        expect(await dialog.innerText()).toContain(id === quote.itemId ? quote.displayText : other.displayText);
+      }
+      await page.locator("[data-q30cancel]").click();
+      await picker.waitFor({ state: "detached" });
+    };
+    await choose();
+    await caret(page, chosen, 0);
+    await page.keyboard.type("Now ");
+    await expect.poll(async () => (await savedTexts(h))[0], { timeout: 15_000 }).toMatch(/^Now /u);
+    await caret(page, elsewhere, 0);
+    await refusesBoth();
+    await choose();
+    await prose(page, chosen).hover();
+    await page.locator(`[data-rowmenu="${chosen}"]`).click();
+    await page.locator('[data-cmt-rm-item="delete"]').click();
+    await expect.poll(async () => (await savedTexts(h)).length, { timeout: 15_000 }).toBe(before.length - 1);
+    await prose(page, chosen).waitFor({ state: "detached" });
+    await caret(page, elsewhere, 0);
+    await refusesBoth();
+    expect((await read()).every(row => typeof row === "string" || !row.boxes.length)).toBe(true);
+  }, quoteText, false, undefined, { originProjectId: randomUUID(), originProjectName: "Ferry Strike Timeline", originItemId: randomUUID(),
+    originVersion: 2, importedBy: quote.logger, importedAt: "2025-12-08T16:00:00.000Z", operationId: randomUUID() }, { listSelectableQuoteTemplates: (_actor, projectId) => ({ ok: true,
+    value: templateAvailable ? [{ projectId, projectRevisionId, settingSha256, displayName: "Synthetic configured quote",
+      revisionLabel: "2", attribution: "separate" }] : [] }) }, [other]);
+}, 120_000);
+
+it("#2461 a placed Quote Box opens its saved fields; each change saves, survives a reload and undoes, and a Viewer changes nothing", async () => {
+  await footage(true, async ({ h, rows, open, errors }) => {
+    const page = await open("editor", "&panel=library");
+    const read = async () => {
+      const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === rows[0]);
+      if (row?.type !== "narration") throw new Error("Missing narration");
+      return { text: row.text, box: row.overlayEvents.find(event => event.quoteBox)?.quoteBox };
+    };
+    const { text } = await read();
+    await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
+    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(async () => (await read()).box?.displayText, { timeout: 15_000 }).toBe(quoteText);
+    const placed = (await read()).box!;
+    const card = (on: Page) => on.locator("#z20-script [data-z33-quote]");
+    const field = (on: Page, name: string) => card(on).locator(`[data-q30ed-f="${name}"]`);
+    const focused = (on: Page) => on.evaluate(() => document.activeElement?.getAttribute("data-q30ed-f") ??
+      (document.activeElement?.hasAttribute("data-z33-quote") ? "card" : document.activeElement?.tagName));
+    const note = (on: Page) => card(on).evaluate(node => getComputedStyle(node, "::after").content);
+
+    // Before #2461 the card said "Not available yet" and opened nothing.
+    await card(page).hover();
+    expect(await note(page)).toBe("none");
+    await card(page).click({ position: { x: 12, y: 12 } });
+    expect(await card(page).getAttribute("aria-expanded")).toBe("true");
+    expect(await Promise.all(["text", "name", "title", "cite"].map(name => field(page, name).inputValue())))
+      .toEqual([quoteText, quote.speakerName, quote.speakerTitle, citationText]);
+    expect(await card(page).innerText()).toContain("Quote box · this use only");
+    // The script's range lines follow the taller card, and nothing in it reaches past its edge.
+    expect(await card(page).evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const slot = (await card(page).getAttribute("data-z33-card"))!;
+    const lane = page.locator(`[data-z34-lane="${slot}"]`).first();
+    // The lane itself has no height: its drawn parts carry the line to the card's left edge.
+    await expect.poll(() => lane.evaluate((node, cardId) => {
+      const box = document.querySelector(`[data-z33-card="${cardId}"]`)!.getBoundingClientRect();
+      return [...node.querySelectorAll("*")].map(part => part.getBoundingClientRect()).some(part =>
+        part.height > 0 && part.top <= box.bottom && part.bottom >= box.top && part.left <= box.left + 1 && part.right >= box.left - 1);
+    }, slot)).toBe(true);
+
+    // Leaving a field saves it. Typing goes on in the next one while the script is drawn again.
+    await field(page, "text").fill("A shorter quote.");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("End");
+    await page.keyboard.type(", MD", { delay: 25 });
+    await expect.poll(async () => (await read()).box?.displayText).toBe("A shorter quote.");
+    await expect.poll(() => focused(page)).toBe("name");
+    expect(await field(page, "name").inputValue()).toBe(quote.speakerName + ", MD");
+    // Escape saves the last words, closes the fields and goes back to the card. Enter opens them again.
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await read()).box?.speakerName).toBe(quote.speakerName + ", MD");
+    expect(await field(page, "text").count()).toBe(0);
+    await expect.poll(() => focused(page)).toBe("card");
+    await page.keyboard.press("Enter");
+    expect(await field(page, "text").inputValue()).toBe("A shorter quote.");
+    // Only this box changed: not the narration, the picture, the template or the quote's identity.
+    expect(await read()).toEqual({ text, box: { ...placed, displayText: "A shorter quote.", speakerName: quote.speakerName + ", MD" } });
+    await field(page, "cite").fill("The Harbor Ledger, 1932.");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await read()).box).toMatchObject({ citationText: "The Harbor Ledger, 1932.", citationOverridden: true });
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).box?.citationText).toBe(citationText);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).box?.speakerName).toBe(quote.speakerName);
+
+    await page.reload();
+    await card(page).focus();
+    await page.keyboard.press("Space");
+    expect(await field(page, "text").inputValue()).toBe("A shorter quote.");
+    expect(await field(page, "name").inputValue()).toBe(quote.speakerName);
+    await page.keyboard.press("Escape");
+
+    const saved = await read();
+    await h.addResearcher();
+    for (const role of ["viewer", "researcher"]) {
+      const reader = await open(role);
+      await card(reader).hover();
+      expect(await note(reader)).toBe('"You can view this graphic but not edit it."');
+      await card(reader).click();
+      await card(reader).press("Enter");
+      expect(await card(reader).getAttribute("aria-expanded")).toBe("false");
+      expect(await reader.locator("[data-q30ed-f]").count()).toBe(0);
+    }
+    expect(await read()).toEqual(saved);
+    expect(errors).toEqual([]);
+  });
+}, 120_000);
+
+async function openPlacedQuote({ h, rows, open }: Studio) {
+  const page = await open("editor", "&panel=library");
+  const read = async () => {
+    const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = head.document.activeDraft.blocks.find(block => block.id === rows[0]);
+    if (row?.type !== "narration") throw new Error("Missing narration");
+    return { text: row.text, box: row.overlayEvents.find(event => event.quoteBox)?.quoteBox };
+  };
+  const { text } = await read();
+  await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
+  await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+  await page.locator("[data-q30go]").click();
+  const card = page.locator("#z20-script [data-z33-quote]");
+  await card.click({ position: { x: 12, y: 12 } });
+  return { page, card, read };
+}
+
+it("#2461 warns on reload with unsaved Display text still in the focused field", async () => {
+  await footage(true, async studio => {
+    const { page, card, read } = await openPlacedQuote(studio);
+    const display = card.locator('[data-q30ed-f="text"]');
+    const edited = "An unfinished edit.";
+    await display.click();
+    await display.fill(edited);
+    expect(await display.evaluate(input => input === document.activeElement)).toBe(true);
+
+    let warning: string | undefined;
+    page.once("dialog", async dialog => { warning = dialog.type(); await dialog.dismiss(); });
+    await page.reload().catch((error: unknown) => { if (warning !== "beforeunload") throw error; });
+    expect(warning).toBe("beforeunload");
+    expect(await display.inputValue()).toBe(edited);
+    expect((await read()).box?.displayText).toBe(quoteText);
+
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await read()).box?.displayText).toBe(edited);
+    await page.reload();
+    await card.click({ position: { x: 12, y: 12 } });
+    expect(await display.inputValue()).toBe(edited);
+  });
+}, 120_000);
+
+it("#2461 closing the card after Undo keeps the original citation when the edit ended in a space", async () => {
+  await footage(true, async studio => {
+    const { page, card, read } = await openPlacedQuote(studio);
+    const citation = card.locator('[data-q30ed-f="cite"]');
+    const original = await read();
+    const edited = "The Harbor Ledger, 1932.";
+    await citation.fill(edited + " ");
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await read()).box).toMatchObject({ citationText: edited, citationOverridden: true });
+    await page.locator('#next-frame[data-save="saved"]').waitFor();
+
+    const previous = await card.elementHandle();
+    await page.locator("[data-undo]").click();
+    await expect.poll(read).toEqual(original);
+    await page.waitForFunction(node => !node.isConnected, previous);
+    const shown = await citation.inputValue();
+    await citation.press("Escape");
+    await citation.waitFor({ state: "detached" });
+    expect(shown).toBe(original.box?.citationText);
+    await page.reload();
+    await card.click({ position: { x: 12, y: 12 } });
+    expect(await citation.inputValue()).toBe(original.box?.citationText);
+    expect(await read()).toEqual(original);
   });
 }, 120_000);
 

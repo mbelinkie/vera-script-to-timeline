@@ -36,7 +36,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
-  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector" | "quoteTemplates"> & {
+  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector" | "quoteTemplates" | "resolveCheck"> & {
     buildRequestEmail?: {
       sender: NonNullable<QaHostInfrastructure["buildRequestEmail"]>["sender"];
       accounts: Readonly<Record<string, string>>;
@@ -153,7 +153,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     let host = await startHost(true);
     setupHost = host;
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth);
+    const documents = new ProjectDocumentService(pool, auth, accountInfrastructure?.quoteTemplates);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,
       await auth.resolveActor({ issuer: localMode ? qaIssuer : "https://account.synthetic.test", subject: localMode ? who : subjects.get(who)! })] as const)));
     const document = seed ? structuredClone(seed) : (JSON.parse(readFileSync(new URL(

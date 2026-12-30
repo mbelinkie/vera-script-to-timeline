@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .timeline_retime_native import check_placement_tracks
 from .timeline_update_native import _require
 from .workflow_v2 import PublicResolveAdapter
 
@@ -49,7 +50,10 @@ class RowPlacer(PublicResolveAdapter):
             }
 
         before = track()
-        self.place_event(self._events[edit["eventId"]])
+        self.place_event(
+            self._events[edit["eventId"]],
+            before_append=lambda: check_placement_tracks(self.timeline, [edit]),
+        )
         new = [item for uid, item in track().items() if uid not in before]
         _require(len(new) == 1, "Resolve did not place exactly one new clip")
         return new[0]

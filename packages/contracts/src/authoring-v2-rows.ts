@@ -33,7 +33,7 @@ import {
 } from "./presenter-choices.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { refreshTypedWordsV2 } from "./authoring-v2-typed-words.js";
-import { attachVisualV2, emptyRowCoverageV2, isCoverageRefusalV2, reconcileNarrationTextCoverageV2 } from "./authoring-v2-coverage.js";
+import { attachVisualV2, emptyRowCoverageV2, isCoverageRefusalV2, originalVisualCueV2, reconcileNarrationTextCoverageV2 } from "./authoring-v2-coverage.js";
 import {
   applySplitOrJoinV2,
   isSplitOrJoinCommandV2,
@@ -230,6 +230,9 @@ export type TransitionMenuCommandV2 = {
 export type TrustedTransitionMenuV2 = {
   menuIds?: readonly string[];
   target?: TransitionBuildTargetV2;
+  /** The host has no Resolve target, its normal state. Cross Dissolve then needs only current
+   * prepared timing, as it does before a project saves its own list. Other effects stay refused. */
+  timingOnly?: boolean;
   validateCandidate: (original: ScriptDocumentV2, candidate: ScriptDocumentV2,
     choices: readonly { transitionId: string; choice: TransitionChoiceV2 }[]) =>
     { ok: true } | { ok: false; reason: string };
@@ -322,7 +325,7 @@ export type RowEditCommandV2 =
   | { kind: "rename_stash_section"; sectionId: string; title: string }
   | { kind: "delete_stash_section"; sectionId: string }
   | { kind: "move_stash_rows"; rowIds: string[]; sectionId: string | null }
-  | { kind: "create_stash_note"; bundleId: string; row: NarrationBlockV2; sectionId: string | null; parentRowId: string | null; afterRowId: string | null; mode?: "default_direction" | "authored" }
+  | { kind: "create_stash_note"; bundleId: string; row: NarrationBlockV2; sectionId: string | null; parentRowId: string | null; afterRowId: string | null; mode?: "default_direction" | "authored"; atStart?: true }
   | { kind: "create_stash_clip"; bundleId: string; row: VisualOnlyBlockV2; sectionId: string | null; parentRowId: string | null; afterRowId: string | null; atStart?: true }
   /** Stash one visual (D91): lift it out of its row into a new Stash item with its source and trim. Never On Camera. */
   | { kind: "stash_visual"; rowId: string; slotId: string; bundleId: string; stashRowId: string; sectionId: string | null; parentRowId: string | null; afterRowId: string | null }
@@ -2477,7 +2480,7 @@ export function applyRowEditV2(
   // A concurrently removed cue leaves an explicit stale match. Keep the
   // document editable so the author can clear it; the compiler remains
   // fail-closed while the link is present.
-  if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
+  if (before.diagnostics.some((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "STASH_VISUAL_CUE_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code))) return { ok: false, document, diagnostics: before.diagnostics };
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== (document.rowEditRevision ?? 0) || expectedRevision === Number.MAX_SAFE_INTEGER) return refused(document, "ROW_REVISION_STALE", "The row document changed before this edit, or its revision cannot advance.");
   if (isDraftSupportingCommand(command)) return editDraftSupportingItem(document, expectedRevision, command);
   if (command.kind === "save_stash_group" && command.expectedRevision !== expectedRevision) {
@@ -2652,7 +2655,13 @@ export function applyRowEditV2(
         if (!descriptor || !(trustedTransitionMenu?.menuIds ?? transitionMenuIdsV2(document.scriptSettings)).includes(command.choice.menuId)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose a verified effect in the current menu.");
         }
-        const availability = transitionMenuRequestAvailabilityV2(command.choice.menuId, trustedTransitionMenu?.target, {
+        const byTiming = trustedTransitionMenu?.timingOnly === true && trustedTransitionMenu.target === undefined &&
+          command.choice.menuId === CROSS_DISSOLVE_MENU_ID;
+        const { durationFrames, alignment, angle } = command.choice.settings;
+        if (byTiming && (angle !== undefined || fromId === undefined && (durationFrames !== 24 || alignment !== "right"))) {
+          return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", "Cross Dissolve has no angle, and an opening fade supports only 24 frames aligned right.");
+        }
+        const availability = byTiming ? { available: true as const } : transitionMenuRequestAvailabilityV2(command.choice.menuId, trustedTransitionMenu?.target, {
           placement: fromId === undefined ? "opening" : "adjacent", ...command.choice.settings,
         }, []);
         if (!availability.available) return refused(document, "ROW_TRANSITION_UNAVAILABLE", availability.reason);
@@ -2660,8 +2669,12 @@ export function applyRowEditV2(
           id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
           effect: descriptor.effect, settings: { ...command.choice.settings }, state: "active",
         });
-        const resolved = trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
-        if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? "Qualified transition evidence is unavailable.");
+        const resolved = byTiming ? trustedTransitionSettings?.(working, {
+          transitionId: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
+        }, { durationFrames, alignment }) :
+          trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
+        if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? (byTiming ?
+          "Prepare current project timing and source evidence before choosing a transition." : "Qualified transition evidence is unavailable."));
       } else {
         if (command.kind === "add_row_transition" && (trustedTransitionMenu?.menuIds !== undefined || document.scriptSettings?.transitionMenu !== undefined)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose an explicit verified effect from the saved menu.");
@@ -3802,11 +3815,11 @@ export function applyRowEditV2(
       const parent = entries.find((entry) => entry.rowId === command.parentRowId);
       if (!parent || parent.kind !== "note" || parent.sectionId !== command.sectionId) return refused(document, "STASH_OUTLINE_PARENT_INVALID", "Nest an item under a saved note in the same Stash section.");
     }
-    if (command.kind === "create_stash_clip" && Object.hasOwn(command, "atStart") &&
+    if (Object.hasOwn(command, "atStart") &&
         (command.atStart !== true || command.afterRowId !== null)) {
       return refused(document, "STASH_OUTLINE_SLOT_INVALID", "Choose an exact start or sibling position.");
     }
-    const first = command.kind === "create_stash_clip" && command.atStart
+    const first = command.atStart
       ? entries.findIndex((entry) => entry.parentRowId === command.parentRowId && entry.sectionId === command.sectionId) : -1;
     const insertAt = first >= 0 ? first :
       outlineInsertionIndex(working, entries, command.parentRowId, command.sectionId, command.afterRowId);
@@ -3866,6 +3879,8 @@ export function applyRowEditV2(
     }
     const insertAt = outlineInsertionIndex(working, entries, command.parentRowId, command.sectionId, command.afterRowId);
     if (insertAt === null) return refused(document, "STASH_OUTLINE_SLOT_INVALID", "Choose a current sibling in the same Stash outline location.");
+    const originalVisualCue = originalVisualCueV2(row, command.slotId,
+      sections(blocks).find(section => section.rows.includes(row))?.id ?? null);
     const lifted = liftVisualV2(row, command.slotId, "stashed");
     if (isCoverageRefusalV2(lifted)) return { ok: false, document, diagnostics: [{ ...diagnostic(lifted.code, lifted.message), blockId: row.id, entityId: lifted.entityId ?? command.slotId }] };
     const visual = lifted.payload;
@@ -3906,7 +3921,8 @@ export function applyRowEditV2(
     const compact = footage || visual.pictureKind === "unresolved_visual" && visual.researchClip !== undefined && visual.frameBinding === undefined;
     markStashOriginEditedV2(row);
     entries.splice(insertAt, 0, { rowId: saved.id, kind: compact ? "clip" : "row", parentRowId: command.parentRowId, sectionId: command.sectionId });
-    (working.stash ??= []).push({ id: command.bundleId, rows: [saved], supportingItems: [] });
+    (working.stash ??= []).push({ id: command.bundleId, rows: [saved], supportingItems: [],
+      ...(originalVisualCue ? { originalVisualCue } : {}) });
   } else if (command.kind === "insert_stash_visual") {
     if (!exactKeys(command, ["kind", "stashRowId", "destinationRowId", "destinationSlotId"]) ||
       !uuid(command.stashRowId) || !uuid(command.destinationRowId) || !uuid(command.destinationSlotId)) {
@@ -4143,7 +4159,7 @@ function serializedDocument(document: ScriptDocumentV2): ScriptDocumentV2 | null
 }
 
 /** Problems that mean a saved script cannot be read. Everything else is unfinished authoring. */
-export const UNREADABLE_DOCUMENT_CODES_V2: readonly string[] = ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES];
+export const UNREADABLE_DOCUMENT_CODES_V2: readonly string[] = ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "STASH_VISUAL_CUE_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES];
 
 export function deserializeAuthoringDocumentV2(json: string): { ok: true; document: ScriptDocumentV2 } | { ok: false; diagnostics: AuthoringDiagnosticV2[] } {
   let document: unknown;

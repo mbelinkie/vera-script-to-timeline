@@ -402,6 +402,41 @@ def test_a_verified_pdf_delivery_takes_precedence_over_a_capture_handoff(
     assert media_paths == {}
 
 
+def test_frozen_local_article_is_requested_without_legacy_cues(case: _Case) -> None:
+    from vera_timeline_agent.build_agent_service import _freeze_page_inputs
+
+    source = case.capture(1)
+    case.payload["articlePresentation"] = {
+        "captureId": source["captureId"],
+        "captureVersion": source["revisionId"],
+        "rasterDigest": source["rasterDigest"],
+        "frames": [],
+        "groups": [],
+    }
+    digest = identity_hash("local article submission")
+    manifest = {
+        "documentJson": canonical_json_bytes(case.document).decode(),
+        "snapshotDigest": digest,
+    }
+
+    def read_page(payload_id: str) -> dict[str, Any]:
+        assert payload_id == case.payload_id
+        return {
+            "snapshotDigest": digest,
+            "pageInputs": {"projectRoot": str(case.project), "handoff": case.handoff()},
+        }
+
+    bound, files = _freeze_page_inputs(
+        manifest, canonical_json_bytes(case.dependencies), case.inputs, read_page
+    )
+    (descriptor,) = json.loads(bound)["occurrenceResolutions"]
+    assert descriptor["selectedPage"] == source
+    assert (
+        files[f"source:{descriptor['mediaReferenceId']}"].read_bytes()
+        == Path(case.entry["rasterPath"]).read_bytes()
+    )
+
+
 def test_a_page_without_its_verified_capture_is_refused(case: _Case) -> None:
     case.capture(1)
     script = case.root / "script.json"

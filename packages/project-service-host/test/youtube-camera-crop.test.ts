@@ -199,3 +199,24 @@ describe("camera catch and modifier gestures", () => {
       .toEqual({ x: -200, y: 712.5, width: 240 });
   });
 });
+
+it("uses the actual article page bounds for movement and centered resizing", () => {
+  const page = { pageWidth: 1280, pageHeight: 4800 };
+  const articleCrop = { x: 480, y: 3900, width: 320 };
+  expect(proposedCrop(articleCrop, "body", start, point(0, 9000), page))
+    .toEqual({ x: 480, y: 4760, width: 320 });
+  expect(proposedCrop(articleCrop, "se", start, point(80), { ...page, altKey: true }))
+    .toEqual({ x: 400, y: 3855, width: 480 });
+  expect(proposedCrop(articleCrop, "body", start, point(0, 20))).toBeNull();
+});
+
+it("can move and resize an all-highlights article crop wider than the YouTube limit", () => {
+  const page = { pageWidth: 1280, pageHeight: 4800, maxCameraWidth: 12800 };
+  const wide = { x: -2360, y: 0, width: 6000 };
+  expect(proposedCrop(wide, "body", start, point(0, 100), page))
+    .toEqual({ x: -2360, y: 100, width: 6000 });
+  expect(proposedCrop(wide, "se", start, point(100), page))
+    .toEqual({ x: -2360, y: 0, width: 6100 });
+  expect(proposedCrop(wide, "se", start, point(10000), page)?.width).toBe(12800);
+  expect(proposedCrop(wide, "body", start, point(0, 100))).toBeNull();
+});

@@ -29,6 +29,16 @@ function contentById(document) {
   return result;
 }
 
+function sectionMembership(document) {
+  let section = null;
+  const result = new Map();
+  for (const block of draftBlocks(document)) {
+    if (block.type === "section") section = block.id;
+    else result.set(block.id, section);
+  }
+  return result;
+}
+
 function rowsOfSection(document, sectionId) {
   const ids = [];
   let inside = false;
@@ -47,7 +57,9 @@ export function sortingTouchedIds(baseline, operations) {
     if (item.kind === "undo") continue;
     const command = item.command;
     if (!command || typeof command !== "object") continue;
-    if (item.kind === "command" && command.kind === "move_rows") {
+    if (item.kind === "command" && command.kind === "stash_rows") {
+      for (const id of command.rowIds ?? []) { moved.add(id); edited.add(id); }
+    } else if (item.kind === "command" && command.kind === "move_rows") {
       for (const id of command.rowIds ?? []) moved.add(id);
     } else if (item.kind === "command" && command.kind === "move_section") {
       moved.add(command.sectionId);
@@ -114,11 +126,18 @@ export function sortingConflict(baseline, head, operations) {
   const after = contentById(head);
   const relocated = relocatedIds(baseline, head);
   const clash = new Set();
+  const beforeDraft = new Set(draftBlocks(baseline).map(block => block.id));
+  const afterDraft = new Set(draftBlocks(head).map(block => block.id));
+  const beforeSection = sectionMembership(baseline), afterSection = sectionMembership(head);
+  // Only a row leaving for Stash remembers the section it left; a plain move names its own destination.
+  const stashed = new Set(flatten(operations).flatMap((item) =>
+    item.command?.kind === "stash_rows" ? item.command.rowIds ?? [] : []));
   for (const id of moved) {
-    if (before.has(id) && (!after.has(id) || relocated.has(id))) clash.add(id);
+    if (before.has(id) && (!after.has(id) || relocated.has(id) || beforeDraft.has(id) !== afterDraft.has(id) ||
+        stashed.has(id) && beforeSection.get(id) !== afterSection.get(id))) clash.add(id);
   }
   for (const id of edited) {
-    if (before.has(id) && (!after.has(id) || before.get(id) !== after.get(id))) clash.add(id);
+    if (before.has(id) && (!after.has(id) || before.get(id) !== after.get(id) || beforeDraft.has(id) !== afterDraft.has(id))) clash.add(id);
   }
   if (!clash.size) return null;
   const order = [...draftBlocks(baseline).map((block) => block.id), ...before.keys()];

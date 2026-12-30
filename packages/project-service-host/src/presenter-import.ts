@@ -24,7 +24,7 @@ import { ProjectDocumentError, SAME_READING_FRAMES, videoFormatTimeline, type Do
  * path. Originals are only read.
  */
 
-export type ChooseFiles = (signal: AbortSignal) => Promise<string[]>;
+export type ChooseFiles = (signal: AbortSignal, singleSound?: boolean) => Promise<string[]>;
 
 export interface PresenterImportConfig {
   /** Private folder for the list, previews and analyses, outside every checkout. */
@@ -42,12 +42,13 @@ export interface PresenterImportConfig {
  * never told where a dropped file is. Unproven until it is run on a Mac; see
  * "Mac checks" in docs/presenter-takes.md.
  */
-export const chooseFilesOnMac: ChooseFiles = (signal) => new Promise((resolve, reject) => {
+export const chooseFilesOnMac: ChooseFiles = (signal, singleSound) => new Promise((resolve, reject) => {
+  const prompt = singleSound ? "Choose a separate sound file for this clip" : "Choose presenter recordings and any separate sound";
   const script = `const app = Application.currentApplication();
 app.includeStandardAdditions = true;
 app.activate();
-const chosen = app.chooseFile({ withPrompt: "Choose presenter recordings and any separate sound", multipleSelectionsAllowed: true });
-JSON.stringify(chosen.map(String));`;
+const chosen = app.chooseFile({ withPrompt: ${JSON.stringify(prompt)}, multipleSelectionsAllowed: ${!singleSound} });
+JSON.stringify(${singleSound ? "[String(chosen)]" : "chosen.map(String)"});`;
   execFile("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], { signal, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
     if (error) {
       if (stderr.includes("-128")) resolve([]); // Cancel was pressed.
@@ -75,6 +76,7 @@ interface Facts {
 }
 
 interface Sync {
+  version?: string;
   /** What was measured. A person's choice is kept beside it. */
   state: "not_needed" | "paired" | "unsure";
   soundId: string | null;
@@ -107,6 +109,8 @@ interface ImportFile {
   role: "separate_sound" | "recording" | null;
   sync: Sync | null;
   allSounds: boolean;
+  pairSoundId?: string;
+  resolution?: "removed" | "kept";
   /** The sound the saved analysis was made from, where it was measured, the nudge
    * already included, and the part of the clip it reached there. */
   analysed: { soundId: string | null; measuredMs: number | null; nudgeFrames: number; coversMs: [number, number] | null } | null;
@@ -127,7 +131,7 @@ const FILE_NAME = /^(?!\.{1,2}$)(?![A-Za-z]:)[^/\\\p{Cc}]{1,255}$/u;
 const RETRYABLE: readonly HoldState[] = ["cancelled", "cant_read", "failed"];
 /** For a file too damaged to say what it is. */
 const SOUND_NAME = /\.(?:aac|aiff?|bwf|caf|flac|m4a|mp3|ogg|opus|wav|wma)$/iu;
-const CANT_READ = new Set(["missing", "unreadable", "not_media", "no_sound", "file_name"]);
+const CANT_READ = new Set(["missing", "unreadable", "not_media", "no_sound", "file_name", "not_separate_sound"]);
 const MAX_FILES = 1_000;
 const MAX_NUDGE_FRAMES = 100_000;
 /** Finder time per second of recording when nothing has been timed here yet: #45
@@ -360,34 +364,47 @@ export class PresenterImport {
   // --- What a person can do -------------------------------------------------
 
   async choose(projectId: string, principal: PrincipalRef, signal: AbortSignal,
-    stillAllowed: () => Promise<unknown>): Promise<{ added: number; alreadyListed: string[] }> {
+    stillAllowed: () => Promise<unknown>, clipFileId?: string): Promise<{ added: number; alreadyListed: string[] }> {
     const list = this.list(projectId);
     if (!this.config.chooseFiles) throw new PresenterImportError("file_chooser_unavailable", 503);
     if (this.choosing) throw conflict("file_chooser_open");
     this.choosing = true;
     let chosen: string[];
-    try { chosen = await this.config.chooseFiles(signal); }
+    try { chosen = await this.config.chooseFiles(signal, clipFileId !== undefined); }
     catch { throw new PresenterImportError("file_chooser_unavailable", 503); }
     finally { this.choosing = false; }
     await stillAllowed(); // The chooser may have been open for a long time.
-    if (list.files.length + chosen.length > MAX_FILES) throw conflict("too_many_files");
+    const paths = [...new Set(chosen.map(resolved))];
+    if (clipFileId && paths.length > 1) throw conflict("choose_one_sound");
+    const clip = clipFileId && paths.length ? this.clipForPairing(projectId, clipFileId) : null;
+    if (list.files.length + paths.length > MAX_FILES) throw conflict("too_many_files");
     const pickId = randomUUID(), alreadyListed: string[] = [];
+    let pairSoundId: string | undefined;
     let added = 0;
-    for (const path of new Set(chosen.map(resolved))) {
+    for (const path of paths) {
       const { size, mtimeMs } = sizeAndTime(path) ?? { size: 0, mtimeMs: 0 };
       const listed = list.files.find((file) => file.path === path &&
         (file.size === size && file.mtimeMs === mtimeMs || (file.hold && RETRYABLE.includes(file.hold.state))));
+      if (clip && (clip.path === path || listed?.facts?.kind === "clip")) throw conflict("not_separate_sound");
       if (listed) {
-        alreadyListed.push(listed.name);
+        pairSoundId = listed.fileId;
+        if (listed.resolution === "removed") {
+          delete listed.resolution;
+          this.restart(listed, principal);
+          added++;
+        } else alreadyListed.push(listed.name);
         listed.pickIds.push(pickId); // It may be the sound for a clip chosen with it now.
         if (listed.hold && RETRYABLE.includes(listed.hold.state)) this.restart(listed, principal);
         continue;
       }
       added++;
-      list.files.push({ fileId: randomUUID(), pickIds: [pickId], path, name: basename(path), size, mtimeMs, by: principal,
+      const fileId = randomUUID();
+      pairSoundId = fileId;
+      list.files.push({ fileId, pickIds: [pickId], path, name: basename(path), size, mtimeMs, by: principal,
         stage: "check", hold: null, facts: null, previews: null, previewProblem: null, role: null, sync: null, allSounds: false,
         analysed: null, published: null, workMs: 0 });
     }
+    if (clip) this.queuePair(clip, principal, pairSoundId);
     this.save(projectId);
     this.start();
     return { added, alreadyListed };
@@ -429,24 +446,47 @@ export class PresenterImport {
     this.start();
   }
 
-  /** Compare a clip with every sound file listed, such as one added since. */
-  pairAgain(projectId: string, fileId: string, principal: PrincipalRef): void {
+  resolveStopped(projectId: string, fileId: string, resolution: "removed" | "kept"): void {
+    const file = this.file(projectId, fileId, resolution === "removed");
+    if (file.resolution === "removed") throw new PresenterImportError("not_found", 404);
+    const state = file.hold?.state;
+    if (state !== "not_matched" && !(state === "cant_read" && resolution === "removed")) throw conflict("not_ready");
+    // Keep the private entry because other imports can still refer to this file.
+    // Only the import list changes. The original and any published analysis stay in place.
+    file.resolution = resolution;
+    this.save(projectId);
+    this.start();
+  }
+
+  private clipForPairing(projectId: string, fileId: string): ImportFile {
     const file = this.file(projectId, fileId);
     if (file.facts?.kind !== "clip" || !file.sync || this.running?.file === file) throw conflict("not_ready");
-    Object.assign(file, { stage: "pair", hold: null, allSounds: true, by: principal });
+    return file;
+  }
+
+  private queuePair(file: ImportFile, principal: PrincipalRef, soundFileId?: string): void {
+    Object.assign(file, { stage: "pair", hold: null, allSounds: soundFileId === undefined, by: principal });
+    if (soundFileId === undefined) delete file.pairSoundId;
+    else file.pairSoundId = soundFileId;
+  }
+
+  /** Search every listed sound again. */
+  pairAgain(projectId: string, fileId: string, principal: PrincipalRef): void {
+    this.queuePair(this.clipForPairing(projectId, fileId), principal);
     this.save(projectId);
     this.start();
   }
 
   /** Settle which sound a clip uses. `nudgeFrames` is the whole nudge, not a step. */
   setSync(projectId: string, fileId: string, principal: PrincipalRef,
-    { sound, nudgeFrames }: { sound: "separate" | "camera"; nudgeFrames: number }): void {
+    { sound, nudgeFrames, syncVersion }: { sound: "separate" | "camera"; nudgeFrames: number; syncVersion: string }): void {
     const file = this.file(projectId, fileId), sync = file.sync;
-    if (!sync || (sound === "separate" && !sync.soundId)) throw conflict("no_separate_sound");
+    if (!sync || syncVersion !== (sync.version ?? file.fileId) || file.stage === "pair" && !file.hold) throw conflict("sync_changed");
+    if (sound === "separate" && !sync.soundId) throw conflict("no_separate_sound");
     if (["check", "prepare", "prepare_preview"].includes(file.stage) || file.stage === "pair" && file.hold?.state !== "check_sync") throw conflict("not_ready");
     if (!Number.isSafeInteger(nudgeFrames) || Math.abs(nudgeFrames) > MAX_NUDGE_FRAMES) throw new PresenterImportError("invalid_request", 400);
     if (sound === "separate" && sync.offsetMs === null) throw conflict("no_measured_offset");
-    const next: Sync = { ...sync, confirmed: true, useCameraSound: sound === "camera", nudgeFrames };
+    const next: Sync = { ...sync, version: randomUUID(), confirmed: true, useCameraSound: sound === "camera", nudgeFrames };
     const analysed = file.analysed?.soundId === soundInUse(next) ? file.analysed : null;
     if (analysed?.soundId && !nudgedAnalysis(this.analysis(projectId, file), nudgeFrames - analysed.nudgeFrames, analysed.coversMs)) {
       throw conflict("nudge_out_of_range");
@@ -471,9 +511,20 @@ export class PresenterImport {
     this.start();
   }
 
+  /** Pending files provide no evidence of which sentences were recorded. */
+  coverage(projectId: string): { attention: number; pending: boolean } {
+    if (this.damaged.has(projectId)) return { attention: 1, pending: true };
+    const files = (this.lists.get(projectId)?.files ?? []).filter(file => !file.published && !file.resolution &&
+      file.stage !== "done" && file.hold?.state !== "unused_sound");
+    return { pending: files.length > 0, attention: files.filter(file =>
+      file.hold?.state === "cant_read" || file.hold?.state === "failed" ||
+        file.hold?.state === "not_matched" || file.hold?.state === "check_sync").length };
+  }
+
   /** What the page may know: names and progress, never where a file is. */
   async view(projectId: string) {
-    const files = [...this.list(projectId).files];
+    const allFiles = this.list(projectId).files;
+    const files = allFiles.filter(file => file.resolution !== "removed");
     const available = new Map<ImportFile, boolean>();
     for (const file of files) available.set(file, await this.originalAvailable(file));
     const running = this.running?.projectId === projectId ? this.running : undefined;
@@ -491,6 +542,7 @@ export class PresenterImport {
     return {
       schemaVersion: "presenter-import-view/v1" as const,
       canChooseFiles: this.config.chooseFiles !== undefined,
+      busy: running !== undefined,
       /** Recordings still being checked are not counted yet, so this can grow. */
       remainingMs: estimates.reduce<number>((sum, value) => sum + (value ?? 0), 0),
       remainingBasis: timed.length ? "this_project" as const : "earlier_measurement" as const,
@@ -498,16 +550,18 @@ export class PresenterImport {
         const active = running?.file === file && !file.hold;
         return {
           fileId: file.fileId, name: file.name, kind: file.facts?.kind ?? null, role: file.role,
-          status: file.hold?.state ?? (active ? ({ check: "checking", prepare: "preparing", prepare_preview: "preparing", pair: "lining_up_sound",
+          status: file.resolution === "kept" ? "kept" as const : file.hold?.state ?? (active ? ({ check: "checking", prepare: "preparing", prepare_preview: "preparing", pair: "lining_up_sound",
             find: "finding_takes", publish: "publishing", done: "done" } as const)[file.stage]
             : file.stage === "done" ? "done" : "waiting"),
           reason: file.hold?.reason ?? null,
+          working: active || canAdvance(file),
           progress: active ? running.step : null,
           remainingMs: estimates[index]!,
           durationMs: file.facts?.durationMs ?? null, shotOn: file.facts?.shotOn ?? null, shotAt: file.facts?.shotAt ?? null,
           available: available.get(file)!,
-          sync: file.sync && { state: file.sync.state, confirmed: file.sync.confirmed, useCameraSound: file.sync.useCameraSound,
-            soundFileId: file.sync.soundId, soundName: files.find((other) => other.fileId === file.sync!.soundId)?.name ?? null,
+          sync: file.sync && { version: file.sync.version ?? file.fileId, state: file.sync.state,
+            confirmed: file.sync.confirmed, useCameraSound: file.sync.useCameraSound,
+            soundFileId: file.sync.soundId, soundName: allFiles.find((other) => other.fileId === file.sync!.soundId)?.name ?? null,
             offsetMs: file.sync.offsetMs, nudgeFrames: file.sync.nudgeFrames, frameRate: file.sync.frameRate },
           previewProblem: file.previewProblem, published: file.published,
         };
@@ -584,9 +638,9 @@ export class PresenterImport {
     return list;
   }
 
-  private file(projectId: string, fileId: string): ImportFile {
+  private file(projectId: string, fileId: string, includeResolved = false): ImportFile {
     const found = this.list(projectId).files.find((file) => file.fileId === fileId);
-    if (!found) throw new PresenterImportError("not_found", 404);
+    if (!found || (!includeResolved && found.resolution)) throw new PresenterImportError("not_found", 404);
     return found;
   }
 
@@ -641,18 +695,18 @@ export class PresenterImport {
   private next(): { projectId: string; file: ImportFile } | undefined {
     for (const projectId of this.lists.keys()) this.settleSounds(projectId);
     const ready = [...this.lists].flatMap(([projectId, { files }]) => files
-      .filter((file) => !file.hold && file.stage !== "done" && !(file.stage === "pair" && file.facts?.kind === "sound"))
+      .filter(canAdvance)
       .map((file) => ({ projectId, file })));
     return ready.find(({ file }) => file.stage === "check") ?? ready[0];
   }
 
   /** Decide what each sound file is, once the clips chosen with it have settled. */
   private settleSounds(projectId: string): void {
-    const { files } = this.list(projectId);
+    const files = this.list(projectId).files.filter(file => !file.resolution);
     let changed = false;
     for (const sound of files) {
       if (sound.facts?.kind !== "sound" || sound.stage !== "pair" || (sound.hold && sound.hold.state !== "unused_sound")) continue;
-      const others = files.filter((file) => file.facts?.kind !== "sound" && chosenTogether(file, sound));
+      const others = files.filter((file) => file.facts?.kind !== "sound" && (file.pairSoundId === sound.fileId || chosenTogether(file, sound)));
       if (files.some((file) => file.sync && soundInUse(file.sync) === sound.fileId)) {
         Object.assign(sound, { role: "separate_sound", stage: "done", hold: null });
       } else if (sound.hold || files.some((file) => !file.hold && !file.facts) || // It may turn out to be sound too.
@@ -721,6 +775,9 @@ export class PresenterImport {
       await this.step<Facts>(projectId, file, { action: "check" });
     const facts: Facts = { sha256, byteSize, kind, durationMs, videoStream, audioStream, shotOn, shotAt };
     const list = this.list(projectId);
+    if (kind !== "sound" && list.files.some((clip) => clip.pairSoundId === file.fileId && !clip.hold && clip.stage === "pair")) {
+      throw new StepRefused("not_separate_sound");
+    }
     const same = list.files.find((other) => other !== file && other.facts?.sha256 === sha256);
     if (same) {
       // The same bytes are one recording, whatever the copy is called. Use the copy
@@ -729,6 +786,8 @@ export class PresenterImport {
         Object.assign(same, { path: file.path, size: before!.size, mtimeMs: before!.mtimeMs });
       }
       same.pickIds.push(...file.pickIds);
+      for (const clip of list.files) if (clip.pairSoundId === file.fileId) clip.pairSoundId = same.fileId;
+      if (same.resolution === "removed") delete same.resolution;
       if (same.hold && RETRYABLE.includes(same.hold.state)) this.restart(same, file.by);
       list.files.splice(list.files.indexOf(file), 1);
       rmSync(join(this.root, projectId, file.fileId), { recursive: true, force: true }); // Only our own notes.
@@ -747,18 +806,18 @@ export class PresenterImport {
 
   private async pair(projectId: string, file: ImportFile): Promise<void> {
     const { files } = this.list(projectId);
-    const gone = (other: ImportFile) => ["cancelled", "cant_read"].includes(other.hold?.state ?? "");
+    const gone = (other: ImportFile) => Boolean(other.resolution) || ["cancelled", "cant_read"].includes(other.hold?.state ?? "");
     const sounds = files.filter((other) => other.facts?.kind === "sound" && !gone(other) &&
-      (file.allSounds || chosenTogether(other, file)));
+      (file.pairSoundId ? other.fileId === file.pairSoundId : file.allSounds || chosenTogether(other, file)));
     const found = await this.step<Omit<Sync, "confirmed" | "useCameraSound" | "nudgeFrames"> & { unreadableSoundIds: string[] }>(
       projectId, file, { action: "pair", sounds: sounds.map(({ fileId, path }) => ({ fileId, path })) });
     for (const sound of sounds) {
       if (found.unreadableSoundIds.includes(sound.fileId)) sound.hold = { state: "cant_read", reason: "unreadable" };
     }
-    file.sync = { state: found.state, soundId: found.soundId, offsetMs: found.offsetMs, reason: found.reason,
+    file.sync = { version: randomUUID(), state: found.state, soundId: found.soundId, offsetMs: found.offsetMs, reason: found.reason,
       frameRate: found.frameRate, confirmed: false, useCameraSound: false, nudgeFrames: 0 };
-    if (found.state === "not_needed" && files.some((other) => gone(other) && chosenTogether(other, file) &&
-        (other.facts ? other.facts.kind === "sound" : SOUND_NAME.test(other.name)))) {
+    if (found.state === "not_needed" && (file.pairSoundId || files.some((other) => !other.resolution && gone(other) &&
+        chosenTogether(other, file) && (other.facts ? other.facts.kind === "sound" : SOUND_NAME.test(other.name))))) {
       // Sound was chosen with this clip but could not be compared. Never settle for
       // the camera's sound without saying so.
       file.sync.state = "unsure";
@@ -774,7 +833,7 @@ export class PresenterImport {
   private async find(projectId: string, file: ImportFile): Promise<void> {
     const { sha256, kind, shotOn, shotAt } = file.facts!, folder = this.folder(projectId, file);
     const soundId = file.sync && soundInUse(file.sync), nudgeFrames = file.sync?.nudgeFrames ?? 0;
-    const separate = soundId === null ? undefined : this.file(projectId, soundId);
+    const separate = soundId === null ? undefined : this.file(projectId, soundId, true);
     const offsetMs = separate ? offsetInUse(file.sync!) : 0, measuredMs = file.sync?.offsetMs ?? null;
     const coversMs = separate ? [Math.max(0, -offsetMs),
       Math.min(file.facts!.durationMs, separate.facts!.durationMs - offsetMs)] as [number, number] : null;
@@ -815,7 +874,7 @@ export class PresenterImport {
       if (!nudged) throw new StepRefused("nudge_out_of_range");
       analysis = withFacts(nudged, { sync: { state: "paired", offsetMs: offsetInUse(sync) } });
     } else if (sync?.useCameraSound && sync.state === "paired") {
-      const { name, facts } = this.file(projectId, sync.soundId!);
+      const { name, facts } = this.file(projectId, sync.soundId!, true);
       const separateSound: MediaFile = { name, sha256: facts!.sha256, byteSize: facts!.byteSize };
       analysis = withFacts(analysis, { separateSound, sync: { state: "own_sound", offsetMs: null } });
     }
@@ -844,6 +903,11 @@ class StepRefused extends Error {
 }
 
 const chosenTogether = (a: ImportFile, b: ImportFile) => a.pickIds.some((pickId) => b.pickIds.includes(pickId));
+
+/** Separate sound at the pairing stage waits for the clips rather than running its own step. */
+function canAdvance(file: ImportFile): boolean {
+  return !file.hold && file.stage !== "done" && !(file.stage === "pair" && file.facts?.kind === "sound");
+}
 
 /** The separate sound this clip plays, or null for its own. */
 const soundInUse = (sync: Sync): string | null =>
@@ -883,7 +947,7 @@ async function verifyOriginal(path: string, sha256: string, key: string): Promis
 // --- Routes ------------------------------------------------------------------
 
 const ID = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
-const ROUTE = new RegExp(`^/projects/(${ID})/presenter-import(?:/(choose|cancel)|/files/(${ID})/(retry|cancel|pair|sync|use-as-recording))?$`, "u");
+const ROUTE = new RegExp(`^/projects/(${ID})/presenter-import(?:/(choose|cancel)|/files/(${ID})/(choose|retry|cancel|pair|sync|use-as-recording|remove|keep))?$`, "u");
 
 function route(path: string, method: string) {
   const match = ROUTE.exec(path);
@@ -901,11 +965,12 @@ export function isPresenterImportRoute(path: string, method: string): boolean {
 const reply = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
 
-async function syncBody(request: Request): Promise<{ sound: "separate" | "camera"; nudgeFrames: number }> {
+async function syncBody(request: Request): Promise<{ sound: "separate" | "camera"; nudgeFrames: number; syncVersion: string }> {
   const body: unknown = await request.json().catch(() => null);
-  if (body && typeof body === "object" && Object.keys(body).sort().join() === "nudgeFrames,sound") {
-    const { sound, nudgeFrames } = body as Record<string, unknown>;
-    if ((sound === "separate" || sound === "camera") && typeof nudgeFrames === "number") return { sound, nudgeFrames };
+  if (body && typeof body === "object" && Object.keys(body).sort().join() === "nudgeFrames,sound,syncVersion") {
+    const { sound, nudgeFrames, syncVersion } = body as Record<string, unknown>;
+    if ((sound === "separate" || sound === "camera") && typeof nudgeFrames === "number" &&
+      typeof syncVersion === "string" && UUID.test(syncVersion)) return { sound, nudgeFrames, syncVersion };
   }
   throw new PresenterImportError("invalid_request", 400);
 }
@@ -926,16 +991,17 @@ export function createPresenterImportHandler(auth: ProjectAuthorizationService, 
         throw new PresenterImportError("invalid_request", 400);
       }
       let chosen: Awaited<ReturnType<PresenterImport["choose"]>> | undefined;
-      if (action === "choose") chosen = await imports.choose(projectId, principal, request.signal, allowed);
+      if (action === "choose") chosen = await imports.choose(projectId, principal, request.signal, allowed, fileId);
       else if (action === "cancel") imports.cancel(projectId, fileId);
       else if (action === "retry") imports.retry(projectId, fileId!, principal);
       else if (action === "pair") imports.pairAgain(projectId, fileId!, principal);
       else if (action === "sync") imports.setSync(projectId, fileId!, principal, await syncBody(request));
       else if (action === "use-as-recording") imports.useAsRecording(projectId, fileId!, principal);
+      else if (action === "remove" || action === "keep") imports.resolveStopped(projectId, fileId!, action === "remove" ? "removed" : "kept");
       return reply(200, { ...await imports.view(projectId), ...(chosen && { chosen }) });
     } catch (error) {
       if (error instanceof PresenterImportError || error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
-      return reply(503, { error: "presenter_import_unavailable" });
+      return reply(503, { error: "presenter_import_failed" });
     }
   };
 }
