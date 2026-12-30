@@ -218,6 +218,27 @@ it("never removes the other person's words with Undo or Redo, however the row ca
   });
 }, 90_000);
 
+it("#2501 refuses Undo Join when a collaborator has continued the joined paragraph", async () => {
+  await studio(["first row", "second row"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(a, rows[1]!, 0);
+    await a.keyboard.press("Backspace");
+    const joined = "first row\nsecond row";
+    await shows(b, [joined]);
+    await caret(b, rows[0]!, joined.length);
+    await b.keyboard.type(". BELL-76.");
+    const kept = [joined + ". BELL-76."];
+    await shows(a, kept);
+    await expect.poll(() => savedTexts(h)).toEqual(kept);
+    await a.keyboard.press("ControlOrMeta+z");
+    await shows(a, kept);
+    await expect.poll(() => status(a)).toBe("Undo Join to previous row could not be applied because the affected edit changed.");
+    await shows(b, kept);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.activeDraft.blocks).toMatchObject([{ id: rows[0], text: kept[0] }]);
+  });
+}, 90_000);
+
 it.each(["Undo", "Redo"])("#2501 %s protects a collaborator's words in Stash", async direction => {
   await studio(["first row", "second row"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
