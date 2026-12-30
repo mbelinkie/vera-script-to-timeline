@@ -406,33 +406,6 @@
       ]
     },
     {
-      "id": "stash.attachment-preview-thumb",
-      "area": "library",
-      "control": "Open a note's attached footage from its picture",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.attachment-preview-title",
-      "area": "library",
-      "control": "Open a note's attached footage from its title",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.clip-open",
-      "area": "library",
-      "control": "Open a Stash clip from its picture or title",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
       "id": "settings.paid.narration",
       "area": "header-settings",
       "control": "Narration spending policy",

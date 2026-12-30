@@ -102,7 +102,7 @@ export class PreviewNarration {
   }
 
   /** The plan as it can be heard now. Missing computer speech is started, from `fromRowId` onward first. */
-  async plan(base: PreviewPlanBase, fromRowId?: string): Promise<PreviewSpeech> {
+  async plan(base: PreviewPlanBase, fromRowId?: string, cachedOnly = false): Promise<PreviewSpeech> {
     const { document } = base; const { projectId } = document;
     const input: PreviewPlanInputV2 = { ...base, ...await this.generated(document) };
     const plan = buildPreviewPlanV2(input);
@@ -112,6 +112,7 @@ export class PreviewNarration {
     const blocks = new Map(document.activeDraft.blocks.map((block) => [block.id, block]));
     const ready: PreviewComputerVoiceV2[] = []; const missing: (Job & { row: number })[] = []; const inUse = new Set<string>();
     for (const [row, { rowId, voice, words }] of plan.rows.entries()) {
+      if (cachedOnly && rowId !== fromRowId) continue;
       if (voice !== "silent" || !words.length) continue;
       const block = blocks.get(rowId) as NarrationBlockV2;
       const text = this.spoken(block);
@@ -122,6 +123,7 @@ export class PreviewNarration {
       if (durationSamples) ready.push({ blockId: rowId, textHash: `sha256:${sha256(block.text)}`, audioId: key, durationSamples, sampleRate: PREVIEW_VOICE_SAMPLE_RATE });
       else if ((this.failed.get(key) ?? 0) <= Date.now()) missing.push({ projectId, key, text, row });
     }
+    if (cachedOnly) return { plan: ready.length ? buildPreviewPlanV2({ ...input, computerVoice: ready }) : plan, preparing: 0 };
     this.inUse = inUse;
     // Playback runs forward: rows from the playhead on, then earlier ones, nearest first.
     const from = Math.max(0, plan.rows.findIndex((row) => row.rowId === fromRowId));
