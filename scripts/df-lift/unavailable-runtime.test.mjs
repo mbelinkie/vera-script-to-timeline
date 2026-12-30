@@ -168,7 +168,8 @@ test("catalog controls are contextual only on a host without the catalog client"
     ["description", "TEXTAREA", {}], ["join-policy", "INPUT", {type: "checkbox"}],
     ["ownership", "BUTTON", {type: "button"}],
     ["paid-transcription", "SELECT", {}, "svc-asr"], ["paid-translation", "SELECT", {}, "svc-mt"],
-    ["monthly-limit", "INPUT", {type: "radio"}], ["no-limit", "INPUT", {type: "radio"}]
+    ["monthly-limit", "INPUT", {type: "radio"}], ["no-limit", "INPUT", {type: "radio"}],
+    ["source-captions", "INPUT", {type: "checkbox"}]
   ]) {
     const id = "settings.catalog." + name + ".no-client";
     const declared = {...manifest, unavailableConditions: {[id]: ["catalog-" + name + ".js#mount"]}};

@@ -150,7 +150,7 @@ export function createEdits({ document, status, remount }) {
   let notice = () => "";
   let receiptSequence = 0;
   const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
-  async function actionReceipt(owner, sequence, result, message, loggedClip = false) {
+  async function actionReceipt(owner, sequence, result, message, loggedClip = false, addNote) {
     await owner.settled();
     if (owner !== writer || sequence !== receiptSequence) return;
     const state = owner.read();
@@ -161,7 +161,7 @@ export function createEdits({ document, status, remount }) {
       publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
         state.message || result.message || "The action could not be completed." });
     } else {
-      publish({ kind: "action", message, undoToken: result.undoToken });
+      publish({ kind: "action", message, undoToken: result.undoToken, ...(addNote && { addNote }) });
     }
   }
   const notify = () => {
@@ -374,6 +374,21 @@ export function createEdits({ document, status, remount }) {
     get live() { return !!writer?.live; },
     get request() { return writer?.request; },
     settledHead: () => writer?.settledHead?.(),
+    async refreshPresenterHead() {
+      const owner = writer;
+      const head = await owner?.refreshPresenterHead();
+      if (head && owner === writer && !owner.live) await redraw();
+      return owner === writer ? head : null;
+    },
+    async presenterChoice(basis, command, label, { message = label + " saved.", addNote } = {}) {
+      const owner = writer;
+      if (!owner?.read().writable) return { ok: false };
+      const sequence = ++receiptSequence;
+      const result = await owner.presenterChoice(basis, command, label);
+      if (result.ok && owner === writer) await redraw();
+      await actionReceipt(owner, sequence, result, message, false, addNote);
+      return result;
+    },
     setScriptLock: on => writer?.setScriptLock?.(on) ?? Promise.resolve(false),
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
@@ -446,7 +461,7 @@ export function createEdits({ document, status, remount }) {
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
-    retrySave(kind = "write") {
+    async retrySave(kind = "write") {
       const owner = writer;
       const state = owner?.read();
       if (kind === "draft-read") {
@@ -454,7 +469,8 @@ export function createEdits({ document, status, remount }) {
         return owner.retryRestoreDraftLoad();
       }
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
-      return owner.retry();
+      const result = await owner.retry();
+      if (owner === writer && result?.redraw) await redraw();
     },
     resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
     cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
@@ -757,6 +773,10 @@ export function createEdits({ document, status, remount }) {
     },
     /** #1853: mount-owned exact divider actions; blur must not remount the
      * old rows before the queued command has a chance to resolve. */
+    transitionContext(capture, current = () => true) {
+      const owner = writer;
+      return owner?.transitionContext(capture, () => writer === owner && current()) ?? Promise.resolve(null);
+    },
     async gapAction(capture, kind, options = {}) {
       const owner = writer, sequence = ++receiptSequence;
       const current = () => writer === owner && (options.current?.() ?? true);
@@ -767,11 +787,12 @@ export function createEdits({ document, status, remount }) {
       }
       const release = edits.holdBlurRefresh();
       try {
-        const result = await owner.gapAction(capture, kind, { current });
+        const result = await owner.gapAction(capture, kind, { ...options, current });
         if (writer !== owner) return result;
         if ((result.ok || result.committed) && current()) await redraw(result.focus, undefined, owner);
         if (writer === owner) await actionReceipt(owner, sequence, result,
-          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." : "Transition removed.");
+          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." :
+            kind === "edit_row_transition" ? "Transition edited." : "Transition removed.");
         return result;
       } finally {
         if (writer === owner) await release();
@@ -802,6 +823,13 @@ export function createEdits({ document, status, remount }) {
       if (!edits.writable) return { ok: false };
       const result = await writer.placement(intent, label, { undoFocus, redoFocus: after });
       if (result.ok) await redraw(result.focus);
+      return result;
+    },
+    async restoreCue(intent, updates, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer;
+      const result = await owner.restoreCue(intent, updates, label, { undoFocus, redoFocus: after });
+      if (writer === owner && (result.ok || result.committed)) await redraw(result.focus);
       return result;
     },
     /** #2229: the same, with the Research ranges the writer chose for the item, saved as one step. */
@@ -1234,11 +1262,13 @@ export function mountHistoryBlur(document, edits) {
 export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
-    if (document.querySelector?.("#next-presenter-takes")) return;
+    if (document.querySelector?.("#next-presenter-takes") && !edits.writable) return;
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;
-    const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
+    // The shortlist checkbox saves to script history, just like a sentence button.
+    const field = target?.closest?.("input:not(.takes-tick[type=checkbox]), textarea, select") ||
+      (target?.isContentEditable && !editableProse(target));
     // The hidden input that holds typing during a remount is the controller's own, not another field.
     if (field && !edits.writingTarget(target)) return;
     event.preventDefault();

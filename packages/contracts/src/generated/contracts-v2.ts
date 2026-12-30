@@ -1952,6 +1952,7 @@ export interface RowStashBundleV2 {
   ];
   supportingItems: SupportingItemV2[];
   originalGap?: RowGapV2;
+  originalVisualCue?: OriginalVisualCueV2;
   /**
    * Historical next section heading immediately after the original last parked row.
    */
@@ -1964,6 +1965,34 @@ export interface RowGapV2 {
   sectionId: string | null;
   afterRowId: string | null;
   beforeRowId: string | null;
+}
+/**
+ * Historical spoken-word coverage of a single stashed visual; references may become stale.
+ */
+export interface OriginalVisualCueV2 {
+  rowId: string;
+  sectionId: string | null;
+  startTokenId: string;
+  endTokenId: string;
+  /**
+   * @minItems 1
+   */
+  tokenIds: [string, ...string[]];
+  /**
+   * Exact historical On Camera intervals inside this visual; Stash may coalesce those passages into ordinary camera coverage.
+   *
+   * @minItems 1
+   */
+  cameraCutaways?: [
+    {
+      startTokenId: string;
+      endTokenId: string;
+    },
+    ...{
+      startTokenId: string;
+      endTokenId: string;
+    }[],
+  ];
 }
 export interface StashSectionV2 {
   id: string;

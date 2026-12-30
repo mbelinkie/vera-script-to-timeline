@@ -5,7 +5,10 @@ import type {
   CatalogueRecording, NarrationBlockV2, PresenterAnalysisV1, PresenterCutV2, PresenterReadingChoiceV2,
   PresenterReadingRecordV1, PublishedReading, ScriptDocumentV2, ScriptSentence,
 } from "./generated/contracts-v2.js";
-import { presenterCutAppliesV2, presenterRunTokenIdsV2, presenterWordChoicesV2 } from "./presenter-choices.js";
+import {
+  applyPresenterChoicesV2, presenterCutAppliesV2, presenterRunTokenIdsV2, presenterWordChoicesV2,
+  type PresenterChoicesCommandV2,
+} from "./presenter-choices.js";
 import {
   matchPresenterSentence, presenterScript, sameSpokenWords, spokenWords,
   type PresenterReadingUse, type PresenterReadingWord, type PresenterScript, type PresenterSentence,
@@ -40,6 +43,8 @@ export interface PresenterTakes {
    * analysis; giving every chosen one also shows which of them were read in one go.
    */
   records?: readonly PresenterReadingRecordV1[];
+  /** Stable catalogue details for saved takes outside the latest analysis. */
+  retainedTakes?: readonly { takeId: string; number: number; recordingId: string }[];
 }
 
 export interface PresenterEditOptions {
@@ -207,6 +212,8 @@ export interface PresenterRowResult {
 export interface PresenterTimingIssue {
   rowId: string;
   sentence: number;
+  /** First word of this use of the reading. */
+  startTokenId: string;
   takeNumber: number | null;
   readingId: string;
   choiceIds: string[];
@@ -217,6 +224,8 @@ export interface PresenterTimingIssue {
 }
 
 export interface PresenterToFix {
+  /** Anchored to the words of the warning across sentence renumbering. */
+  id: string;
   kind: "missing" | "no_take_chosen" | "jump_cut" | "uncertain_timing";
   rowId: string;
   /** For a jump cut, the sentence it leads into. */
@@ -242,6 +251,20 @@ export interface PresenterSuggestion {
   wholeRow: { takeId: string; takeNumber: number } | null;
   /** For undecided sentences only. */
   uses: PresenterSuggestedUse[];
+}
+
+export type PresenterChoiceScope = { rowId: string } & (
+  { takeId: string; from: number; to: number } | { takeId?: undefined });
+
+export type PresenterChoiceOption =
+  | { command: PresenterChoicesCommandV2 }
+  | { reason: "no_measured_time" };
+
+export interface PresenterChoiceOptions {
+  use?: PresenterChoiceOption | undefined;
+  whole?: PresenterChoiceOption | undefined;
+  clear?: PresenterChoiceOption | undefined;
+  suggested?: PresenterChoiceOption | undefined;
 }
 
 export interface PresenterEditResult {
@@ -341,6 +364,7 @@ interface Catalogue {
   candidates: Take[];
   /** A sound-only take and the clip take that represents it in the row. */
   pairedTakeIds: ReadonlyMap<string, string>;
+  retainedTakes: ReadonlyMap<string, NonNullable<PresenterTakes["retainedTakes"]>[number]>;
   anyTakes: boolean;
   anyUnsettled: boolean;
 }
@@ -386,11 +410,11 @@ function inShootOrder(recordings: readonly CatalogueRecording[]): CatalogueRecor
   return imported.map((item) => item.shotOn === null ? item : dated.shift()!);
 }
 
-function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes, pairedOnly = false): Catalogue {
+function readCatalogue({ recordings, analyses, records = [], retainedTakes = [] }: PresenterTakes, pairedOnly = false): Catalogue {
   const facts = new Map(recordings.map((recording) => [recording.recordingId, recording]));
   const byId = new Map(analyses.map((analysis) => [analysis.analysisId, analysis]));
   const readings = new Map<string, Reading>();
-  const numbers = new Map(analyses.flatMap((analysis) => analysis.takes).map((take) => [take.takeId, take.number]));
+  const numbers = new Map([...retainedTakes, ...analyses.flatMap((analysis) => analysis.takes)].map((take) => [take.takeId, take.number]));
   const add = (analysisId: string, recordingId: string, takeId: string, sentence: ScriptSentence, evidence: PublishedReading): Reading => {
     const recording = facts.get(recordingId);
     if (!recording) throw new RangeError(`Recording ${recordingId} is not in the catalogue that was passed in.`);
@@ -446,8 +470,12 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes, p
     if (clip) pairedTakeIds.set(take.takeId, clip.take.takeId);
   }
   const candidates = takes.filter((take) => !pairedTakeIds.has(take.takeId));
-  return { readings, takes, candidates, pairedTakeIds, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+  return { readings, takes, candidates, pairedTakeIds, anyTakes,
+    retainedTakes: new Map(retainedTakes.map(take => [take.takeId, take])),
+    anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
 }
+
+const listedTakeId = (catalogue: Catalogue, takeId: string) => catalogue.pairedTakeIds.get(takeId) ?? takeId;
 
 /** The displayed take ID for each sound-only take represented by a paired clip. */
 export function presenterPairedTakeIds(takes: PresenterTakes): ReadonlyMap<string, string> {
@@ -855,7 +883,7 @@ function suggestSentences(
   return result;
 }
 
-function suggestedUses(line: Line, { read }: Suggested): PresenterSuggestedUse[] {
+function usesOf(line: Line, read: Read): PresenterSuggestedUse[] {
   const { words } = line.sentence;
   const here = new Set(words.map((word) => word.wordId));
   const spans = read.spans.map((span) => ({ ...span, tokenAt: span.reading.words.map((word) => here.has(word.wordId) ? word.wordId : null) }));
@@ -865,6 +893,18 @@ function suggestedUses(line: Line, { read }: Suggested): PresenterSuggestedUse[]
     startTokenId: words[starts[index]!]!.wordId, endTokenId: words[(starts[index + 1] ?? words.length) - 1]!.wordId,
     wordIds: tokenAt.slice(from, to + 1),
   }));
+}
+
+function presenterUseCommand(
+  rowId: string, uses: readonly PresenterSuggestedUse[], chosenBy: "editor" | "suggestion", newId: () => string,
+): PresenterChoicesCommandV2 {
+  const readings = uses.map(({ startTokenId, endTokenId, readingId, from, to, wordIds }) => ({
+    kind: "use_reading" as const, rowId, id: newId(), words: { startTokenId, endTokenId }, readingId, from, to, wordIds, chosenBy,
+  }));
+  const shortlist = [...new Set(uses.map(use => use.takeId))].map(takeId => ({
+    kind: "set_shortlist" as const, rowId, takeId, shortlisted: true,
+  }));
+  return { kind: "edit_presenter_choices", changes: [...readings, ...shortlist] };
 }
 
 // ---- what plays ------------------------------------------------------------
@@ -1042,7 +1082,8 @@ function timingOf(stretches: readonly Stretch[], cuts: readonly (PresenterCut | 
       const [leading, trailing] = [cuts[index], cuts[index + 1]].map((item) => item?.canFlag ? item : null);
       const cut = opens || !closes ? leading ?? trailing : trailing ?? leading;
       return [{
-        rowId: piece.rowId, sentence: piece.sentence, takeNumber: piece.reading.takeNumber, readingId: piece.reading.id,
+        rowId: piece.rowId, sentence: piece.sentence, startTokenId: parts[0]!.startTokenId,
+        takeNumber: piece.reading.takeNumber, readingId: piece.reading.id,
         choiceIds: [...new Set(parts.map((part) => part.choice.id))], reasons: [...new Set(found.map(({ reason }) => reason))], cut: cut?.at ?? null,
         settled: found.every((item) => item.piece.choice.timingAccepted) ? "accepted" : cut?.flag?.clearedTiming ? "flagged" : null,
       }];
@@ -1100,16 +1141,22 @@ function stripOf(lines: readonly Line[], gaps: ReadonlyMap<Line, Gap>, cuts: rea
 
 function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Catalogue): PresenterRowResult["takes"] {
   const words = new Set(row.tokens.map((token) => token.id));
-  const listedId = (takeId: string) => catalogue.pairedTakeIds.get(takeId) ?? takeId;
+  const listedId = (takeId: string) => listedTakeId(catalogue, takeId);
   const shortlist = new Set((row.presenterShortlist ?? []).map((take) => listedId(take.id)));
   const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => listedId(piece.reading.takeId) === takeId) ? [line.number] : []);
   const found = catalogue.candidates.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
   const known = new Set(found.map((take) => take.takeId));
-  // A take in use is listed even when it can't be suggested, such as one from an older analysis.
-  const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [reading.takeId, reading]));
+  // Older picks and shortlist ticks stay visible even when the latest analysis omits their take.
+  const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [listedId(reading.takeId), {
+    number: reading.takeNumber, recordingId: reading.recordingId,
+  }]));
+  for (const takeId of shortlist) {
+    const take = catalogue.retainedTakes.get(takeId);
+    if (take) older.set(takeId, take);
+  }
   return [
-    ...[...older].filter(([takeId]) => !known.has(listedId(takeId))).map(([takeId, reading]) => ({
-      takeId, number: reading.takeNumber, recordingId: reading.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
+    ...[...older].filter(([takeId]) => !known.has(takeId)).map(([takeId, take]) => ({
+      takeId, number: take.number, recordingId: take.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
     })),
     ...found.map((take) => ({
       takeId: take.takeId, number: take.number, recordingId: take.recordingId,
@@ -1122,6 +1169,72 @@ function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Ca
 /** The current edit, what needs fixing in it, and VERA's suggested takes. */
 export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes, options: PresenterEditOptions = {}): PresenterEditResult {
   return editFromCatalogue(document, readCatalogue(takes), options);
+}
+
+/** Evaluate the cuts of the proposed edit, including the far side of a join.
+ * Sentence timing on its own cannot tell whether a range runs straight through. */
+export function presenterChoiceOptions(
+  document: ScriptDocumentV2, takes: PresenterTakes, scope: PresenterChoiceScope, newId: () => string,
+): PresenterChoiceOptions {
+  const { rowId, takeId } = scope;
+  const catalogue = readCatalogue(takes);
+  const before = readScript(document, catalogue);
+  const mine = before.lines.filter(line => line.row.id === rowId);
+  const existing = unmeasuredEdges(document, before);
+  const listedId = (id: string) => listedTakeId(catalogue, id);
+  const listed = new Set(mine[0]?.row.presenterShortlist?.map(take => listedId(take.id)));
+  const inUseIds = new Set(mine.flatMap(line => line.pieces?.map(piece => piece.reading.takeId) ?? []));
+  const option = (command: PresenterChoicesCommandV2): PresenterChoiceOption | undefined => {
+    // Older choices may be in use without an explicit tick. Keep their place in the Shortlist.
+    const includes = new Set(command.changes.flatMap(change => change.kind === "set_shortlist" ? [listedId(change.takeId)] : []));
+    for (const takeId of inUseIds) if (!listed.has(listedId(takeId)) && !includes.has(listedId(takeId))) {
+      command.changes.push({ kind: "set_shortlist", rowId, takeId, shortlisted: true });
+      includes.add(listedId(takeId));
+    }
+    const candidate = structuredClone(document);
+    if (applyPresenterChoicesV2(candidate, command, new Set())) return undefined;
+    return [...unmeasuredEdges(candidate, readScript(candidate, catalogue))].some(edge => !existing.has(edge))
+      ? { reason: "no_measured_time" } : { command };
+  };
+  if (takeId === undefined) {
+    const suggested = suggestRow(mine, before.pictures);
+    const uses = mine.flatMap((line, index) => suggested[index] ? usesOf(line, suggested[index].read) : []);
+    return uses.length ? { suggested: option(presenterUseCommand(rowId, uses, "suggestion", newId)) } : {};
+  }
+  const { from, to } = scope;
+  const picked = mine.slice(from - 1, to);
+  if (from < 1 || to < from || picked.length !== to - from + 1) return {};
+  const read = (line: Line) => line.reads.find(item => item.take.takeId === takeId);
+  const uses = (lines: Line[]) => lines.flatMap(line => {
+    const reading = read(line);
+    return reading ? usesOf(line, reading) : [];
+  });
+  const selected = uses(picked);
+  const usesTake = (piece: Piece) => listedId(piece.reading.takeId) === takeId;
+  const inUse = picked.every(line => line.pieces?.some(usesTake));
+  const result: PresenterChoiceOptions = {};
+  const use = (uses: PresenterSuggestedUse[]) => option(presenterUseCommand(rowId, uses, "editor", newId));
+  if (inUse) {
+    result.clear = option({ kind: "edit_presenter_choices", changes: [{
+      kind: "clear_readings", rowId, words: { startTokenId: firstToken(picked[0]!), endTokenId: lastToken(picked.at(-1)!) },
+    }] });
+  }
+  const entirelyInUse = inUse && picked.every(line => line.pieces?.every(usesTake));
+  if (!entirelyInUse && picked.every(line => read(line))) result.use = use(selected);
+  const whole = uses(mine);
+  if (whole.length > selected.length && mine.some(line => read(line) &&
+      !line.pieces?.every(usesTake))) result.whole = use(whole);
+  return result;
+}
+
+function unmeasuredEdges(document: ScriptDocumentV2, { lines, rowsNotRead }: ReadScript): Set<string> {
+  return new Set(unbroken(stretchesOf(lines, betweenRowsOf(document, rowsNotRead))).flatMap(({ pieces }) =>
+    pieces ? (["start", "end"] as const).flatMap(side => {
+      const piece = pieces.at(side === "start" ? 0 : -1)!;
+      return edgeOf(piece, side).cannotCut
+        ? [JSON.stringify([side, piece.rowId, piece.reading.id, side === "start" ? piece.from : piece.to,
+          side === "start" ? piece.startTokenId : piece.endTokenId])] : [];
+    }) : []));
 }
 
 /** The same edit, with access to the exact catalogue evidence used by that edit. */
@@ -1182,7 +1295,7 @@ function editFromCatalogue(
     const mine = lines.filter((line) => line.row === row);
     if (!include(row.id) || mine.length === 0) continue;
     const suggested = suggestRow(mine, pictures);
-    const uses = mine.flatMap((line, index) => suggested[index] ? suggestedUses(line, suggested[index]) : []);
+    const uses = mine.flatMap((line, index) => suggested[index] ? usesOf(line, suggested[index].read) : []);
     if (uses.length > 0) {
       const whole = suggested.find((item) => item?.whole)?.read.take;
       suggestions.push({ rowId: row.id, wholeRow: whole ? { takeId: whole.takeId, takeNumber: whole.number } : null, uses });
@@ -1207,11 +1320,13 @@ function editFromCatalogue(
     const rowCuts = cuts.filter((cut) => cut.rowId === row.id);
     const rowTiming = timing.filter((issue) => issue.rowId === row.id && issue.settled === null);
     for (const line of mine) {
-      const add = (kind: PresenterToFix["kind"]) => toFix.push({ kind, rowId: row.id, sentence: line.number });
-      for (const cut of rowCuts) if (cut.into.sentence === line.number && cut.jumpCut === "warns") add("jump_cut");
+      const add = (kind: PresenterToFix["kind"], tokenId: string) => toFix.push({
+        id: JSON.stringify([kind, row.id, tokenId]), kind, rowId: row.id, sentence: line.number,
+      });
+      for (const cut of rowCuts) if (cut.into.sentence === line.number && cut.jumpCut === "warns") add("jump_cut", cut.at.tokenId);
       const gap = gaps.get(line);
-      if (gap && gap !== "undecided") add(gap);
-      for (const issue of rowTiming) if (issue.sentence === line.number) add("uncertain_timing");
+      if (gap && gap !== "undecided") add(gap, firstToken(line));
+      for (const issue of rowTiming) if (issue.sentence === line.number) add("uncertain_timing", issue.startTokenId);
     }
 
     const rowPickups = (row.presenterPickups ?? []).flatMap((pickup) => {
