@@ -471,9 +471,11 @@ it("#2519 a Research still credit saves, reloads, turns off and undoes once", as
     const blankSlot = blankRow.primaryVisualSequence!.slots[0]!;
     const plainSlot = plainRow.primaryVisualSequence!.slots[0]!;
     if (blankSlot.kind !== "content" || plainSlot.kind !== "content") throw new Error("Missing fixture slot");
-    const { credit: _credit, ...noCredit } = creditStill().researchStill;
+    const { credit, ...noCredit } = creditStill().researchStill;
+    expect(credit).toBe("Synthetic archive");
     blankSlot.payload = { ...creditStill(), researchStill: noCredit };
-    const { researchStill: _research, ...plain } = creditStill();
+    const { researchStill, ...plain } = creditStill();
+    expect(researchStill.credit).toBe("Synthetic archive");
     plainSlot.payload = plain;
     document.activeDraft.blocks.push(blankRow, plainRow);
     expect(validateScriptDocumentV2(document).valid).toBe(true);
