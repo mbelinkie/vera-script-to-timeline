@@ -70,17 +70,54 @@ function parseReport(input: unknown): ProblemReport | null {
     ...(submissionId !== undefined && { submissionId: submissionId.toLowerCase() }) };
 }
 
-export function problemReportsConfigured(config?: ProblemReportConfig): boolean {
-  return Boolean(config?.token);
+function issueRequest(config: ProblemReportConfig, token: string, timeout: number) {
+  return (suffix: string, init: RequestInit) => (config.fetch ?? fetch)(
+    `https://api.github.com/repos/${config.repository || DEFAULT_REPOSITORY}/issues${suffix}`,
+    { ...init,
+      headers: {
+        accept: "application/vnd.github+json",
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "user-agent": "vera-problem-reports",
+        "x-github-api-version": "2022-11-28",
+      },
+      redirect: "error",
+      signal: AbortSignal.timeout(timeout),
+    },
+  );
+}
+
+type IssueRequest = ReturnType<typeof issueRequest>;
+
+async function listIssues(github: IssueRequest, page: number) {
+  const response = await github(`?state=all&per_page=100&page=${page}`, { method: "GET" });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error("Issue listing failed");
+  }
+  const issues = await response.json() as { body?: unknown; pull_request?: unknown }[];
+  if (!Array.isArray(issues)) throw new Error("Issue listing failed");
+  return issues;
+}
+
+export function createProblemReportsReadiness(config?: ProblemReportConfig): () => Promise<boolean> {
+  let probe: { expires: number; ready: Promise<boolean> } | undefined;
+  return async () => {
+    if (!config?.token) return false;
+    const now = Date.now();
+    if (!probe || now >= probe.expires) {
+      // Coalesce asset loads and finish within Research's two-second status request.
+      const github = issueRequest(config, config.token, 1_500);
+      probe = { expires: now + 30_000, ready: listIssues(github, 1).then(() => true, () => false) };
+    }
+    return probe.ready;
+  };
 }
 
 /** Read the repository directly, including closed issues. Search indexing can lag a new issue. */
-async function alreadyFiled(github: (suffix: string, init: RequestInit) => Promise<Response>, marker: string): Promise<boolean> {
+async function alreadyFiled(github: IssueRequest, marker: string): Promise<boolean> {
   for (let page = 1; ; page += 1) {
-    const response = await github(`?state=all&per_page=100&page=${page}`, { method: "GET" });
-    if (!response.ok) throw new Error("Issue listing failed");
-    const issues = await response.json() as { body?: unknown; pull_request?: unknown }[];
-    if (!Array.isArray(issues)) throw new Error("Issue listing failed");
+    const issues = await listIssues(github, page);
     if (issues.some(issue => !issue.pull_request && typeof issue.body === "string" && issue.body.endsWith("\n" + marker))) return true;
     if (issues.length < 100) return false;
   }
@@ -104,6 +141,7 @@ export function createProblemReportHandler(
   // Held in memory: restarting this single-process host resets the allowance.
   let recent: { actorId: string; at: number; marker: string | undefined; sent: boolean }[] = [];
   const inFlight = new Map<string, Promise<boolean>>();
+  const unresolved = new Set<string>();
 
   return async (request) => {
     if (request.method !== "POST") return refuse(404, "not_found", "Not found.");
@@ -162,36 +200,34 @@ export function createProblemReportHandler(
         "```",
         ...(marker ? ["", marker] : []),
       ].join("\n");
-      const github = (suffix: string, init: RequestInit) => (config.fetch ?? fetch)(
-        `https://api.github.com/repos/${config.repository || DEFAULT_REPOSITORY}/issues${suffix}`,
-        { ...init,
-          headers: {
-            accept: "application/vnd.github+json",
-            authorization: `Bearer ${token}`,
-            "content-type": "application/json",
-            "user-agent": "vera-problem-reports",
-            "x-github-api-version": "2022-11-28",
-          },
-          redirect: "error",
-          signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
-        },
-      );
+      const github = issueRequest(config, token, GITHUB_TIMEOUT_MS);
       const delivery = (async () => {
         if (marker) {
           const found = await alreadyFiled(github, marker).catch(() => undefined);
-          if (found === true) return slot.sent = true;
-          if (found === undefined) {
+          if (found === true) {
+            unresolved.delete(marker);
+            return slot.sent = true;
+          }
+          // An empty list cannot tell us whether a disconnected create is still running.
+          if (found === undefined || unresolved.has(marker)) {
             if (!prior) releaseSlot();
             return false;
           }
+          unresolved.add(marker);
         }
         try {
           const answer = await github("", { method: "POST", body: JSON.stringify({
             title: title(report.description), body, labels: ["source:in-app-report", `mode:${report.mode}`],
           }) });
-          if (answer.status === 201) return slot.sent = true;
-          // A 5xx may have happened after creation. Keep its reservation for the retry.
-          if (!prior && (!marker || answer.status < 500)) releaseSlot();
+          if (answer.status === 201) {
+            if (marker) unresolved.delete(marker);
+            return slot.sent = true;
+          }
+          // GitHub refused the create before filing. A timeout or server error is ambiguous.
+          if (!marker || [400, 401, 403, 404, 410, 422, 429].includes(answer.status)) {
+            if (marker) unresolved.delete(marker);
+            releaseSlot();
+          }
         } catch {
           // No answer may mean GitHub filed it. The next try will reconcile it.
         }

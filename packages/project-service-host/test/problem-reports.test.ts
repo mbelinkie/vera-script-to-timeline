@@ -12,11 +12,12 @@ interface FiledIssue { title: string; body: string; labels: string[] }
 /** Stands in for GitHub's create-issue call; nothing leaves the machine. */
 function fakeGitHub() {
   const fake = {
-    status: 201 as number | "unreachable" | "reply lost",
+    status: 201 as number | "unreachable" | "reply lost" | "reply lost before issue visible",
     listingStatus: 200,
     listings: [] as string[],
     clock: Date.parse("2026-12-09T12:00:00Z"),
     issues: [] as FiledIssue[],
+    delayed: [] as FiledIssue[],
     requests: [] as { url: string; authorization: string | null }[],
     config: {} as ProblemReportConfig,
   };
@@ -32,6 +33,10 @@ function fakeGitHub() {
       }
       fake.requests.push({ url: input as string, authorization: new Headers(init?.headers).get("authorization") });
       if (fake.status === "unreachable") return Promise.reject(new Error("unreachable"));
+      if (fake.status === "reply lost before issue visible") {
+        fake.delayed.push(JSON.parse(init?.body as string) as FiledIssue);
+        return Promise.reject(new Error("reply lost"));
+      }
       if (fake.status === 201 || fake.status === "reply lost") fake.issues.push(JSON.parse(init?.body as string) as FiledIssue);
       if (fake.status === "reply lost") return Promise.reject(new Error("reply lost"));
       return Promise.resolve(new Response("{}", { status: fake.status }));
@@ -84,11 +89,32 @@ it("finds a report after GitHub loses the reply, and never reposts it when the l
   } finally { await h.stop(); }
 }, 90_000);
 
-it("files once when the first attempt never reaches GitHub and retries overlap", async () => {
+it("only looks up a disconnected create while GitHub can still file it", async () => {
   const { h, github, send } = await reportFixture();
   try {
     const fields = { submissionId: randomUUID() };
-    github.status = "unreachable";
+    github.status = "reply lost before issue visible";
+    expect((await send("owner", fields)).status).toBe(502);
+    expect(github.delayed).toHaveLength(1);
+    github.status = 201;
+    expect((await send("owner", fields)).status).toBe(502);
+    github.clock += 25 * HOUR_MS;
+    expect((await send("owner", fields)).status).toBe(502);
+    expect(github.listings).toHaveLength(3);
+    expect(github.requests).toHaveLength(1);
+    expect(github.issues).toHaveLength(0);
+    github.issues.push(...github.delayed);
+    expect((await send("owner", fields)).status).toBe(201);
+    expect(github.requests).toHaveLength(1);
+    expect(github.issues).toHaveLength(1);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("files once after GitHub refuses the first create and retries overlap", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const fields = { submissionId: randomUUID() };
+    github.status = 429;
     expect((await send("owner", fields)).status).toBe(502);
     expect(github.issues).toHaveLength(0);
     github.status = 201;

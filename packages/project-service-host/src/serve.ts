@@ -35,7 +35,7 @@ import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type P
 import { createPresenterMediaHandler } from "./presenter-media.js";
 import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
-import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsConfigured, problemReportsFromEnvironment,
+import { createProblemReportHandler, createProblemReportsReadiness, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
 import { HttpMaintenanceDrain, listenQaHttp, presenterAnalysisProject } from "./http.js";
 import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
@@ -545,6 +545,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
+    const problemReportsReady = createProblemReportsReadiness(infrastructure.problemReports);
     const resolveCheck = createResolveCheckHandler(auth, identity, infrastructure.resolveCheck);
     const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
@@ -705,7 +706,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request));
         // Research already probes this signed asset request. Older versions ignore the extra header.
         if (frontDoor && request.method === "GET" && path === "/next/app.js" && response.ok) {
-          response.headers.set("x-vera-problem-reports-configured", String(problemReportsConfigured(infrastructure.problemReports)));
+          response.headers.set("x-vera-problem-reports-configured", String(await problemReportsReady()));
         }
         return response;
       },
