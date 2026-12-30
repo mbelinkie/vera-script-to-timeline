@@ -13,7 +13,7 @@ import { commentPanelView } from "./z45-comments-model.js";
 import { readDiscussions } from "./z58-discussion-state.js";
 import { row2Selected, row2Tab, sidebarPanel } from "./z11-row2-data.js";
 import footage from "./81-z31-footage.region.js";
-import { waitingEdits } from "./waiting-edits.js";
+import { keepRefusedInput, waitingEdits } from "./waiting-edits.js";
 import { createAccountNotices, demotedNotice, otherAccountNotice, savedNotice, unappliedNotice } from "./account-notices.js";
 
 const firstHeadMs = 2_500;
@@ -344,10 +344,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // #1184. `waiting`: this person's edits while the host cannot confirm them, also kept in this
   // browser. `earlier`: what an earlier visit left there. `lostAccess`: unsaved edits of someone who
   // may only read now, offered in the notice. `copyIds`: kept records whose words the page offers to copy.
-  const kept = waitingEdits(access.projectId, access.actorId);
+  const kept = waitingEdits(access.projectId, access.actorId, project.head.document.id);
   const notices = createAccountNotices({ document, frame, ready: () => connected && drawn(), drawing: () => drawing || edits.redrawing });
   let waiting = null, earlier = [], lostAccess = null, keepTimer, handedOver = false, checkingAccount = false, unprovenIds = [];
   const copyIds = new Set();
+  const refusedInput = keepRefusedInput(document, edits, kept, copyIds);
   const unapplied = { failed: new Map(), unconfirmed: new Map() };
 
   // ---- connection ------------------------------------------------------------
@@ -555,7 +556,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   function offerToCopy(items, ids) {
     if (!items.length) { if (ids?.length) void kept.remove(ids).catch(() => {}); return; }
     for (const id of keepToCopy(items, ids)) copyIds.add(id);
-    for (const { text } of items) edits.retain(text);
+    for (const { text } of items) edits.retain(text, true);
   }
   function showLostAccess() {
     if (!lostAccess) return;
@@ -586,7 +587,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     // A lock can arrive before the status for the last saved edit. Wait for that head before ruling it out.
     if (!saved && !writable() && live.status.materialization !== "unstorable" &&
         earlier.some(record => !record.items.length && record.wordlessRows?.length)) return;
-    const records = earlier.filter(record => !record.unapplied);
+    refusedInput.show(earlier);
+    const records = earlier.filter(record => !record.unapplied && !record.refused);
     for (const record of earlier) if (record.unapplied) warnUnapplied(record, record.unapplied);
     earlier = [];
     if (!records.length) return;
@@ -626,7 +628,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (!sent.length) return;
     known = binding.readDocument();
     holdUnsent(start, known);
-    for (const { text } of lost) edits.retain(text);
+    for (const { text } of lost) edits.retain(text, true);
     // Under an ID of its own: the page that kept them may still be open and writing.
     waiting = { ids: [view.crypto.randomUUID(), ...sent], partly: sent.length < records.length, since: 0, reconnected: false, binding, documents: binding.readState().documentsReplaced,
       lost, wordless, items: sent.flatMap(({ items }) => items), counted: sent.every(({ counted }) => counted) };
@@ -673,9 +675,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         if (!await keepWaiting()) return;
         if (edits.hasRetainedInput()) {
           const text = edits.retainedText();
-          // Already kept, unless they were never in the script (a refused key or a composed word).
-          await kept.save({ id: view.crypto.randomUUID(), items: [{ text }], counted: true, copyOnly: true });
-          await kept.remove([...copyIds]);
+          // Consolidate both replay refusals and typed words under the original account.
+          await kept.save({ id: view.crypto.randomUUID(), items: [{ text }], counted: true, copyOnly: true, refused: true });
+          await kept.remove(refusedInput.ids());
           copyIds.clear();
           edits.dropRetained();
         }
@@ -807,7 +809,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (ended || demoted || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
       return { ...status, save: "failed", message: unsent };
-    if (live.status?.materialization === "unstorable") return { ...status, save: "failed", message: unstorable };
+    if (live.status?.materialization === "unstorable") {
+      const at = live.status;
+      // The host acknowledged these live bytes but could not save a revision.
+      // Only History can use the last good revision, pinned to this exact merge.
+      if (status.writable && access.role === "producer" && live.acknowledged && !live.hasUnsyncedChanges &&
+          typeof at.documentDigest === "string") {
+        status.recoveryHead = { revision: at.documentRevision, digest: at.documentDigest, liveSequence: at.liveSequence };
+      }
+      return { ...status, save: "failed", message: unstorable };
+    }
     if (live.hasUnsyncedChanges) status.save = "saving";
     status.draftReadRetry = !signal.aborted && !ended && !demoted && !live.held &&
       live.canRetryRestoreDraftLoad === true;
@@ -958,7 +969,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (lost.size) for (const { id } of allRows(known)) if (lost.has(id)) {
       typedRows.delete(id);
       waiting?.lost.push({ rowId: id, text: lost.get(id) });
-      edits.retain(lost.get(id));
+      edits.retain(lost.get(id), !!waiting);
     }
   }
 
@@ -1263,7 +1274,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       .some(row => (row.text ?? "").includes(words));
     if (elsewhere) return;
     waiting?.lost.push({ rowId: id, text: words });
-    edits.retain(words);
+    edits.retain(words, !!waiting);
   }
   async function redraw() {
     drawing = true;

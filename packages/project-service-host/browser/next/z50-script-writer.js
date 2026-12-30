@@ -343,6 +343,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       commentUndo: !disposed && !sortingOwner && state.commentUndo === true,
       commentRedo: !disposed && !sortingOwner && state.commentRedo === true,
       save: queued && state.save === "saved" ? "saving" : state.save,
+      recoveryHead: queued ? undefined : state.recoveryHead,
       restoreDraftReadState: state.restoreDraftReadState, draftReadWarning: state.draftReadWarning,
       draftReadRetry: !disposed && !sortingOwner && state.draftReadRetry === true,
       message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, lock: state.lock, refused: !!state.refused, kept: state.kept, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
@@ -1624,8 +1625,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // enqueueing an edit. The opaque token is retained through uncertain delivery.
     beginRestore(basis, token) {
       const at = live ? read() : { revision, digest };
+      const head = at.recoveryHead ?? at;
       if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
-          basis.revision !== at.revision || basis.digest !== at.digest || live && !at.writable && !restoreLock ||
+          basis.revision !== head.revision || basis.digest !== head.digest || live && !at.writable && !restoreLock ||
           queued || saving || dirty || pending || failure || sortingOwner || placementPending) return false;
       if (restoreLock) return restoreLock === token;
       if (live) restoring = at;

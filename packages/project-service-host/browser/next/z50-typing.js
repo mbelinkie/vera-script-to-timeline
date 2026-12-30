@@ -144,7 +144,7 @@ export function placeCaret(prose, offset, anchor = offset) {
 export function createEdits({ document, status, remount }) {
   let sessionIdentity = {}, writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
   const listeners = new Set(), receiptListeners = new Set();
-  let retainedInput = "";
+  let retainedInput = "", keepRefused;
   // Why the page is closing (Research #286), in front of any words still here to copy.
   let notice = () => "";
   let receiptSequence = 0;
@@ -193,9 +193,11 @@ export function createEdits({ document, status, remount }) {
   // Acquire before the first await; the old prose can receive input until
   // the authoritative focus is mounted. Region disposal does not own it.
   let writing = null;
-  const preserve = (inputs) => {
+  const preserve = (inputs, stored = false) => {
     if (!inputs.length) return;
-    retainedInput += inputs.map(input => input.text ?? (input.kind === "paragraph" ? "\n" : "[" + input.kind + "]")).join("");
+    const text = inputs.map(input => input.text ?? (input.kind === "paragraph" ? "\n" : "[" + input.kind + "]")).join("");
+    retainedInput += text;
+    if (!stored && text) keepRefused?.(text);
     notify();
   };
   const validTarget = (handoff, focus) => {
@@ -393,7 +395,8 @@ export function createEdits({ document, status, remount }) {
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
     /** A whole row's words, on a line of their own. */
-    retain(text) { preserve([{ kind: "text", text: (retainedInput && "\n") + text }]); },
+    retain(text, stored = false) { preserve([{ kind: "text", text: (retainedInput && "\n") + text }], stored); },
+    onRefused(keep) { keepRefused = keep; },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
       if (!writer || writing || composing || redraws) return;

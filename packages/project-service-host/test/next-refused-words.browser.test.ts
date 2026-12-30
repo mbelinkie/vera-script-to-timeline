@@ -3,7 +3,7 @@ import { applyRootChange, ProjectCollaborationService, readRoot, type JsonObject
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
-import { caret, savedTexts, shows, status, studio, type Fixture } from "./next-live-studio.js";
+import { caret, narration, savedTexts, shows, status, studio, type Fixture } from "./next-live-studio.js";
 
 // #2503: the real service accepts a merge whose Stash still lists a deleted row.
 // The saved revision is intact, but even an ordinary typing command now fails.
@@ -29,13 +29,13 @@ async function breakStash(h: Fixture) {
 
 const ready = (page: Page) => page.locator('#next-frame[data-state="ready"]').waitFor();
 const warning = "Live changes cannot be saved yet";
-async function refuse(page: Page, row: string, words: string) {
+async function refuse(page: Page, row: string, words: string, original = ["nobody"]) {
   page.on("dialog", dialog => { void dialog.accept(); });
   await expect.poll(() => status(page)).toBe(warning);
   await caret(page, row, 6);
   await page.keyboard.insertText(words);
   await expect.poll(() => status(page)).toContain(words);
-  await shows(page, ["nobody"]);
+  await shows(page, original);
 }
 
 async function selectWords(page: Page, words: string) {
@@ -66,7 +66,7 @@ it("#2503 lets the writer read, scroll, select and copy the entire refusal at an
           document.elementFromPoint(box.left + 20, box.bottom - 10) === node;
       })).toBe(true);
     }
-    await selectWords(page, words);
+    await selectWords(page, "nobody" + words);
   });
 }, 60_000);
 
@@ -90,7 +90,7 @@ it("#2503 keeps refused input across reload for its author only until a full cop
     expect(await status(page)).toBe(warning);
     await signIn("owner");
     await expect.poll(() => status(page)).toContain(words);
-    await selectWords(page, words);
+    await selectWords(page, "nobody" + words);
     await page.reload();
     await ready(page);
     expect(await status(page)).toBe(warning);
@@ -104,9 +104,21 @@ it("#2503 a Producer restores over an unstorable Stash, keeps refused words and 
     const before = await h.documents.getDocument(h.projectId, owner);
     await h.documents.createCheckpoint(h.projectId, owner, { checkpointId, sourceRevision: before.revision,
       name: "Before", clientMutationId: randomUUID() });
-    await breakStash(h);
+    const changed = structuredClone(before.document);
+    changed.activeDraft.blocks.push(narration("later"));
+    const head = await h.documents.putDocument(h.projectId, owner, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document: changed });
+    const live = await breakStash(h);
+    const attempt = (who: string, liveSequence: number) => h.request(
+      `/authoring/projects/${h.projectId}/checkpoints/${checkpointId}/restore`, who, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedRevision: head.revision, clientMutationId: randomUUID(),
+          liveHead: { digest: head.digest, liveSequence } }),
+      });
+    expect((await attempt("editor", live.liveSequence)).status).toBe(409);
+    expect((await attempt("owner", live.liveSequence - 1)).status).toBe(409);
     const page = await open("owner");
-    await refuse(page, rows[0]!, " The buoy rang.");
+    await refuse(page, rows[0]!, " The buoy rang.", ["nobody", "later"]);
     await page.locator("[data-r32hist-btn]").click();
     const history = page.locator('[data-z62-history="available"]');
     await history.locator(`[data-r32cp-restore="${checkpointId}"]:enabled`).click();
@@ -114,7 +126,7 @@ it("#2503 a Producer restores over an unstorable Stash, keeps refused words and 
     await Promise.all([page.waitForEvent("load"), history.locator("[data-z62-restore-confirm]").click()]);
     await ready(page);
     const restored = await h.documents.getDocument(h.projectId, owner);
-    expect(restored.revision).toBe(before.revision + 1);
+    expect(restored.revision).toBe(head.revision + 1);
     expect(restored.digest).toBe(before.digest);
     await expect.poll(() => status(page)).toContain("The buoy rang.");
     expect(await status(page)).not.toContain(warning);
