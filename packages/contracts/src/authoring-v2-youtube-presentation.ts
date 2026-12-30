@@ -7,7 +7,7 @@ import {
   evaluateYouTubePresentation, PAGE_HEIGHT, PAGE_WIDTH, validCameraCrop,
   type EvaluationInput, type ResolvedFrame, type ResolvedHighlight, type TrimProjection,
 } from "./youtube-presentation-evaluator.js";
-import { projectPrimarySequenceV2 } from "./authoring-v2-projection.js";
+import { primaryCoverageV2 } from "./authoring-v2-primary-coverage.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import type {
@@ -274,7 +274,7 @@ export function youtubePresentationModeV2(state: AuthoredCues | undefined, narra
 }
 
 /** Current visible words of this exact primary occurrence, using the same
- * structural projection as authoring (including cutaways and returns). */
+ * structural coverage as authoring (including cutaways and returns). */
 export function youtubeNarrationCoverageV2(document: ScriptDocumentV2, rowId: string,
   slotId: string, payloadId: string): WordInpointAnchor[] {
   const rows = document.activeDraft.blocks.filter(row => row.id === rowId);
@@ -283,11 +283,9 @@ export function youtubeNarrationCoverageV2(document: ScriptDocumentV2, rowId: st
   const slots = row.primaryVisualSequence?.slots.filter(slot => slot.id === slotId);
   const slot = slots?.length === 1 ? slots[0] : undefined;
   if (slot?.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.payloadId !== payloadId) return [];
-  const projection = projectPrimarySequenceV2(document).rows.find(item => item.blockId === row.id);
-  const words = spokenTokensV2(row);
-  return (projection?.tokens ?? []).flatMap((token, index) => {
-    const word = words[index];
-    if (token.primarySlotId !== slotId || token.payloadId !== payloadId || !word || token.tokenId !== word.id ||
+  const coverage = primaryCoverageV2(row);
+  return spokenTokensV2(row).flatMap((word, index) => {
+    if (coverage[index]?.id !== slotId ||
         row.tokens.filter(item => item.id === word.id).length !== 1 ||
         row.text.slice(word.startOffset, word.endOffset) !== word.value) return [];
     return [{ blockId: row.id, tokenId: word.id, quotedWord: word.value, affinity: "before" as const, anchorVersion: row.version }];
