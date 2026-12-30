@@ -178,6 +178,7 @@ it.each([
     const committed = await h.saved();
     const current = await h.request(takesPath(h.projectId) + `?expectedRevision=${committed.revision}&rowId=${row.id}&play=current`);
     expect(current.status).toBe(200);
-    expect(await current.json()).toMatchObject({ playback: proposed.playback });
+    const { playback } = await current.json() as { playback: unknown };
+    expect(playback).toEqual(proposed.playback);
   } finally { await h.stop(); }
 });

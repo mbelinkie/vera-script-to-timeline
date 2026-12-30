@@ -231,10 +231,12 @@ it("plays the saved row and auditions an alternate in step, with steppers, Cance
     expect(await exact(p, "Play row 1").evaluate(node => node === document.activeElement)).toBe(true);
 
     await take(p, 2, 2).click();
-    const selectionHighlight = () => p.evaluate(() =>
-      CSS.highlights.get("presenter-takes-selection")?.values().next().value?.toString());
+    const selectionHighlight = () => p.evaluate(() => {
+      const passage = CSS.highlights.get("presenter-takes-selection")?.values().next().value;
+      return passage instanceof Range ? passage.toString().trim() : null;
+    });
     const selectedText = await selectionHighlight();
-    expect(selectedText?.trim()).toBeTruthy();
+    expect(selectedText).toBeTruthy();
     await exact(p, "Play in row").click();
     await expect.poll(() => dialog.locator(".takes-player-warning").textContent()).toBe("✓ No jump cuts");
     await dialog.getByText("Take 2 · Tight", { exact: true }).waitFor();
