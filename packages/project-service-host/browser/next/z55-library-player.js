@@ -239,7 +239,7 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
     if (range && prepareTrim) void loadTrim();
     geometry.clamp();
   }).catch(() => { if (alive()) status.textContent = "Research could not load this saved clip."; });
-  return { resize: geometry.resize, destroy() { disposed = true; player.hide(); panel.remove(); } };
+  return { resize: geometry.resize, saving: () => saving, destroy() { disposed = true; player.hide(); panel.remove(); } };
 }
 
 // The same logged clip at the same range, however often the script now uses it.

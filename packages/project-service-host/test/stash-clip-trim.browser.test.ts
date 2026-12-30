@@ -412,6 +412,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       // The saved note appears as an item only once the panel has been redrawn.
       await expect.poll(() => page.locator("[data-cmt-stash] [data-sitem]").count()).toBe(2);
       await expect.poll(() => panel.locator("[data-footage-preview-range]").innerText()).toBe(savedRange("26.000", "30.000"));
+      await trimButton(page, "Save trim").waitFor();
       const saved = await f.head();
       expect(saved.document.stash?.flatMap(bundle => bundle.rows)).toHaveLength(2);
       expect(saved.document.stash?.flatMap(bundle => bundle.rows)).toContainEqual(clip);
@@ -424,6 +425,112 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       await f.stop();
     }
   }, 60_000);
+
+const viewports = [{ width: 1280, height: 800 }, { width: 1024, height: 768 }];
+
+/** A Stash with a section, a clip, and a note with attached footage of another range. */
+async function openSectionedStash(page: Page, f: Awaited<ReturnType<typeof researchRangeFixture>>) {
+  const initial = await f.head();
+  const document = structuredClone(initial.document);
+  const clip = document.activeDraft.blocks.pop()!;
+  if (clip.type !== "visual_only" || !clip.frameBinding) throw new Error("Missing the bound saved clip");
+  const note = researchNote(943100);
+  note.attachedFootage = { clip: createResearchClipOccurrenceV2({
+    rowId: randomUUID(), payloadId: randomUUID(), orderKey: "attached-2430",
+    candidate: { ...loggedRange, video: { ...loggedRange.video, youtubeVideoId: "synthetic01", canonicalUrl: "https://youtu.be/synthetic01" } },
+    frameBinding: clip.frameBinding, selectedRange: { startFrame: 96, endFrame: 168 },
+  }) };
+  const sectionId = randomUUID();
+  document.stash = [clip, note].map(row => ({ id: randomUUID(), rows: [row], supportingItems: [] }));
+  document.stashSections = [{ id: sectionId, title: "Harbor", rowIds: [] }];
+  document.stashOutline = [
+    { rowId: clip.id, kind: "clip", parentRowId: null, sectionId },
+    { rowId: note.id, kind: "note", parentRowId: null, sectionId },
+  ];
+  const valid = validateScriptDocumentV2(document);
+  expect(valid.valid, JSON.stringify(valid.diagnostics)).toBe(true);
+  await f.host.documents.putDocument(f.host.projectId, f.host.actors.owner!, {
+    expectedRevision: initial.revision, clientMutationId: randomUUID(), document });
+  page.setDefaultTimeout(6_000);
+  await f.open(page);
+  await page.goto(`${f.host.origin}/next/?project=${f.host.projectId}&panel=stash`);
+  await page.locator('#next-frame[data-state="ready"]').waitFor();
+  return { sectionId,
+    clip: { opener: page.locator(`[data-cmt-stash] [data-clipopen="${clip.id}"]`), range: savedRange("26.000", "30.000"), trims: true },
+    footage: { opener: page.locator(`[data-cmt-stash] [data-foottitle="${note.id}"]`), range: savedRange("28.000", "31.000"), trims: false } };
+}
+
+it.each(viewports.flatMap(size => (["Add section", "Rename"] as const).flatMap(action =>
+  (["clip", "footage"] as const).map(kind => ({ ...size, action, kind })))))(
+  "#2430 $kind: a player opened while a section name is typed stays open when $action saves at $width × $height",
+  async ({ width, height, action, kind }) => {
+    const f = await researchRangeFixture({ playableStash: true });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width, height } });
+      const stash = await openSectionedStash(page, f);
+      const { opener, range, trims } = stash[kind];
+      const before = await f.head();
+      if (action === "Rename") {
+        await page.locator(`[data-secmorest="${stash.sectionId}"]`).click();
+        await page.locator('[data-secact="rename"]').click();
+      } else await page.locator("[data-addsec]").click();
+      await page.keyboard.type("Night ferry");
+      await opener.click();
+      // The new name is a heading only once the panel has been redrawn.
+      await page.locator("[data-cmt-stash] [data-sechead]").filter({ hasText: "Night ferry" }).waitFor();
+      await page.locator("[data-z44-section-editor]").waitFor({ state: "detached" });
+      const panel = clipPlayer(page);
+      await expect.poll(() => panel.locator("[data-footage-preview-range]").innerText()).toBe(range);
+      expect(await panel.count()).toBe(1);
+      // A clip can still be trimmed; attached footage never can.
+      if (trims) await trimButton(page, "Save trim").waitFor();
+      else expect(await trimButton(page, "Save trim").isVisible()).toBe(false);
+      const saved = await f.head();
+      expect(saved.document.stashSections?.map(section => section.title))
+        .toEqual(action === "Rename" ? ["Night ferry"] : ["Harbor", "Night ferry"]);
+      expect(saved.document.stash).toEqual(before.document.stash);
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "detached" });
+      await expect.poll(() => opener.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      expect(await f.head()).toEqual(saved);
+    } finally {
+      await browser.close();
+      await f.stop();
+    }
+  }, 60_000);
+
+it.each(viewports)("#2430 choosing another clip replaces the open player at $width × $height", async ({ width, height }) => {
+  const f = await researchRangeFixture({ playableStash: true });
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width, height } });
+    const { clip, footage } = await openSectionedStash(page, f);
+    const before = await f.head();
+    const panel = clipPlayer(page), range = panel.locator("[data-footage-preview-range]");
+    await clip.opener.click();
+    await expect.poll(() => range.innerText()).toBe(clip.range);
+    for (const next of [footage, clip, footage]) {
+      // A keyboard press reaches the control wherever the open player sits.
+      await next.opener.press("Enter");
+      await expect.poll(() => range.innerText()).toBe(next.range);
+      expect(await panel.count()).toBe(1);
+    }
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+    await expect.poll(() => footage.opener.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+    // The player from the ⋯ menu is replaced too, by a real click.
+    const id = (await clip.opener.getAttribute("data-clipopen"))!;
+    await openClip(page, id, clip.range);
+    await footage.opener.click();
+    await expect.poll(() => range.innerText()).toBe(footage.range);
+    expect(await panel.count()).toBe(1);
+    expect(await f.head()).toEqual(before);
+  } finally {
+    await browser.close();
+    await f.stop();
+  }
+}, 60_000);
 
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
   "plays decoded video and saves from its playhead after an ordinary Stash insert at $width × $height",

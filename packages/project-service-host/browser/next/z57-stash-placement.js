@@ -212,8 +212,9 @@ const carriedMenus = new WeakMap();
 // A completed native click may release a typing-blur redraw before opening.
 // Only the current mount can admit that exact intent; never carry a press.
 const previewMounts = new WeakMap();
-// Opening a clip leaves a new Stash note, whose save then redraws the panel once.
+// Opening a clip leaves a new Stash note or section name, whose save then redraws the panel once.
 const carriedPreviews = new WeakMap();
+const savingEditor = "[data-z44-new-note], [data-z44-section-editor]";
 const fresh = press => press && performance.now() - press.at < 1000;
 export function mountStashPlacement({ host, frame, edits, viewport, onResize }) {
   const document = host.ownerDocument;
@@ -294,6 +295,9 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     });
     ui.focus();
   }
+  // An open clip player gives way to the next clip chosen; dialogs and a trim being saved do not.
+  const blocked = intent => auxiliary && (!auxiliary.replaceable?.() ||
+    !!intent && auxiliary.preview?.clipId === intent.clipId && auxiliary.preview.ownerId === intent.ownerId);
   const closeAuxiliary = (focus = true) => {
     if (!auxiliary) return;
     const { destroy, id, preview } = auxiliary;
@@ -479,7 +483,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!opened) closeAuxiliary();
   }
   function openClip(basis, state, savedRow, opener, preview = null) {
-    if (!savedRow || !opener || !host.contains(opener) || !edits.writable || disposed || pending || modal || auxiliary) return;
+    if (!savedRow || !opener || !host.contains(opener) || !edits.writable || disposed || pending || modal || blocked(preview)) return;
     const pin = savedRow.researchClip;
     const id = basis.entry.rowId;
     const bundle = basis.model.stash?.find(bundle => bundle.rows.some(row => row.id === id));
@@ -495,6 +499,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     const picture = [...(row?.querySelectorAll("[data-z44-picture-row]") ?? [])]
       .find(node => node.getAttribute("data-z44-picture-row") === savedRow.id &&
         node.closest("[data-sitem]") === row);
+    closeAuxiliary(false);
     const player = mountStashClipPlayer({ frame, viewport, anchor, opener,
       title: pin.video?.title || "Saved clip", picture: picture?.style.backgroundImage,
       loadClip: async () => {
@@ -507,17 +512,20 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         return {
           binding: verified, range: range ?? { startFrame: verified.loggedStartFrame,
             durationFrames: verified.loggedEndFrame - verified.loggedStartFrame }, logged: pin.loggedSelection,
-          save: frames => edits.placement({ kind: "trim_stash_clip", bundleId: bundle.id, rowId: id,
-            rowVersion: savedRow.version, researchProjectId: pin.researchProjectId, clipId: pin.clipId,
-            clipVersion: pin.clipVersion, expectedRevision: revision, expectedDigest, ...frames,
-            ...(bindOnSave && { binding: verified }) }, "Trim saved clip", {
-            undoFocus: focusFor(id), redoFocus: focusFor(id),
-          }),
+          save: frames => {
+            auxiliary.carry = false; // This save's own redraw closes the player.
+            return edits.placement({ kind: "trim_stash_clip", bundleId: bundle.id, rowId: id,
+              rowVersion: savedRow.version, researchProjectId: pin.researchProjectId, clipId: pin.clipId,
+              clipVersion: pin.clipVersion, expectedRevision: revision, expectedDigest, ...frames,
+              ...(bindOnSave && { binding: verified }) }, "Trim saved clip", {
+              undoFocus: focusFor(id), redoFocus: focusFor(id),
+            });
+          },
         };
       } } : {}),
       onClose: () => closeAuxiliary() });
     auxiliary = { id, preview, destroy: player.destroy, resize: player.resize,
-      carry: !!preview && !!host.querySelector("[data-z44-new-note]") };
+      replaceable: () => !player.saving(), carry: !!preview && !!host.querySelector(savingEditor) };
   }
   function dispatch(id, action) {
     if (["place", "copy"].includes(action.key)) { showModal(id, action.key === "copy"); return; }
@@ -561,7 +569,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     }
   }
   const admitPreview = (intent, originProject, originDocument, requireFocus = false) => {
-    if (disposed || !edits.writable || pending || modal || auxiliary ||
+    if (disposed || !edits.writable || pending || modal || blocked(intent) ||
         projectId !== originProject || project !== originDocument) return;
     const opener = findPreview(host, intent);
     if (!opener || requireFocus && document.activeElement !== opener) return;
@@ -578,7 +586,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     const direct = event.target.closest?.(previewSelector);
     if (direct && host.contains(direct)) {
       const intent = previewIntent(direct);
-      if (!intent || disposed || !edits.writable || pending || modal || auxiliary) { clearPress(); return; }
+      if (!intent || disposed || !edits.writable || pending || modal || blocked(intent)) { clearPress(); return; }
       if (restorePress?.preview && (restorePress.trigger !== direct ||
           restorePress.preview.identity !== intent.identity || restorePress.preview.ownerId !== intent.ownerId ||
           restorePress.preview.marker !== intent.marker || restorePress.preview.clipId !== intent.clipId)) {
@@ -628,7 +636,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     const previewButton = event.target.closest?.(previewSelector);
     const direct = previewButton || event.target.closest?.(directRestoreSelector);
     const preview = previewButton && previewIntent(previewButton);
-    if (direct && host.contains(direct) && (!previewButton || preview && !auxiliary) &&
+    if (direct && host.contains(direct) && (!previewButton || preview && !blocked(preview)) &&
         event.button === 0 && event.isPrimary !== false && edits.writable && !pending && !modal) {
       release = edits.holdBlurRefresh?.();
       restorePress = { trigger: direct, pointerId: event.pointerId, preview };
