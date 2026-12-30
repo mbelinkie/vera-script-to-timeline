@@ -9,6 +9,7 @@ import shutil
 import wave
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -750,7 +751,7 @@ def test_saved_quote_passage_uses_retained_png_and_spotlight_matte(
     monkeypatch.setattr(
         prep_media,
         "materialize_research_quote_picture",
-        lambda pin, media: materialize_research_quote_picture(pin, media, home=tmp_path),
+        partial(materialize_research_quote_picture, home=tmp_path),
     )
     monkeypatch.setattr(
         quote_box_inputs,
