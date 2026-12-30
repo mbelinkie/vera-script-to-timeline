@@ -569,7 +569,8 @@ it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads
         await opener(reader).click();
         await panel(reader).getByText("Current edit").waitFor();
         expect(await panel(reader).locator("td .takes-box.chosen").count()).toBe(1);
-        expect(await panel(reader).getByRole("button").count()).toBe(0);
+        expect(await panel(reader).getByRole("button").evaluateAll(buttons =>
+          buttons.map(button => button.getAttribute("aria-label")))).toEqual(["Play row 1"]);
         expect(await panel(reader).getByRole("checkbox").count()).toBe(0);
       } finally { await reader.context().close(); }
     }

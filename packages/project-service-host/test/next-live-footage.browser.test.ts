@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
@@ -46,7 +46,9 @@ const longTranscript = "A documentary transcript about the harbor. ".repeat(12) 
 let granted = true;
 async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false,
   configure?: (document: ScriptDocumentV2) => void, imported?: ResearchImportProvenance,
-  quoteTemplates?: ProjectQuoteTemplates, moreQuotes: readonly (typeof quote)[] = []) {
+  quoteTemplates?: ProjectQuoteTemplates, moreQuotes: readonly (typeof quote)[] = [],
+  reviewState?: { version: number; text: string; removed: boolean },
+  rangeState?: { current: ReturnType<typeof researchCandidate> }) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
@@ -57,15 +59,23 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
     const metadataClips = metadata ? (await researchCatalog!.clips(project!.id))
       .map(clip => ({ ...clip, englishText: longTranscript, notes: "Original notes", tags: ["Harbor", "Fog"],
         ...(imported ? { importProvenance: imported } : {}) })) : [];
+    const readMetadataClips = (projectId: string) => structuredClone(metadataClips.filter(clip => clip.projectId === projectId));
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: (_project: string, id: string) => Promise.resolve(structuredClone(quotes.find(item => item.itemId === id) ?? quotes[0]!)), quotePicture: () => Promise.resolve(null),
+      ...(reviewState ? { quoteForReview: (projectId: string, id: string) => {
+        const item = quotes.find(candidate => candidate.itemId === id && candidate.researchProjectId === projectId);
+        if (!item) return Promise.reject(new ResearchReadError(403, "Unknown fixture quote."));
+        return Promise.resolve(reviewState.removed ? null : { ...structuredClone(item), itemVersion: reviewState.version,
+          text: reviewState.text, displayText: reviewState.text });
+      } } : {}),
       ...(imported ? { audioSelections: () => Promise.resolve({ audio: [undefined, imported].map((importProvenance, index) => ({
         status: "candidate" as const, ...(importProvenance ? { importProvenance } : {}),
         selection: { researchProjectId: project!.id, itemId: randomUUID(), itemVersion: 1, sourceId: randomUUID(), sourceVersion: 1,
           playbackHash: "a".repeat(64), role: "music" as const, title: index ? "Ferry horn" : "Harbor bell", startMs: 0, endMs: 60_000 },
       })), nextOffset: null }) } : {}),
       ...(metadata ? {
-        clips: (projectId: string) => Promise.resolve(structuredClone(metadataClips.filter(clip => clip.projectId === projectId))),
+        clips: (projectId: string) => Promise.resolve(readMetadataClips(projectId)),
+        placementCatalog: (projectId: string) => Promise.resolve({ clips: readMetadataClips(projectId), plainClips: [] }),
         setClipLabel: async (projectId: string, clipId: string, version: number, action: ResearchLabelAction,
           label: string, beforeWrite?: () => Promise<void>) => {
           await beforeWrite?.();
@@ -83,7 +93,12 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
       seed.document.activeDraft.blocks[1] = createResearchClipOccurrenceV2({ rowId, orderKey, payloadId: payloadId, candidate: researchCandidate() });
     }
     configure?.(seed.document);
-    await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+    await opened(await accountFixture(false, undefined,
+      rangeState ? { readCurrentClip: (_principal, projectId, clipId) => {
+        if (projectId !== rangeState.current.projectId || clipId !== rangeState.current.id)
+          return Promise.reject(new Error("Unexpected fixture clip."));
+        return Promise.resolve(structuredClone(rangeState.current));
+      } } : undefined, undefined, undefined, undefined, undefined, undefined, false,
       undefined, undefined, { ...infrastructure, ...(quoteTemplates ? { quoteTemplates } : {}), accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
@@ -921,6 +936,436 @@ it("attaches a quote to words while the other person types in another row", asyn
   });
 }, 120_000);
 
+// #2240: real signed-in authoring, the protected review endpoint, and durable
+// document reads. Only the Research catalog is synthetic and mutable.
+it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+  "#2240 restores an exact quote cue, requires changed wording choices, and marks removal ($width x $height)", async viewport => {
+    const review = { version: quote.itemVersion, text: quoteText, removed: false };
+    await footage(true, async ({ h, rows, open }) => {
+      const a = await open("owner", "&panel=library", page => page.setViewportSize(viewport));
+      const read = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+      const rowOf = (document: ScriptDocumentV2) => {
+        const row = document.activeDraft.blocks.find(block => block.id === rows[0]);
+        if (row?.type !== "narration") throw new Error("Missing original narration");
+        return row;
+      };
+      const initial = rowOf((await read()).document);
+      const word = initial.tokens[0]!;
+      const poll = { timeout: 20_000 };
+      const box = async () => rowOf((await read()).document).overlayEvents.find(event => event.quoteBox);
+      const parked = async () => (await read()).document.stashResearchItems?.find(item => item.kind === "quote");
+      const capture = async (name: string) => {
+        if (!process.env.VERA_2240_CAPTURE_DIR) return;
+        const folder = join(process.env.VERA_2240_CAPTURE_DIR, viewport.width + "x" + viewport.height);
+        await mkdir(folder, { recursive: true });
+        await a.screenshot({ path: join(folder, name + ".png"), animations: "disabled" });
+      };
+      const ready = async () => {
+        await a.goto(h.origin + "/next/?project=" + h.projectId + "&panel=stash&stash-view=script");
+        await a.locator('#next-frame[data-state="ready"]').waitFor();
+      };
+      await caret(a, initial.id, word.startOffset, word.endOffset);
+      const libraryQuote = a.locator(`[data-z42-card="${quote.itemId}"]`);
+      await libraryQuote.locator("[data-q30place]").click();
+      await a.locator("[data-q30go]").click();
+      await expect.poll(async () => !!await box(), poll).toBe(true);
+      const original = (await box())!;
+      const graphic = a.locator(`[data-z33-card="${original.id}"]`);
+      await graphic.hover();
+      await graphic.locator("[data-vmore]").click();
+      await a.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+      await expect.poll(parked, poll).toMatchObject({
+        originalQuoteCue: { rowId: initial.id, startTokenId: word.id, endTokenId: word.id, tokenIds: [word.id] },
+        quote: { displayText: quoteText, speakerName: quote.speakerName, speakerTitle: quote.speakerTitle, citationText },
+      });
+      expect(await box()).toBeUndefined();
+      const item = await parked();
+      if (item?.kind !== "quote") throw new Error("Missing compact quote");
+      await ready();
+      const restore = a.locator(`[data-xrestore="${item.id}"]`);
+      await restore.waitFor();
+      expect(await restore.innerText()).toBe("Restore");
+      await capture("01-original-cue");
+      const assertPlaced = async (text: string, version: number, removed = false) => {
+        await expect.poll(async () => (await box())?.quoteBox, poll).toMatchObject({
+          researchQuoteId: quote.itemId, researchQuoteVersion: version, displayText: text,
+          speakerName: quote.speakerName, speakerTitle: quote.speakerTitle, citationText,
+        });
+        const placed = (await box())!;
+        expect(placed.quoteBox?.sourceRemoved === true).toBe(removed);
+        expect(placed.timing).toMatchObject({
+          start: { anchor: { tokenId: word.id } }, end: { anchor: { tokenId: word.id } },
+        });
+        expect(rowOf((await read()).document).tokens).toEqual(initial.tokens);
+        expect((await read()).document.activeDraft.blocks.map(row => row.id)).toEqual(rows);
+        expect(await parked()).toBeUndefined();
+      };
+      const undo = async () => {
+        const beforeUndo = await read();
+        await a.locator("[data-undo]").click();
+        await expect.poll(parked, poll).toEqual(item);
+        expect(await box()).toBeUndefined();
+        expect((await read()).revision).toBe(beforeUndo.revision + 1);
+      };
+      const before = await read();
+      await restore.click();
+      await assertPlaced(quoteText, quote.itemVersion);
+      expect((await read()).revision).toBe(before.revision + 1);
+      await undo();
+      // A second mount sees the same original cue, not a browser-only cache.
+      await ready();
+      const stashed = await read();
+      review.version++;
+      review.text = "Research revised the wording.";
+      await restore.click();
+      const notice = a.locator("[data-z68-research-notice]");
+      await notice.waitFor();
+      expect(await notice.innerText()).toContain(review.text);
+      expect(await notice.innerText()).toContain(quoteText);
+      await capture("02-changed-before-choice");
+      await notice.getByRole("button", { name: "Cancel", exact: true }).click();
+      expect(await read()).toEqual(stashed);
+      await restore.click();
+      await notice.getByRole("button", { name: "Keep this text", exact: true }).click();
+      await assertPlaced(quoteText, quote.itemVersion);
+      await capture("03-keep");
+      await undo();
+      await restore.click();
+      await notice.waitFor();
+      const placeRequest = a.waitForRequest(request => request.url().endsWith("/authoring/research-stash") &&
+        request.method() === "POST" && (request.postDataJSON() as { action?: string } | null)?.action === "place");
+      void placeRequest.catch(() => undefined);
+      await notice.getByRole("button", { name: "Use current text", exact: true }).click();
+      const validBody = (await placeRequest).postDataJSON() as Record<string, unknown> & { placement: Record<string, unknown> };
+      await assertPlaced(review.text, review.version);
+      await capture("04-current");
+      await undo();
+      const viewer = await open("viewer", "&panel=stash&stash-view=script", page => page.setViewportSize(viewport));
+      await viewer.locator(`[data-sitem="${item.id}"]`).waitFor();
+      expect(await viewer.locator("[data-xrestore], [data-z68-menu]").count()).toBe(0);
+      const viewerHead = await read();
+      const refusal = await h.request("/authoring/research-stash", "viewer", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...validBody, document: viewerHead.document,
+          expectedDocumentRevision: viewerHead.document.rowEditRevision ?? 0,
+          placement: { ...validBody.placement, expectedRowVersion: rowOf(viewerHead.document).version,
+            expectedSequenceVersion: rowOf(viewerHead.document).primaryVisualSequence!.version } }),
+      });
+      expect(refusal.status).toBe(403);
+      expect(await read()).toEqual(viewerHead);
+      review.removed = true;
+      await restore.click();
+      await notice.waitFor();
+      expect(await notice.innerText()).toContain("Removed from Research");
+      await capture("05-removed-notice");
+      await notice.getByRole("button", { name: "Restore", exact: true }).click();
+      await assertPlaced(quoteText, quote.itemVersion, true);
+      await ready();
+      await a.locator("[data-z33-removed-marker]").waitFor();
+      expect(await a.locator("[data-z33-removed-marker]").innerText()).toBe("Removed from Research");
+      await assertPlaced(quoteText, quote.itemVersion, true);
+      await capture("06-removed-restored-reloaded");
+    }, quoteText, false, undefined, undefined, undefined, [], review);
+  }, 180_000);
+
+it("#2240 places a Library quote saved in Stash from the signed-in classic editor", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const a = await open("owner");
+    const head = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    await a.goto(h.origin + "/classic?project=" + h.projectId);
+    // A live edit puts collaboration stamps on the saved head that the page's own copy does not have.
+    const editor = a.locator(`[data-row-id="${rows[0]}"] [data-narration-editor]`);
+    await editor.click();
+    await editor.press("End");
+    await editor.press("!");
+    await expect.poll(async () => (await head()).liveHeadSequence, { timeout: 20_000 }).toBeGreaterThan(0);
+    await a.getByRole("button", { name: "Stash", exact: true }).click();
+    await a.locator("[data-stash-research-id]").getByRole("button", { name: "Place quote at gap" }).click();
+    await expect.poll(async () => (await head()).stashResearchItems?.length ?? 0, { timeout: 20_000 }).toBe(0);
+    expect((await head()).activeDraft.blocks.some(row => row.type === "narration" &&
+      row.overlayEvents.some(event => event.quoteBox?.researchQuoteId === quote.itemId))).toBe(true);
+  }, quoteText, false, document => {
+    document.stashResearchItems = [{ id: randomUUID(), kind: "quote", sectionId: null, noteRowId: null, background: null,
+      quote: { researchProjectId: researchCandidate().projectId, researchSourceId: quote.sourceId, researchQuoteId: quote.itemId,
+        researchQuoteVersion: quote.itemVersion, spokenText: quote.text, displayText: quote.displayText, speakerName: quote.speakerName,
+        speakerTitle: quote.speakerTitle, citationText: quote.citationText, italicSpan: quote.italicSpan, templateRevision: "ev24-quote-box/v1" } }];
+  });
+}, 120_000);
+
+it("#2240 Sorting requires a reviewed quote choice, keeps preview private, and rejects a changed source at Accept", async () => {
+  const review = { version: quote.itemVersion, text: quoteText, removed: false };
+  await footage(true, async ({ h, rows, open }) => {
+    const a = await open("owner", "&panel=library");
+    const read = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const initial = (await read()).document.activeDraft.blocks[0];
+    if (initial?.type !== "narration") throw new Error("Missing original narration");
+    const word = initial.tokens[0]!, poll = { timeout: 20_000 };
+    const parked = async () => (await read()).document.stashResearchItems?.find(item => item.kind === "quote");
+    await caret(a, initial.id, word.startOffset, word.endOffset);
+    await a.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+    await a.locator("[data-q30go]").click();
+    const graphic = a.locator("[data-z33-card][data-z33-kind=overlay]").first();
+    await graphic.hover();
+    await graphic.locator("[data-vmore]").click();
+    await a.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    await expect.poll(parked, poll).toMatchObject({ originalQuoteCue: { rowId: initial.id, tokenIds: [word.id] } });
+    const item = (await parked())!;
+    const ready = async () => {
+      await a.goto(h.origin + "/next/?project=" + h.projectId + "&panel=stash&stash-view=script");
+      await a.locator('#next-frame[data-state="ready"]').waitFor();
+    };
+    // An authorized fixture edit removes the historical row, not the saved quote.
+    const old = await read(), lost = structuredClone(old.document);
+    lost.activeDraft.blocks = lost.activeDraft.blocks.filter(row => row.id !== initial.id);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: old.revision, clientMutationId: randomUUID(), document: lost,
+    });
+    await ready();
+    const restore = a.locator(`[data-xrestore="${item.id}"]`);
+    await restore.waitFor();
+    expect(await restore.innerText()).toBe("Restore in Sorting…");
+    const destination = lost.activeDraft.blocks.find(row => row.id === rows[2]);
+    if (destination?.type !== "narration") throw new Error("Missing destination");
+    const peer = await open("editor", "&panel=stash&stash-view=script");
+    review.version++;
+    review.text = "Changed after stashing.";
+    const notice = a.locator("[data-z68-research-notice]");
+    const dialog = a.locator("[data-z56-dialog][open]");
+    const stage = async (choice: "Use current text" | "Keep this text") => {
+      const before = await read();
+      await restore.click();
+      await notice.waitFor();
+      expect(await read()).toEqual(before);
+      await notice.getByRole("button", { name: choice, exact: true }).click();
+      await dialog.locator("[data-extra-attach-row]").filter({ hasText: destination.text }).click();
+      const selects = dialog.locator("[data-extra-word-picker] select");
+      await selects.nth(0).selectOption(destination.tokens[0]!.id);
+      await selects.nth(1).selectOption(destination.tokens[1]!.id);
+      await dialog.getByRole("button", { name: "Attach to these words" }).click();
+      await dialog.waitFor({ state: "detached" });
+      expect(await read()).toEqual(before);
+      await a.locator("[data-oback]").click();
+    };
+    const discard = async () => {
+      a.once("dialog", prompt => prompt.accept());
+      await a.locator("[data-odiscardall]").click();
+      await restore.waitFor();
+    };
+    const before = await read();
+    await stage("Keep this text");
+    await discard();
+    expect(await read()).toEqual(before);
+    await stage("Use current text");
+    review.version++;
+    review.text = "Changed again during preview.";
+    const denied = a.waitForResponse(response => response.url().endsWith("/sorting-trial") &&
+      (response.request().postDataJSON() as { action?: string } | null)?.action === "accept");
+    void denied.catch(() => undefined);
+    await a.locator("[data-oaccept]").click();
+    expect((await denied).status()).toBe(409);
+    expect(await read()).toEqual(before);
+    // Return to a fresh trial only after explicitly discarding the refused one.
+    await a.locator("[data-odiscardall]").waitFor();
+    await discard();
+    const placed = async () => {
+      const row = (await read()).document.activeDraft.blocks.find(block => block.id === destination.id);
+      return row?.type === "narration" ? row.overlayEvents.find(event => event.quoteBox) : undefined;
+    };
+    await stage("Use current text");
+    await a.locator("[data-oaccept]").click();
+    await expect.poll(placed, poll).toMatchObject({
+      quoteBox: { displayText: review.text, researchQuoteVersion: review.version },
+      timing: { start: { anchor: { tokenId: destination.tokens[0]!.id } }, end: { anchor: { tokenId: destination.tokens[1]!.id } } },
+    });
+    expect(await parked()).toBeUndefined();
+    await a.locator("[data-undo]").click();
+    await expect.poll(parked, poll).toEqual(item);
+    await restore.waitFor();
+    await stage("Keep this text");
+    await caret(peer, rows[3]!, 9);
+    await peer.keyboard.type(" peer");
+    await expect.poll(() => savedTexts(h), poll).toContain("Peer text peer");
+    await a.locator("[data-oaccept]").click();
+    await expect.poll(placed, poll).toMatchObject({
+      quoteBox: { displayText: quoteText, researchQuoteVersion: quote.itemVersion },
+      timing: { start: { anchor: { tokenId: destination.tokens[0]!.id } }, end: { anchor: { tokenId: destination.tokens[1]!.id } } },
+    });
+    expect(await parked()).toBeUndefined();
+    expect(await savedTexts(h)).toContain("Peer text peer");
+    await a.locator("[data-undo]").click();
+    await expect.poll(parked, poll).toEqual(item);
+    expect(await placed()).toBeUndefined();
+    expect(await savedTexts(h)).toContain("Peer text peer");
+    await restore.waitFor();
+    await stage("Keep this text");
+    // A peer editing the chosen destination invalidates this private trial,
+    // rather than allowing the earlier reviewed transfer to land on new words.
+    await caret(peer, destination.id, 0, destination.tokens[0]!.endOffset);
+    await peer.keyboard.type("Different");
+    await expect.poll(() => savedTexts(h), poll).toContain("Different row");
+    // A choice made on the open exit dialog must re-check the latest trial
+    // state. If a collaborator's change arrived after it opened, the existing
+    // guard replaces Accept with Abandon; it must not accept the old choice.
+    if (await a.locator("[data-oaccept]").count()) await a.locator("[data-oaccept]").click();
+    await a.locator("[data-odiscardall]").filter({ hasText: "Abandon and reload" }).waitFor();
+    expect(await a.locator("[data-oaccept]").count()).toBe(0);
+    expect(await parked()).toEqual(item);
+    expect(await placed()).toBeUndefined();
+    await discard();
+  }, quoteText, false, document => { document.activeDraft.blocks.push(narration("Peer text")); },
+  undefined, undefined, [], review);
+}, 180_000);
+
+it("#2240 accepts a reviewed quote and changed Research clip range atomically in one Sorting trial", async () => {
+  const review = { version: quote.itemVersion, text: quoteText, removed: false };
+  const rangeState = { current: researchCandidate() };
+  let clipId = "";
+  await footage(true, async ({ h, rows, open }) => {
+    // Register before navigation; installing a route on a busy live page can race the POST.
+    let lateChange: (() => void) | undefined;
+    const page = await open("owner", "&panel=library", async page => {
+      await page.route("**/research-choices/" + clipId, async route => {
+        if (route.request().method() === "POST" && lateChange) {
+          const change = lateChange;
+          lateChange = undefined;
+          change();
+        }
+        await route.continue();
+      });
+    });
+    const read = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const initial = (await read()).document.activeDraft.blocks[0];
+    if (initial?.type !== "narration") throw new Error("Missing original narration");
+    const word = initial.tokens[0]!, poll = { timeout: 20_000 };
+    const parked = async () => (await read()).document.stashResearchItems?.find(item => item.kind === "quote");
+    await caret(page, initial.id, word.startOffset, word.endOffset);
+    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+    await page.locator("[data-q30go]").click();
+    const graphic = page.locator("[data-z33-card][data-z33-kind=overlay]").first();
+    await graphic.hover();
+    await graphic.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    await expect.poll(parked, poll).toMatchObject({ originalQuoteCue: { rowId: initial.id, tokenIds: [word.id] } });
+    const item = (await parked())!;
+    const old = await read(), lost = structuredClone(old.document);
+    lost.activeDraft.blocks = lost.activeDraft.blocks.filter(row => row.id !== initial.id);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: old.revision, clientMutationId: randomUUID(), document: lost,
+    });
+    const destination = lost.activeDraft.blocks.find(row => row.id === rows[1]);
+    if (destination?.type !== "narration") throw new Error("Missing quote destination");
+    const address = h.origin + "/next/?project=" + h.projectId + "&panel=stash&stash-view=script";
+    const ready = async () => {
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+    };
+    await ready();
+    review.version++;
+    review.text = "The newly reviewed quote.";
+    const oldRange = rangeState.current;
+    rangeState.current = { ...oldRange, version: oldRange.version + 1,
+      selection: { ...oldRange.selection, transcriptStartMs: 11000, transcriptEndMs: 14000,
+        exportStartMs: 10500, exportEndMs: 14500 } };
+    const changed = rangeState.current;
+    const before = await read();
+    const quoteRestore = page.locator(`[data-xrestore="${item.id}"]`);
+    const clipRestore = page.locator(`[data-xrestore="${clipId}"]`);
+    const dialog = page.locator("[data-z56-dialog][open]");
+    const stage = async () => {
+      await quoteRestore.click();
+      await page.locator("[data-z68-research-notice]").getByRole("button", { name: "Use current text", exact: true }).click();
+      await dialog.locator("[data-extra-attach-row]").filter({ hasText: destination.text }).click();
+      const selects = dialog.locator("[data-extra-word-picker] select");
+      await selects.nth(0).selectOption(destination.tokens[0]!.id);
+      await selects.nth(1).selectOption(destination.tokens[1]!.id);
+      await dialog.getByRole("button", { name: "Attach to these words" }).click();
+      await dialog.waitFor({ state: "detached" });
+      await clipRestore.click();
+      await page.locator('[data-z68-research-choice="update"]').click();
+      await dialog.getByRole("button", { name: /^Create visual-only row · / }).last().click();
+      await dialog.waitFor({ state: "detached" });
+      expect(await read()).toEqual(before);
+      await page.locator("[data-oback]").click();
+    };
+    const accept = page.locator("[data-oaccept]");
+    const discard = async () => {
+      page.once("dialog", prompt => prompt.accept());
+      await page.locator("[data-odiscardall]").click();
+      await quoteRestore.waitFor();
+      expect(await read()).toEqual(before);
+    };
+    const rangeSave = (response: PlaywrightResponse) => response.url().endsWith("/research-choices/" + clipId) &&
+      response.request().method() === "POST";
+    // Change the quote AFTER the stateless Sorting accept replay, just before
+    // the trusted clip-range transaction. Neither transfer may be committed.
+    await stage();
+    const reviewedText = review.text;
+    // Keep the version unchanged: the proof must bind the reviewed content too.
+    lateChange = () => { review.text = "Changed between replay and the durable save."; };
+    const refusedQuote = page.waitForResponse(rangeSave);
+    void refusedQuote.catch(() => undefined);
+    await accept.click();
+    expect((await refusedQuote).status()).toBe(409);
+    await accept.waitFor();
+    await expect.poll(() => accept.isEnabled(), poll).toBe(true);
+    expect(await read()).toEqual(before);
+    await discard();
+    // New quote choice is now required. The clip changes at the same late
+    // boundary on the next attempt, which must refuse the entire transaction.
+    review.text = reviewedText;
+    await stage();
+    lateChange = () => { rangeState.current = { ...changed, version: changed.version + 1 }; };
+    const refusedRange = page.waitForResponse(rangeSave);
+    void refusedRange.catch(() => undefined);
+    await accept.click();
+    expect((await refusedRange).status()).toBe(409);
+    await expect.poll(() => accept.isEnabled(), poll).toBe(true);
+    expect(await read()).toEqual(before);
+    await discard();
+    // Review the current versions again and land both transfers in one revision.
+    await stage();
+    const accepted = page.waitForResponse(rangeSave);
+    void accepted.catch(() => undefined);
+    await accept.click();
+    expect((await accepted).status()).toBe(200);
+    await dialog.waitFor({ state: "detached" });
+    await expect.poll(async () => (await read()).revision, poll).toBe(before.revision + 1);
+    const saved = await read();
+    expect(saved.document.stashResearchItems ?? []).toEqual([]);
+    expect(saved.document.stash ?? []).toEqual([]);
+    const row = saved.document.activeDraft.blocks.find(block => block.id === destination.id);
+    expect(row?.type === "narration" && row.overlayEvents.find(event => event.quoteBox)).toMatchObject({
+      quoteBox: { displayText: review.text, researchQuoteVersion: review.version },
+      timing: { start: { anchor: { tokenId: destination.tokens[0]!.id } },
+        end: { anchor: { tokenId: destination.tokens[1]!.id } } },
+    });
+    expect(saved.document.activeDraft.blocks.find(block => block.id === clipId)).toMatchObject({
+      type: "visual_only", researchClip: { clipVersion: rangeState.current.version,
+        loggedSelection: { exportStartMs: 10500, exportEndMs: 14500 } },
+    });
+    const reader = await open("editor", "&panel=stash&stash-view=script");
+    await reader.locator(`[data-rowid="${clipId}"]`).first().waitFor();
+    expect(await reader.locator(`[data-xrestore="${item.id}"], [data-xrestore="${clipId}"]`).count()).toBe(0);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).document.stashResearchItems, poll).toEqual(before.document.stashResearchItems);
+    const undone = await read();
+    expect(undone.revision).toBe(saved.revision + 1);
+    expect(undone.document.activeDraft).toEqual(before.document.activeDraft);
+    expect(undone.document.stash).toEqual(before.document.stash);
+    await ready();
+    await quoteRestore.waitFor();
+    await clipRestore.waitFor();
+  }, quoteText, false, document => {
+    const clip = document.activeDraft.blocks.splice(1, 1)[0];
+    if (clip?.type !== "visual_only") throw new Error("Missing fixture clip");
+    clipId = clip.id;
+    expect(clip.visualOnlyTiming?.selectedSourceRange).toBeDefined();
+    document.stash = [{ id: randomUUID(), rows: [clip], supportingItems: [],
+      originalGap: { sectionId: null, afterRowId: document.activeDraft.blocks[0]!.id, beforeRowId: document.activeDraft.blocks[1]!.id } }];
+    document.stashOutline = [{ rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null }];
+  }, undefined, undefined, [], review, rangeState);
+}, 180_000);
+
 it("#2249 Graphic > EV24 Quote Box picks a saved quote for the original words, with cancel, Undo and unavailable template", async () => {
   const projectRevisionId = "revision_" + "b".repeat(24);
   const settingSha256 = "sha256:" + "c".repeat(64);
@@ -1169,6 +1614,160 @@ it("#2249 keeps the words chosen for EV24 Quote Box while switching between quot
     originVersion: 2, importedBy: quote.logger, importedAt: "2025-12-08T16:00:00.000Z", operationId: randomUUID() }, { listSelectableQuoteTemplates: (_actor, projectId) => ({ ok: true,
     value: templateAvailable ? [{ projectId, projectRevisionId, settingSha256, displayName: "Synthetic configured quote",
       revisionLabel: "2", attribution: "separate" }] : [] }) }, [other]);
+}, 120_000);
+
+it("#2461 a placed Quote Box opens its saved fields; each change saves, survives a reload and undoes, and a Viewer changes nothing", async () => {
+  await footage(true, async ({ h, rows, open, errors }) => {
+    const page = await open("editor", "&panel=library");
+    const read = async () => {
+      const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === rows[0]);
+      if (row?.type !== "narration") throw new Error("Missing narration");
+      return { text: row.text, box: row.overlayEvents.find(event => event.quoteBox)?.quoteBox };
+    };
+    const { text } = await read();
+    await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
+    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(async () => (await read()).box?.displayText, { timeout: 15_000 }).toBe(quoteText);
+    const placed = (await read()).box!;
+    const card = (on: Page) => on.locator("#z20-script [data-z33-quote]");
+    const field = (on: Page, name: string) => card(on).locator(`[data-q30ed-f="${name}"]`);
+    const focused = (on: Page) => on.evaluate(() => document.activeElement?.getAttribute("data-q30ed-f") ??
+      (document.activeElement?.hasAttribute("data-z33-quote") ? "card" : document.activeElement?.tagName));
+    const note = (on: Page) => card(on).evaluate(node => getComputedStyle(node, "::after").content);
+
+    // Before #2461 the card said "Not available yet" and opened nothing.
+    await card(page).hover();
+    expect(await note(page)).toBe("none");
+    await card(page).click({ position: { x: 12, y: 12 } });
+    expect(await card(page).getAttribute("aria-expanded")).toBe("true");
+    expect(await Promise.all(["text", "name", "title", "cite"].map(name => field(page, name).inputValue())))
+      .toEqual([quoteText, quote.speakerName, quote.speakerTitle, citationText]);
+    expect(await card(page).innerText()).toContain("Quote box · this use only");
+    // The script's range lines follow the taller card, and nothing in it reaches past its edge.
+    expect(await card(page).evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const slot = (await card(page).getAttribute("data-z33-card"))!;
+    const lane = page.locator(`[data-z34-lane="${slot}"]`).first();
+    // The lane itself has no height: its drawn parts carry the line to the card's left edge.
+    await expect.poll(() => lane.evaluate((node, cardId) => {
+      const box = document.querySelector(`[data-z33-card="${cardId}"]`)!.getBoundingClientRect();
+      return [...node.querySelectorAll("*")].map(part => part.getBoundingClientRect()).some(part =>
+        part.height > 0 && part.top <= box.bottom && part.bottom >= box.top && part.left <= box.left + 1 && part.right >= box.left - 1);
+    }, slot)).toBe(true);
+
+    // Leaving a field saves it. Typing goes on in the next one while the script is drawn again.
+    await field(page, "text").fill("A shorter quote.");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("End");
+    await page.keyboard.type(", MD", { delay: 25 });
+    await expect.poll(async () => (await read()).box?.displayText).toBe("A shorter quote.");
+    await expect.poll(() => focused(page)).toBe("name");
+    expect(await field(page, "name").inputValue()).toBe(quote.speakerName + ", MD");
+    // Escape saves the last words, closes the fields and goes back to the card. Enter opens them again.
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await read()).box?.speakerName).toBe(quote.speakerName + ", MD");
+    expect(await field(page, "text").count()).toBe(0);
+    await expect.poll(() => focused(page)).toBe("card");
+    await page.keyboard.press("Enter");
+    expect(await field(page, "text").inputValue()).toBe("A shorter quote.");
+    // Only this box changed: not the narration, the picture, the template or the quote's identity.
+    expect(await read()).toEqual({ text, box: { ...placed, displayText: "A shorter quote.", speakerName: quote.speakerName + ", MD" } });
+    await field(page, "cite").fill("The Harbor Ledger, 1932.");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await read()).box).toMatchObject({ citationText: "The Harbor Ledger, 1932.", citationOverridden: true });
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).box?.citationText).toBe(citationText);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).box?.speakerName).toBe(quote.speakerName);
+
+    await page.reload();
+    await card(page).focus();
+    await page.keyboard.press("Space");
+    expect(await field(page, "text").inputValue()).toBe("A shorter quote.");
+    expect(await field(page, "name").inputValue()).toBe(quote.speakerName);
+    await page.keyboard.press("Escape");
+
+    const saved = await read();
+    await h.addResearcher();
+    for (const role of ["viewer", "researcher"]) {
+      const reader = await open(role);
+      await card(reader).hover();
+      expect(await note(reader)).toBe('"You can view this graphic but not edit it."');
+      await card(reader).click();
+      await card(reader).press("Enter");
+      expect(await card(reader).getAttribute("aria-expanded")).toBe("false");
+      expect(await reader.locator("[data-q30ed-f]").count()).toBe(0);
+    }
+    expect(await read()).toEqual(saved);
+    expect(errors).toEqual([]);
+  });
+}, 120_000);
+
+async function openPlacedQuote({ h, rows, open }: Studio) {
+  const page = await open("editor", "&panel=library");
+  const read = async () => {
+    const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = head.document.activeDraft.blocks.find(block => block.id === rows[0]);
+    if (row?.type !== "narration") throw new Error("Missing narration");
+    return { text: row.text, box: row.overlayEvents.find(event => event.quoteBox)?.quoteBox };
+  };
+  const { text } = await read();
+  await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
+  await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+  await page.locator("[data-q30go]").click();
+  const card = page.locator("#z20-script [data-z33-quote]");
+  await card.click({ position: { x: 12, y: 12 } });
+  return { page, card, read };
+}
+
+it("#2461 warns on reload with unsaved Display text still in the focused field", async () => {
+  await footage(true, async studio => {
+    const { page, card, read } = await openPlacedQuote(studio);
+    const display = card.locator('[data-q30ed-f="text"]');
+    const edited = "An unfinished edit.";
+    await display.click();
+    await display.fill(edited);
+    expect(await display.evaluate(input => input === document.activeElement)).toBe(true);
+
+    let warning: string | undefined;
+    page.once("dialog", async dialog => { warning = dialog.type(); await dialog.dismiss(); });
+    await page.reload().catch((error: unknown) => { if (warning !== "beforeunload") throw error; });
+    expect(warning).toBe("beforeunload");
+    expect(await display.inputValue()).toBe(edited);
+    expect((await read()).box?.displayText).toBe(quoteText);
+
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await read()).box?.displayText).toBe(edited);
+    await page.reload();
+    await card.click({ position: { x: 12, y: 12 } });
+    expect(await display.inputValue()).toBe(edited);
+  });
+}, 120_000);
+
+it("#2461 closing the card after Undo keeps the original citation when the edit ended in a space", async () => {
+  await footage(true, async studio => {
+    const { page, card, read } = await openPlacedQuote(studio);
+    const citation = card.locator('[data-q30ed-f="cite"]');
+    const original = await read();
+    const edited = "The Harbor Ledger, 1932.";
+    await citation.fill(edited + " ");
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await read()).box).toMatchObject({ citationText: edited, citationOverridden: true });
+    await page.locator('#next-frame[data-save="saved"]').waitFor();
+
+    const previous = await card.elementHandle();
+    await page.locator("[data-undo]").click();
+    await expect.poll(read).toEqual(original);
+    await page.waitForFunction(node => !node.isConnected, previous);
+    const shown = await citation.inputValue();
+    await citation.press("Escape");
+    await citation.waitFor({ state: "detached" });
+    expect(shown).toBe(original.box?.citationText);
+    await page.reload();
+    await card.click({ position: { x: 12, y: 12 } });
+    expect(await citation.inputValue()).toBe(original.box?.citationText);
+    expect(await read()).toEqual(original);
+  });
 }, 120_000);
 
 it("navigates every Library quote use with keyboard and read-only access (#2245)", async () => {

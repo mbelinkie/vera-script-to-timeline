@@ -1,5 +1,5 @@
 // Display only: never pass these values to the writer or project receipt.
-export const viewDefaults = Object.freeze({ size: 100, thumbs: 22, stash: 100 });
+export const viewDefaults = Object.freeze({ size: 100, thumbs: 22, stash: 100, hideCompleted: false });
 export const viewRanges = Object.freeze({
   size: Object.freeze({ min: 80, max: 150, step: 5 }),
   // r36's default is 22%, which is not on a five-percent native range grid.
@@ -21,6 +21,7 @@ export function isViewFixture(params) {
 }
 
 function valid(key, value) {
+  if (key === "hideCompleted") return typeof value === "boolean";
   const range = Object.hasOwn(viewRanges, key) && viewRanges[key];
   return range && Number.isInteger(value) && value >= range.min &&
     value <= range.max && (value - range.min) % range.step === 0;

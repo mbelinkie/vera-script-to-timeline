@@ -255,6 +255,29 @@ class ImageMotionV14(TypedDict):
 type ImageMotionV1 = ImageMotionV13 | ImageMotionV14
 
 
+class ArticlePresentationCropV2(TypedDict):
+    x: float
+    y: float
+    width: float
+
+
+class ArticlePresentationBoxV2(TypedDict):
+    id: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class ArticlePresentationHighlightV2(TypedDict):
+    id: EntityId
+    on: WordInpointAnchor
+    off: NotRequired[WordInpointAnchor]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[ArticlePresentationBoxV2]
+
+
 class YouTubePresentationPlayerRectV2(TypedDict):
     revisionId: EntityId
     x: float
@@ -461,6 +484,7 @@ class QuoteBoxV2(TypedDict):
     researchSourceId: NotRequired[EntityId]
     researchQuoteUseId: NotRequired[EntityId]
     researchQuoteVersion: NotRequired[PositiveSafeInteger]
+    sourceRemoved: NotRequired[Literal[True]]
     displayText: str
     speakerName: str
     speakerTitle: str
@@ -826,6 +850,7 @@ class StashResearchQuoteSnapshotV2(TypedDict):
     researchProjectId: EntityId
     researchSourceId: EntityId
     researchQuoteVersion: PositiveSafeInteger
+    sourceRemoved: NotRequired[Literal[True]]
     displayText: str
     speakerName: str
     speakerTitle: str
@@ -905,6 +930,17 @@ class CaptureRevisionSource(TypedDict):
     captureId: EntityId
     revisionId: EntityId
     identity: NotRequired[LocalPageCaptureIdentityV2]
+
+
+class ArticlePresentationFrameV2(TypedDict):
+    id: EntityId
+    first: WordInpointAnchor
+    last: WordInpointAnchor
+    crop: ArticlePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["wide", "top_center"]]
+    automatic: NotRequired[bool]
+    matchedGroupIds: NotRequired[list[EntityId]]
 
 
 class YouTubePresentationPlayerV2(TypedDict):
@@ -1067,6 +1103,7 @@ class StashResearchQuoteV2(TypedDict):
     noteRowId: EntityId | None
     kind: Literal["quote"]
     quote: StashResearchQuoteSnapshotV2
+    originalQuoteCue: NotRequired[OriginalVisualCueV2]
     background: StashResearchQuoteBackgroundV2
 
 
@@ -1109,6 +1146,14 @@ type SourceReference = (
 )
 
 
+class ArticlePresentationV2(TypedDict):
+    captureId: EntityId
+    captureVersion: str
+    rasterDigest: ContentHash
+    frames: list[ArticlePresentationFrameV2]
+    groups: list[ArticlePresentationHighlightV2]
+
+
 class YouTubePresentationV2(TypedDict):
     enabled: bool
     capture: YouTubePresentationCapturePinV2
@@ -1138,6 +1183,7 @@ class NarratedVisualPayloadV2(TypedDict):
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]
     pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
     researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
@@ -1237,6 +1283,7 @@ class StandaloneVisualPayloadV2(TypedDict):
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]
     pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
 

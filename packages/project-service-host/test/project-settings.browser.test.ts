@@ -1032,8 +1032,11 @@ it("keeps local member controls off when the signed-in host reports catalog memb
     await page.locator("[data-gear]").click();
     await section(page, "members");
     const body = page.locator("[data-set-body]");
-    await body.getByRole("list", { name: "Producers · 1", exact: true }).waitFor();
-    expect(await body.getByLabel("Email address to invite").count()).toBe(1);
+    // A catalog receipt without the Research routes must fail closed, not
+    // offer a local roster or a local mutation as a fallback.
+    await body.getByText("Could not read the members.", { exact: true }).waitFor();
+    expect(await body.getByLabel("Email address to invite").isDisabled()).toBe(true);
+    expect(await body.locator(".ps-person").count()).toBe(0);
     expect(await body.getByLabel("Member code", { exact: true }).count()).toBe(0);
     expect(await body.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
     expect(errors).toEqual([]);

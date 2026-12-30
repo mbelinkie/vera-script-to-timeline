@@ -1,10 +1,11 @@
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { toBase64 } from "lib0/buffer";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, guardJoinUndo, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, guardUndoRemoval, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -45,6 +46,7 @@ export interface RestoreDraftStore {
 const REMOTE = "remote";
 
 function canDeleteUndoItem(doc: Y.Doc, item: Y.Item): boolean {
+  guardUndoRemoval(doc, item);
   if (item.deleted || item.parentSub !== "version" || !(item.parent instanceof Y.Map)) {
     return true;
   }
@@ -92,6 +94,7 @@ export class CollaborationClient {
   private draftReadState: RestoreDraftReadState = "idle";
   /** A waiter belongs to this live document, not its replacement after retention. */
   private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
+  private readonly joins = new WeakMap<object, { id: string; text: string }>();
   private standaloneUndo: { seq: number; before: Uint8Array } | undefined;
   private deferredSplit: Uint8Array | undefined;
   private pendingDraft: RetainedRestoreDraft | undefined;
@@ -184,6 +187,11 @@ export class CollaborationClient {
     });
     // Not tracked: carrying IDs must neither become an Undo step nor drop the Redo stack.
     undoManager.on("stack-item-popped", ({ stackItem }: { stackItem: { deletions: RestoredItems } }) => {
+      // Redo creates a fresh stack item. Keep the Join destination for
+      // another Undo, including after the editor has gone offline.
+      const joined = this.joins.get(stackItem);
+      const opposite = (undoManager.undoing ? undoManager.redoStack : undoManager.undoStack).at(-1);
+      if (joined && opposite) this.joins.set(opposite, joined);
       carryRestoredTokenIds(doc, stackItem.deletions, this.carryOrigin);
     });
     doc.on("update", (update: Uint8Array, origin: unknown) => {
@@ -404,14 +412,13 @@ export class CollaborationClient {
     const previous = this.shared;
     const presence = previous.awareness.getLocalState();
     this.shared = this.createDocument();
-    // Yjs cannot unapply rejected operations. Only a standalone Undo has a
-    // known accepted starting point. Preserve its deleted items too, so older
-    // Undo steps can restore replaced words. The next handshake adds peer edits.
     if (beforeUndo) {
+      // Stack items refer to Yjs IDs, including deleted text that the host
+      // may already have collected. Keep it while loading the accepted base.
       this.doc.gc = false;
       Y.applyUpdate(this.doc, beforeUndo, REMOTE);
       this.doc.gc = true;
-      this.undoManager.undoStack = previous.undoManager.undoStack;
+      this.undoManager.undoStack = previous.undoManager.undoStack.slice();
     }
     const connected = this.transport !== undefined;
     this.disconnect();
@@ -546,6 +553,22 @@ export class CollaborationClient {
     const after = structuredClone(before);
     mutate(after);
     this.doc.transact(() => { applyRootChange(this.doc, before, after, draftEdit); }, this.origin);
+    // Plain client Undo has no editor history entry. Remember the destination
+    // of a whole-row Join by the token that moved out of the removed row.
+    const old = (before.document as unknown as ScriptDocumentV2)?.activeDraft?.blocks;
+    const next = (after.document as unknown as ScriptDocumentV2)?.activeDraft?.blocks;
+    const step = this.undoManager.undoStack.at(-1);
+    if (!step || !old || !next || next.length !== old.length - 1) return;
+    const remaining = new Set(next.map(row => row.id));
+    const source = old.find(row => !remaining.has(row.id));
+    const token = source?.type === "narration" && source.tokens[0]?.id;
+    if (!token) return;
+    for (const row of next) {
+      if (row.type === "narration" && row.tokens.some(word => word.id === token)) {
+        this.joins.set(step, { id: row.id, text: row.text });
+        break;
+      }
+    }
   }
 
   /** Send again whatever the server refused (for example after a brief outage). */
@@ -564,18 +587,27 @@ export class CollaborationClient {
   }
 
   /** The Undo and its guard must travel in the same microtask batch. */
-  undoJoin(rowId: string, text: string): boolean {
+  undoJoin(rowId: string): boolean {
     if (this.pendingDraft) return false;
-    const before = this.hasUnsyncedChanges ? undefined : Y.encodeStateAsUpdate(this.doc);
+    const before = !this.hasUnsyncedChanges ? Y.encodeStateAsUpdate(this.doc) : undefined;
     this.sendBatch();
-    if (!this.undoManager.undo()) return false;
-    guardJoinUndo(this.doc, rowId, text);
+    const step = this.undoManager.undo();
+    if (!step) return false;
+    guardRemoval(this.doc, rowId);
     if (before) this.standaloneUndo = { seq: this.localSeq, before };
     this.sendBatch();
     return true;
   }
 
-  undo(): void { if (!this.pendingDraft) this.undoManager.undo(); }
+  undo(): void {
+    if (this.pendingDraft) return;
+    const stack = this.undoManager.undoStack;
+    const step = stack.at(-1);
+    const joined = step && this.joins.get(step);
+    if (!joined) this.undoManager.undo();
+    else if (findDraftRowText(this.doc, joined.id)?.toJSON() !== joined.text) stack.pop();
+    else this.undoJoin(joined.id);
+  }
   redo(): void { if (!this.pendingDraft) this.undoManager.redo(); }
 
   /** Publish this person's presence (cursor, selected row, ...). Never saved. */

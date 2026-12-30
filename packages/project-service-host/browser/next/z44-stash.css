@@ -43,6 +43,7 @@
 [data-df-family="z44-stash"][data-df-variant] [data-more][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-done][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-open][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-footthumb][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-foottitle][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-clipopen][data-df-node]:focus-visible {
   outline: 2px solid #c49b50;
@@ -244,4 +245,13 @@
 }
 [data-cmt-stash] [data-z44-section-confirm] p {
   margin: 4px 9px; color: #3f4650; overflow-wrap: anywhere; font: 400 12px/1.4 Inter, sans-serif;
+}
+
+/* Checked standalone clips use the same muted text as the captured checked note. */
+[data-df-family="z44-stash"][data-df-variant] [data-kind="clip"][data-z44-completed] [data-clipopen],
+[data-df-family="z44-stash"][data-df-variant] [data-kind="clip"][data-z44-completed] [data-clipopen] [data-df-node] {
+  color: rgb(91, 98, 108);
+}
+[data-df-family="z44-stash"][data-df-variant] [data-kind="row"]:not(:has(> [data-done])) > [data-sbox] {
+  grid-column: 2 / 4;
 }

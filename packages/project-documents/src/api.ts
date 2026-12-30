@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { parsePageCompare, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
+import { parsePageCompare, parseArticlePresentationRead, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
 import type { ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { PrincipalRef } from "@vera/contracts";
 import {
@@ -23,7 +23,7 @@ import {
 import type { ProjectCommentService } from "./comments.js";
 import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
-import { parseResearchFollowUp } from "./research-follow-up.js";
+import { parseResearchFollowUp, type ResearchFollowUpQuoteResolver } from "./research-follow-up.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
@@ -142,6 +142,9 @@ export interface ProjectApiDependencies {
   };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  /** In-process, independently authorized quote review. Never a client-supplied resolution. */
+  resolveResearchFollowUpQuote?: (principal: PrincipalRef, authorization: string, projectId: string,
+    ...args: Parameters<ResearchFollowUpQuoteResolver>) => ReturnType<ResearchFollowUpQuoteResolver>;
   resolveStashTrimBinding?: (projectId: string, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
     signal: AbortSignal) => Promise<ResearchFrameBindingV2 | undefined>;
   pageAuthoring?: PageAuthoringService;
@@ -262,7 +265,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page)$/u.exec(path);
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page|article-presentation)$/u.exec(path);
       if (page) {
         if (request.method !== "POST") return response(404, { error: "not_found" });
         queryFields(url, []);
@@ -271,6 +274,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         const body = await jsonBody(request);
         const lease = request.headers.get("x-vera-write-session");
         if (lease) body.writeSessionId = requireUuid(lease);
+        if (page[2] === "article-presentation") return response(200, await deps.pageAuthoring.presentation(projectId, principal, parseArticlePresentationRead(body)));
         if (page[2] === "compare") return response(200, await deps.pageAuthoring.compare(projectId, principal, parsePageCompare(body)));
         if (page[2] === "saved-page") return response(200, await deps.pageAuthoring.savedPage(projectId, principal, parseSavedPageRead(body)));
         if (page[2] === "operations") return response(200, await deps.pageAuthoring.apply(projectId, principal, parsePageOperation(body)));
@@ -370,7 +374,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
           return response(404, { error: "not_found" });
         }
-        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to"] : []);
+        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to", "play"] : []);
         if (!deps.presenterRecordings) throw new ProjectDocumentError("service_unavailable", 503);
         if (publishes) {
           const lease = request.headers.get("x-vera-write-session");
@@ -382,6 +386,9 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (resource === "takes") {
           const expected = query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision);
           const range = [query.takeId, query.from, query.to];
+          const play = query.play;
+          if (play !== undefined && (!query.rowId || (play !== "current" && play !== "proposed") ||
+            play === "current" && range.some(Boolean))) throw new ProjectDocumentInputError("Choose what to play.");
           if (range.some(Boolean) && (!query.rowId || !range.every(Boolean)) || query.rowId && expected === undefined) {
             throw new ProjectDocumentInputError("Choose a row and name its saved revision. A take needs both sentence numbers.");
           }
@@ -391,7 +398,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           const rowId = requireUuid(query.rowId);
           const scope = query.takeId ? { rowId, takeId: requireUuid(query.takeId),
             from: numericParam(query.from!), to: numericParam(query.to!) } : { rowId };
-          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope));
+          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope, play));
         }
         if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "export-sequence") {
@@ -435,7 +442,8 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             ...(Object.hasOwn(data, "writeSessionId") ?
               { writeSessionId: data.writeSessionId as string } : {}),
             ...(Object.hasOwn(data, "followUp") ? { followUp: parseResearchFollowUp(data.followUp) } : {}),
-          }));
+          }, deps.resolveResearchFollowUpQuote && ((document, operation) =>
+            deps.resolveResearchFollowUpQuote!(principal, request.headers.get("authorization") ?? "", projectId, document, operation))));
         }
         if (researchChoices[2] === "compare") {
           const query = queryFields(url, ["occurrenceId"], ["occurrenceId"]);

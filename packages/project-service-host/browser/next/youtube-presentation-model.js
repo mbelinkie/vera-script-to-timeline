@@ -134,6 +134,41 @@ export function toggleBody(projectId, head, card, projection, enabled, clientMut
       expectedSlotVersion: i.slotVersion, edit: { kind: "set_enabled", enabled } } };
 }
 
+// Acquisition is a separate explicit gesture, never an ordinary toggle or read.
+export function acquisitionBody(projectId, head, card, projection, clientMutationId) {
+  if (!projection?.canAcquireCapture || projection.saved || projection.canEnable) return null;
+  const body = toggleBody(projectId, head, card, { ...projection, canEnable: true }, true, clientMutationId);
+  return body && { ...body, acquisition: { kind: "begin" } };
+}
+
+export function captureFailureMessage(reason) {
+  const messages = {
+    youtube_consent_required: "YouTube requires consent.",
+    youtube_sign_in_required: "YouTube requires sign-in.",
+    youtube_required_content_unavailable: "The required YouTube page content is missing.",
+    youtube_description_unavailable: "The YouTube description could not be captured.",
+    youtube_top_comment_unavailable: "The top YouTube comment could not be captured.",
+    youtube_profile_violation: "The page did not meet the capture requirements.",
+    origin_capture_refused: "YouTube refused the capture request.",
+    youtube_capture_disabled: "YouTube page capture is turned off.",
+  };
+  return (Object.hasOwn(messages, reason) ? messages[reason] : "YouTube page capture was not available.") +
+    " Footage is unchanged. Check the box to try again.";
+}
+
+// What the writer reads before accepting a page. The codes themselves stay in the saved record.
+export function captureWarningText(codes) {
+  const messages = {
+    allowed_provider_read_post: "The page asked YouTube for its own data, such as the top comment.",
+    blocked_web_font: "Some fonts were not loaded.",
+    blocked_media: "The video on the page was not played.",
+    blocked_subresource: "Some pictures or files were not loaded.",
+    blocked_frame: "An embedded frame was not loaded.",
+  };
+  const lines = codes.map(code => Object.hasOwn(messages, code) ? messages[code] : "The page tried something VERA does not allow, and it was blocked.");
+  return ["Check this picture of the page before you use it.", ...new Set(lines)].join(" ");
+}
+
 // Exact acknowledged basis; do not submit pins, timing or other client evidence.
 export function setAuthoredBody(projectId, head, card, projection, frames, groups, clientMutationId) {
   if (!matchesPresentationProjection(head, card, projection) || head.document.projectId !== projectId ||

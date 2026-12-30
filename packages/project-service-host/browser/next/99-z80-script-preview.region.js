@@ -47,6 +47,7 @@ export default {
       frame.style.setProperty("--preview-width", width + "px");
       frame.style.setProperty("--preview-room", (body()?.getBoundingClientRect().height ?? 0) + "px");
       frame.dataset.preview = large ? "large" : open ? "docked" : "floating";
+      panel.root.dataset.youtubeWindow = String(large || !open);
       // What the enlarged picture covers cannot be reached by keyboard either.
       if (body()) body().inert = large;
     }
@@ -158,6 +159,7 @@ export default {
     listen(document, "mousedown", () => { onButton = false; }, true);
     listen(frame, "mousedown", event => { if (onToggle(event)) event.preventDefault(); });
     listen(frame, "click", event => {
+      if (event.target.closest?.("[data-takesbtn]")) { close(); return; }
       if (onToggle(event)) { if (panel) close(); else open(); return; }
       const row = rowOf(event.target);
       if (!row || event.target.closest(controls)) return;

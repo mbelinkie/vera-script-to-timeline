@@ -525,7 +525,7 @@ export {
   commentStatePartsV2,
   compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
-  isStashReturnCurrentV1,
+  isStashReturnCurrentV1, removedRowProofV1,
   COMMENT_TYPES_V2, commentAnchorInDocumentV2, commentCardOccurrenceV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   MAX_COMMENT_TARGET_LABEL_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
@@ -619,7 +619,7 @@ export {
 } from "./authoring-v2-placement.js";
 
 export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
-export { captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
+export { consumeRestoredResearchQuoteV2, resolveReviewedResearchQuoteV2, type ResearchQuoteReviewChoiceV2, type ResearchQuoteReviewSourceV2, captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
 
 export {
   editSpotlightCues,

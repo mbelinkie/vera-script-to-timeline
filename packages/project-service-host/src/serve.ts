@@ -25,7 +25,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectBuildRequestService, takeBackForProducerEdit } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
+import { createProjectApiHandler, ProjectDocumentError, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
   type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, type PresenterAvailabilityPort, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
@@ -35,7 +35,7 @@ import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type P
 import { createPresenterMediaHandler } from "./presenter-media.js";
 import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
-import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
+import { createProblemReportHandler, createProblemReportsReadiness, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
 import { HttpMaintenanceDrain, listenQaHttp, presenterAnalysisProject } from "./http.js";
 import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
@@ -48,7 +48,7 @@ import { libraryItemIsUsed } from "./library-item-use.js";
 import { lastChangesFor } from "./last-changes.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
 import { createLocalFileAuthoring, localFilesFromEnvironment, type LocalFilesConfig } from "./local-file-authoring.js";
-import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
+import { createAuthoringHandler, resolveResearchFollowUpQuote, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { PreviewNarration } from "./preview-narration.js";
 import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
@@ -531,6 +531,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
+      resolveResearchFollowUpQuote: async (principal, proof, projectId, document, operation) => {
+        const catalog = infrastructure.accountMode ? await accountResearchCatalog?.(principal) :
+          authorization && proof === authorization ? infrastructure.researchCatalog : undefined;
+        if (!catalog) throw new ProjectDocumentError("service_unavailable", 503);
+        return resolveResearchFollowUpQuote(catalog, proof, projectId, document, operation);
+      },
       resolveStashTrimBinding: async (projectId, pin, rowId, payloadId, signal) => {
         const media = researchMedia?.projectId === projectId ? researchMedia : infrastructure.accountResearchMedia?.(projectId);
         if (!media || media.projectId !== projectId) return undefined;
@@ -545,6 +551,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
+    const problemReportsReady = createProblemReportsReadiness(infrastructure.problemReports);
     const resolveCheck = createResolveCheckHandler(auth, identity, infrastructure.resolveCheck);
     const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
@@ -663,7 +670,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
-      Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
+      Boolean(accountResearchCatalog), speech, readSavedHead,
       principal => requestService.listUnread(principal),
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
@@ -701,8 +708,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         if (item !== undefined) return Response.json({ used: await libraryItemIsUsed(sizePool, item) });
         const person = frontDoor?.askedLastChanges(request);
         if (person !== undefined) return Response.json({ projects: await lastChangesFor(sizePool, person) });
-        return await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
+        const response = await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
           (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request));
+        // Research already probes this signed asset request. Older versions ignore the extra header.
+        if (frontDoor && request.method === "GET" && path === "/next/app.js" && response.ok) {
+          response.headers.set("x-vera-problem-reports-configured", String(await problemReportsReady()));
+        }
+        return response;
       },
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
         onMessage: () => { historyWatch?.check(); }, // Live editing can go on for days without a request.

@@ -926,7 +926,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, measuredComment, primary = false, onChange, onPresentation, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, measuredComment, primary = false, onChange, onPresentation, onAcquisition, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -997,6 +997,10 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, meas
     assert.equal(command.payloadId, payload(r).payloadId);
     assert.equal(command.expectedSlotVersion, r.primaryVisualSequence?.slots[0].version ?? null);
     assert.equal(command.expectedSequenceVersion, r.primaryVisualSequence?.version ?? null);
+    if (body.acquisition && onAcquisition) {
+      const observation = await onAcquisition(body, init.signal);
+      if (observation) return response(observation);
+    }
     const previous = state(saved, r.id) ?? { capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
     payload(r).youtubePresentation = command.edit.kind === "set_authored"
       ? { ...previous, frames: command.edit.frames, groups: command.edit.groups }
@@ -1137,6 +1141,176 @@ test("unavailable projection is not retried on the same head and a removed owner
     assert.equal(s.paints.at(-1).card, undefined);
     assert.equal(s.paints.at(-1).settled, true);
     assert.equal(s.calls.filter(c => c.body.action === "presentation").length, 1);
+  } finally { s.dispose(); }
+});
+
+const acquisitionProjection = value => value.saved ? value : { ...value, canEnable: false, canAcquireCapture: true,
+  captureStatus: "selection_unavailable" };
+const captureJob = "capture-job";
+const captureCalls = calls => calls.filter(call => call.path === "/authoring/youtube-presentation");
+
+test("explicit watch capture is pending outside the writer queue, saves once when ready and has ordinary Undo/Redo", async () => {
+  const stages = [];
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return { status: "pending", jobId: captureJob };
+      if (body.acquisition.kind === "status") return { status: "ready", jobId: captureJob, warningCodes: [] };
+      assert.deepEqual(body.acquisition, { kind: "finalize", jobId: captureJob, acknowledgeWarnings: false });
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal(captureCalls(calls).length, 0);
+  const initial = structuredClone(w.read().document);
+  const result = w.togglePresentation(c, projection, true, null, { onProgress: stage => stages.push(stage) });
+  await flushPresentation();
+  // A pending capture must not even enter the writer queue.
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.deepEqual(w.read().document, initial);
+  assert.deepEqual(w.read().undo, []);
+  assert.deepEqual(stages, ["pending"]);
+  assert.equal((await result).ok, true);
+  assert.deepEqual(stages, ["pending", "saving"]);
+  const writes = captureCalls(calls);
+  assert.deepEqual(writes.map(call => call.body.acquisition.kind), ["begin", "status", "finalize"]);
+  for (const { body } of writes) {
+    const { acquisition: _step, ...basis } = body;
+    const { acquisition: _first, ...original } = writes[0].body;
+    assert.deepEqual(basis, original);
+  }
+  assert.equal(state("v1").enabled, true);
+  assert.equal(state("v2"), undefined);
+  assert.equal(w.read().undo.length, 1);
+  assert.deepEqual(w.read().document.activeDraft.blocks[2], initial.activeDraft.blocks[2]);
+  assert.equal((await w.undo()).ok, true);
+  assert.equal(state("v1").enabled, false);
+  assert.equal((await w.redo()).ok, true);
+  assert.equal(state("v1").enabled, true);
+  assert.equal(captureCalls(calls).filter(c => c.body.acquisition).length, 3);
+  assert.equal(calls.filter(c => c.method === "PUT").length, 0);
+});
+
+test("named refusal leaves plain footage and a new explicit retry gets a fresh gesture", async () => {
+  let failed = true;
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return failed
+        ? { status: "failed", jobId: captureJob, reason: "youtube_consent_required" }
+        : { status: "ready", jobId: "retry-job", warningCodes: [] };
+    } });
+  const c = card("v1"), projection = await w.presentation(c), initial = structuredClone(w.read().document);
+  const refused = await w.togglePresentation(c, projection, true);
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /consent.*Footage is unchanged.*try again/);
+  assert.deepEqual(w.read().document, initial);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(captureCalls(calls).length, 1);
+  failed = false;
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, true);
+  const writes = captureCalls(calls);
+  assert.notEqual(writes[0].body.clientMutationId, writes[1].body.clientMutationId);
+  assert.equal(writes[1].body.clientMutationId, writes[2].body.clientMutationId);
+  assert.equal(state("v1").enabled, true);
+});
+
+test("a disposed, edited or superseded capture cannot finalize a late ready response", async () => {
+  for (const cause of ["disposed", "edited", "superseded"]) {
+    let finish, current = true;
+    const controller = new AbortController();
+    const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+      onAcquisition: body => {
+        assert.equal(body.acquisition.kind, "begin", "a cancelled capture must not issue a follow-up request");
+        assert.equal(finish, undefined, "only one pending acquisition is allowed");
+        return new Promise(resolve => { finish = resolve; });
+      } });
+    const c = card("v1"), projection = await w.presentation(c);
+    const result = w.togglePresentation(c, projection, true, null, { signal: controller.signal, current: () => current });
+    await flushPresentation();
+    assert.equal(typeof finish, "function");
+    if (cause === "disposed") controller.abort();
+    else if (cause === "superseded") current = false;
+    else {
+      await w.edit("r1", "before", "after");
+      await w.settled();
+      assert.equal(w.read().document.activeDraft.blocks[0].text, "after");
+    }
+    finish({ status: "ready", jobId: captureJob, warningCodes: [] });
+    assert.equal((await result).ok, false);
+    assert.equal(captureCalls(calls).length, 1);
+    assert.equal(state("v1"), undefined);
+    assert.equal(state("v2"), undefined);
+    assert.equal(w.read().undo.length, cause === "edited" ? 1 : 0);
+  }
+});
+
+test("closing the footage through edits invalidates a pending acquisition", async () => {
+  let finish;
+  const s = await livePresentation({ onPresentation: acquisitionProjection,
+    onAcquisition: body => {
+        assert.equal(body.acquisition.kind, "begin", "a cancelled capture must not issue a follow-up request");
+        assert.equal(finish, undefined, "only one pending acquisition is allowed");
+        return new Promise(resolve => { finish = resolve; });
+      } });
+  try {
+    await flushPresentation();
+    const c = s.card("v1");
+    const result = s.edits.togglePresentation(c, await s.w.presentation(c), true);
+    await flushPresentation();
+    assert.equal(typeof finish, "function");
+    s.edits.closeFootage();
+    finish({ status: "ready", jobId: captureJob, warningCodes: [] });
+    assert.equal((await result).ok, false);
+    assert.equal(captureCalls(s.calls).length, 1);
+    assert.equal(s.state("v1"), undefined);
+    assert.deepEqual(s.w.read().undo, []);
+  } finally { s.dispose(); }
+});
+
+test("capture save refuses a corrupt sibling receipt and creates no undo step", async () => {
+  const { w, card, state } = presentationFixture({ onPresentation: acquisitionProjection, corruptReceipt: "sibling",
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return { status: "ready", jobId: captureJob };
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, false);
+  assert.equal(state("v1"), undefined);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(w.read().writable, false);
+});
+
+test("review-required capture requires explicit acknowledgement; reusable capture uses ordinary save", async () => {
+  let mode = "review_required";
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return mode === "reusable" ? { status: mode } :
+        { status: mode, jobId: captureJob, warningCodes: ["blocked_requests"], preview: { mimeType: "image/png", base64: "AA==" } };
+      assert.equal(body.acquisition.acknowledgeWarnings, true);
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, false);
+  assert.equal(state("v1"), undefined);
+  assert.equal(captureCalls(calls).length, 1);
+  assert.equal((await w.togglePresentation(c, projection, true, null, { review: async value => {
+    assert.deepEqual(value.warningCodes, ["blocked_requests"]);
+    return true;
+  } })).ok, true);
+  assert.equal(state("v1").enabled, true);
+  assert.equal((await w.undo()).ok, true);
+  mode = "reusable";
+  const second = card("v2");
+  assert.equal((await w.togglePresentation(second, await w.presentation(second), true)).ok, true);
+  assert.equal(state("v2").enabled, true);
+  assert.equal(captureCalls(calls).at(-1).body.acquisition, undefined);
+});
+
+test("projection enables the explicit checkbox without initiating acquisition", async () => {
+  const s = await livePresentation({ onPresentation: acquisitionProjection });
+  try {
+    await flushPresentation();
+    assert.equal(s.controls.toggle.disabled, false);
+    assert.equal(s.controls.toggle.checked, false);
+    assert.equal(s.controls.edit.disabled, true);
+    assert.match(s.controls.summary.textContent, /Check to capture page/);
+    assert.equal(captureCalls(s.calls).length, 0);
   } finally { s.dispose(); }
 });
 
@@ -2630,4 +2804,205 @@ test("#2252 the writer sends one exact word cut and one save, Undo restores both
   assert.deepEqual(refused.w.read().undo, []);
   assert.deepEqual(refused.w.read().document, f.document);
   w.dispose(); refused.w.dispose();
+});
+
+test("article presentation uses exact saved word witnesses and one queued Page write with Undo and Redo", async () => {
+  const card = { rowId: "r", occurrenceId: "slot", payloadId: "p" };
+  const pin = { captureId: "capture", revisionId: "capture-revision", rasterDigest: "sha256:raster" };
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "capture",
+    source: { kind: "capture_revision", captureId: pin.captureId, revisionId: pin.revisionId,
+      identity: { rasterDigest: pin.rasterDigest } } };
+  const document = { ...doc({ ...row("r", "The light"), version: 1,
+    primaryVisualSequence: { slots: [{ id: "slot", kind: "content", payload }] } }), id: "document", rowEditRevision: 0 };
+  const digestFor = r => "sha256:" + String(r).repeat(64);
+  let head = { revision: 4, digest: digestFor(4), document };
+  const anchor = { blockId: "r", tokenId: "word", quotedWord: "The", affinity: "before", anchorVersion: 1 };
+  const ref = { tokenId: "word", transcriptVersionId: "document", trackId: "r", trackVersion: 1 };
+  const word = { ordinal: 0, text: "The", ref };
+  const frame = { id: "frame", first: word, last: word, crop: { x: 0, y: 0, width: 1920 }, outgoing: "ease" };
+  const project = () => ({ kind: "article", anchors: [anchor],
+    identity: { projectId, documentId: "document", rowId: "r", rowVersion: 1, payloadId: "p", placementId: "p",
+      revision: head.revision, digest: head.digest, rowEditRevision: head.document.rowEditRevision },
+    saved: { capture: pin, frames: [frame], groups: [] }, capture: { pin },
+    timing: { status: "word", sourceBasis: { holds: [{ text: "The", ref }] } }, resolution: { status: "ready" } });
+  const writes = [];
+  const request = async (path, init) => {
+    if (init.method === "GET") return { ok: true, json: async () => head };
+    const body = JSON.parse(init.body);
+    assert.equal(body.expectedRevision, head.revision);
+    assert.equal(body.expectedDigest, head.digest);
+    assert.equal(body.occurrenceId, "p");
+    if (path.endsWith("/article-presentation")) return { ok: true, json: async () => project() };
+    assert.ok(path.endsWith("/operations"));
+    writes.push(body);
+    const next = structuredClone(head.document);
+    next.rowEditRevision++;
+    const p = next.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload;
+    if (body.command.kind === "undo") delete p.articlePresentation;
+    else p.articlePresentation = body.command.presentation;
+    head = { revision: head.revision + 1, digest: digestFor(head.revision + 1), document: next };
+    return { ok: true, json: async () => ({ revision: head.revision, digest: head.digest }) };
+  };
+  const writer = createScriptWriter({ projectId, head, request, headers: {} });
+  const basis = await writer.articlePresentation(card);
+  assert.ok(basis);
+  const bad = { ...frame, first: { ...word, text: "different" } };
+  assert.equal((await writer.setArticlePresentation(card, basis, [bad], [], "Framing")).ok, false);
+  assert.equal(writes.length, 0);
+  assert.equal((await writer.setArticlePresentation(card, basis, [frame], [], "Framing")).ok, true);
+  assert.deepEqual(writes[0].command.presentation.frames[0].first, anchor);
+  assert.equal(writes[0].command.presentation.captureVersion, pin.revisionId);
+  assert.equal((await writer.setArticlePresentation(card, basis, [frame], [], "Framing")).ok, false);
+  assert.equal(writes.length, 1);
+  assert.equal(writer.articleHistoryAvailable(card, "undo"), true);
+  assert.equal((await writer.undo()).ok, true);
+  assert.equal(writes[1].command.kind, "undo");
+  assert.equal(writer.articleHistoryAvailable(card, "redo"), true);
+  assert.equal((await writer.redo()).ok, true);
+  assert.deepEqual(writes[2].command, writes[0].command);
+});
+
+test("article projection refuses an independently stale head, owner or raster witness", async () => {
+  const { articleProjectionMatches } = await import("../../packages/project-service-host/browser/next/article-presentation-model.js");
+  const pin = { captureId: "capture", revisionId: "saved-revision", rasterDigest: "sha256:raster" };
+  const card = { rowId: "r", occurrenceId: "slot", payloadId: "p" };
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "capture",
+    source: { kind: "capture_revision", captureId: pin.captureId, revisionId: pin.revisionId,
+      identity: { rasterDigest: pin.rasterDigest } } };
+  const document = { ...doc({ ...row("r", "The light"), version: 2,
+    primaryVisualSequence: { slots: [{ id: "slot", kind: "content", payload }] } }), id: "document", rowEditRevision: 3 };
+  const head = { revision: 4, digest: "sha256:" + "4".repeat(64), document };
+  const projection = { kind: "article", identity: { projectId, documentId: document.id, rowId: "r", rowVersion: 2,
+    payloadId: "p", placementId: "p", revision: head.revision, digest: head.digest, rowEditRevision: 3 },
+    saved: { capture: pin }, capture: { pin } };
+  const matches = (candidate, target = card) => articleProjectionMatches(head, projectId, target, candidate);
+  assert.equal(matches(projection), true);
+  for (const [key, value] of Object.entries({ revision: 3, digest: "sha256:" + "3".repeat(64),
+    projectId: "other-project", documentId: "other-document", rowId: "other-row",
+    rowVersion: 1, rowEditRevision: 2, payloadId: "other-payload", placementId: "other-placement" })) {
+    assert.equal(matches({ ...projection, identity: { ...projection.identity, [key]: value } }), false, key);
+  }
+  for (const [key, value] of Object.entries({ captureId: "other-capture", revisionId: "other-revision", rasterDigest: "sha256:other" })) {
+    const wrong = { ...pin, [key]: value };
+    assert.equal(matches({ ...projection, saved: { capture: wrong } }), false, "saved " + key);
+    assert.equal(matches({ ...projection, capture: { pin: wrong } }), false, "picture " + key);
+  }
+  assert.equal(matches(projection, { ...card, occurrenceId: "other-slot" }), false);
+});
+
+test("article shot preview samples eased motion, cuts and early highlight fade-out", async () => {
+  const { sampleArticle } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  const input = { page: { width: 1280 }, use: { startSeconds: 0, endSeconds: 5 },
+    frames: [
+      { crop: { x: -160, y: 0, width: 1600 }, hold: { startSeconds: 0, endSeconds: 1 }, outgoing: "ease" },
+      { crop: { x: 100, y: 50, width: 1000 }, hold: { startSeconds: 3, endSeconds: 5 } },
+    ], groups: [{ onSeconds: 1, offSeconds: 1.2, fadeInSeconds: .4, fadeOutSeconds: .4, boxes: [] }] };
+  assert.deepEqual(sampleArticle(input, 0).crop, input.frames[0].crop);
+  assert.deepEqual(sampleArticle(input, 2).crop, { x: -30, y: 25, width: 1300 });
+  assert.equal(sampleArticle(input, 1.5).crop.width, 1506.25);
+  assert.ok(Math.abs(sampleArticle(input, 1.4).groups[0].opacity - .25) < 1e-9);
+  assert.equal(sampleArticle(input, 2).dimOpacity, 0);
+  input.frames[0].outgoing = "cut";
+  assert.deepEqual(sampleArticle(input, 2).crop, input.frames[0].crop);
+  assert.deepEqual(sampleArticle(input, 3).crop, input.frames[1].crop);
+});
+
+test("article shared controller sends one matched framing and imports a Research highlight", async () => {
+  const { createPresentationEditorController } = await import("../../packages/project-service-host/browser/next/youtube-presentation-editor.js");
+  const track = { transcriptVersionId: "doc", trackId: "row", trackVersion: 1 };
+  const words = [0,1,2,3].map(i => ({ id: "word"+i, text: "word"+i, startSeconds: i, endSeconds: i+1 }));
+  const holds = words.map((word,i) => ({ ref: { ...track, tokenId: word.id }, text: word.text,
+    playerOnset: { numerator: i, denominator: 1 } }));
+  const anchor = i => ({ ref: holds[i].ref, text: holds[i].text, ordinal: i });
+  const pin = { captureId: "capture", revisionId: "version", rasterDigest: "hash" };
+  const frame = { id: "frame", first: anchor(0), last: anchor(0), crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease", preset: "wide", automatic: true };
+  const group = { id: "group", on: anchor(1), boxes: [{ id: "box", x: 10, y: 20, width: 50, height: 40 }], fadeInSeconds: .3, fadeOutSeconds: .3 };
+  const fit = { x: 0, y: 10, width: 640 }, use = { startSeconds: 0, endSeconds: 4 };
+  const projection = { kind: "article", identity: { revision: 1, rowEditRevision: 0 },
+    saved: { enabled: true, capture: pin, template: null, frames: [frame], groups: [group] },
+    capture: { pin, width: 1280, height: 1600 }, captureStatus: "ready", pageWidth: 1280, pageHeight: 1600,
+    timing: { status: "word", sourceBasis: { track, holds } },
+    resolution: { status: "ready", frames: [{ id: frame.id, label: "1", status: "active" }], groups: [{ id: group.id, label: "1", status: "active" }] },
+    timeline: { use, footage: use, words, holds: [{ id: frame.id, startSeconds: 0, endSeconds: 1 }],
+      highlights: [{ id: group.id, startSeconds: 1, endSeconds: 4, status: "active" }] },
+    matchFramings: [{ id: group.id, label: "Highlight 1", crop: fit, groupIds: [group.id] }],
+    savedHighlights: [{ id: "research", name: "Saved", boxes: group.boxes }], framings: [] };
+  const writes = [];
+  let nextId = 0;
+  const controller = createPresentationEditorController({ projection, current: () => true, publish: () => {}, intent: () => {}, close: () => {},
+    newId: () => "new-" + ++nextId,
+    commit: async (before, frames, groups, label) => {
+      writes.push({ frames, groups, label });
+      const next = { ...before, identity: { revision: before.identity.revision + 1, rowEditRevision: before.identity.rowEditRevision + 1 },
+        saved: { ...before.saved, frames, groups }, resolution: { ...before.resolution,
+          groups: groups.map(g => ({ id: g.id, label: "1", status: "active" })) },
+        timeline: { ...before.timeline, highlights: groups.map(g => ({ id: g.id, startSeconds: g.on.ordinal, endSeconds: 4, status: "active" })) } };
+      return { ok: true, projection: next };
+    } });
+  controller.capture("blob:synthetic");
+  controller.viewportCallbacks.onSelect({ kind: "frame", id: "frame" });
+  controller.matchFraming("group");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].frames[0].crop, fit);
+  assert.deepEqual(writes[0].frames[0].matchedGroupIds, ["group"]);
+  assert.equal(writes[0].frames[0].preset, undefined);
+  controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: "word2" });
+  controller.importHighlight("research");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 2);
+  const imported = writes[1].groups[1];
+  assert.deepEqual(imported.on, anchor(2));
+  assert.notEqual(imported.boxes[0].id, group.boxes[0].id);
+  assert.equal(imported.boxes[0].width, group.boxes[0].width);
+});
+
+test("article estimated preview clock seeks, pauses, resumes and clamps to the requested end", async () => {
+  const { createArticlePreviewClock } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  assert.equal(createArticlePreviewClock({ startSeconds: 2, endSeconds: 2 }), null);
+  const clock = createArticlePreviewClock({ startSeconds: 2, endSeconds: 7 });
+  assert.equal(clock.time, 2);
+  clock.seek(4);
+  clock.play(clock.time, 6);
+  clock.advance(100);
+  clock.advance(600);
+  assert.equal(clock.time, 4.5);
+  clock.pause();
+  clock.advance(1600);
+  assert.equal(clock.time, 4.5);
+  clock.play(clock.time, 6);
+  clock.advance(2000);
+  clock.advance(4000);
+  assert.equal(clock.time, 6);
+  assert.equal(clock.playing, false);
+  clock.seek(100);
+  assert.equal(clock.time, 7);
+  clock.seek(-1);
+  assert.equal(clock.time, 2);
+  clock.play(7, 7);
+  assert.equal(clock.playing, false);
+  clock.seek(NaN);
+  assert.equal(clock.time, 2);
+});
+
+test("article preview painter reuses sampled crop and repaints strongest overlapping highlights last", async () => {
+  const { paintArticleFrame } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  const calls = [], image = {};
+  const ctx = {
+    fillRect(...args) { calls.push(["fill", this.fillStyle, ...args]); },
+    drawImage(...args) { calls.push(["image", ...args]); },
+    save() { calls.push(["save"]); }, beginPath() {},
+    rect(...args) { calls.push(["rect", ...args]); }, clip() {},
+    restore() { calls.push(["restore"]); },
+  };
+  const input = { page: { width: 1000, height: 1200 },
+    frames: [{ crop: { x: -100, y: 20, width: 1000 }, hold: { startSeconds: 0, endSeconds: 5 } }],
+    groups: [
+      { boxes: [{ x: 50, y: 40, width: 100, height: 20 }], onSeconds: 0, fadeInSeconds: 1 },
+      { boxes: [{ x: 100, y: 40, width: 100, height: 20 }], onSeconds: 0, fadeInSeconds: 2 },
+    ] };
+  paintArticleFrame(ctx, image, input, 1, 1000, 562.5);
+  assert.deepEqual(calls.filter(c => c[0] === "image"), Array(3).fill(["image", image, 100, -20, 1000, 1200]));
+  assert.deepEqual(calls.filter(c => c[0] === "rect"), [["rect", 200, 20, 100, 20], ["rect", 150, 20, 100, 20]]);
+  assert.deepEqual(calls.filter(c => c[0] === "fill" && c[1].startsWith("rgba")).map(c => c[1]), ["rgba(0,0,0,0.55)", "rgba(0,0,0,0.275)", "rgba(0,0,0,0)"]);
 });

@@ -262,7 +262,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     replaying = true;
     try {
       manager.stopCapturing();
-      if (!(joined ? client.undoJoin(joined.id, joined.text) : manager[direction]())) return false;
+      if (!(joined ? client.undoJoin(joined.id) : manager[direction]())) return false;
       opposite.at(-1).meta.set(actionKey, action);
       return true;
     } finally {

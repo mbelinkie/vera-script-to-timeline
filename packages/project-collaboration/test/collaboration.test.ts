@@ -412,6 +412,202 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  function joinPrevious(writer: CollaborationClient, source: string) {
+    const doc = documentOf(writer);
+    const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+      { kind: "join_rows", rowId: source, direction: "previous", words: null });
+    expect(result.ok).toBe(true);
+    writer.change(root => { root.document = result.document as unknown as JsonObject; });
+  }
+
+  it.each(["join", "delete", "join again"])("#2501 saves an offline replacement followed by %s", async action => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      la.drop();
+      editRow(a, source, () => "changed paragraph");
+      if (action === "delete") {
+        const doc = documentOf(a);
+        const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "delete_rows", rowIds: [source] });
+        expect(result.ok).toBe(true);
+        a.change(root => { root.document = result.document as unknown as JsonObject; });
+      } else {
+        joinPrevious(a, source);
+        if (action === "join again") {
+          a.undo();
+          expect(rowText(a, source)).toBe("changed paragraph");
+          joinPrevious(a, source);
+        }
+      }
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      expect(a.updateRefusals).toBe(0);
+      expect(a.retainedRestoreDrafts).toHaveLength(0);
+      expect(a.state).toBe("synced");
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: action === "delete" ? "first row" : "first row\nchanged paragraph" }]);
+      }
+    } finally { await h.hub.close(); }
+  });
+
+  it.each(["Undo split", "Redo Join", "unguarded deletion"])("#2501 protects an unseen sentence during offline %s", async action => {
+    const h = await harness(["first row second paragraph"]);
+    const target = h.rowIds[0]!, source = randomUUID();
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      const doc = documentOf(a);
+      const split = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: target,
+        newRowId: source, at: { beforeTokenId: narrationOf(a, target).tokens[2]!.id } });
+      expect(split.ok).toBe(true);
+      a.change(root => { root.document = split.document as unknown as JsonObject; });
+      await settle(la, lb);
+      if (action === "Redo Join") {
+        joinPrevious(a, source);
+        await settle(la, lb);
+        a.undo();
+        await settle(la, lb);
+      }
+      la.drop();
+      editRow(b, source, text => text + ". Bob was here.");
+      await settle(lb);
+      if (action === "unguarded deletion") {
+        const blocks = findDraftRowText(a.doc, source)?.parent?.parent;
+        if (!(blocks instanceof Y.Map)) throw new Error("Missing row map");
+        blocks.delete(source);
+      } else if (action === "Redo Join") a.redo();
+      else a.undo();
+      expect(documentOf(a).activeDraft.blocks.some(row => row.id === source)).toBe(false);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      if (!a.isDocumentReady) await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      expect(a.updateRefusals).toBe(1);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row" }, { id: source, text: "second paragraph. Bob was here." }]);
+      }
+    } finally { await h.hub.close(); }
+  });
+
+  it.each([false, true])("#2501 protects peer words during offline Join (undone: %s)", async undone => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      la.drop();
+      joinPrevious(a, source);
+      if (undone) expect(a.undoJoin(target)).toBe(true);
+      editRow(a, target, text => text + " my words");
+      editRow(b, source, text => text + " peer words");
+      await settle(lb);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      if (!a.isDocumentReady) await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row" }, { id: source, text: "second paragraph peer words" }]);
+      }
+      const draft = a.retainedRestoreDrafts.at(-1);
+      expect(draft?.reason).toBe("update_refused");
+      const original = draft?.root.document as unknown as ScriptDocumentV2;
+      expect(original.activeDraft.blocks.find(row => row.id === target))
+        .toMatchObject({ text: (undone ? "first row" : "first row\nsecond paragraph") + " my words" });
+    } finally { await h.hub.close(); }
+  });
+
+  it.each(["", " my words"])("#2501 rejoins a saved split offline with suffix '%s'", async suffix => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client(), tail = randomUUID();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      joinPrevious(a, source);
+      await settle(la, lb);
+      const doc = documentOf(a);
+      const split = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: target,
+        newRowId: tail, at: { beforeTokenId: narrationOf(a, target).tokens[2]!.id } });
+      expect(split.ok).toBe(true);
+      a.change(root => { root.document = split.document as unknown as JsonObject; });
+      await settle(la, lb);
+      la.drop();
+      joinPrevious(a, tail);
+      if (suffix) editRow(a, target, text => text + suffix);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row\nsecond paragraph" + suffix }]);
+      }
+    } finally { await h.hub.close(); }
+  });
+
+  it("#2501 plain client Undo keeps a peer's continuation in the joined row", async () => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      joinPrevious(a, source);
+      await settle(la, lb);
+      editRow(b, target, text => text + ". BELL-76.");
+      await settle(la, lb);
+      a.undo();
+      await settle(la, lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row\nsecond paragraph. BELL-76." }]);
+      }
+    } finally { await h.hub.close(); }
+  });
+
+  it.each([false, true])("#2501 a refused Undo Join preserves earlier Undo steps (redone: %s)", async redone => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      editRow(a, target, () => "first line");
+      await settle(la, lb);
+      joinPrevious(a, source);
+      await settle(la, lb);
+      if (redone) {
+        a.undo();
+        await settle(la, lb);
+        a.redo();
+        await settle(la, lb);
+        expect(rowText(a, target)).toBe("first line\nsecond paragraph");
+      }
+      la.drop();
+      editRow(b, target, text => text + " peer words");
+      await settle(lb);
+      if (redone) a.undo();
+      else expect(a.undoJoin(target)).toBe(true);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      const back = await link(h.hub, h.projectId, h.owner, a);
+      await settle(back, lb);
+      for (const writer of [a, b]) expect(rowText(writer, target)).toBe("first line\nsecond paragraph peer words");
+      expect(a.undoManager.undoStack).toHaveLength(1);
+      a.undo();
+      await settle(back, lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row\nsecond paragraph peer words" }]);
+      }
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 refuses a stale Undo merged over a saved Stash move before it can orphan the outline", async () => {
     const h = await harness(["keep writing"]);
     const a = client(), b = client();
@@ -448,15 +644,33 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
-  function joinPrevious(writer: CollaborationClient, source: string) {
-    const doc = documentOf(writer);
-    const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
-      { kind: "join_rows", rowId: source, direction: "previous", words: null });
-    expect(result.ok).toBe(true);
-    writer.change(root => { root.document = result.document as unknown as JsonObject; });
-  }
+  it("#2501 saves edits alongside a join undone during one disconnect", async () => {
+    const h = await harness(["first row", "second paragraph", "third"]);
+    const [target, source, other] = h.rowIds as [string, string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      la.drop();
+      const doc = documentOf(a);
+      const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+        { kind: "join_rows", rowId: source, direction: "previous", words: null });
+      expect(result.ok).toBe(true);
+      a.change(root => { root.document = result.document as unknown as JsonObject; });
+      expect(a.undoJoin(target)).toBe(true);
+      editRow(a, other, text => text + " saved");
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      for (const current of [documentOf(b), documentOf(a), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row" }, { id: source, text: "second paragraph" },
+            { id: other, text: "third saved" }]);
+      }
+      expect(a.retainedRestoreDrafts).toEqual([]);
+    } finally { await h.hub.close(); }
+  });
 
-  it("#2494 refuses a delayed Join over saved source edits and keeps the offline draft", async () => {
+  it.each(["caret", "start", "end"])("#2501 preserves typing at the %s during a repeated join", async position => {
     const h = await harness(["first row", "second paragraph"]);
     const [target, source] = h.rowIds as [string, string];
     const a = client(), b = client();
@@ -465,87 +679,23 @@ describe("live collaboration", () => {
     try {
       await settle(la, lb);
       lb.drop();
-      joinPrevious(b, source);
-      editRow(b, target, text => text + " new words");
-      editRow(a, source, text => text + " peer words");
+      for (const writer of [b, a]) {
+        const doc = documentOf(writer);
+        const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+          { kind: "join_rows", rowId: source, direction: "previous", words: null });
+        expect(result.ok).toBe(true);
+        writer.change(root => { root.document = result.document as unknown as JsonObject; });
+      }
+      const expected = position === "caret" ? "first row\nnew second paragraph"
+        : position === "start" ? "new first row\nsecond paragraph" : "first row\nsecond paragraph new";
+      editRow(b, target, () => expected);
       await settle(la);
       await settle(la, await link(h.hub, h.projectId, h.editor, b));
-      const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
-      expect(saved.activeDraft.blocks).toMatchObject([{ type: "section" }, { text: "first row" }, { text: "second paragraph peer words" }]);
-      expect(b.retainedRestoreDrafts).toMatchObject([{ reason: "update_refused", root: { document: {
-        activeDraft: { blocks: [{ type: "section" }, { text: "first row\nsecond paragraph new words" }] },
-      } } }]);
-    } finally { await h.hub.close(); }
-  });
-
-  it("#2494 accepts the writer's own offline typing before Join when the saved source is unchanged", async () => {
-    const h = await harness(["first row", "second paragraph"]);
-    const source = h.rowIds[1]!;
-    const writer = client();
-    const connection = await link(h.hub, h.projectId, h.editor, writer);
-    try {
-      await settle(connection);
-      connection.drop();
-      editRow(writer, source, text => text + " offline");
-      joinPrevious(writer, source);
-      await settle(await link(h.hub, h.projectId, h.editor, writer));
-      expect(writer.state).toBe("synced");
-      expect(writer.retainedRestoreDrafts).toEqual([]);
-      const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
-      expect(saved.activeDraft.blocks).toMatchObject([{ type: "section" }, { text: "first row\nsecond paragraph offline" }]);
-    } finally { await h.hub.close(); }
-  });
-
-  it.each([true, false])("#2494 keeps typing after a repeated offline Join (offline insert first: %s)", async first => {
-    const h = await harness(["first row", "second paragraph"]);
-    const [target, source] = h.rowIds as [string, string];
-    const a = client(), b = client();
-    const la = await link(h.hub, h.projectId, h.owner, a);
-    const lb = await link(h.hub, h.projectId, h.editor, b);
-    try {
-      await settle(la, lb);
-      const offline = (a.doc.clientID < b.doc.clientID) === first ? a : b;
-      const online = offline === a ? b : a;
-      (offline === a ? la : lb).drop();
-      joinPrevious(offline, source);
-      editRow(offline, target, text => text + " new words");
-      joinPrevious(online, source);
-      await settle(la, lb);
-      await settle(la, lb, await link(h.hub, h.projectId, offline === a ? h.owner : h.editor, offline));
-      for (const doc of [(await h.documents.getDocument(h.projectId, h.viewer)).document, documentOf(a), documentOf(b)])
-        expect(doc.activeDraft.blocks).toMatchObject([{ type: "section" }, { text: "first row\nsecond paragraph new words" }]);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: expected }]);
+      }
       expect([a.state, b.state]).toEqual(["synced", "synced"]);
-    } finally { await h.hub.close(); }
-  });
-
-  it("#2494 can still undo earlier writing after a refused offline Undo Join", async () => {
-    const h = await harness(["first row", "second paragraph", "earlier text"]);
-    const [target, source, earlier] = h.rowIds as [string, string, string];
-    const a = client(), b = client();
-    const la = await link(h.hub, h.projectId, h.owner, a);
-    const lb = await link(h.hub, h.projectId, h.editor, b);
-    try {
-      await settle(la, lb);
-      editRow(b, earlier, () => "replacement");
-      await settle(la, lb);
-      joinPrevious(b, source);
-      await settle(la, lb);
-      lb.drop();
-      expect(b.undoJoin(target, rowText(b, target))).toBe(true);
-      expect(b.undoManager.undoStack).toHaveLength(1);
-      editRow(a, target, text => text + " peer words");
-      await settle(la);
-      await settle(la, await link(h.hub, h.projectId, h.editor, b));
-      const back = await link(h.hub, h.projectId, h.editor, b);
-      await settle(la, back);
-      expect(b.undoManager.undoStack).toHaveLength(1);
-      expect(b.undoManager.canRedo()).toBe(false);
-      b.undo();
-      await settle(la, back);
-      const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
-      expect(saved.activeDraft.blocks).toMatchObject([
-        { type: "section" }, { text: "first row\nsecond paragraph peer words" }, { text: "earlier text" },
-      ]);
     } finally { await h.hub.close(); }
   });
 
@@ -568,6 +718,8 @@ describe("live collaboration", () => {
       await settle(la);
       editRow(a, target, text => text.replace("second", "revised"));
       await settle(la);
+      await settle(la, await link(h.hub, h.projectId, h.editor, b));
+      expect(b.retainedRestoreDrafts.at(-1)?.reason).toBe("update_refused");
       await settle(la, await link(h.hub, h.projectId, h.editor, b));
       for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
         expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
@@ -607,6 +759,37 @@ describe("live collaboration", () => {
       expect(draft?.reason).toBe("update_refused");
       const original = draft?.root.document as unknown as ScriptDocumentV2;
       expect(original.activeDraft.blocks.find(block => block.id === row)).toMatchObject({ text: "one two three four" + later });
+    } finally { await h.hub.close(); }
+  });
+
+  it.each(["offline typo", "earlier typo", "replace punctuation"])("#2501 protects appends after Backspace (%s)", async scenario => {
+    const h = await harness(["one two three."]);
+    const row = h.rowIds[0]!, tail = randomUUID();
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      if (scenario !== "earlier typo") la.drop();
+      if (scenario !== "replace punctuation") editRow(a, row, text => text + "x");
+      editRow(a, row, text => text.slice(0, -1));
+      if (scenario === "earlier typo") {
+        await settle(la, lb);
+        la.drop();
+      }
+      editRow(a, row, text => text + (scenario === "replace punctuation" ? ". LIGHT-75." : " LIGHT-75."));
+      const doc = documentOf(b);
+      const split = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: row,
+        newRowId: tail, at: { beforeTokenId: narrationOf(b, row).tokens[1]!.id } });
+      expect(split.ok).toBe(true);
+      b.change(root => { root.document = split.document as unknown as JsonObject; });
+      await settle(lb);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
+      expect(saved.activeDraft.blocks.filter(block => block.type === "narration"))
+        .toMatchObject([{ id: row, text: "one" }, { id: tail, text: "two three." }]);
+      const original = a.retainedRestoreDrafts.at(-1)?.root.document as unknown as ScriptDocumentV2;
+      expect(original.activeDraft.blocks.find(block => block.id === row)).toMatchObject({ text: "one two three. LIGHT-75." });
     } finally { await h.hub.close(); }
   });
 

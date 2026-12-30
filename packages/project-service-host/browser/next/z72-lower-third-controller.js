@@ -2,6 +2,7 @@ import { lowerThirdEditBasis } from "./z72-lower-third-action.js";
 import { lowerThirdFields, savedLowerThirds } from "./z72-lower-third-model.js";
 import { createLowerThirdPanel, lowerThirdCopy, lowerThirdTemplate, mountLowerThirdAlert, resizeLowerThirdPanel } from "./z72-lower-third.js";
 import { resolveSelection } from "./z51-selection-model.js";
+import { setGraphicNote } from "./z33-graphics.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
 const KEYS = ["country", "year", "top", "bottom", "topOn", "bottomOn"];
@@ -360,7 +361,7 @@ function createSession(document, pinned) {
       const card = cardFor(event);
       if (card && event.target === card && ["Enter", " "].includes(event.key)) { event.preventDefault(); openCard(card); }
     };
-    for (const card of script.querySelectorAll("[data-z33-card][data-z33-template-revision]")) card.removeAttribute("data-z33-unwired");
+    for (const card of script.querySelectorAll("[data-z33-card][data-z33-template-revision]")) setGraphicNote(card, null);
     script.addEventListener("click", click);
     script.addEventListener("keydown", key);
     ctx.slots.set("openLowerThird", openPlace);

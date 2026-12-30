@@ -1377,6 +1377,7 @@ html[data-thumbnail-scale="0"] [data-quote-picture-preview] { display: none; }
 
 /* The occurrence inspector is separate from the Library preview preference. */
 .occurrence-footage.footage-panel {
+  z-index: 21;
   width: min(520px, calc(100vw - 2rem));
   top: var(--occurrence-top, 5rem);
   right: auto;
