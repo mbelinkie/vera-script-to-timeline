@@ -8,6 +8,7 @@ import type {
   ScriptDocumentV2,
   ResearchClipSnapshotV2,
   ResearchFrameBindingV2,
+  ResearchPlainClipSnapshotV2,
   VisualOnlyBlockV2,
 } from "./generated/contracts-v2.js";
 
@@ -139,11 +140,11 @@ export function inwardUseRangeV2(logged: FrameIntervalV2, selected: FrameInterva
   return { startFrame: selected.startFrame, durationFrames: selected.endFrame - selected.startFrame };
 }
 
-export interface ResearchClipOccurrenceInputV2 {
+export interface ResearchClipOccurrenceInputV2<Candidate = ResearchLoggedCandidateInputV2> {
   rowId: string;
   payloadId: string;
   orderKey: string;
-  candidate: ResearchLoggedCandidateInputV2;
+  candidate: Candidate;
   /** Caller-supplied evidence, never inferred from millisecond transcript/export bounds. */
   frameBinding?: ResearchFrameBindingV2;
   /** Optional occurrence-local in/out; only legal when frameBinding exists. */
@@ -152,10 +153,17 @@ export interface ResearchClipOccurrenceInputV2 {
 
 /** Save an unresolved clip when no verified Timeline media/frame binding is available. */
 export function createResearchClipOccurrenceV2(input: ResearchClipOccurrenceInputV2):
-  VisualOnlyBlockV2 & { researchClip?: ResearchClipSnapshotV2 } {
+  VisualOnlyBlockV2 & { researchClip?: ResearchClipSnapshotV2 };
+export function createResearchClipOccurrenceV2(
+  input: ResearchClipOccurrenceInputV2<ResearchLoggedCandidateInputV2 | ResearchPlainClipSnapshotV2>,
+): VisualOnlyBlockV2;
+export function createResearchClipOccurrenceV2(
+  input: ResearchClipOccurrenceInputV2<ResearchLoggedCandidateInputV2 | ResearchPlainClipSnapshotV2>,
+): VisualOnlyBlockV2 {
   if (!goodId(input.rowId) || !goodId(input.payloadId) || input.rowId === input.payloadId ||
     !nonempty(input.orderKey)) throw new RangeError("Invalid occurrence identity");
-  const researchClip = snapshotResearchCandidateV2(input.candidate);
+  const researchClip = "transcriptEvidence" in input.candidate
+    ? structuredClone(input.candidate) : snapshotResearchCandidateV2(input.candidate);
   const binding = input.frameBinding;
   if (binding === undefined) {
     if (input.selectedRange !== undefined) throw new RangeError("Cannot select frames without a verified binding");
@@ -170,7 +178,7 @@ export function createResearchClipOccurrenceV2(input: ResearchClipOccurrenceInpu
       visualOnlyTiming: { kind: "visual_only" },
     };
   }
-  if (!goodId(binding.mediaReferenceId) || !goodId(binding.clipId) || !positive(binding.clipVersion) ||
+  if ("transcriptEvidence" in researchClip || !goodId(binding.mediaReferenceId) || !goodId(binding.clipId) || !positive(binding.clipVersion) ||
     binding.clipId !== researchClip.clipId || binding.clipVersion !== researchClip.clipVersion) {
     throw new RangeError("Frame binding is for a different Research clip revision");
   }

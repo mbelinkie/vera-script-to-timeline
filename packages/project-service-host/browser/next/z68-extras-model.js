@@ -11,6 +11,7 @@ import { projectReturnCards } from "./z35-data.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 import { matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { rowHasApproximateTimes } from "./approximate-times.js";
+import { plainResearchCard } from "../plain-research-card.js";
 
 // TL1107 r4's helpers (FMT, OPEN, Q), the same words for the same input.
 const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
@@ -95,8 +96,9 @@ const rowLabel = row => hasWords(row) ? OPEN(row.text, 5) : "Visual only";
 function visualLine(row) {
   const range = row?.researchClip?.loggedSelection;
   const still = stashedStill(row);
-  const { title } = clipPresentation(row);
+  const { title, duration } = clipPresentation(row);
   if (still) return { title: still.displayName || still.researchStill.title || title, text: still.displayName || still.researchStill.title || title };
+  if (plainResearchCard(row?.researchClip)) return { title, text: title + " · " + duration };
   const length = Number.isFinite(range?.exportStartMs) && Number.isFinite(range?.exportEndMs) && range.exportEndMs >= range.exportStartMs
     ? " · " + clock(range.exportEndMs - range.exportStartMs) : "";
   return { title, text: row?.researchClip || row?.payload?.displayName ? title + length : "Visual only" };

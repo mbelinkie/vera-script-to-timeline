@@ -11,8 +11,11 @@ import { createPlacementChooser, filterChoices, placementIntent, placementFocus,
 
 import { createStashActions, documentStashSnapshot } from "../stash-actions.js";
 import { sameExtraSource } from "./z68-extras-model.js";
-import { mountStashClipPlayer } from "./z55-library-player.js";
+import { clipPlayerShell, mountStashClipPlayer, positionClipPlayer } from "./z55-library-player.js";
 import { playedRange } from "./z36-range-model.js";
+import { mountVerifiedFootagePlayer } from "../footage-player.js";
+import { plainResearchCard } from "../plain-research-card.js";
+import { plainPreviewUnavailable } from "../research-panel.js";
 
 /** The logged clip cut down to the part this saved item plays, so the player plays the writer's own trim. */
 export function playedClip(clip, row) {
@@ -487,6 +490,42 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!savedRow || !opener || !host.contains(opener) || !edits.writable || disposed || pending || modal || blocked(preview)) return;
     const pin = savedRow.researchClip;
     const id = basis.entry.rowId;
+    const anchor = opener.closest("[data-cmt-stash]");
+    if (!pin || !anchor) return;
+    closeAuxiliary(false);
+    const plain = plainResearchCard(pin);
+    if (plain) {
+      const close = () => closeAuxiliary();
+      const { panel, node, button, heading, header } = clipPlayerShell(document, plain.title, close);
+      panel.setAttribute("data-z55-stash-player", "");
+      heading.setAttribute("data-footage-preview-title", "");
+      node("span", "z55-muted", "Stash · Saved clip");
+      const stage = node("div", "z55-stage");
+      const media = node("div", "z55-media", undefined, stage);
+      const actions = node("div", "z55-actions");
+      const play = button("Play source preview", actions, () => {
+        if (!player.toggle()) void player.load("saved", null).catch(error => showStatus(plainPreviewUnavailable(error)));
+      });
+      play.hidden = !plain.hasLocalPreview;
+      node("span", "z55-readout", plain.range, actions);
+      const status = node("div", "z55-status", plain.hasLocalPreview ? "" : "Playback unavailable here.");
+      status.setAttribute("role", "status");
+      status.setAttribute("data-footage-player-status", "");
+      const showStatus = message => { status.textContent = message; geometry.clamp(); };
+      const player = mountVerifiedFootagePlayer(media, (_action, { signal }) => edits.stashSourcePreview(state, savedRow.id, signal),
+        () => {}, showStatus, playing => { play.textContent = playing ? "Pause source preview" : "Play source preview"; });
+      const resize = button("⤡", panel, null, "Resize the clip player; arrow keys adjust width");
+      resize.className = "z55-resize";
+      panel.addEventListener("keydown", event => {
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+      });
+      frame.append(panel);
+      const geometry = positionClipPlayer({ frame, panel, header, resize, viewport, anchor, opener, alive: () => panel.isConnected });
+      auxiliary = { id, preview, resize: geometry.resize, destroy: () => { player.clear(); panel.remove(); },
+        replaceable: () => true, carry: !!preview && !!host.querySelector(savingEditor) };
+      panel.focus();
+      return;
+    }
     const bundle = basis.model.stash?.find(bundle => bundle.rows.some(row => row.id === id));
     const { settled, revision, digest: expectedDigest } = state;
     const binding = savedRow.frameBinding, range = savedRow.visualOnlyTiming?.selectedSourceRange;
@@ -494,13 +533,10 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       savedRow.payload.source?.kind === "unresolved_visual";
     const canTrim = basis.entry.kind === "clip" && savedRow.id === id && preview?.kind !== "attachment" && settled && bundle && !basis.groupId && expectedDigest && pin.loggedSelection &&
       !savedRow.payload?.youtubePresentation && (bindOnSave || binding && range && savedRow.payload?.pictureKind === "clip");
-    const anchor = opener.closest("[data-cmt-stash]");
-    if (!anchor) return;
     const row = opener.closest("[data-sitem]");
     const picture = [...(row?.querySelectorAll("[data-z44-picture-row]") ?? [])]
       .find(node => node.getAttribute("data-z44-picture-row") === savedRow.id &&
         node.closest("[data-sitem]") === row);
-    closeAuxiliary(false);
     const player = mountStashClipPlayer({ frame, viewport, anchor, opener,
       title: pin.video?.title || "Saved clip", picture: picture?.style.backgroundImage,
       loadClip: async () => {

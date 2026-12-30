@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { ResearchClipSnapshotV2, ResearchQuotePictureV2, ResearchStillAssetV2 } from "./generated/contracts-v2.js";
+import type { ResearchClipSnapshotV2, ResearchPlainClipSnapshotV2, ResearchQuotePictureV2, ResearchStillAssetV2 } from "./generated/contracts-v2.js";
 import {
   snapshotResearchCandidateV2,
   type ResearchLoggedCandidateInputV2,
@@ -83,7 +83,8 @@ function validNoSpeechAttestation(value: unknown): boolean {
     /^[a-z][a-z0-9_]{2,31}$/.test(handle.replace(/^@/u, "").normalize("NFKC").toLocaleLowerCase("en-US"));
 }
 
-function validPlayerSelection(selection: Record<string, unknown>): boolean {
+function validPlayerSelection(selection: Record<string, unknown>):
+  selection is Record<string, unknown> & { sourceStartMs: number; sourceEndMs: number } {
   const { sourceStartMs, sourceEndMs, exportStartMs, exportEndMs, speechStatus } = selection;
   if (!nonnegativeMs(sourceStartMs) || !positiveInt(sourceEndMs) ||
       !nonnegativeMs(exportStartMs) || !positiveInt(exportEndMs) ||
@@ -113,7 +114,9 @@ function validPlayerSelection(selection: Record<string, unknown>): boolean {
   return true;
 }
 
-function validPlayerEnvelope(item: Record<string, unknown>): boolean {
+function validPlayerEnvelope(item: Record<string, unknown>): item is Record<string, unknown> & {
+  catalogVideoId: string; video: { youtubeVideoId: string; canonicalUrl: string; title: string };
+} {
   const video = item.video;
   return validId(item.catalogVideoId) && record(video) &&
     nonblank(video.youtubeVideoId) && video.youtubeVideoId.length <= 64 &&
@@ -127,6 +130,37 @@ function validPlayerEnvelope(item: Record<string, unknown>): boolean {
     (item.rangeRevision === undefined || positiveInt(item.rangeRevision)) &&
     (item.englishText === undefined || (typeof item.englishText === "string" && item.englishText.length > 0)) &&
     (item.originalText === undefined || (typeof item.originalText === "string" && item.originalText.length > 0));
+}
+
+function readLibraryClip(item: Record<string, unknown>, projectId: string) {
+  const { id, version, source, startMs, endMs, hidden } = item;
+  if (item.form !== "library_item" || !validId(id) || !positiveInt(version) ||
+      !validId(item.projectId) || item.projectId.toLowerCase() !== projectId.toLowerCase() ||
+      !record(source) || !validId(source.id) || typeof hidden !== "boolean" ||
+      !nonnegativeMs(startMs) || !positiveInt(endMs) || startMs >= endMs) {
+    throw new Error("Research returned an invalid Library clip.");
+  }
+  const { localFile } = source;
+  let file: ResearchPlainClipSnapshotV2["source"]["localFile"];
+  if (localFile !== undefined) {
+    if (!record(localFile) || typeof localFile.sha256 !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(localFile.sha256) || !positiveInt(localFile.byteSize)) {
+      throw new Error("Research returned an invalid local file identity.");
+    }
+    file = { sha256: localFile.sha256, byteSize: localFile.byteSize };
+  }
+  const optionalText = <K extends string>(owner: Record<string, unknown>, key: K) => {
+    const value = owner[key];
+    return (typeof value === "string" && value.length ? { [key]: value } : {}) as Partial<Record<K, string>>;
+  };
+  const clip: ResearchPlainClipSnapshotV2 = {
+    form: "library_item", transcriptEvidence: "none", researchProjectId: item.projectId,
+    clipId: id, clipVersion: version, sourceId: source.id,
+    source: { ...optionalText(source, "title"), ...optionalText(source, "url"), ...(file ? { localFile: file } : {}) },
+    startMs, endMs, ...optionalText(item, "title"), ...optionalText(item, "text"),
+    ...optionalText(item, "originalText"), ...optionalText(item, "speaker"),
+  };
+  return { kind: "plain" as const, clip, hidden };
 }
 
 export interface ResearchMemberName {
@@ -346,6 +380,12 @@ export function createResearchClient(options: {
     if (update && response.status === 409) {
       throw new ResearchReadError(409, clipEdit ? "Research clip changed before the label edit was saved." :
         "Research quote changed before the edit was saved. Reload the quote and retry.");
+    }
+    if (!update && response.status === 409 && path.includes("/library-clips/")) {
+      throw new ResearchReadError(409, "Research clip changed.");
+    }
+    if (response.status === 400 && path.includes("/clip-catalog?") && path.includes("includeLibraryClips=true")) {
+      throw new ResearchReadError(400, "Research did not accept the Library clip catalog parameter.");
     }
     if (!response.ok) {
       throw new Error(clipEdit ? "Research could not confirm the label edit. Reload the clip to check its current version."
@@ -568,43 +608,102 @@ export function createResearchClient(options: {
   }
 
   // Preserve the #1832 classifier for both complete catalog projections.
-  function classifyClipCandidate(item: unknown, projectId: string): ResearchCountCandidate {
-    let entry: ResearchCountCandidate;
+  function classifyClipCandidate(item: unknown, projectId: string, includePlain = false): CatalogEntry {
+    if (includePlain && record(item) && item.form === "library_item") return readLibraryClip(item, projectId);
     if (record(item) && record(item.selection) && item.selection.selectionType === "player_time_range") {
       if (!validId(item.id) || !validId(item.projectId) ||
           item.projectId.toLowerCase() !== projectId.toLowerCase() || !positiveInt(item.version) ||
           !validPlayerEnvelope(item) || !validPlayerSelection(item.selection)) {
         throw new Error("Research returned an invalid player-marked clip.");
       }
-      entry = { kind: "unsupported", clipId: item.id, clipVersion: item.version };
-    } else {
-      const clip = validatedCandidate(item);
-      if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
-        throw new Error("Research returned a clip from another project.");
-      }
-      entry = { kind: "transcript", candidate: clip };
+      if (!includePlain) return { kind: "unsupported", clipId: item.id, clipVersion: item.version };
+      const { youtubeVideoId, canonicalUrl, title } = item.video;
+      return { kind: "plain", hidden: false, clip: {
+        form: "player_range", transcriptEvidence: "none", researchProjectId: item.projectId,
+        clipId: item.id, clipVersion: item.version, sourceId: item.catalogVideoId,
+        source: { youtubeVideoId, url: canonicalUrl, title },
+        startMs: item.selection.sourceStartMs, endMs: item.selection.sourceEndMs,
+      } };
     }
-    return entry;
+    const clip = validatedCandidate(item);
+    if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
+      throw new Error("Research returned a clip from another project.");
+    }
+    return { kind: "transcript", candidate: clip };
   }
 
-  async function readClipCandidates(projectId: string, signal?: AbortSignal): Promise<ResearchCountCandidate[]> {
+  async function readPlainClip(projectId: string, clipId: string, version: number,
+    form: ResearchPlainClipSnapshotV2["form"], signal?: AbortSignal, options?: { allowHidden?: boolean }) {
+    if (!validId(projectId) || !validId(clipId) || !positiveInt(version)) {
+      throw new Error("Invalid Research clip identity.");
+    }
+    const path = form === "library_item"
+      ? `/api/authoring/projects/${projectId}/library-clips/${clipId}?version=${version}`
+      : `/api/projects/${projectId}/clips/${clipId}`;
+    const entry = classifyClipCandidate(await get(path, signal), projectId, true);
+    if (entry.kind !== "plain" || entry.clip.form !== form ||
+        entry.clip.clipId.toLowerCase() !== clipId.toLowerCase() || entry.clip.clipVersion !== version) {
+      throw new ResearchReadError(409, "Research clip changed.");
+    }
+    if (entry.hidden && !options?.allowHidden) throw new ResearchReadError(404, "Research clip is hidden.");
+    return entry.clip;
+  }
+
+  async function localClipPreview(projectId: string, sourceId: string, signal?: AbortSignal) {
+    if (!validId(projectId) || !validId(sourceId)) throw new Error("Invalid Research source identity.");
+    const deadline = AbortSignal.timeout(10_000);
+    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const response = await send(`/api/projects/${projectId}/local-files/${sourceId}/preview`, "video/mp4", undefined, 10_000, stop);
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Missing Research clip preview.");
+    try {
+      const limit = 1024 * 1024; // Research's local video preview limit.
+      if (response.headers.get("content-type") !== "video/mp4" || Number(response.headers.get("content-length")) > limit) {
+        throw new Error("Invalid Research clip preview.");
+      }
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      for (;;) {
+        const part = await abortable(reader.read(), stop);
+        if (part.done) break;
+        size += part.value.byteLength;
+        if (size > limit) throw new Error("Research clip preview exceeds its size limit.");
+        chunks.push(part.value);
+      }
+      if (!size) throw new Error("Missing Research clip preview.");
+      return Buffer.concat(chunks, size);
+    } finally {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+
+  async function readClipCandidates(projectId: string, signal?: AbortSignal, includePlain = false): Promise<CatalogEntry[]> {
     if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
     const expected = projectId.toLowerCase();
     const limit = 50;
-    const out: ResearchCountCandidate[] = [];
+    const out: CatalogEntry[] = [];
     const seen = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | null = null;
     let basis: string | undefined;
     const deadline = AbortSignal.timeout(60_000);
     const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    let includeLibrary = includePlain;
     for (let page = 0; page < 2000; page++) {
       stop.throwIfAborted();
       const params = new URLSearchParams({ limit: String(limit) });
       if (cursor !== null) params.set("cursor", cursor);
+      if (includeLibrary) params.set("includeLibraryClips", "true");
       const pageStop = AbortSignal.any([stop, AbortSignal.timeout(10_000)]);
-      const result = await requestJson(`/api/authoring/projects/${expected}/clip-catalog?${params}`,
+      const readPage = () => requestJson(`/api/authoring/projects/${expected}/clip-catalog?${params}`,
         undefined, pageStop, 32 * 1024 * 1024);
+      const result = await readPage().catch(error => {
+        if (!includeLibrary || cursor !== null || !(error instanceof ResearchReadError) || error.status !== 400) throw error;
+        includeLibrary = false;
+        params.delete("includeLibraryClips");
+        return readPage();
+      });
       pageStop.throwIfAborted();
       if (!record(result) || Object.keys(result).some(key => !["projectId", "clips", "nextCursor", "syncCursor"].includes(key)) ||
           !validId(result.projectId) || result.projectId.toLowerCase() !== expected ||
@@ -619,8 +718,9 @@ export function createResearchClient(options: {
       }
       basis = result.syncCursor;
       for (const row of result.clips as unknown[]) {
-        const entry = classifyClipCandidate(row, expected);
-        const id = (entry.kind === "transcript" ? entry.candidate.id : entry.clipId).toLowerCase();
+        const entry = classifyClipCandidate(row, expected, includePlain);
+        const id = (entry.kind === "transcript" ? entry.candidate.id :
+          entry.kind === "plain" ? entry.clip.clipId : entry.clipId).toLowerCase();
         if (seen.has(id)) throw new Error("Research returned a duplicate clip identity.");
         seen.add(id);
         out.push(entry);
@@ -923,7 +1023,20 @@ export function createResearchClient(options: {
     },
 
     /** Preserve explicit unsupported identities for read-only overlap counts. */
-    countCandidates: readClipCandidates,
+    async countCandidates(projectId: string, signal?: AbortSignal): Promise<ResearchCountCandidate[]> {
+      return (await readClipCandidates(projectId, signal)).filter(entry => entry.kind !== "plain");
+    },
+
+    async placementCatalog(projectId: string, signal?: AbortSignal) {
+      const entries = await readClipCandidates(projectId, signal, true);
+      return {
+        clips: entries.flatMap(entry => entry.kind === "transcript" ? [entry.candidate] : []),
+        plainClips: entries.flatMap(entry => entry.kind === "plain" && !entry.hidden ? [entry.clip] : []),
+      };
+    },
+
+    plainClip: readPlainClip,
+    localClipPreview,
 
     async clip(projectId: string, clipId: string): Promise<ResearchCatalogCandidate> {
       if (!UUID.test(projectId) || !UUID.test(clipId)) {
@@ -1201,6 +1314,8 @@ export type ResearchCatalogCandidate = ResearchLoggedCandidateInputV2 & { import
 export type ResearchCountCandidate =
   | { kind: "transcript"; candidate: ResearchCatalogCandidate }
   | { kind: "unsupported"; clipId: string; clipVersion: number };
+
+type CatalogEntry = ResearchCountCandidate | ReturnType<typeof readLibraryClip>;
 
 export interface ResearchCutTranscriptClock {
   schemaVersion: 1;
