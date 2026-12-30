@@ -5,7 +5,7 @@ import { registerHooks } from "node:module";
 
 try {
   if (process.version !== "v24.19.0") throw new Error("pinned Node v24.19.0 required");
-  if (process.argv.length !== 4) throw new Error("expected document and dependencies paths");
+  if (process.argv.length !== 4 && process.argv.length !== 5) throw new Error("expected document and dependencies paths (and base dependencies for article delivery)");
   const directory = new URL("./", import.meta.url).href;
   const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
     return nextResolve(context.parentURL?.startsWith(directory) && specifier.startsWith("./") && specifier.endsWith(".js")
@@ -18,6 +18,16 @@ try {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const document: unknown = JSON.parse(decoder.decode(raw[0]));
   const dependencies: unknown = JSON.parse(decoder.decode(raw[1]));
+  const pins = raw.map(bytes => `sha256:${createHash("sha256").update(bytes).digest("hex")}`);
+  if (dependencies && typeof dependencies === "object" && "articleFrameDelivery" in dependencies) {
+    const { articleFrameDelivery, ...derivedBase } = dependencies;
+    const binding = articleFrameDelivery as { documentBytesHash?: unknown; baseDependenciesHash?: unknown } | null;
+    if (raw.length !== 3 || !binding || binding.documentBytesHash !== pins[0] || binding.baseDependenciesHash !== pins[2] ||
+        canonicalJson(derivedBase) !== canonicalJson(JSON.parse(decoder.decode(raw[2]))))
+      throw new Error("article frame delivery does not bind the exact base dependencies and document bytes");
+  } else if (raw.length !== 2) {
+    throw new Error("unexpected article base dependencies");
+  }
   const result = compiler.compileTimelineV2(document, dependencies);
   // Access dependency fields only after the accepted strict compiler validation.
   const needs = result.ok ? (() => {
@@ -35,7 +45,7 @@ try {
   })() : null;
   const envelope = {
     schemaVersion: "issue-190-v2-compile/v1", runtime: process.version,
-    inputs: raw.map((bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`),
+    inputs: pins,
     result, needs,
   };
   process.stdout.write(canonicalJson(envelope));

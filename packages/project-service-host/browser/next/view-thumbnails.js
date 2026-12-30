@@ -80,8 +80,9 @@ export function mountThumbnailPreview(root, preferences, compact) {
     if (disposed || !zero() || !card || !root.contains(card)) return;
     const media = card.querySelector(artSelector);
     if (!media || !thumbnailArtAvailable(media.getAttribute("data-view-thumbnail"))) return;
+    const image = media.querySelector("[data-presenter-image]");
     const art = view.getComputedStyle(media);
-    if (!art.backgroundImage || art.backgroundImage === "none") return;
+    if (!image && (!art.backgroundImage || art.backgroundImage === "none")) return;
     const rect = card.getBoundingClientRect();
     const scroller = root.closest("[data-scroller]");
     const bounds = scroller?.getBoundingClientRect();
@@ -97,7 +98,8 @@ export function mountThumbnailPreview(root, preferences, compact) {
       backgroundImage: art.backgroundImage, backgroundSize: art.backgroundSize,
       backgroundPosition: art.backgroundPosition, backgroundColor: art.backgroundColor,
     });
-    if (media.getAttribute("data-view-thumbnail") === "design" && media.textContent.trim()) {
+    if (image) preview.append(image.cloneNode());
+    else if (media.getAttribute("data-view-thumbnail") === "design" && media.textContent.trim()) {
       const label = doc.createElement("span");
       label.textContent = media.textContent;
       preview.append(label);

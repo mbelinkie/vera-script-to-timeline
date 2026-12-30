@@ -16,10 +16,12 @@ from vera_timeline_agent.build_composition import (
     SnapshotRepository,
 )
 from vera_timeline_agent.build_jobs import (
+    BuildStageProblem,
     NeedsAction,
     StageContext,
     UncertainResult,
 )
+from vera_timeline_agent.build_problems import BuildProblemCode
 from vera_timeline_agent.build_studio_stage import (
     BuildStudioStagePort,
     NativeAuthorization,
@@ -309,14 +311,135 @@ def test_partial_native_readback_is_never_a_verified_result(
         _HostReservation(host).reserve("different-target", "f" * 64)
 
 
+@pytest.mark.parametrize(
+    ("status", "reason", "expected"),
+    [
+        ("stopped_safely", "unsupported_resolve", BuildProblemCode.UNSUPPORTED_RESOLVE),
+        (
+            "stopped_safely",
+            "stopped_before_resolve",
+            BuildProblemCode.STOPPED_BEFORE_RESOLVE,
+        ),
+        ("verification_failed", None, BuildProblemCode.FINISHED_WITH_DIFFERENCES),
+        ("mutation_failed", "stopped_partway", BuildProblemCode.STOPPED_PARTWAY),
+        ("interrupted", None, BuildProblemCode.BUILD_INTERRUPTED),
+    ],
+)
+def test_connected_result_explains_failure_without_native_proof(
+    setup: StudioCase,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    reason: str | None,
+    expected: BuildProblemCode,
+) -> None:
+    snap, auth, driver, ctx, host = setup
+    report = {
+        **driver.verified(),
+        "verified": False,
+        "status": status,
+        "reasonCode": reason,
+        "discrepancies": ["different-track"],
+        "partialTargetRetained": status == "mutation_failed",
+    }
+    operation = "preflight" if status == "stopped_safely" else "start"
+    monkeypatch.setattr(driver, operation, lambda *_: report)
+    stage = BuildStudioStagePort(auth, driver, host_state=host)
+    context = ctx("building_resolve_timeline")
+    for check in (stage.execute, stage.inspect):
+        with pytest.raises(BuildStageProblem) as error:
+            check(context, snap)
+        assert error.value.code == expected
+        assert error.value.partial_project_name == (
+            driver.target["projectName"]
+            if expected == BuildProblemCode.STOPPED_PARTWAY
+            else None
+        )
+    assert not context.output_path.exists()
+
+
+@pytest.mark.parametrize("where", ["start", "readback", "readback_error", "recheck"])
+def test_connected_differences_release_only_a_fresh_target(
+    setup: StudioCase, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    snap, auth, driver, ctx, host = setup
+    build = BuildStudioStagePort(auth, driver, host_state=host)
+    verify = VerifyStudioStagePort(auth, driver, host_state=host)
+    differences = {
+        **driver.verified(),
+        "status": "verification_failed",
+        "verified": False,
+        "discrepancies": ["different-track"],
+    }
+
+    def readback_error(*_args: Any) -> dict[str, Any]:
+        raise BuildStageProblem(
+            BuildProblemCode.FINISHED_WITH_DIFFERENCES, "different-track"
+        )
+
+    run: Callable[[StageContext, FrozenBuildSnapshot], object]
+    if where == "start":
+        monkeypatch.setattr(driver, "start", lambda *_: differences)
+        run = build.execute
+        context = ctx("building_resolve_timeline")
+    else:
+        build.execute(ctx("building_resolve_timeline"), snap)
+        context = ctx("verifying_timeline")
+        if where == "recheck":
+            verify.execute(context, snap)
+        monkeypatch.setattr(
+            driver,
+            "readback",
+            readback_error if where == "readback_error" else lambda *_: differences,
+        )
+        run = verify.inspect if where == "recheck" else verify.execute
+
+    with pytest.raises(BuildStageProblem) as reported:
+        run(context, snap)
+    assert reported.value.code == BuildProblemCode.FINISHED_WITH_DIFFERENCES
+    assert reported.value.partial_project_name is None
+    assert not context.output_path.exists()
+
+    reservation = _HostReservation(host)
+    with pytest.raises(NeedsAction, match="new project name"):
+        reservation.reserve(
+            "fresh", "f" * 64, project_name=driver.target["projectName"]
+        )
+    reservation.reserve("fresh", "f" * 64, project_name="Fresh project")
+    with pytest.raises(BuildStageProblem) as reused:
+        reservation.reserve(auth.request_id, "e" * 64, project_name="Another project")
+    assert reused.value.code == BuildProblemCode.REQUEST_ALREADY_USED
+
+
+def test_checked_package_change_and_wrong_project_are_distinct(
+    setup: StudioCase,
+) -> None:
+    from dataclasses import replace
+
+    snap, auth, driver, ctx, host = setup
+    context = ctx("building_resolve_timeline")
+    mismatch = BuildStudioStagePort(
+        replace(auth, project_id="different-project"), driver, host_state=host
+    )
+    with pytest.raises(BuildStageProblem) as error:
+        mismatch.execute(context, snap)
+    assert error.value.code == BuildProblemCode.PACKAGE_MISMATCH
+    package = Path(driver.target["packageDir"])
+    (package / "added-after-verification.txt").write_text("synthetic")
+    with pytest.raises(BuildStageProblem) as error:
+        BuildStudioStagePort(auth, driver, host_state=host).execute(context, snap)
+    assert error.value.code == BuildProblemCode.PACKAGE_CHANGED
+    assert driver.starts == 0
+
+
 def test_finished_native_request_id_cannot_be_reused_for_another_target(
     tmp_path: Path,
 ) -> None:
     reservation = _HostReservation(tmp_path / "host-lock")
     reservation.reserve("single-use", "a" * 64)
     reservation.finish("single-use", "a" * 64)
-    with pytest.raises(NeedsAction, match="already consumed"):
+    with pytest.raises(BuildStageProblem, match="already consumed") as used:
         reservation.reserve("single-use", "b" * 64)
+    assert used.value.code == BuildProblemCode.REQUEST_ALREADY_USED
     with pytest.raises(NeedsAction, match="already consumed"):
         reservation.reserve("single-use", "a" * 64)
     from vera_timeline_agent.build_stage_receipt import canonical_json
@@ -362,6 +485,73 @@ def test_failed_terminal_native_parent_retains_host_exclusion(
     with pytest.raises(NeedsAction, match="ended unverified"):
         _HostReservation(root).reserve("another-request", "b" * 64)
     assert not (root / "composition-active.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "discrepancies"),
+    [
+        ("mutation_failed", BuildProblemCode.STOPPED_PARTWAY, []),
+        (
+            "verification_failed",
+            BuildProblemCode.FINISHED_WITH_DIFFERENCES,
+            ["different-track"],
+        ),
+    ],
+)
+def test_retained_parent_releases_only_a_fresh_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    code: BuildProblemCode,
+    discrepancies: list[str],
+) -> None:
+    from vera_timeline_agent import build_studio_stage
+
+    root = tmp_path / "host-lock"
+    reservation = _HostReservation(root)
+    digest, fresh_digest = "a" * 64, "b" * 64
+    partial = "Partial project"
+    reservation.reserve("original", digest, project_name=partial)
+    (root / "active.json").write_text(
+        json.dumps(
+            {"requestPath": str(root / "request.json"), "requestSha256": "c" * 64}
+        )
+    )
+    result = {
+        "status": status,
+        "reasonCode": code if status == "mutation_failed" else None,
+        "discrepancies": discrepancies,
+        "verified": False,
+        "partialTargetRetained": True,
+        "attestationSha256": "d" * 64,
+        "projectName": partial,
+        "timelineName": partial,
+        "requestedProjectName": partial,
+        "requestedTimelineName": partial,
+    }
+    parent_status = {"state": "live", "verified": False, "result": result}
+    monkeypatch.setattr(build_studio_stage, "parent_status", lambda *_: parent_status)
+    finished = root / "composition-finished-original.json"
+    with pytest.raises(NeedsAction, match="active or uncertain"):
+        reservation.reserve("fresh", fresh_digest, project_name="Fresh project")
+    parent_status["state"] = "terminal"
+    with pytest.raises(NeedsAction, match="ended unverified"):
+        reservation.reserve("fresh", fresh_digest, project_name="Fresh project")
+    assert not finished.exists()
+    result["attestationSha256"] = digest
+    result["requestedProjectName"] = "Different project"
+    with pytest.raises(NeedsAction, match="ended unverified"):
+        reservation.reserve("fresh", fresh_digest, project_name="Fresh project")
+    result["requestedProjectName"] = partial
+    with pytest.raises(NeedsAction, match="new project name"):
+        reservation.reserve("fresh", fresh_digest, project_name=partial)
+    reservation.reserve("fresh", fresh_digest, project_name="Fresh project")
+    completion = json.loads(finished.read_bytes())
+    assert completion["partialProjectName"] == partial
+    assert completion["status"] == code
+    with pytest.raises(BuildStageProblem) as reused:
+        reservation.reserve("original", fresh_digest, project_name="Another project")
+    assert reused.value.code == BuildProblemCode.REQUEST_ALREADY_USED
 
 
 def test_frozen_submitted_target_is_checked_even_for_legacy_none_driver(

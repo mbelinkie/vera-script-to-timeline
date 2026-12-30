@@ -84,6 +84,27 @@ function withoutText(document) {
     return shape;
   }) }], followsText);
 }
+const rowOf = (doc, id) => doc?.activeDraft.blocks.find(row => row.id === id);
+const allRows = doc => [...doc.activeDraft.blocks, ...(doc.stash ?? []).flatMap(bundle => bundle.rows)];
+
+/** Undo of Add/Split and Redo of deletion must not take someone else's row. */
+export function replayWriterStep(binding, direction, action, entry, peerRows) {
+  const removing = direction === "undo" ? entry?.created : entry?.removed;
+  const before = binding.readDocument();
+  // Stash is itself a saved move, even if nobody typed in the row.
+  // Removing it here would also leave its outline pointing at nothing.
+  const theirs = removing?.some(({ id, stashed }) =>
+    peerRows.has(id) && allRows(before).some(row => row.id === id) ||
+    !stashed && before.stashOutline?.some(item => item.rowId === id));
+  // Undo would restore only the original paragraph, leaving later words behind.
+  const joined = direction === "undo" && entry?.joined;
+  const changedJoin = joined && peerRows.has(joined.id) && rowOf(before, joined.id)?.text !== joined.text;
+  if (!theirs && !changedJoin && binding[direction](joined)) return true;
+  // A refused step must not block every earlier one behind it.
+  binding.dropHistory(direction, action);
+  return false;
+}
+
 /** The narration rows whose words differ, or null when anything else differs too. */
 export function changedTextRows(before, after) {
   if (before === after) return [];
@@ -921,8 +942,6 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     }
     return { ok: false, message: stillMoving };
   }
-  const rowOf = (doc, id) => doc?.activeDraft.blocks.find(row => row.id === id);
-  const allRows = doc => [...doc.activeDraft.blocks, ...(doc.stash ?? []).flatMap(bundle => bundle.rows)];
 
   // Hold the rows whose words this person's change altered, with the text each has now: their
   // own Undo can bring a row back with a new one.
@@ -1091,14 +1110,6 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         const refused = `${name} ${action.label} could not be applied because the affected edit changed.`;
         // Typing here while the host answered for the step before is newer, and was not asked for.
         if (binding.history(direction).at(-1) !== action || (!writable() && (count !== 1 || !lockedCommentStep(direction, action)))) { message = refused; break; }
-        // Undoing "Add row" or a split, or redoing a deletion, removes a row.
-        // Someone else's work in it is not this person's to remove.
-        const theirs = (undoing ? entry?.created : entry?.removed)?.some(({ id, stashed }) =>
-          peerRows.has(id) && allRows(before).some(row => row.id === id) ||
-          !stashed && before.stashOutline?.some(item => item.rowId === id));
-        // Undo would restore only the original paragraph, leaving later words behind.
-        const joined = undoing && entry?.joined;
-        const changedJoin = joined && peerRows.has(joined.id) && rowOf(before, joined.id)?.text !== joined.text;
         if (action.extras) {
           const result = await entry.replay(direction);
           if (!result.ok) {
@@ -1109,13 +1120,12 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           binding.completeExtrasHistory(direction, action);
           notice = result.notice ?? notice;
         } else {
+          const joined = undoing && entry?.joined;
           applying = true;
           try {
             const generation = binding.readState().documentsReplaced;
-            if (theirs || changedJoin || !binding[direction](joined)) {
+            if (!replayWriterStep(binding, direction, action, entry, peerRows)) {
               message = refused;
-              // It stays refused. Kept, it would block every earlier step behind it.
-              binding.dropHistory(direction, action);
               break;
             }
             if (joined && binding.readState().state !== "offline") {
@@ -1288,7 +1298,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     // Restore reloads this page once it is confirmed.
     const { sorting, restoreLocked } = writer.read();
     if (sorting || restoreLocked) return true;
-    if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
+    if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage || edits.article ||
         !drawn() || overlayOpen(document)) return true;
     const active = document.activeElement;
     if (wallEditing(document)) return true;
