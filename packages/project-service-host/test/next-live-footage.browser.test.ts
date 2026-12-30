@@ -1644,28 +1644,16 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
     expect(added).toMatchObject({ kind: "quote", sectionId: null, noteRowId: null,
       quote: { researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion } });
     expect(after.activeDraft).toEqual(before.activeDraft);
-    // Reuse the running Chromium, with a fresh isolated viewer context.
-    const context = await page.context().browser()!.newContext({ viewport: { width: 1280, height: 800 } });
-    try {
-      await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      const viewer = await context.newPage();
-      viewer.setDefaultTimeout(10_000);
-      const url = h.origin + "/next/?project=" + h.projectId;
-      await viewer.goto(url + "&panel=library");
-      const viewerCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
-      await viewerCard.waitFor();
-      expect(await viewerCard.getByRole("button", { name: "Add quote to Stash", exact: true }).count()).toBe(0);
-      await viewer.goto(url + "&panel=stash");
-      await viewer.locator(`[data-z44-research-id="${added.id}"]`).waitFor();
-      const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
-      const response = await h.request("/authoring/research-stash", "viewer", { method: "POST",
-        headers: { "content-type": "application/json", "x-vera-write-session": lease },
-        body: JSON.stringify({ action: "capture_quote", timelineProjectId: h.projectId, document: after,
-          expectedDocumentRevision: after.rowEditRevision ?? 0, researchProjectId: researchCandidate().projectId,
-          itemId: quote.itemId, itemVersion: quote.itemVersion, location: { sectionId: null, noteRowId: null, afterItemId: added.id } }) });
-      expect(response.status).toBe(403);
-      expect(await read()).toEqual(after);
-    } finally { await context.close(); }
+    // Prove direct server denial before opening another browser context.
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const response = await h.request("/authoring/research-stash", "viewer", { method: "POST",
+      headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ action: "capture_quote", timelineProjectId: h.projectId, document: after,
+        expectedDocumentRevision: after.rowEditRevision ?? 0, researchProjectId: researchCandidate().projectId,
+        itemId: quote.itemId, itemVersion: quote.itemVersion, location: { sectionId: null, noteRowId: null, afterItemId: added.id } }) });
+    expect(response.status).toBe(403);
+    expect(await read()).toEqual(after);
+
     await page.locator("[data-undo]").click();
     await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual(before.stashResearchItems ?? []);
     await card.getByRole("button", { name: "Add quote to Stash", exact: true }).click();
@@ -1675,6 +1663,7 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
     const saved = page.locator(`[data-z44-research-id="${kept.id}"]`);
     await saved.waitFor();
     await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
     await saved.waitFor();
     expect((await read()).stashResearchItems).toEqual([kept]);
     await caret(page, rows[0]!, 0, 6);
@@ -1683,5 +1672,27 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
     const placed = (await read()).activeDraft.blocks[0]!;
     expect(placed).toMatchObject({ type: "narration", overlayEvents: [{ quoteBox: {
       researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion } }] });
+    // Restore the frozen item, then close the owner's tab before opening a
+    // separate Viewer. This keeps the permission assertion, not two live loads.
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).stashResearchItems).toEqual([kept]);
+    const browser = page.context().browser()!;
+    await page.close();
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    try {
+      await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+      const viewer = await context.newPage();
+      viewer.setDefaultTimeout(10_000);
+      const url = h.origin + "/next/?project=" + h.projectId;
+      await viewer.goto(url + "&panel=library");
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      const viewerCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
+      await viewerCard.waitFor();
+      expect(await viewerCard.getByRole("button", { name: "Add quote to Stash", exact: true }).count()).toBe(0);
+      await viewer.locator("[data-stash-btn]").click();
+      const visible = viewer.locator(`[data-z44-research-id="${kept.id}"]`);
+      await visible.waitFor();
+      expect(await visible.getByRole("button", { name: "Place on selected words", exact: true }).count()).toBe(0);
+    } finally { await context.close(); }
   });
 }, 90_000);

@@ -126,6 +126,12 @@ if (request.action === "prepare_music") {
         else {
           if (kept.kind !== "audio") throw new Error("Missing kept audio");
           expect(placed.rowAudioSpans).toEqual(expect.arrayContaining([expect.objectContaining({ role: kept.role, source: kept.source })]));
+          // Audio placement intentionally opens Trim and timing. Close it as
+          // an editor would before selecting another Library card.
+          const panel = page.locator("[data-z70-dark-panel]");
+          await panel.waitFor();
+          await panel.locator('[data-f="fclose"]').click();
+          await panel.waitFor({ state: "hidden" });
         }
       }
     });
