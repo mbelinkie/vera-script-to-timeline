@@ -1,7 +1,7 @@
 import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
-import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
+import { consumeRestoredResearchQuoteV2, editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 import { planDirectClipAudioV2, ROW_AUDIO_NOMINAL_GAIN_DB, type PlaceDirectClipAudioV2, type RowAudioRoleV2 } from "./row-audio-cue.js";
@@ -4239,6 +4239,19 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
       revision++;
       current = { ...result.document, rowEditRevision: revision };
       return { ...result, document: structuredClone(current) };
+    },
+    /** A host-resolved quote transfer participates in the same atomic history. */
+    applyReviewedQuote(itemId: string, request: import("./research-quote-placement.js").ResearchQuotePlacementV2,
+      resolved: import("./research-quote-placement.js").AuthorizedResearchQuoteV2, makeId: () => string): RowEditResultV2 {
+      const result = consumeRestoredResearchQuoteV2(current, itemId, request, resolved, makeId);
+      if (result.ok) {
+        history.push(current);
+        redoHistory.length = 0;
+        lastSplit = null;
+        current = result.document;
+        revision++;
+      }
+      return { ...result, document: structuredClone(result.document) };
     },
     applyMusicCueEdit(edit: MusicCueEditV2, expectedRevision = revision): MusicCueEditResultV2 {
       const result = editMusicCueV2(current, expectedRevision, edit);

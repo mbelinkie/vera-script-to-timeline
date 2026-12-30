@@ -62,8 +62,8 @@ function presentationOf(doc, card) {
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
-import { resolveExtraCueRestore, matchesExtraCueRestore } from "./z68-extras-model.js";
-import { renameFor, stashFor, removeGraphicOverlayFor } from "./z51-card-action-model.js";
+import { resolveExtraCueRestore, matchesExtraCueRestore, resolveQuoteCueRestore, matchesQuoteRestore, sameExtraSource } from "./z68-extras-model.js";
+import { renameFor, stashFor, removeGraphicOverlayFor, quoteStashFor } from "./z51-card-action-model.js";
 import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
@@ -2046,6 +2046,54 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, undoToken: undoEpoch };
       });
     },
+    /** One protected prepare, one ordinary durable edit; never recapture a nearby cue. */
+    restoreQuoteCue(intent, source, label, { undoFocus = null, redoFocus = null } = {}) {
+      const captured = structuredClone(intent), reviewed = structuredClone(source);
+      return run(async () => {
+        group = null;
+        if (!read().writable || !await (live ? takeSettledHead() : acknowledged()) || !read().writable)
+          return refuse("Finish saving the script before restoring the quote.");
+        const prior = document;
+        if (!reviewed?.quoteReview || reviewed.id !== captured.source.id || !sameExtraSource(prior, reviewed))
+          return refuse("The saved quote changed. Review it again.");
+        const target = resolveQuoteCueRestore(prior, captured);
+        if (!target.ok) return target;
+        try {
+          // The collaborative binding omits server-owned live bookkeeping. Use
+          // the exact durable head, not a reconstructed browser document, for
+          // the protected review/restore boundary. A moved head is a refusal.
+          let basis = prior;
+          if (live) {
+            const headResponse = await send(`/authoring/projects/${projectId}/document`, "GET");
+            const saved = headResponse.ok && await headResponse.json();
+            const content = value => {
+              const { rowEditRevision: _revision, ...rest } = savedContent(value);
+              return rest;
+            };
+            if (!saved?.document || saved.revision !== revision || saved.digest !== digest ||
+                latest() !== prior || !same(content(saved.document), content(prior))) throw scriptMoved;
+            basis = saved.document;
+          }
+          const response = await send("/authoring/research-stash", "POST", {
+            action: "place", timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0,
+            itemId: reviewed.id, placement: target.placement, review: reviewed.quoteReview, seed: newId(),
+          });
+          const result = await response.json();
+          if (live && latest() !== prior) throw scriptMoved;
+          if (!read().writable || blocked()) return refuse("The script is no longer editable.");
+          if (!response.ok || !result.ok || result.document?.rowEditRevision !== (basis.rowEditRevision ?? 0) + 1 ||
+              !matchesQuoteRestore(basis, result.document, reviewed, target.placement))
+            return refuse(result?.diagnostics?.[0]?.message || result?.error || "Quote restoration was refused. Review the saved quote again.");
+          commit({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus },
+            live ? savedContent(result.document) : result.document);
+          if (!await acknowledged()) return { ok: false, committed: true, focus: redoFocus, message: read().message };
+          return { ok: true, document, focus: redoFocus, undoToken: undoEpoch };
+        } catch (error) {
+          if (error === scriptMoved) throw error;
+          return refuse(error.message || "The quote restore could not be applied.");
+        }
+      });
+    },
     /** #2239: exact original words, one queued batch and one history entry. */
     restoreCue(intent, views, label, { undoFocus = null, redoFocus = null } = {}) {
       return run(async () => {
@@ -2917,7 +2965,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
-      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent"].includes(command?.kind)
+      const cardIntent = ["stash_card_intent", "stash_quote_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent"].includes(command?.kind)
         ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
@@ -2943,10 +2991,39 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (blocked()) return { ok: false, message: blockedMessage() };
         if (command.kind === "replace_research_clip") return refuse("Open Change type to review this shot replacement.");
         if (cardIntent) {
-          if (!await acknowledged() || !read().writable || blocked())
+          if (!await (live && cardIntent.kind === "stash_quote_intent" ? takeSettledHead() : acknowledged()) || !read().writable || blocked())
             return refuse("Finish saving the script before editing this card.");
           if (live && latest() !== document) throw scriptMoved;
           const before = document;
+          if (cardIntent.kind === "stash_quote_intent") {
+            const basis = cardIntent.basis;
+            const capture = basis?.rowId === rowId && quoteStashFor(before, basis);
+            if (!capture) return refuse("This quote changed. Choose it again.");
+            try {
+              const next = await applyDocument("/authoring/research-stash", {
+                timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0, ...capture,
+              });
+              if (live && latest() !== before) throw scriptMoved;
+              const row = next.activeDraft?.blocks.find(row => row.id === rowId);
+              const existing = before.stashResearchItems ?? [];
+              const added = (next.stashResearchItems ?? []).filter(item => !existing.some(old => old.id === item.id));
+              const box = before.activeDraft.blocks.find(row => row.id === rowId)?.overlayEvents.find(event => event.id === basis.occurrenceId)?.quoteBox;
+              if (!read().writable || blocked() || next.id !== before.id || next.rowEditRevision !== (before.rowEditRevision ?? 0) + 1 ||
+                  added.length !== 1 || added[0].kind !== "quote" || added[0].originalQuoteCue?.rowId !== rowId ||
+                  !same(added[0].originalQuoteCue.tokenIds, basis.tokenIds) ||
+                  !same((next.stashResearchItems ?? []).filter(item => item.id !== added[0].id), existing) ||
+                  !box || !["researchProjectId", "researchSourceId", "researchQuoteId", "researchQuoteVersion", "displayText", "speakerName", "speakerTitle", "citationText", "italicSpan", "templateRevision", "templateProjectRevisionId", "citationOverridden", "sourceRemoved"].every(key => same(added[0].quote[key], box[key])) ||
+                  !row || row.overlayEvents?.some(event => event.id === basis.occurrenceId) ||
+                  !same(row.tokens, before.activeDraft.blocks.find(row => row.id === rowId).tokens))
+                return refuse("The prepared Stash quote could not be verified.");
+              commit({ document: before, label, focus }, next);
+              if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+              return { ok: true, focus, undoToken: undoEpoch };
+            } catch (error) {
+              if (error === scriptMoved) throw error;
+              return refuse(error.message || "This quote could not be stashed.");
+            }
+          }
           let edit;
           if (cardIntent.kind === "stash_card_intent" && cardIntent.basis?.rowId === rowId)
             edit = stashFor(before, cardIntent.basis, newId);
