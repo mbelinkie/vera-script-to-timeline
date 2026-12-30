@@ -444,6 +444,7 @@ describe("live collaboration", () => {
         }
       }
       await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      expect(a.updateRefusals).toBe(0);
       expect(a.retainedRestoreDrafts).toHaveLength(0);
       expect(a.state).toBe("synced");
       for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
@@ -485,6 +486,7 @@ describe("live collaboration", () => {
       expect(documentOf(a).activeDraft.blocks.some(row => row.id === source)).toBe(false);
       await settle(await link(h.hub, h.projectId, h.owner, a), lb);
       if (!a.isDocumentReady) await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      expect(a.updateRefusals).toBe(1);
       for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
         expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
           .toMatchObject([{ id: target, text: "first row" }, { id: source, text: "second paragraph. Bob was here." }]);
