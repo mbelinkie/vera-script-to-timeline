@@ -1600,3 +1600,45 @@ it("replaces footage from a normal signed-in project link and keeps Undo after a
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 60_000);
+
+it("#2428 a Quote Box's menu deletes that box and the empty picture made for it, survives a reload and undoes in one step", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("editor", "&panel=library"), rowId = rows[0]!;
+    const read = async () => {
+      const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === rowId);
+      if (row?.type !== "narration") throw new Error("Missing narration");
+      return { text: row.text, tokens: row.tokens, boxes: row.overlayEvents, pictures: row.primaryVisualSequence?.slots.map(slot =>
+        slot.kind === "content" && slot.payload.kind === "visual" ? slot.payload.payloadId : slot.kind) };
+    };
+    const { text, tokens, pictures } = await read();
+    await caret(page, rowId, 0, text.split(" ")[0]!.length);
+    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(async () => (await read()).boxes.length, { timeout: 15_000 }).toBe(1);
+    const placed = await read(), box = placed.boxes[0]!;
+    expect(placed.pictures).toContain(box.quoteBox!.backgroundPayloadId);
+    const card = page.locator(`#z20-script [data-z33-card="${box.id}"]`), more = card.locator("[data-vmore]");
+    const menu = page.locator('[data-menu-pop][aria-label="Graphic actions"]');
+    await card.hover();
+    await more.click();
+    expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual(["Comment", "Delete"]);
+    expect(await more.evaluate(node => getComputedStyle(node, "::after").content)).toBe("none");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Enter");
+    await menu.locator('[data-z51-action="delete"]').click();
+    await expect.poll(async () => (await read()).boxes).toEqual([]);
+    expect((await read()).pictures).not.toContain(box.quoteBox!.backgroundPayloadId);
+    await page.locator("[data-undo]").click();
+    await expect.poll(read).toEqual(placed);
+    await page.reload();
+    await card.hover();
+    await more.click();
+    await menu.locator('[data-z51-action="delete"]').click();
+    await expect.poll(async () => (await read()).boxes).toEqual([]);
+    await page.reload();
+    await prose(page, rowId).waitFor();
+    expect(await card.count()).toBe(0);
+    expect(await read()).toMatchObject({ text, tokens });
+    expect(pictures).not.toContain(box.quoteBox!.backgroundPayloadId);
+  });
+}, 120_000);
