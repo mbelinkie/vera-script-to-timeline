@@ -321,7 +321,7 @@ describe("TL#1963 Wide, Tight, Wide in one passage", () => {
     settled(joined.document);
   });
 
-  it("merges the pieces again when the words between them are deleted", () => {
+  it("shows one Wide shot after deleting the middle while keeping both framing owners", () => {
     const start = documentOf("wwTTWW");
     const { tokens } = rowIn(start);
     const cut = applyRowEditV2(start, 0, {
@@ -329,8 +329,9 @@ describe("TL#1963 Wide, Tight, Wide in one passage", () => {
       insertedText: "", editId: id(702),
     });
     expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
-    expect(storedWords(cut.document)).toBe("WWWW");
-    expect(slotsIn(cut.document)).toHaveLength(1);
+    expect(storedWords(cut.document)).toBe("wwWW");
+    expect(slotsIn(cut.document)).toHaveLength(2);
+    expect(cards(cut.document)).toEqual(["wide 0-4"]);
   });
 
   it("refuses an author without a framing, and any author but VERA", () => {
