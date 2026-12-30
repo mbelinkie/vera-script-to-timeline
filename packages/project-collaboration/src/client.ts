@@ -93,7 +93,7 @@ export class CollaborationClient {
   /** A waiter belongs to this live document, not its replacement after retention. */
   private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
   private standaloneUndo: number | undefined;
-  private beforeSplit: JsonObject | undefined;
+  private deferredSplit: Uint8Array | undefined;
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
   private refusedByLock = 0;
@@ -333,6 +333,7 @@ export class CollaborationClient {
   detached(): void {
     if (!this.transport) return;
     this.transport = undefined;
+    this.deferredSplit = undefined;
     this.handshaken = false;
     this.lockAsked = this.finishing = false;
     this.batch = [];
@@ -359,10 +360,9 @@ export class CollaborationClient {
 
   private retainRestoreDraft(reason?: RetainedRestoreDraft["reason"]): void {
     if (this.pendingDraft) return;
-    const draft: RetainedRestoreDraft = { id: crypto.randomUUID(), restoreRevision: this.restoreRevision, root: this.beforeSplit ?? this.read(),
+    const draft: RetainedRestoreDraft = { id: crypto.randomUUID(), restoreRevision: this.restoreRevision, root: this.read(),
       ...(reason && { reason }),
       ...(this.draftBasis && { basis: this.draftBasis }) };
-    this.beforeSplit = undefined;
     this.drafts.push(draft);
     this.pendingDraft = draft;
     this.syncGeneration.refusal = reason ?? "restore_epoch_mismatch";
@@ -449,13 +449,19 @@ export class CollaborationClient {
         this.undoManager.clear();
         this.restoreRevision = revision;
       }
+      if (this.deferredSplit) {
+        this.deferredSplit = Y.mergeUpdates([this.deferredSplit, message.update]);
+        return;
+      }
       if (this.hasUnsyncedChanges) {
         const incoming = Y.decodeUpdate(message.update);
         if (incoming.ds.clients.size && incoming.structs.some(item => item instanceof Y.Item && (item.parent as unknown) === "vera-splits")) {
           const pending = this.handshaken ? this.unsentUpdate() : undefined;
           if (pending && lostAppendAnchor(this.doc, Y.decodeUpdate(pending.update), incoming)) {
-            // The write is already in flight. Keep the original line until the server decides.
-            this.beforeSplit ??= this.read();
+            // Keep typing on the original line until the server decides. A
+            // refusal must retain even keys typed while its reply was in flight.
+            this.deferredSplit = message.update;
+            return;
           } else if (!this.handshaken && this.batch.some(update => lostAppendAnchor(this.doc, Y.decodeUpdate(update), incoming))) {
             this.retainRestoreDraft("update_refused");
             this.notify();
@@ -472,7 +478,10 @@ export class CollaborationClient {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, message.update, REMOTE);
     } else if (message.type === "status") {
       this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);
-      if (!this.hasUnsyncedChanges) this.beforeSplit = undefined;
+      if (!this.hasUnsyncedChanges && this.deferredSplit) {
+        Y.applyUpdate(this.doc, this.deferredSplit, REMOTE);
+        this.deferredSplit = undefined;
+      }
       if (this.status && message.body.status.liveSequence < this.status.liveSequence) return;
       this.status = message.body.status;
       this.acceptedEdit = message.body.acceptedEdit;

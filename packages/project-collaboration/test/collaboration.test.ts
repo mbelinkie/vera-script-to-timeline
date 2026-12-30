@@ -476,7 +476,7 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
-  it("#2501 refuses an append delivered after the server committed a split", async () => {
+  it.each(["", " five"])("#2501 refuses an append delivered after the server committed a split (later keys: %s)", async later => {
     const h = await harness(["one two three"]);
     const row = h.rowIds[0]!, tail = randomUUID();
     const a = client(), b = client();
@@ -496,6 +496,7 @@ describe("live collaboration", () => {
       b.change(root => { root.document = split.document as unknown as JsonObject; });
       await settle(lb);
       expect(held.some(bytes => decodeMessage(bytes)?.type === "clientUpdate")).toBe(true);
+      if (later) editRow(a, row, text => text + later);
       held.forEach(send);
       await settle(la, lb);
       const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
@@ -504,7 +505,7 @@ describe("live collaboration", () => {
       const draft = a.retainedRestoreDrafts.at(-1);
       expect(draft?.reason).toBe("update_refused");
       const original = draft?.root.document as unknown as ScriptDocumentV2;
-      expect(original.activeDraft.blocks.find(block => block.id === row)).toMatchObject({ text: "one two three four" });
+      expect(original.activeDraft.blocks.find(block => block.id === row)).toMatchObject({ text: "one two three four" + later });
     } finally { await h.hub.close(); }
   });
 
