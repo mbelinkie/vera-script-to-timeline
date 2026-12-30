@@ -412,6 +412,42 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  function joinPrevious(writer: CollaborationClient, source: string) {
+    const doc = documentOf(writer);
+    const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+      { kind: "join_rows", rowId: source, direction: "previous", words: null });
+    expect(result.ok).toBe(true);
+    writer.change(root => { root.document = result.document as unknown as JsonObject; });
+  }
+
+  it.each([false, true])("#2501 protects peer words during offline Join (undone: %s)", async undone => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      la.drop();
+      joinPrevious(a, source);
+      if (undone) expect(a.undoJoin(target, rowText(a, target))).toBe(true);
+      editRow(a, target, text => text + " my words");
+      editRow(b, source, text => text + " peer words");
+      await settle(lb);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      if (!a.isDocumentReady) await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row" }, { id: source, text: "second paragraph peer words" }]);
+      }
+      const draft = a.retainedRestoreDrafts.at(-1);
+      expect(draft?.reason).toBe("update_refused");
+      const original = draft?.root.document as unknown as ScriptDocumentV2;
+      expect(original.activeDraft.blocks.find(row => row.id === target))
+        .toMatchObject({ text: (undone ? "first row" : "first row\nsecond paragraph") + " my words" });
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 refuses a stale Undo merged over a saved Stash move before it can orphan the outline", async () => {
     const h = await harness(["keep writing"]);
     const a = client(), b = client();

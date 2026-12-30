@@ -4,7 +4,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardJoinUndo, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, guardJoinUndo, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -560,10 +560,9 @@ export class CollaborationClient {
     if (this.pendingDraft) return false;
     const standalone = !this.hasUnsyncedChanges;
     this.sendBatch();
-    const joined = findDraftRowText(this.doc, rowId);
-    const tail = joined?.length ? Y.createRelativePositionFromTypeIndex(joined, joined.length - 1).item : null;
-    if (!this.undoManager.undo()) return false;
-    guardJoinUndo(this.doc, rowId, text, tail);
+    const step = this.undoManager.undo();
+    if (!step) return false;
+    guardJoinUndo(this.doc, rowId, text, step.insertions);
     if (standalone) this.standaloneUndo = this.localSeq;
     this.sendBatch();
     return true;

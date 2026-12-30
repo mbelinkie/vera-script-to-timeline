@@ -544,21 +544,35 @@ const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
 type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
 /** Keep the precondition with the Undo bytes, including across reconnects.
  * Outside ROOT_KEY so it never becomes a separate Undo step. */
-export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string, tail: Y.ID | null): void {
-  const key = `${doc.clientID}:${Y.getState(doc.store, doc.clientID)}`;
-  doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text), tailClock: tail?.client === doc.clientID ? tail.clock : null });
+export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string, inserted: ReturnType<typeof Y.createDeleteSet>): void {
+  const key = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
+  const source = [...doc.getMap("vera-remove-row")._map.values()].find(item => Y.isDeleted(inserted, item.id));
+  doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text), removal: source?.parentSub ?? null });
 }
 
-export function staleJoinUndo(doc: Y.Doc, update: DecodedUpdate): boolean {
+export function staleRowChange(doc: Y.Doc, update: DecodedUpdate): boolean {
+  // A deleted map takes even unseen concurrent text with it. Compare the
+  // source before applying the deletion, including a delete + offline Undo.
+  const checked = new Set<string>();
+  for (const item of update.structs) {
+    if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-remove-row" ||
+        item.id.clock < Y.getState(doc.store, item.id.client)) continue;
+    const guard: unknown = item.content.getContent()[0];
+    if (!isObject(guard) || typeof guard.rowId !== "string") return true;
+    const row = findDraftRow(doc, guard.rowId);
+    if (!row) continue; // A concurrent Join may already have moved this row.
+    const text = row.get("text");
+    if (text instanceof Y.Text && derivedUuid(text.toJSON()) !== guard.revision) return true;
+    if (item.parentSub) checked.add(item.parentSub);
+  }
   return update.structs.some(item => {
     if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-undo-join" ||
         item.id.clock < Y.getState(doc.store, item.id.client)) return false;
     const guard: unknown = item.content.getContent()[0];
     if (!isObject(guard) || typeof guard.rowId !== "string") return true;
-    // A Join created and undone inside this batch never existed on the
-    // server. An already accepted Join still needs the revision check.
-    if (typeof guard.tailClock === "number" && guard.tailClock >= Y.getState(doc.store, item.id.client) &&
-        guard.tailClock < item.id.clock && Y.isDeleted(update.ds, Y.createID(item.id.client, guard.tailClock))) return false;
+    // Only a Join whose own source was checked in this very update can
+    // be undone before the joined paragraph has ever reached the server.
+    if (typeof guard.removal === "string" && checked.has(guard.removal)) return false;
     const text = findDraftRowText(doc, guard.rowId);
     return !text || derivedUuid(text.toJSON()) !== guard.revision;
   });
@@ -837,7 +851,14 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
   // Keep bundle metadata available when a concurrent update sends a row back
   // to a bundle that another update just emptied. Empty bundles are not shown.
   if (!shape.retainRemoved) {
-    for (const id of beforeById.keys()) if (!afterIds.has(id)) listMap.delete(prefix + id);
+    for (const [id, row] of beforeById) if (!afterIds.has(id)) {
+      const doc = listMap.doc;
+      if (doc && shape.element === ROW && typeof row.text === "string") {
+        const key = `${doc.clientID}:${Y.getState(doc.store, doc.clientID)}`;
+        doc.getMap("vera-remove-row").set(key, { rowId: id, revision: derivedUuid(row.text) });
+      }
+      listMap.delete(prefix + id);
+    }
   }
 
   const beforeOrder = before.map((item) => item.id as string).filter((id) => afterIds.has(id));
