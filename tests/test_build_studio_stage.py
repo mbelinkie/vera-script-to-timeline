@@ -401,7 +401,9 @@ def test_connected_differences_release_only_a_fresh_target(
 
     reservation = _HostReservation(host)
     with pytest.raises(NeedsAction, match="new project name"):
-        reservation.reserve("fresh", "f" * 64, project_name=driver.target["projectName"])
+        reservation.reserve(
+            "fresh", "f" * 64, project_name=driver.target["projectName"]
+        )
     reservation.reserve("fresh", "f" * 64, project_name="Fresh project")
     with pytest.raises(BuildStageProblem) as reused:
         reservation.reserve(auth.request_id, "e" * 64, project_name="Another project")
