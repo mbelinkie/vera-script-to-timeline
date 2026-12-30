@@ -20,7 +20,7 @@ import type {
   AuthoringReferencePort,
   ProjectAuthorizationPort,
 } from "../src/authorization.js";
-import { validateApiMessage, validateProvenance, validateWorkerMessage } from "../src/contracts.js";
+import { validateApiMessage, validateCaptureObservationProvenance, validateProvenance, validateWorkerMessage } from "../src/contracts.js";
 import {
   canonicalJson,
   CapabilitySigner,
@@ -106,12 +106,13 @@ async function harness(
   now: () => Date = () => new Date("2026-09-08T16:00:05.000Z"),
   projectAuthorization: ProjectAuthorizationPort = authorization,
   inspectQualifiedPdf?: PdfObservationQualification["inspect"],
+  youtubeWatchCaptureEnabled = Boolean(inspectQualifiedPdf),
 ): Promise<Harness> {
   const db = new PGlite();
   databases.push(db);
   await db.waitReady;
   await applyPublicCaptureMigration(db);
-  if (inspectQualifiedPdf) await applyPdfRepresentationMigration(db);
+  if (youtubeWatchCaptureEnabled || inspectQualifiedPdf) await applyPdfRepresentationMigration(db);
   await db.query(
     `UPDATE public_page_capture_settings SET enabled = true
       WHERE setting_name = 'public_page_capture_execution'`,
@@ -119,6 +120,7 @@ async function harness(
   const objects = new MemoryImmutableObjectStore();
   const service = new CaptureService({
     authorization: projectAuthorization,
+    youtubeWatchCaptureEnabled,
     ...(inspectQualifiedPdf ? { inspectQualifiedPdf } : {}),
     capabilities: new CapabilitySigner(Buffer.alloc(32, 2)),
     cipher: new RestrictedRequestCipher(Buffer.alloc(32, 1)),
@@ -205,6 +207,7 @@ function provenanceBytes(
   rasterBytes: Buffer,
   warningCodes: readonly string[] = [],
   watchMeasurements?: YouTubeWatchMeasurements,
+  alter?: (value: CaptureObservationProvenance) => void,
 ): Buffer {
   const value: CaptureObservationProvenance = structuredClone(FIXTURE);
   value.identity = {
@@ -257,6 +260,7 @@ function provenanceBytes(
   value.honesty.partialReason =
     warningCodes.length === 0 ? null : "Capture warnings require explicit review.";
   if (value.change) value.change.reviewRequired = warningCodes.length > 0;
+  alter?.(value);
   return Buffer.from(canonicalJson(value as unknown as JsonValue), "utf8");
 }
 
@@ -307,6 +311,7 @@ async function stageForCommit(
   warningCodes: readonly string[] = [],
   qualified = false,
   watchMeasurements?: YouTubeWatchMeasurements,
+  alter?: (value: CaptureObservationProvenance) => void,
 ): Promise<{
   readonly assignment: LeaseAssignment;
   readonly proof: LeaseProof;
@@ -353,6 +358,7 @@ async function stageForCommit(
       rasterBytes,
       warningCodes,
       watchMeasurements,
+      alter,
     ),
   );
   const rasterDescriptor: StagedObjectDescriptor = {
@@ -469,6 +475,48 @@ afterEach(async () => {
 });
 
 describe("atomic capture commit", () => {
+  it("accepts a live-class watch observation but refuses mismatched provenance", async () => {
+    const { service, db, objects } = await harness(undefined, authorization, undefined, true);
+    const captureId = await createCapture(service, true);
+    const png = raster(255, 1920, 4320);
+    const live = (value: CaptureObservationProvenance) => {
+      value.runtime.sandbox = "process";
+      value.runtime.browser = "chromium";
+      value.network.evidenceClass = "live";
+      value.network.actualConnectionCount = 1;
+      // The generated V1 IP union is an intersection type; the strict runtime schema
+      // verifies this fixture's actual string address.
+      Object.assign(value.network, { peerConnections: [{ host: "www.youtube.com", address: "93.184.216.34", port: 443,
+        addressClass: "public", matchedAdmission: true, connectedAt: "2026-09-08T16:00:01Z" }] });
+    };
+    await queue(service, captureId, 1);
+    const staged = await stageForCommit(service, png, [], true, undefined, live);
+    const record = JSON.parse((await objects.readStaged(staged.request.provenanceObject.stagingObjectId)).toString("utf8")) as CaptureObservationProvenance;
+    expect(() => validateCaptureObservationProvenance(record)).not.toThrow();
+    for (const mutate of [
+      (v: CaptureObservationProvenance) => { v.runtime.sandbox = "synthetic_fixture"; },
+      (v: CaptureObservationProvenance) => { v.runtime.browser = "synthetic_fixture"; },
+      (v: CaptureObservationProvenance) => { v.network.actualConnectionCount = 2; },
+      (v: CaptureObservationProvenance) => { Object.assign(v.network.peerConnections[0]!, { address: "127.0.0.1" }); },
+      (v: CaptureObservationProvenance) => { v.network.evidenceClass = "synthetic"; },
+      (v: CaptureObservationProvenance) => { v.network.actualConnectionCount = 0; v.network.peerConnections = []; },
+    ]) {
+      const changed = structuredClone(record);
+      mutate(changed);
+      expect(() => validateCaptureObservationProvenance(changed)).toThrow();
+    }
+    const committed = await service.commitAttempt(staged.request);
+    expect(committed.revision.artifact.digest).toBe(sha256(png));
+    expect((await db.query("SELECT count(*)::int AS count FROM capture_revisions")).rows).toEqual([{ count: 1 }]);
+    await queue(service, captureId, 2);
+    const bad = await stageForCommit(service, png, [], true, undefined, value => {
+      live(value);
+      value.runtime.sandbox = "synthetic_fixture";
+    });
+    await expect(service.commitAttempt(bad.request)).rejects.toMatchObject({ code: "object_verification_unavailable" });
+    expect((await db.query("SELECT count(*)::int AS count FROM capture_revisions")).rows).toEqual([{ count: 1 }]);
+  }, 60_000);
+
   it("keeps watch framing measurements on the saved revision even when the PNG is reused", async () => {
     const { service } = await harness(undefined, authorization, async () => { throw new Error("PNG only"); });
     const captureId = await createCapture(service, true);

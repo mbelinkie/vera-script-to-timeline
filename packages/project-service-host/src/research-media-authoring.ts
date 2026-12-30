@@ -638,7 +638,7 @@ async function handlePresentationRead(request: Request, value: Record<string, un
       }
     }
     const preview = narrated && settings ? await presentationPreviewPlan(head.document, settings.settings, settings.effective, narration) : undefined;
-    const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster, preview);
+    const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster, preview, port.watchCaptureEnabled === true);
     if (projection?.capture && settings) {
       const { width, height } = videoFormatTimeline(settings.effective.videoFormat);
       projection.outputRaster = { width, height };

@@ -22,6 +22,7 @@ export type CaptureRaster = { pin: YouTubePresentationV2["capture"]; png: Uint8A
 /** Host-owned only. Must authorize the immutable raster for this exact placement;
  * a pin alone proves neither availability nor access to the bytes. */
 export type PresentationReadPort = {
+  watchCaptureEnabled?: boolean;
   selectedPins?: (document: ScriptDocumentV2, rowId: string, payloadId: string) => Promise<PresentationPins | undefined>;
   readCapture?: (document: ScriptDocumentV2, rowId: string, payloadId: string,
     pin: YouTubePresentationV2["capture"], signal: AbortSignal) => Promise<CaptureRaster | undefined>;
@@ -81,6 +82,7 @@ export type YouTubePresentationProjection = {
   capture: ReturnType<typeof verifiedCapture>;
   captureStatus: "ready" | "unavailable" | "selection_unavailable";
   canEnable: boolean;
+  canAcquireCapture: boolean;
   canDisable: boolean;
   durationSeconds: number | null;
   /** Exact saved occurrence range on the verified decoded frame clock. */
@@ -88,7 +90,7 @@ export type YouTubePresentationProjection = {
 };
 
 export function projectYouTubePresentation(head: PresentationHead, rowId: string, payloadId: string,
-  evidence: PresentationEvidence, selectedPins?: PresentationPins, raster?: CaptureRaster, preview?: PreviewPlanV2): YouTubePresentationProjection | null {
+  evidence: PresentationEvidence, selectedPins?: PresentationPins, raster?: CaptureRaster, preview?: PreviewPlanV2, watchCaptureEnabled = false): YouTubePresentationProjection | null {
   const owner = presentationOwner(head.document, rowId, payloadId);
   if (!owner) return null;
   const saved = owner.payload.youtubePresentation ?? null;
@@ -105,7 +107,8 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     validCandidate = validateScriptDocumentV2(copy).valid;
   }
   const { timing, footage } = evidence;
-  const defaultMove = !!candidate && validCandidate && isDefaultYouTubeMoveV2(candidate);
+  const defaultMove = !!candidate && validCandidate && isDefaultYouTubeMoveV2(candidate) &&
+    !(timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(timing.reason));
   const narrated = youtubePresentationModeV2(saved ?? undefined,
     owner.row.type === "narration" && spokenTokensV2(owner.row).length > 0) === "narration";
   let resolution = candidate && validCandidate && !narrated ? resolveYouTubePresentationV2(candidate, timing) : null;
@@ -198,6 +201,10 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     }
     resolution ??= { status: "review", issues: [{ id: "presentation", edge: "narration", reason: "invalid_timing" }] };
   }
+  // New acquisition requires a verified positive range, without inventing word timing.
+  const validUntimedRange = timing.status !== "word" &&
+    !(timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(timing.reason)) &&
+    typeof evidence.durationSeconds === "number" && Number.isFinite(evidence.durationSeconds) && evidence.durationSeconds > 0;
   // The default camera never moves, so any instant of any range shows it.
   if (!staticPreview && defaultMove) {
     staticPreview = evaluateYouTubePresentation({ use: { startSeconds: 0, endSeconds: 1 }, frames: [], groups: [] }, 0);
@@ -226,6 +233,8 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     captureStatus: capture ? "ready" as const : pins ? "unavailable" as const : "selection_unavailable" as const,
     canEnable: !saved?.enabled && owner.payload.pictureKind === "clip" && !!owner.frameBinding &&
       !!owner.selectedSourceRange && (defaultMove || (resolution?.status === "ready" && !!timeline)),
+    canAcquireCapture: !saved && !pins && watchCaptureEnabled && owner.payload.pictureKind === "clip" &&
+      !!binding && !!range && (timing.status === "word" || validUntimedRange),
     canDisable: saved?.enabled === true,
     durationSeconds: timing.status === "word" || timing.status === "needs_choice"
       ? seconds(timing.sourceBasis.duration) : evidence.durationSeconds ?? null,

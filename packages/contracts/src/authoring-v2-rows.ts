@@ -2609,7 +2609,9 @@ export function applyRowEditV2(
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
     // A replay restores only an exact previously saved state (which may need
     // review); it does not assert that its old timing is currently valid.
-    if (!disabling && !restoring && !isDefaultYouTubeMoveV2(candidate)) {
+    // A default camera needs no word timing, but it does need a verified range.
+    const unverifiedRange = proof?.timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(proof.timing.reason);
+    if (!disabling && !restoring && (unverifiedRange || !isDefaultYouTubeMoveV2(candidate))) {
       let ready: boolean;
       if (candidate.narration && youtubePresentationModeV2(candidate, false) === "narration") {
         const narrated = row.type === "narration" ? row : undefined;

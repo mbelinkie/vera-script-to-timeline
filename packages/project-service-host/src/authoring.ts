@@ -16,7 +16,7 @@ import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
@@ -40,6 +40,8 @@ import {
 import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
+import { CaptureServiceError, type watchAuthoringStatus } from "@vera/public-page-capture";
+import { presentationOwner } from "./youtube-presentation-projection.js";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type FootageReplacementRequest, type YouTubePresentationSave, type ProjectDocumentService,
   type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
@@ -48,7 +50,7 @@ import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { readAuthorizedAudioSelection, resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
@@ -968,7 +970,11 @@ type PresentationPins = import("./youtube-presentation-projection.js").Presentat
 type PresentationMeasurements = Pick<PresentationPins, "measuredPlayer" | "measuredComment">;
 /** A server-owned selection from the existing capture/template system.
  * No implementation may take these pins from the gesture request. */
+type WatchGestureArgs = [document: ScriptDocumentV2, rowId: string, payloadId: string, commandId: string, basis: string];
 export type YouTubePresentationHostPort = import("./youtube-presentation-projection.js").PresentationReadPort & {
+  beginCapture?: (...args: WatchGestureArgs) => ReturnType<typeof watchAuthoringStatus>;
+  captureStatus?: (...args: [...WatchGestureArgs, jobId: string]) => ReturnType<typeof watchAuthoringStatus>;
+  finalizeCapture?: (...args: [...WatchGestureArgs, jobId: string, acknowledgeWarnings: boolean]) => Promise<PresentationPins>;
   readMeasurements?: (document: ScriptDocumentV2, payloadId: string, capture: YouTubePresentationV2["capture"]) =>
     Promise<PresentationMeasurements | undefined>;
   save: (projectId: string, input: YouTubePresentationSave) =>
@@ -1499,7 +1505,7 @@ export function createAuthoringHandler(
     if (isYouTubePresentation) {
       const body: unknown = await request.json().catch(() => null);
       if (!record(body) || !exact(body, ["timelineProjectId", "expectedRevision", "expectedDigest",
-        "expectedRowEditRevision", "clientMutationId", "command", ...(Object.hasOwn(body, "history") ? ["history"] : [])]) || !uuid(body.timelineProjectId) ||
+        "expectedRowEditRevision", "clientMutationId", "command", ...(Object.hasOwn(body, "history") ? ["history"] : []), ...(Object.hasOwn(body, "acquisition") ? ["acquisition"] : [])]) || !uuid(body.timelineProjectId) ||
         !uuid(body.clientMutationId) || !revision(body.expectedRevision) || !revision(body.expectedRowEditRevision) ||
         typeof body.expectedDigest !== "string" || !SAVED_DIGEST.test(body.expectedDigest) ||
         !validYouTubePresentationCommandV2(body.command) || !uuid(body.command.rowId) || !uuid(body.command.payloadId)) {
@@ -1516,6 +1522,15 @@ export function createAuthoringHandler(
           (command.edit.kind !== "set_authored" && command.edit.kind !== "set_narration_authored"))) {
         return researchResponse(400, { error: "invalid_youtube_presentation" });
       }
+      const acquisition = body.acquisition;
+      if (acquisition !== undefined && (!record(acquisition) ||
+          !(acquisition.kind === "begin" && exact(acquisition, ["kind"]) ||
+            acquisition.kind === "status" && exact(acquisition, ["kind", "jobId"]) && uuid(acquisition.jobId) ||
+            acquisition.kind === "finalize" && exact(acquisition, ["kind", "jobId", "acknowledgeWarnings"]) &&
+              uuid(acquisition.jobId) && typeof acquisition.acknowledgeWarnings === "boolean") ||
+          command.edit.kind !== "set_enabled" || !command.edit.enabled)) {
+        return researchResponse(400, { error: "invalid_youtube_acquisition" });
+      }
       const read = () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } }));
       const stale = () => researchResponse(409, { error: "youtube_presentation_stale" });
       const matches = (head: unknown): head is DocumentView => record(head) && head.projectId === projectId &&
@@ -1529,17 +1544,63 @@ export function createAuthoringHandler(
         if (!saved.ok) return saved;
         const head: unknown = await saved.json();
         if (!matches(head)) return stale();
-        const owner = findYouTubePresentationOwnerV2(head.document, command.rowId, command.payloadId);
+        const owner = presentationOwner(head.document, command.rowId, command.payloadId);
         if (!owner || owner.row.version !== command.expectedRowVersion ||
             (owner.sequence?.version ?? null) !== command.expectedSequenceVersion ||
             (owner.slot?.version ?? null) !== command.expectedSlotVersion) return stale();
         let evidence: TrustedYouTubePresentationV2 | undefined;
         if (command.edit.kind !== "set_enabled" || command.edit.enabled) {
-          if (!research || !researchMedia || !owner.frameBinding || !owner.selectedSourceRange) {
+          if (!research || !researchMedia || researchMedia.projectId !== projectId || owner.payload.pictureKind !== "clip" ||
+              !owner.frameBinding || !owner.selectedSourceRange) {
             return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
           }
           const existing = owner.payload.youtubePresentation;
-          const pins: PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          // Verify the current Research clip and binding before any acquisition,
+          // including status and finalize. No provider URL or pin comes from JSON.
+          const { timing, durationSeconds } = await readYouTubePresentationEvidence(research, researchMedia, head.document,
+            command.rowId, command.payloadId, request.signal);
+          if (timing.status !== "word" && (!(typeof durationSeconds === "number" && Number.isFinite(durationSeconds) && durationSeconds > 0) ||
+              (timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(timing.reason)))) {
+            return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
+          }
+          let pins: PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          if (record(acquisition)) {
+            if (existing?.enabled) return stale();
+            await authorizeTimelineProject(projectId, "edit_document");
+            const current = await read();
+            if (!current.ok) return current;
+            if (!matches(await current.json())) return stale();
+            request.signal.throwIfAborted();
+            const args: WatchGestureArgs = [head.document, command.rowId, command.payloadId, body.clientMutationId,
+              `${body.expectedRevision}:${body.expectedDigest}:${body.expectedRowEditRevision}:${command.rowId}:${command.expectedRowVersion}:${command.expectedSequenceVersion}:${command.expectedSlotVersion}`];
+            if (acquisition.kind === "begin" && pins) return researchResponse(200, { status: "reusable" });
+            if (!youtubePresentation.watchCaptureEnabled)
+              return researchResponse(422, { error: "youtube_capture_disabled" });
+            if (acquisition.kind === "begin" || acquisition.kind === "status") {
+              const observation = acquisition.kind === "begin" ?
+                await youtubePresentation.beginCapture?.(...args) :
+                await youtubePresentation.captureStatus?.(...args, acquisition.jobId as string);
+              if (!observation) return researchResponse(422, { error: "youtube_capture_unavailable" });
+              // Polling can include a warning preview: recheck both authorities
+              // and the exact head before returning candidate bytes.
+              await authorizeTimelineProject(projectId, "edit_document");
+              await readYouTubePresentationEvidence(research, researchMedia, head.document,
+                command.rowId, command.payloadId, request.signal);
+              const latest = await read();
+              if (!latest.ok) return latest;
+              if (!matches(await latest.json())) return stale();
+              request.signal.throwIfAborted();
+              return researchResponse(200, observation);
+            }
+            if (acquisition.kind === "finalize" && youtubePresentation.finalizeCapture && !existing) {
+              pins = await youtubePresentation.finalizeCapture(...args, acquisition.jobId as string,
+                acquisition.acknowledgeWarnings === true);
+              // The worker candidate and the selection write are separate
+              // from the script CAS; recheck Research authority before saving.
+              await readYouTubePresentationEvidence(research, researchMedia, head.document,
+                command.rowId, command.payloadId, request.signal);
+            } else return researchResponse(422, { error: "youtube_capture_unavailable" });
+          }
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
           let measurements: PresentationMeasurements | undefined;
           if (command.edit.kind === "set_enabled") {
@@ -1551,8 +1612,6 @@ export function createAuthoringHandler(
                   selected.capture.rasterDigest === pins.capture.rasterDigest) measurements = selected;
             }
           }
-          const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
-            command.rowId, command.payloadId, request.signal);
           evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,
             rowId: command.rowId, payloadId: command.payloadId, rowVersion: owner.row.version,
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
@@ -1579,6 +1638,7 @@ export function createAuthoringHandler(
         if (error instanceof ProjectAuthError || error instanceof ProjectDocumentError) {
           return researchResponse(error.status, { error: error.code });
         }
+        if (error instanceof CaptureServiceError) return researchResponse(error.status, { error: error.code });
         if (error instanceof ResearchReadError) return researchResponse(error.status === 401 ? 403 : error.status, { error: "youtube_presentation_evidence_unavailable" });
         return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
       }
