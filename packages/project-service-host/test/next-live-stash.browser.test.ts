@@ -8,6 +8,7 @@ import { expect, it } from "vitest";
 import { applyVisualSequenceEditV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { originalVisualCueV2 } from "../../contracts/src/authoring-v2-coverage.js";
+import { creditStill } from "./research-still-credit-fixture.js";
 import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
 import { actAndHold, caret, interceptable, narration, place, prose, savedTexts, shows, studio, undoFocused, type Fixture } from "./next-live-studio.js";
 
@@ -18,6 +19,70 @@ async function stashRow(page: Page, rowId: string) {
   await page.locator('[data-cmt-rm-item="stash"]').click();
   await undoFocused(page);
 }
+
+it("#2519 Stash credit stages privately, Cancel discards, Save persists and one Undo restores", async () => {
+  await studio(["first words", "saved still words"], async ({ h, rows, open }) => {
+    const id = rows[1]!, saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const initial = await saved(), document = structuredClone(initial.document);
+    const row = document.activeDraft.blocks[1];
+    if (row?.type !== "narration") throw new Error("Missing narration");
+    const slot = row.primaryVisualSequence!.slots[0];
+    if (slot?.kind !== "content") throw new Error("Missing content slot");
+    const payload = slot.payload = creditStill();
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: initial.revision, clientMutationId: randomUUID(), document });
+    const page = await open("editor", "&panel=stash");
+    await stashRow(page, id);
+    const stashed = async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === id);
+    const current = async () => {
+      const row = await stashed();
+      const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+      return slot?.kind === "content" ? slot.payload : undefined;
+    };
+    const poll = { timeout: 20_000 };
+    await expect.poll(current, poll).toEqual(payload);
+    const before = await saved();
+    const dialog = page.locator("dialog.stash-row-editor");
+    const checkbox = dialog.getByRole("checkbox", { name: "Show credit on screen", exact: true });
+    const edit = async () => {
+      await page.locator(`[data-cmt-stash] [data-more="${id}"]`).click();
+      await page.locator('[data-smenu] [data-sact="edit"]').click();
+      await checkbox.waitFor();
+    };
+    const stage = async () => {
+      expect(await checkbox.isChecked()).toBe(false);
+      await checkbox.check();
+      await expect.poll(() => dialog.locator(".stash-row-editor__status").innerText(), poll)
+        .toContain("Show still credit staged");
+      expect(await checkbox.isChecked()).toBe(true);
+      expect(await saved()).toEqual(before);
+    };
+    await edit();
+    await stage();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(await saved()).toEqual(before);
+    await edit();
+    await stage();
+    await dialog.locator(".stash-row-editor__save").click();
+    await dialog.waitFor({ state: "detached" });
+    await expect.poll(current, poll).toEqual({ ...payload, showResearchStillCredit: true });
+    expect((await saved()).revision).toBe(before.revision + 1);
+    await edit();
+    expect(await checkbox.isChecked()).toBe(true);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator("[data-undo]").click();
+    await expect.poll(current, poll).toEqual(payload);
+    const after = await saved();
+    expect(after.revision).toBe(before.revision + 2);
+    expect(after.document.activeDraft.blocks).toEqual(before.document.activeDraft.blocks);
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await edit();
+    expect(await checkbox.isChecked()).toBe(false);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  });
+}, 120_000);
 
 it("#2229 edits, moves and deletes a Stash row while the other person writes, one Undo step each", async () => {
   await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
