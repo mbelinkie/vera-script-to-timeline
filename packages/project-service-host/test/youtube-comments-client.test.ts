@@ -17,20 +17,20 @@ function client(request: typeof fetch, options: { supported?: boolean; actorId?:
 }
 
 it("uses only the five fixed account endpoints, lazy matched session reads and Research CSRF", async () => {
-  const request = vi.fn<typeof fetch>(async (url, init) => {
+  const request = vi.fn<typeof fetch>((url, init) => {
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store", redirect: "error" });
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     if (url === "/api/session") {
       expect(init?.method).toBe("GET");
       expect(init?.headers).toBeUndefined();
-      return sessionResponse();
+      return Promise.resolve(sessionResponse());
     }
     expect(new Headers(init?.headers).get("X-VERA-CSRF")).toBe("research-token");
     expect(new Headers(init?.headers).has("X-VERA-Session")).toBe(false);
     if (init?.body) expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
-    if (url === endpoint) return Response.json({ enabled: init?.method === "GET" });
-    if (url === endpoint + "/guidance") return Response.json({ show: true });
-    return Response.json({ card });
+    if (url === endpoint) return Promise.resolve(Response.json({ enabled: init?.method === "GET" }));
+    if (url === endpoint + "/guidance") return Promise.resolve(Response.json({ show: true }));
+    return Promise.resolve(Response.json({ card }));
   });
   const api = client(request);
   expect(request).not.toHaveBeenCalled();
@@ -64,12 +64,12 @@ it("requires authenticated registered matched capable Research account with Rese
     { ...identity, youtubeComments: false }, { ...identity, youtubeComments: undefined },
     { ...identity, user: { id: randomUUID() } }, { ...identity, csrfToken: " " }, { ...identity, csrfToken: undefined }, null,
   ]) {
-    const request = vi.fn<typeof fetch>(async () => Response.json(bad));
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json(bad));
     await expect(client(request).claim()).rejects.toThrow("Comments account unavailable");
     expect(request.mock.calls.map(([url]) => url)).toEqual(["/api/session"]);
   }
   for (const reply of [Response.json(identity, { status: 401 }), Response.json(identity, { status: 403 }), new Response("invalid JSON")]) {
-    const request = vi.fn<typeof fetch>(async () => reply);
+    const request = vi.fn<typeof fetch>().mockResolvedValue(reply);
     await expect(client(request).present(reservationId)).rejects.toThrow();
     expect(request).toHaveBeenCalledTimes(1);
   }
@@ -111,15 +111,15 @@ it("checks account and lifetime after each await even if the transport ignores c
       let active = true;
       const change = () => { if (abort) lifetime.abort(); else active = false; };
       const session = sessionResponse(), result = Response.json({ card });
-      if (stage === "session json") vi.spyOn(session, "json").mockImplementation(async () => { change(); return identity; });
-      if (stage === "endpoint json") vi.spyOn(result, "json").mockImplementation(async () => { change(); return { card }; });
-      const request = vi.fn<typeof fetch>(async url => {
+      if (stage === "session json") vi.spyOn(session, "json").mockImplementation(() => { change(); return Promise.resolve(identity); });
+      if (stage === "endpoint json") vi.spyOn(result, "json").mockImplementation(() => { change(); return Promise.resolve({ card }); });
+      const request = vi.fn<typeof fetch>(url => {
         if (url === "/api/session") {
           if (stage === "session fetch") change();
-          return session;
+          return Promise.resolve(session);
         }
         if (stage === "endpoint fetch") change();
-        return result;
+        return Promise.resolve(result);
       });
       await expect(client(request, { lifetime: lifetime.signal, current: () => active }).present(reservationId)).rejects.toThrow();
       expect(request).toHaveBeenCalledTimes(stage.startsWith("session") ? 1 : 2);
@@ -159,14 +159,14 @@ it("projects matched capability separately from the saved/header receipt and pre
     [profile, true, false, false, false],
     [profile, false, false, false, false],
   ] as const) {
-    const request = vi.fn<typeof fetch>(async url => {
-      if (url === "/authoring/account") return local ? Response.json({ mode: "local" }, { status: 404 })
-        : Response.json({ mode: "account", actorId, csrfToken: "authoring-token", membershipManagedByCatalog: shared });
-      if (url === path + "/access") return Response.json({ actorId, role: "viewer", membershipVersion: 1, admissionGeneration: "1", displayName: "Authoring Name" });
-      if (url === path + "/document") return Response.json(head);
-      if (url === path) return Response.json({ project: { projectId, title: "Synthetic" } });
-      if (url === "/api/session") return Response.json(research);
-      throw new Error("Unexpected request");
+    const request = vi.fn<typeof fetch>(url => {
+      if (url === "/authoring/account") return Promise.resolve(local ? Response.json({ mode: "local" }, { status: 404 })
+        : Response.json({ mode: "account", actorId, csrfToken: "authoring-token", membershipManagedByCatalog: shared }));
+      if (url === path + "/access") return Promise.resolve(Response.json({ actorId, role: "viewer", membershipVersion: 1, admissionGeneration: "1", displayName: "Authoring Name" }));
+      if (url === path + "/document") return Promise.resolve(Response.json(head));
+      if (url === path) return Promise.resolve(Response.json({ project: { projectId, title: "Synthetic" } }));
+      if (url === "/api/session") return Promise.resolve(Response.json(research));
+      return Promise.reject(new Error("Unexpected request"));
     });
     const receipt = await readProjectSession(projectId, "a".repeat(64), request, { includeHeaderContext: true });
     expect(receipt.youtubeComments).toBe(expected ? true : undefined);

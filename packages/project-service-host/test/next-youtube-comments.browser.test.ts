@@ -30,8 +30,11 @@ function syntheticBackend() {
     const person = state(actor);
     if (path === endpoint && method === "GET") return route.fulfill({ json: { enabled: person.enabled } });
     if (path === endpoint && method === "PATCH") {
-      expect(body).toEqual({ enabled: expect.any(Boolean) });
-      person.enabled = (body as { enabled: boolean }).enabled;
+      if (typeof body !== "object" || body === null || !("enabled" in body) || typeof body.enabled !== "boolean") {
+        throw new Error("Expected boolean preference");
+      }
+      expect(body).toEqual({ enabled: body.enabled });
+      person.enabled = body.enabled;
       return route.fulfill({ json: { enabled: person.enabled } });
     }
     if (path === endpoint + "/claim" && method === "POST") {

@@ -5,12 +5,12 @@ const epoch = Date.parse("2026-12-29T12:00:00Z");
 const card: YouTubeCommentCard = { reservationId: "12345678-1234-4234-8234-123456789012", videoId: "abcdefghijk", title: "Claim", comment: { id: "id", author: "Viewer", text: "hello", publishedAt: new Date(epoch).toISOString() }, more: 0, faces: [], showGuidance: true };
 function fixture() {
   let clock = epoch, quiet = true, active = true, reduced = false;
-  const claim = vi.fn(async (): Promise<YouTubeCommentCard | null> => card);
-  const present = vi.fn(async (_id: string): Promise<YouTubeCommentCard | null> => ({ ...card, title: "Presented" }));
-  const guidance = vi.fn(async () => true);
+  const claim = vi.fn<() => Promise<YouTubeCommentCard | null>>().mockResolvedValue(card);
+  const present = vi.fn<(id: string) => Promise<YouTubeCommentCard | null>>().mockResolvedValue({ ...card, title: "Presented" });
+  const guidance = vi.fn<() => Promise<boolean>>().mockResolvedValue(true);
   const signals: AbortSignal[] = [];
   const remove = vi.fn(), fade = vi.fn();
-  const show = vi.fn((_card: YouTubeCommentCard | null, _actions: { close(): void; pause(paused: boolean): void }) => ({ remove, fade }));
+  const show = vi.fn<(card: YouTubeCommentCard | null, actions: { close(): void; pause(paused: boolean): void }) => { remove: typeof remove; fade: typeof fade }>().mockReturnValue({ remove, fade });
   const c = createYouTubeCommentsController({ makeClient: signal => { signals.push(signal); return {claim, present, guidance}; }, current: () => active, idle: () => quiet, now: () => clock, elapsed: () => clock - epoch, reduced: () => reduced, show });
   return { c, claim, present, guidance, show, remove, fade, signals,
     advance: async (ms: number) => { clock += ms; await c.tick(); }, quiet: (value: boolean) => { quiet = value; }, active: (value: boolean) => { active = value; }, reduced: () => { reduced = true; }, actions: () => show.mock.calls.at(-1)![1] };
