@@ -1065,7 +1065,7 @@ test("#2270 note body uses the exact note edit, preserves attachment and complet
   const wait = () => new Promise(resolve => globalThis.setImmediate(resolve));
   edits.writable = false; click(); assert.equal(form(), null); edits.writable = true;
   body.setAttribute("data-z44-unwired", "1"); click(); assert.equal(form(), null); body.removeAttribute("data-z44-unwired");
-  body.setAttribute("data-open", "saved"); click(); assert.equal(form(), null); body.setAttribute("data-open", "note");
+  body.setAttribute("data-open", "done"); click(); assert.equal(form(), null); body.setAttribute("data-open", "note");
   click(); assert.equal(form().querySelector("textarea").value, "A note");
   form().querySelector("textarea").value = "Cancelled";
   form().querySelectorAll("button").find(button => button.textContent === "Cancel").fire("click");
@@ -1095,4 +1095,42 @@ test("#2270 note body uses the exact note edit, preserves attachment and complet
   assert.equal(commands.length, 1); assert.equal(form().querySelector("textarea").value, "Stale draft");
   assert.match(form().querySelector('[role="status"]').textContent, /not saved/);
   dispose(); assert.deepEqual(retained, ["Stale draft"]); assert.equal(form(), null);
+});
+
+test("#2270 deferred body activation refuses changed identity, permission, saved text, or focus", async () => {
+  const document = fakeDOM(), frame = node(document, "main");
+  const stash = node(document, "div", { "data-cmt-stash": "1" });
+  const row = node(document, "div", { "data-sitem": "note" });
+  const body = node(document, "button", { "data-open": "note" });
+  row.append(body); stash.append(row); frame.append(stash);
+  const initial = savedFixture();
+  let current = structuredClone(initial), finish;
+  const edits = { writable: true, state: () => ({ document: current }),
+    holdBlurRefresh: () => () => new Promise(resolve => { finish = resolve; }),
+    stashCommand() { assert.fail("opening a note cannot write"); } };
+  const dispose = mountStashPlacement({ host: frame, frame, edits, viewport: () => "1280x800", onResize() {} });
+  const form = () => frame.querySelector("[data-z44-edit-note]");
+  const wait = () => new Promise(resolve => globalThis.setImmediate(resolve));
+  const gesture = async change => {
+    current = structuredClone(initial); edits.writable = true;
+    document.fire("pointerdown", { target: body, button: 0, pointerId: 1, isPrimary: true });
+    frame.fire("click", { target: body });
+    assert.equal(typeof finish, "function");
+    assert.equal(form(), null);
+    change(); finish(); finish = undefined; await wait();
+  };
+  for (const change of [
+    () => { current.id = "other-document"; },
+    () => { current.projectId = "other-project"; },
+    () => { current.stash[0].rows.find(item => item.id === "note").text = "Peer edit"; },
+    () => { edits.writable = false; },
+    () => { frame.focus(); },
+  ]) {
+    await gesture(change); assert.equal(form(), null);
+  }
+  await gesture(() => {}); assert.ok(form());
+  edits.writable = false;
+  form().querySelector("textarea").value = "Refused after opening";
+  form().fire("submit"); await wait(); assert.ok(form());
+  dispose();
 });
