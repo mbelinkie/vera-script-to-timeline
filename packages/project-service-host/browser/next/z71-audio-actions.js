@@ -1,3 +1,4 @@
+import { bindResearchCapture } from "./z44-research-capture.js";
 import { audioChoice, audioPlacementTarget } from "./z71-audio-placement.js";
 import { readSelection } from "./z51-selection-toolbar.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
@@ -17,7 +18,7 @@ export function mountAudioActions(ctx) {
   const root = reader ? null : ctx.requireSlot("z20Root");
   const list = ctx.slots.get("libraryFootage");
   const abort = new AbortController(), options = { signal: abort.signal };
-  const buttons = new Map();
+  const buttons = new Map(), stashButtons = new Set();
   const status = document.createElement("div");
   status.setAttribute("role", "status");
   status.setAttribute("data-z71-placement-status", "");
@@ -82,6 +83,15 @@ export function mountAudioActions(ctx) {
     buttons.set(parent, b);
     return b;
   }
+  function stashButton(parent, label, source) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.setAttribute("data-z44-capture-audio", "");
+    bindResearchCapture(b, edits, source, current);
+    parent.append(b);
+    stashButtons.add(b);
+  }
   function refresh() {
     if (!current()) return;
     for (const node of frame.querySelectorAll("[data-z41-card]")) {
@@ -89,6 +99,8 @@ export function mountAudioActions(ctx) {
       if (buttons.has(node) || !card || card.startMs === null) continue;
       button(node, "Place audio only", () => ({ kind: "clip", researchProjectId: card.projectId,
         clipId: card.clipId, clipVersion: card.clipVersion }));
+      stashButton(node, "Add audio only to Stash", () => ownedLibraryCard(node) === card
+        ? { kind: "clip", researchProjectId: card.projectId, clipId: card.clipId, clipVersion: card.clipVersion } : null);
     }
     for (const node of frame.querySelectorAll('[data-z44-research-kind="audio"]')) {
       if (buttons.has(node)) continue;
@@ -98,6 +110,7 @@ export function mountAudioActions(ctx) {
       });
     }
     for (const [node] of buttons) if (!node.isConnected) buttons.delete(node);
+    for (const b of stashButtons) if (!b.isConnected) stashButtons.delete(b);
   }
   const observer = reader ? null : new MutationObserver(refresh);
   observer?.observe(frame, { childList: true, subtree: true });
@@ -143,8 +156,11 @@ export function mountAudioActions(ctx) {
             about.textContent = ["Audio file", mark ? null : "Research", lengthText(entry.selection.endMs - entry.selection.startMs)].filter(Boolean).join(" · ");
             item.append(title, about);
             if (mark) appendImportMark(document, item, mark);
-            if (!reader) button(item, "Place on selected words", () => choice)
-              .setAttribute("aria-label", "Place " + (choice.title || "audio") + " on selected words");
+            if (!reader) {
+              button(item, "Place on selected words", () => choice)
+                .setAttribute("aria-label", "Place " + (choice.title || "audio") + " on selected words");
+              stashButton(item, "Add audio to Stash", () => choice);
+            }
             section.append(item, note);
           }
           // The Library filters these with everything else.
@@ -157,6 +173,7 @@ export function mountAudioActions(ctx) {
   ctx.defer(() => {
     abort.abort(); observer?.disconnect();
     for (const b of buttons.values()) b.remove();
+    for (const b of stashButtons) b.remove();
     section?.remove(); status.remove();
   });
 }

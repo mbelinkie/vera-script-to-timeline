@@ -1600,3 +1600,29 @@ it("replaces footage from a normal signed-in project link and keeps Undo after a
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 60_000);
+
+it("#2518 adds a Research quote to Stash without selected words, reloads and undoes once", async () => {
+  await footage(true, async ({ h, open }) => {
+    const page = await open("owner", "&panel=library");
+    const viewer = await open("viewer", "&panel=library");
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const before = await read();
+    await card.getByRole("button", { name: "Add quote to Stash", exact: true }).click();
+    await expect.poll(async () => (await read()).stashResearchItems?.length ?? 0)
+      .toBe((before.stashResearchItems?.length ?? 0) + 1);
+    const after = await read();
+    const added = after.stashResearchItems!.find(item => !before.stashResearchItems?.some(old => old.id === item.id))!;
+    expect(added).toMatchObject({ kind: "quote", sectionId: null, noteRowId: null,
+      quote: { researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion } });
+    expect(after.activeDraft).toEqual(before.activeDraft);
+    await viewer.reload({ waitUntil: "commit" });
+    const viewerCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
+    await viewerCard.waitFor();
+    expect(await viewerCard.getByRole("button", { name: "Add quote to Stash", exact: true }).count()).toBe(0);
+    const reloaded = await open("viewer", "&panel=stash");
+    await reloaded.locator(`[data-z44-research-id="${added.id}"]`).waitFor();
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual(before.stashResearchItems ?? []);
+  });
+}, 90_000);
