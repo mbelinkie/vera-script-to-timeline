@@ -15,8 +15,8 @@ const focused = (page: Page) => page.evaluate(() => document.activeElement?.getA
 const unsaved = "Couldn’t save the script. Your unsaved changes are still here.";
 const reader = "You can still read this script, its comments and its history";
 
-async function cutOff(page: Page) {
-  await page.route("**/collaboration-ticket", route => route.abort());
+async function cutOff(page: Page, disconnected = () => true) {
+  await page.route("**/collaboration-ticket", route => disconnected() ? route.abort() : route.continue());
   await page.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
 }
 const reconnect = (page: Page) => page.unroute("**/collaboration-ticket");
@@ -205,15 +205,11 @@ it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once 
     page.on("dialog", dialog => { warned = dialog.type() === "beforeunload"; void dialog.accept(); });
     await caret(page, rows[0]!, 7);
     disconnected = true;
-    if (drop === "detected") await cutOff(page);
+    if (drop === "detected") await cutOff(page, () => disconnected);
     await page.keyboard.type(" three!");
-    // Keep the old page offline through unload. Let the new page request
-    // its first collaboration ticket only after the connection is back.
-    await page.route("**/next/app.js", async route => {
-      disconnected = false;
-      if (drop === "detected") await reconnect(page);
-      await route.continue();
-    }, { times: 1 });
+    // Keep the old page offline through unload. Restore both ticket and
+    // socket traffic at navigation commit, before the new editor starts.
+    page.once("framenavigated", () => { disconnected = false; });
     await page.reload({ waitUntil: "commit" });
     expect(warned).toBe(true);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
