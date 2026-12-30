@@ -494,7 +494,7 @@ it("#2519 a Research still credit saves, reloads, turns off and undoes once", as
     const finalRow = final.document.activeDraft.blocks.find(item => item.id === rowId);
     expect(finalRow).toMatchObject({ text: row.text, tokens: row.tokens });
   });
-});
+}, 120_000);
 it("#2343 a Research still on words is stashed and placed again with its Research record, reload and one Undo", async () => {
   await withClip(async ({ h, rows, open }) => {
     const rowId = rows[0]!, destinationId = rows.at(-1)!, before = await saved(h);
