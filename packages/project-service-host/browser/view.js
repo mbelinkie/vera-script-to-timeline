@@ -1,5 +1,6 @@
 import { lowerThirdCard } from "./lower-third.js";
 import { canAddWallOfText, canPromoteWordless } from "./visual-only-actions.js";
+import { plainResearchCard } from "./plain-research-card.js";
 
 export { canAddWallOfText };
 
@@ -63,6 +64,8 @@ function visualLabel(payload, researchClip) {
   if (researchClip && researchClip.video && typeof researchClip.video.title === "string") {
     return researchClip.video.title;
   }
+  const plain = plainResearchCard(researchClip);
+  if (plain) return plain.title;
   if (payload?.researchStill && typeof payload.researchStill.title === "string" &&
       payload.researchStill.title.trim()) {
     return payload.researchStill.title.trim();
@@ -376,7 +379,8 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
     }
   }
   if (researchClip && options.footagePlacementId) {
-    const words = (researchClip.englishText || researchClip.loggedSelection?.text || "").trim().split(/\s+/u);
+    const plain = plainResearchCard(researchClip);
+    const words = (plain?.words || researchClip.englishText || researchClip.loggedSelection?.text || "").trim().split(/\s+/u);
     if (words[0]) {
       const excerpt = words.slice(0, 24).join(" ") + (words.length > 24 ? "…" : "");
       meta.append(makeElement(document, "span", "visual-card__source-transcript", excerpt));
@@ -388,8 +392,15 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       meta.append(makeElement(document, "span", "visual-card__source-state",
         `Frames ${range.startFrame}–${end} (end exclusive)`));
     }
-    // The inspector reads transcript evidence, which a plain Research clip does not have.
-    if (researchClip.transcriptEvidence !== "none") {
+    if (plain) {
+      meta.append(makeElement(document, "span", "visual-card__source-state", plain.range));
+      if (plain.hasLocalPreview) {
+        const preview = makeElement(document, "button", "visual-card__inspect-footage", "Preview source");
+        preview.type = "button";
+        preview.dataset.previewResearchSource = "";
+        meta.append(preview);
+      }
+    } else {
       const inspect = makeElement(document, "button", "visual-card__inspect-footage",
         binding && range ? "Refine clip" : "Inspect footage");
       inspect.type = "button";
@@ -397,7 +408,7 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       meta.append(inspect);
     }
   }
-  if (researchClip && !payload?.frameBinding && !options.frameBinding) {
+  if (researchClip && !researchClip.source?.localFile && !payload?.frameBinding && !options.frameBinding) {
     meta.append(makeElement(document, "span", "visual-card__source-state", "Research · Playback unavailable"));
   }
   const researchStill = payload?.researchStill;

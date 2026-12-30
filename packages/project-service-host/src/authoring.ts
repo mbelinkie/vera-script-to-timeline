@@ -86,6 +86,7 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
   ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
   ["/research-panel.js", ["research-panel.js", "text/javascript; charset=utf-8"]],
+  ["/plain-research-card.js", ["plain-research-card.js", "text/javascript; charset=utf-8"]],
   ["/contracts/browser/authoring-v2-json.js", ["../../contracts/browser/authoring-v2-json.js", "text/javascript; charset=utf-8"]],
   ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
   ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
@@ -360,7 +361,8 @@ function savedPrompterReply({ output, createdAt, lastPrompter }: PrompterExportR
 function researchInsertRequest(value: unknown): (ResearchClipBrowserInsertV2 & { timelineProjectId: string;
   document: ScriptDocumentV2 }) | null {
   if (!record(value) || !exact(value, ["timelineProjectId", "document", "researchProjectId", "clipId",
-    "clipVersion", "expectedDocumentRevision", "placement"]) ||
+    "clipVersion", "expectedDocumentRevision", "placement", ...(Object.hasOwn(value, "form") ? ["form"] : [])]) ||
+    (Object.hasOwn(value, "form") && value.form !== "library_item" && value.form !== "player_range") ||
     !uuid(value.timelineProjectId) || !uuid(value.researchProjectId) || !uuid(value.clipId) ||
     !Number.isSafeInteger(value.clipVersion) || (value.clipVersion as number) < 1 ||
     !Number.isSafeInteger(value.expectedDocumentRevision) || (value.expectedDocumentRevision as number) < 0 ||
@@ -804,7 +806,8 @@ interface QuoteDefaultUndo {
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
   Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "setClipLabel" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
-    "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
+    "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection" |
+    "placementCatalog" | "plainClip" | "localClipPreview"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
     clipAudioCredentials?: { origin: string; currentBearer: () => Promise<string> };
@@ -995,7 +998,7 @@ export function createAuthoringHandler(
   scriptPreview?: ScriptPreviewPort,
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
   speech?: ScriptSpeech,
-  playsMedia = Boolean(defaultResearchMedia),
+  playsMedia = Boolean(defaultResearchMedia || research?.catalog.localClipPreview),
   readReplacementReceipt?: (request: FootageReplacementRequest) =>
     ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
   localActorId?: () => Promise<string>,
@@ -1407,7 +1410,7 @@ export function createAuthoringHandler(
       return handleResearchLibraryMedia(request, research, researchMedia);
     }
     if (isResearchMedia) {
-      if (!researchMedia || !research) return researchResponse(404, { error: "research_media_unconfigured" });
+      if (!research) return researchResponse(404, { error: "research_media_unconfigured" });
       try {
         return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation);
       } catch (error) {
@@ -1996,8 +1999,11 @@ export function createAuthoringHandler(
           const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip.createdBy, clip.importProvenance?.importedBy]);
           return researchResponse(200, { clip: publicResearchClip(clip, names) });
         }
-        const clips = await research.catalog.clips(researchProjectId, request.signal);
+        const { clips, plainClips } = research.catalog.placementCatalog
+          ? await research.catalog.placementCatalog(researchProjectId, request.signal)
+          : { clips: await research.catalog.clips(researchProjectId, request.signal), plainClips: [] };
         for (const clip of clips) assertCatalogTarget(clip.projectId, researchProjectId);
+        for (const clip of plainClips) assertCatalogTarget(clip.researchProjectId, researchProjectId);
         const names = await currentResearchLoggerNames(research.catalog, researchProjectId,
           clips.flatMap(({ createdBy, importProvenance }) => [createdBy, importProvenance?.importedBy]));
         request.signal.throwIfAborted();
@@ -2007,6 +2013,7 @@ export function createAuthoringHandler(
         await research.authorizeTimelineProject(timelineProjectId);
         request.signal.throwIfAborted();
         return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)),
+          ...(plainClips.length ? { plainClips } : {}),
           ...(research.catalog.setClipLabel ? { labelWrites: true } : {}) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
@@ -2561,14 +2568,27 @@ export function createAuthoringHandler(
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         return researchResponse(503, { error: "timeline_authorization_unavailable" });
       }
-      let candidate: Awaited<ReturnType<typeof authorizedResearchClip>>;
+      let candidate: Parameters<typeof insertResearchClipBrowserV2>[1] | null;
       try {
         // A previous GET/list is never sufficient authorization to mutate a script.
-        candidate = await authorizedResearchClip(research, body.researchProjectId, body.clipId);
+        if (body.form) {
+          if (!research.catalog.plainClip) return researchResponse(503, { error: "research_unavailable" });
+          const projects = await research.catalog.projects();
+          candidate = projects.some(({ id }) => id.toLowerCase() === body.researchProjectId.toLowerCase())
+            ? await research.catalog.plainClip(body.researchProjectId, body.clipId, body.clipVersion, body.form)
+            : null;
+        } else {
+          candidate = await authorizedResearchClip(research, body.researchProjectId, body.clipId);
+        }
         if (!candidate) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
-      } catch {
+      } catch (error) {
+        if (body.form && error instanceof ResearchReadError) {
+          if (error.status === 409) return researchResponse(409, { error: "research_pin_changed" });
+          if (error.status === 404) return researchResponse(404, { error: "research_clip_unavailable" });
+          if (error.status === 401 || error.status === 403) return researchResponse(403, { error: "research_project_forbidden" });
+        }
         return researchResponse(503, { error: "research_unavailable" });
       }
       const result = insertResearchClipBrowserV2(body.document, candidate, body);

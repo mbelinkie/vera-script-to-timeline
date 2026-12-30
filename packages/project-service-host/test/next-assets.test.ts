@@ -127,7 +127,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/row-model.js", "/comment-model.js", "/history-comparison-model.js", "/member-controls.js",
     "/live-authoring.js", "/comments-client.js", "/stash-actions.js",
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
-    "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
+    "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js", "/plain-research-card.js",
     "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
     "/ev24-lower-third-schema.js", "/ev24-table-schema.js", "/table-paste.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
     "/spellcheck-controller.js", "/spellcheck-core.js", "/spellcheck-dictionary-key.js",

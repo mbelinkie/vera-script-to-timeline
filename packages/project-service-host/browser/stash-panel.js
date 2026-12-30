@@ -71,7 +71,7 @@ function caretRect(editor, offset) {
 /** The panel only projects saved state; all writes go through the ordinary editor queue. */
 export function mountStashPanel({ root, script, actions, getDocument, onOpen, readOnly = () => false,
   selectedDropTarget = () => null, getScriptDrag = () => null, clearScriptDrag = () => {}, applyCommand, fetchProjection, getProjectVisualHoldMs, loadClip, pickClip = () => {}, sorting = () => false,
-  pickResearch, startResearchDrag, getResearchDrag, captureResearch, placeResearch }) {
+  pickResearch, startResearchDrag, getResearchDrag, captureResearch, placeResearch, previewLocalClip, closeLocalPreview }) {
   const doc = root.ownerDocument;
   const toggle = doc.getElementById("open-stash");
   const form = root.querySelector("[data-stash-form]");
@@ -135,6 +135,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
   let savedChoice = null;
   let pending = false;
   let generation = 0;
+  let clipPreviewRequest = 0;
   let draftResetGeneration = 0;
   let editNoteRow = null;
   let editNoteText = null; // Unsaved edit buffer; survives closing and reopening Stash.
@@ -177,6 +178,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     toggle.setAttribute("aria-expanded", "false");
     clearDrag();
     stashPlayer.hide();
+    closeLocalPreview?.();
     clearScriptDrag();
     cancelPlace();
     cancelSaved();
@@ -472,14 +474,22 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     return `Logged range ${(range.exportStartMs / 1000).toFixed(3)}–${(range.exportEndMs / 1000).toFixed(3)} s`;
   }
 
-  async function previewStashClip(snapshot, opener) {
+  async function previewStashClip(clipRow, opener) {
+    const request = ++clipPreviewRequest;
+    const snapshot = clipRow.researchClip;
+    if (snapshot?.transcriptEvidence === "none" && snapshot.source.localFile && previewLocalClip) {
+      stashPlayer.hide();
+      previewLocalClip(clipRow.id, opener);
+      return;
+    }
+    closeLocalPreview?.();
     if (!snapshot?.video || !loadClip) {
       status.textContent = `${clipTitle(snapshot) ?? "This clip"} · ${loggedRange(snapshot)} · Playback unavailable here.`;
       return;
     }
     const started = generation;
     const owner = getDocument();
-    const current = () => !root.hidden && generation === started && opener?.isConnected &&
+    const current = () => request === clipPreviewRequest && !root.hidden && generation === started && opener?.isConnected &&
       getDocument()?.projectId === owner?.projectId && getDocument()?.id === owner?.id;
     status.textContent = `Checking ${snapshot.video.title}…`;
     try {
@@ -789,7 +799,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
           if (clipSnapshot) {
             const preview = make(doc, "button", "Preview attached footage");
             preview.type = "button";
-            preview.addEventListener("click", () => void previewStashClip(clipSnapshot, preview));
+            preview.addEventListener("click", () => void previewStashClip(clip, preview));
             li.append(preview);
           }
           if (!readonly) {
@@ -817,7 +827,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
           li.append(make(doc, "span", `${loggedRange(row.researchClip)} · `));
           const preview = make(doc, "button", "Preview clip");
           preview.type = "button";
-          preview.addEventListener("click", () => void previewStashClip(row.researchClip, preview));
+          preview.addEventListener("click", () => void previewStashClip(row, preview));
           li.append(preview);
         }
         if (entry.kind === "note") {
