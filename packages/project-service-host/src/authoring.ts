@@ -3228,15 +3228,20 @@ export function createAuthoringHandler(
       try {
         const input: unknown = await request.json();
         if (isVisualPreview && record(input) && input.kind === "replay_presenter_cover") {
-          const { document, expected, desired, rowId } = input;
+          const { document: supplied, expected, desired, rowId } = input;
           if (!exact(input, ["kind", "document", "expected", "desired", "rowId"]) || !uuid(rowId) ||
-              !validateScriptDocumentV2(document).valid || !validateScriptDocumentV2(expected).valid || !validateScriptDocumentV2(desired).valid) {
+              !validateScriptDocumentV2(supplied).valid || !record(expected) || !record(desired)) {
             return Response.json({ error: "invalid_cover_history" }, { status: 400 });
           }
-          const [row, before, after] = [document, expected, desired].map(value =>
-            (value as ScriptDocumentV2).activeDraft.blocks.find(block => block.id === rowId));
-          if (row?.type !== "narration" || before?.type !== "narration" || after?.type !== "narration" ||
-              !replayCoverCoverageV2(row, before, after) || !validateScriptDocumentV2(document).valid) {
+          const document = supplied as ScriptDocumentV2;
+          const row = document.activeDraft.blocks.find(block => block.id === rowId);
+          if (row?.type !== "narration") return Response.json({ error: "cover_history_changed" }, { status: 409 });
+          const [before, after] = [expected, desired].map(({ primaryVisualSequence, unattachedVisuals }) => {
+            const snapshot = { ...row, primaryVisualSequence, unattachedVisuals } as typeof row;
+            const blocks = document.activeDraft.blocks.map(block => block === row ? snapshot : block);
+            return validateScriptDocumentV2({ ...document, activeDraft: { ...document.activeDraft, blocks } }).valid ? snapshot : null;
+          });
+          if (!before || !after || !replayCoverCoverageV2(row, before, after) || !validateScriptDocumentV2(document).valid) {
             return Response.json({ error: "cover_history_changed" }, { status: 409 });
           }
           return Response.json({ ok: true, document });

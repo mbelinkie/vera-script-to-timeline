@@ -111,7 +111,7 @@ async function mergePresenterHistory(current, expected, desired, replayCover) {
       let pictures = wanted;
       if (!same(row.primaryVisualSequence?.slots, before.primaryVisualSequence?.slots) ||
           row.primaryVisualSequence?.id !== before.primaryVisualSequence?.id || !same(row.unattachedVisuals, before.unattachedVisuals)) {
-        pictures = await replayCover?.(row.id);
+        pictures = await replayCover?.(before, wanted);
         if (!pictures) return null;
       }
       if (pictures.primaryVisualSequence) row.primaryVisualSequence = { ...pictures.primaryVisualSequence,
@@ -803,12 +803,14 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const at = await live.settledHead();
       if (!at) break;
       const next = same(savedContent(at.document), savedContent(expected)) ? desired
-        : await mergePresenterHistory(at.document, expected, desired, cover && (async rowId => {
+        : await mergePresenterHistory(at.document, expected, desired, cover && (async (before, after) => {
+          const pictures = ({ primaryVisualSequence, unattachedVisuals }) => ({ primaryVisualSequence, unattachedVisuals });
           try {
             const rebased = await applyDocument("/authoring/visual-preview", {
-              kind: "replay_presenter_cover", document: at.document, expected, desired, rowId,
+              kind: "replay_presenter_cover", document: at.document, rowId: before.id,
+              expected: pictures(before), desired: pictures(after),
             });
-            return rebased.activeDraft.blocks.find(row => row.id === rowId);
+            return rebased.activeDraft.blocks.find(row => row.id === before.id);
           } catch { return null; }
         }));
       if (!next) return { ...refuse(presenterChanged), incompatible: true };
