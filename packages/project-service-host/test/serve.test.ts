@@ -24,7 +24,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { checkedDocument, createProjectApiHandler, PROJECT_SETTINGS_DEFAULTS, type DocumentView } from "@vera/project-documents";
 import { harness } from "../../project-documents/test/helpers.js";
-import { boundPrimaryFixture, noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
+import { boundPrimaryFixture, libraryResearchCandidate, noSpeechResearchCandidate, plainLibraryClip, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
@@ -1675,7 +1675,9 @@ function fakeResearchCatalog() {
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
-    clipStatus: 0, labelStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
+    clipStatus: 0, labelStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1,
+    preLibraryCatalog: false, libraryClip: undefined as ReturnType<typeof libraryResearchCandidate> | undefined,
+    missingClipPreview: false };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1823,10 +1825,13 @@ function fakeResearchCatalog() {
       return Promise.resolve(Response.json([clip, ...state.extraClips].slice(0, 500)));
     }
     if (pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`) {
+      const includeLibrary = searchParams.get("includeLibraryClips") === "true";
+      if (includeLibrary && state.preLibraryCatalog) return Promise.resolve(new Response(null, { status: 400 }));
       const rows = [
         ...(state.extraClipsFirst ? state.extraClips : []),
         ...(state.clipIncluded ? [clip] : []),
         ...(!state.extraClipsFirst ? state.extraClips : []),
+        ...(includeLibrary && state.libraryClip ? [state.libraryClip] : []),
       ];
       const cursor = searchParams.get("cursor");
       const offset = cursor ? Number(cursor.slice("pageoffset".length)) : 0;
@@ -1834,6 +1839,14 @@ function fakeResearchCatalog() {
       if (searchParams.get("limit") !== "50") return Promise.resolve(new Response(null, { status: 400 }));
       return Promise.resolve(Response.json({ projectId: RESEARCH_PROJECT, clips: rows.slice(offset, offset + 50),
         nextCursor: offset + 50 < rows.length ? "pageoffset" + (offset + 50) : null, syncCursor: "123" }));
+    }
+    if (state.libraryClip && pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/library-clips/${state.libraryClip.id}`) {
+      return Promise.resolve(searchParams.get("version") === String(state.libraryClip.version)
+        ? Response.json(state.libraryClip) : new Response(null, { status: 409 }));
+    }
+    if (state.libraryClip && pathname === `${project}/local-files/${state.libraryClip.source.id}/preview`) {
+      return Promise.resolve(state.missingClipPreview ? new Response(null, { status: 404 }) :
+        new Response("synthetic preview bytes", { headers: { "Content-Type": "video/mp4" } }));
     }
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) {
       if (init?.method === "PATCH") {
@@ -1892,7 +1905,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
     headers: {
       "X-VERA-Authoring": opts.marker ?? "1", "Sec-Fetch-Site": opts.site ?? "same-origin",
       Origin: opts.origin ?? origin,
-      ...(path === "research-clip-label" ? { "Content-Type": "application/json" } : {}),
+      ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(opts.session ? { "X-VERA-Session": opts.session } : {}),
       ...(opts.launch ? { "X-VERA-Launch": opts.launch } : {}),
     },
@@ -1951,14 +1964,19 @@ describe("Library badge counts", () => {
 
   it("keeps the supported Footage catalog and badge available beside a player-marked row", async () => {
     const { h, head } = await setupCounts();
-    h.fake.state.extraClips = [playerResearchCandidate()];
+    const player = playerResearchCandidate();
+    h.fake.state.extraClips = [player];
     const before = structuredClone(head);
     for (const [include, playerFirst] of [[true, false], [true, true], [false, true]] as const) {
       h.fake.state.clipIncluded = include;
       h.fake.state.extraClipsFirst = playerFirst;
       const list = await h.read(`${catalog}/clips`);
       expect(list.status).toBe(200);
-      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [], labelWrites: true });
+      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [], labelWrites: true,
+        plainClips: [{ form: "player_range", transcriptEvidence: "none", researchProjectId: player.projectId,
+          clipId: player.id, clipVersion: player.version, sourceId: player.catalogVideoId,
+          source: { title: player.video.title, url: player.video.canonicalUrl, youtubeVideoId: player.video.youtubeVideoId },
+          startMs: player.selection.sourceStartMs, endMs: player.selection.sourceEndMs }] });
       const badge = await h.read(path);
       expect(badge.status).toBe(200);
       expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 1 : 0 });
@@ -2007,15 +2025,15 @@ describe("Library badge counts", () => {
 
   it("rechecks Research and Timeline access after complete catalog pagination", async () => {
     const { h } = await setupCounts();
-    const read = h.fake.catalog.clips.bind(h.fake.catalog);
-    h.fake.catalog.clips = async (...args) => {
+    const read = h.fake.catalog.placementCatalog.bind(h.fake.catalog);
+    h.fake.catalog.placementCatalog = async (...args) => {
       const clips = await read(...args);
       h.fake.state.visible = false;
       return clips;
     };
     expect((await h.read(`${catalog}/clips`)).status).toBe(403);
     h.fake.state.visible = true;
-    h.fake.catalog.clips = async (...args) => {
+    h.fake.catalog.placementCatalog = async (...args) => {
       const clips = await read(...args);
       h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
       return clips;
@@ -2232,7 +2250,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const origin = "http://127.0.0.1:38429";
     const host = createAuthoringHandler(origin, `Bearer ${privateToken}`,
       vi.fn(() => Promise.resolve(Response.json({ error: "unexpected" }, { status: 500 }))));
-    for (const path of ["/", "/research-panel.js", "/footage-player.js", "/contracts/browser/authoring-v2-json.js"]) {
+    for (const path of ["/", "/research-panel.js", "/plain-research-card.js", "/footage-player.js", "/contracts/browser/authoring-v2-json.js"]) {
       const response = await host.handle(new Request(`${origin}${path}`));
       expect(response?.status).toBe(200);
       const csp = response?.headers.get("Content-Security-Policy");
@@ -3559,6 +3577,113 @@ process.stdin.on("end", () => {
       startTokenId: first.tokens[0]!.id, endTokenId: first.tokens[0]!.id };
     return { document, common, gap, selected, first, second };
   }
+
+  it("lists both plain clip forms, leaves out a hidden item, and reads a catalog that predates opt-in", async () => {
+    const h = await researchBrowserRequests();
+    const player = playerResearchCandidate();
+    h.fake.state.extraClips = [player];
+    h.fake.state.libraryClip = libraryResearchCandidate();
+    const path = `research/${TIMELINE_PROJECT}/projects/${RESEARCH_PROJECT}/clips`;
+    const list = async (): Promise<unknown> => {
+      const result = await h.read(path);
+      expect(result.status).toBe(200);
+      return result.json();
+    };
+    expect(await list()).toMatchObject({ clips: [researchCandidate()], plainClips: [
+      { form: "player_range", clipId: player.id, startMs: 1200, endMs: 1800 },
+      plainLibraryClip(),
+    ] });
+    h.fake.state.libraryClip.hidden = true;
+    expect(await list()).toMatchObject({ plainClips: [{ form: "player_range", clipId: player.id }] });
+    h.fake.state.preLibraryCatalog = true;
+    expect(await list()).toMatchObject({ clips: [researchCandidate()], plainClips: [{ clipId: player.id }] });
+  });
+
+  it.each(["library_item", "player_range"] as const)("places and reloads a %s clip, keeping its pin if Research changes", async (form) => {
+    const player = playerResearchCandidate();
+    const library = libraryResearchCandidate();
+    const clip = form === "library_item" ? library : player;
+    const h = await researchBrowserRequests();
+    const f = insertionFixture();
+    h.fake.state.libraryClip = library;
+    const attached = { ...player, englishText: "Attached transcript text",
+      selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...researchCandidate().selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+          exportStartMs: 1000, exportEndMs: 2000 } } };
+    h.fake.state.playerDetail = attached;
+    const storage = await harness();
+    try {
+      await storage.service.createProject(storage.owner, { projectId: TIMELINE_PROJECT, document: f.document,
+        title: "Synthetic plain clips", clientRequestId: randomUUID() });
+      await storage.auth.changeMembership(TIMELINE_PROJECT, storage.owner, storage.viewer.principalId, "viewer");
+      let actor = storage.viewer;
+      h.projects.mockImplementation(createProjectApiHandler({ authorization: storage.auth, documents: storage.service,
+        identity: { authenticate: () => Promise.resolve(actor === storage.viewer
+          ? { issuer: "https://trusted.suite.test", subject: "viewer" }
+          : { issuer: "https://trusted.suite.test", subject: "owner" }) } }));
+      h.authorizeTimelineProject.mockImplementation(async (project, action = "view_document") => {
+        await storage.auth.authorizeRequest(project, actor, action);
+      });
+      const path = `projects/${TIMELINE_PROJECT}/document`;
+      const loaded = await h.read(path);
+      expect(loaded.status).toBe(200);
+      const head = await loaded.json() as DocumentView;
+      const insert = { ...f.common, document: head.document, clipId: clip.id, clipVersion: clip.version, form, placement: f.gap };
+      const request = () => h.read("research-insert", { method: "POST", body: insert });
+      const refused = await request();
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: "action_not_allowed" });
+      expect(h.fake.calls).toHaveLength(0);
+      actor = storage.owner;
+      const placed = await commandResult(await request());
+      expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+      expect(placed.document.rowEditRevision).toBe(1);
+      const row = placed.document.activeDraft.blocks[1]!;
+      expect(row).toMatchObject({ type: "visual_only",
+        payload: { pictureKind: "unresolved_visual", source: { kind: "unresolved_visual" } },
+        visualOnlyTiming: { kind: "visual_only" },
+        researchClip: { form, transcriptEvidence: "none", clipId: clip.id, clipVersion: clip.version } });
+      expect(row).not.toHaveProperty("frameBinding");
+      expect(JSON.stringify(row)).not.toContain("Attached transcript text");
+      const saved = await h.read(path, { method: "PUT", body: {
+        document: placed.document, expectedRevision: head.revision, clientMutationId: randomUUID(),
+      } });
+      expect(saved.status, await saved.clone().text()).toBe(200);
+      const reload = await (await h.read(path)).json() as DocumentView;
+      expect(reload.document.activeDraft.blocks[1]).toEqual(row);
+      const preview = () => h.read("research-media", { method: "POST", body: {
+        timelineProjectId: TIMELINE_PROJECT, clipRowId: row.id, expectedRevision: reload.revision,
+        expectedDigest: reload.digest, expectedRowEditRevision: 1, action: "saved",
+      } });
+      if (form === "library_item") {
+        library.source.title = "Source renamed without changing the clip";
+        const ready = await preview();
+        expect(ready.status).toBe(200);
+        expect(await ready.text()).toBe("synthetic preview bytes");
+        library.hidden = true;
+        expect((await request()).status).toBe(404);
+        const hidden = await preview();
+        expect(hidden.status).toBe(200);
+        expect(await hidden.text()).toBe("synthetic preview bytes");
+        h.fake.state.missingClipPreview = true;
+        const missing = await preview();
+        expect(missing.status).toBe(404);
+        expect(await missing.json()).toEqual({ error: "relink_required" });
+        library.endMs++;
+        expect((await preview()).status).toBe(409);
+        library.endMs--;
+        library.version++;
+      } else {
+        h.fake.state.playerDetail.version++;
+      }
+      const changed = await preview();
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toEqual({ error: "research_pin_changed" });
+      expect(await (await h.read(path)).json()).toEqual(reload);
+    } finally {
+      await storage.db.close();
+    }
+  });
 
   it("refetches exact clip and independently authorizes both projects for gap and selected words", async () => {
     const h = await researchBrowserRequests();

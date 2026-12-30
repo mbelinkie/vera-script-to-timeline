@@ -155,14 +155,14 @@ const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base6
 const fromBase64 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, "base64"));
 
 /** The collaboration-owned bookkeeping fields are not script content. */
-/** A reversible return can remove its copy without changing the source
- * checklist. Save it before the head loses the copy's live character IDs. */
-function removesPlacedNoteCopy(previous: unknown, next: unknown): boolean {
+/** A row with words leaves Draft. Comments on them, and a returned Stash copy, are
+ * checked against its live characters, so save it before the head loses them. */
+function removesWords(previous: unknown, next: unknown): boolean {
   const before = (previous as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
   const after = (next as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
   if (!Array.isArray(before) || !Array.isArray(after)) return false;
-  return before.some(block => block?.type === "narration" && block.stashOrigin?.sourceNoteRowId &&
-    block.stashOrigin.returnEligible === true && !after.some(candidate => candidate?.id === block.id));
+  const kept = new Set(after.map(block => block?.id));
+  return before.some(block => block?.type === "narration" && !kept.has(block.id));
 }
 
 function withoutLiveFields(document: unknown): JsonObject {
@@ -654,7 +654,7 @@ export class ProjectCollaborationService {
     // A cue delta advances its pin once. Persist each accepted delta so a
     // delayed batch cannot collapse multiple distinct pin advances into one
     // unverifiable saved transition (or lose the exact Undo basis).
-    if (cueChange || removesPlacedNoteCopy(previousDocument, nextDocument)) {
+    if (cueChange || removesWords(previousDocument, nextDocument)) {
       await this.materialize(db, projectId, room);
       if (cueChange && this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
     }

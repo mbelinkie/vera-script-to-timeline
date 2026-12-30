@@ -2331,6 +2331,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
       return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
     },
+    async stashSourcePreview(state, rowId, signal) {
+      const current = () => {
+        const head = read();
+        return head.settled && head.revision === state.revision && head.digest === state.digest && !!head.digest;
+      };
+      const stale = () => Object.assign(new Error("The saved script changed."), { body: { error: "research_media_stale" } });
+      if (!current()) throw stale();
+      const response = await send("/authoring/research-media", "POST", {
+        timelineProjectId: projectId, expectedRevision: state.revision, expectedDigest: state.digest,
+        expectedRowEditRevision: state.document.rowEditRevision ?? 0, stashClipRowId: rowId, action: "saved",
+      }, signal, 125_000);
+      if (!response.ok) throw Object.assign(new Error("Source preview unavailable."), {
+        status: response.status, body: await response.json().catch(() => null),
+      });
+      const blob = await response.blob();
+      if (!current()) throw stale();
+      return blob;
+    },
     async stashTrimBinding(state, row) {
       const response = await send("/authoring/research-media", "POST", {
         timelineProjectId: projectId, expectedRevision: state.revision, expectedDigest: state.digest,
