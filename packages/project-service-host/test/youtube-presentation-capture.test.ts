@@ -1,99 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { chromium } from "playwright";
-import type { DraftOccurrenceReference } from "@vera/contracts";
-import type { DocumentView, YouTubePresentationSave } from "@vera/project-documents";
 import { sha256 } from "@vera/public-page-capture";
-import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
-import { requestWatchCapture, watchPage, watchService, watchTransport, watchUrl,
-  watchWorker } from "../../public-page-capture/test/support/watch-service.js";
-import { createPageAuthoringReferencePort } from "../src/page-authoring.js";
-import type { YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
-import { accountFixture } from "./account-fixture.js";
-import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+import { requestWatchCapture, watchPage } from "../../public-page-capture/test/support/watch-service.js";
+import { closeWatchAuthoring, watchAuthoringFixture } from "./youtube-watch-authoring-fixture.js";
 
-const cleanup: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  for (const close of cleanup.splice(0).reverse()) await close();
-});
-
-async function watchAuthoringFixture(mode: "account" | "qa" = "account", enabled = true) {
-  const root = await mkdtemp(join(tmpdir(), "vera-authoring-watch-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
-  const candidate = researchCandidate();
-  candidate.video.youtubeVideoId = new URL(watchUrl).searchParams.get("v")!;
-  candidate.video.canonicalUrl = watchUrl;
-  const { document, infrastructure: { researchCatalog, researchMedia } } = await createPresentationSeed(root, candidate);
-  if (!researchCatalog || !researchMedia) throw new Error("The synthetic clip needs a catalog and verified media.");
-  const stored = await watchService({
-    youtubeWatchCaptureEnabled: enabled,
-    authorization: { authorize: (...args) => h.auth.authorize(...args) },
-    references: { validate: (...args) => createPageAuthoringReferencePort(h.documents).validate(...args) },
-  });
-  cleanup.push(() => stored.db.close());
-  const { service } = stored;
-  // Supply the capture infrastructure only. Authoring selects and reads the page itself.
-  const h = await accountFixture(false, undefined, undefined,
-    mode === "qa" ? { catalog: researchCatalog, media: () => researchMedia } : undefined,
-    undefined, { capture: service }, undefined, undefined, false, undefined, undefined,
-    mode === "account" ? { researchMedia, accountResearchCatalog: () => researchCatalog } : undefined, document);
-  cleanup.push(h.stop);
-  const principal = h.actors.editor!;
-  const writeSession = await h.auth.openWriteSession(h.projectId, principal);
-  const head = () => h.documents.getDocument(h.projectId, principal);
-  const initial = await head();
-  const row = initial.document.activeDraft.blocks.find(block => block.type === "visual_only")!;
-  const { payloadId } = row.payload;
-  const reference: DraftOccurrenceReference = { kind: "draft_occurrence", projectId: h.projectId,
-    resourceId: initial.document.id, resourceVersionDigest: initial.document.liveContentHash, occurrenceId: payloadId };
-  // The synthetic transport opens no socket. Root CI containers cannot run Chromium with its own sandbox.
-  const browserType = process.getuid?.() !== 0 ? chromium : new Proxy(chromium, { get: (target, name) => name === "launch"
-    ? (options: Parameters<typeof chromium.launch>[0]) => target.launch({ ...options, chromiumSandbox: false })
-    : Reflect.get(target, name) as unknown });
-  const runWorker = (html = watchPage({ css: "#player { left: 72px; width: 480px; height: 360px; }" })) =>
-    watchWorker(service, watchTransport(html), undefined, undefined, browserType).runOnce();
-
-  const basis = (view: DocumentView) => ({ timelineProjectId: h.projectId, expectedRevision: view.revision,
-    expectedDigest: view.digest, expectedRowEditRevision: view.document.rowEditRevision ?? 0 });
-  const gesture = (view: DocumentView, enabled: boolean) => ({ ...basis(view), clientMutationId: randomUUID(),
-    command: { kind: "edit_youtube_presentation", rowId: row.id, payloadId,
-      expectedRowVersion: view.document.activeDraft.blocks.find(block => block.id === row.id)!.version,
-      expectedSequenceVersion: null, expectedSlotVersion: null, edit: { kind: "set_enabled", enabled } },
-  } satisfies Omit<YouTubePresentationSave, "evidence"> & { timelineProjectId: string });
-  const authoringSession = async (): Promise<Record<string, string>> => {
-    if (mode === "account") return {};
-    const response = await h.request("/authoring/session", "editor", {
-      method: "POST", headers: { "x-vera-launch": h.host.authoringLaunchCode! },
-    });
-    expect(response.status).toBe(200);
-    const { sessionProof } = await response.json() as { sessionProof: string };
-    return { "x-vera-session": sessionProof };
-  };
-  let sessionHeaders = await authoringSession();
-  const restart = async () => {
-    await h.restart();
-    sessionHeaders = await authoringSession();
-  };
-  const post = (route: string, input: object, actor = "editor") => h.request(`/authoring/${route}`, actor,
-    { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": writeSession, ...sessionHeaders },
-      body: JSON.stringify(input) });
-  const project = async (actor = "editor") => post("research-media",
-    { ...basis(await head()), rowId: row.id, payloadId, action: "presentation" }, actor);
-  const projection = async () => {
-    const response = await project();
-    const body = await response.json() as YouTubePresentationProjection;
-    expect(response.status, JSON.stringify(body)).toBe(200);
-    return body;
-  };
-  const enable = async (enabled: boolean) => {
-    const response = await post("youtube-presentation", gesture(await head(), enabled));
-    expect(response.status, await response.text()).toBe(200);
-  };
-  return { h, initial, head, row, reference, service, principal, gesture, post, project, projection, enable, restart, runWorker };
-}
+afterEach(closeWatchAuthoring);
 
 async function savedWatchCapture(mode: "account" | "qa" = "account") {
   const f = await watchAuthoringFixture(mode);
@@ -240,50 +151,4 @@ it("recovers measurements on re-enable after a script edit changes the selection
     saved: { enabled: true, capture: f.capture, player: { measured: { x: 144, width: 960 } },
       topComment: { revisionId: f.capture.revisionId } }, videoCenterY: 560 });
   expect(reenabled.framings.find(preset => preset.key === "top_comment")?.crop).toBeTruthy();
-}, 120_000);
-
-it("captures from the mounted checkbox: progress, a named refusal, then a reviewed and saved page", async () => {
-  const f = await watchAuthoringFixture();
-  // This Chromium opens Authoring. The captured page still comes from the synthetic transport.
-  const browser = await chromium.launch();
-  cleanup.push(() => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  await context.addCookies([{ name: "qa_account", value: f.h.cookies.editor!.slice(11), url: f.h.origin, httpOnly: true, sameSite: "Strict" }]);
-  const page = await context.newPage();
-  page.setDefaultTimeout(20_000);
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  await page.goto(`${f.h.origin}/next/?project=${f.h.projectId}`);
-  await page.locator('#next-frame[data-state="ready"]').waitFor();
-  await page.locator("[data-z31-footage]").first().click();
-  const entry = page.locator("[data-youtube-presentation-entry]");
-  const toggle = entry.getByLabel("Present on YouTube page");
-  await expect.poll(() => entry.innerText(), { timeout: 20_000 }).toContain("Check to capture page");
-  const capture = async (html?: string) => {
-    await toggle.click();
-    await expect.poll(() => entry.innerText(), { timeout: 20_000 }).toContain("Capturing YouTube page…");
-    // The checkbox says so before its request is saved, and a worker with nothing to do refuses.
-    return expect.poll(() => f.runWorker(html).then(({ kind }) => kind, (error: { code?: string }) => error.code), { timeout: 20_000 });
-  };
-
-  const consent = watchPage({ below: "<ytd-consent-bump-v2-lightbox>Consent required</ytd-consent-bump-v2-lightbox>" });
-  await (await capture(consent)).toBe("failed");
-  await expect.poll(() => entry.innerText(), { timeout: 20_000 })
-    .toContain("YouTube requires consent. Footage is unchanged. Check the box to try again.");
-  expect(await toggle.isChecked()).toBe(false);
-  expect((await f.head()).digest).toBe(f.initial.digest);
-
-  await (await capture()).toBe("committed");
-  const picture = entry.getByAltText("Captured YouTube page for review");
-  await picture.waitFor();
-  await expect.poll(() => picture.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBe(1920);
-  expect(await entry.innerText()).toContain("its own data, such as the top comment");
-  expect(await entry.innerText()).not.toMatch(/_|provider read/u);
-  expect((await f.head()).digest).toBe(f.initial.digest);
-  await entry.getByRole("button", { name: "Use this page" }).click();
-  await expect.poll(async () => (await f.projection()).saved?.enabled, { timeout: 20_000 }).toBe(true);
-  await expect.poll(() => toggle.isEnabled(), { timeout: 20_000 }).toBe(true);
-  expect(await toggle.isChecked()).toBe(true);
-  expect(await entry.innerText()).not.toContain("Capture unavailable");
-  expect(errors).toEqual([]);
 }, 120_000);
