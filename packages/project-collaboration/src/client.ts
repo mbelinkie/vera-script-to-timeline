@@ -1,10 +1,11 @@
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { toBase64 } from "lib0/buffer";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, guardJoinUndo, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardJoinUndo, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -92,6 +93,7 @@ export class CollaborationClient {
   private draftReadState: RestoreDraftReadState = "idle";
   /** A waiter belongs to this live document, not its replacement after retention. */
   private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
+  private readonly joins = new WeakMap<object, { id: string; text: string }>();
   private standaloneUndo: { seq: number; before: Uint8Array } | undefined;
   private deferredSplit: Uint8Array | undefined;
   private pendingDraft: RetainedRestoreDraft | undefined;
@@ -545,6 +547,22 @@ export class CollaborationClient {
     const after = structuredClone(before);
     mutate(after);
     this.doc.transact(() => { applyRootChange(this.doc, before, after, draftEdit); }, this.origin);
+    // Plain client Undo has no editor history entry. Remember the destination
+    // of a whole-row Join by the token that moved out of the removed row.
+    const old = (before.document as unknown as ScriptDocumentV2)?.activeDraft?.blocks;
+    const next = (after.document as unknown as ScriptDocumentV2)?.activeDraft?.blocks;
+    const step = this.undoManager.undoStack.at(-1);
+    if (!step || !old || !next || next.length !== old.length - 1) return;
+    const remaining = new Set(next.map(row => row.id));
+    const source = old.find(row => !remaining.has(row.id));
+    const token = source?.type === "narration" && source.tokens[0]?.id;
+    if (!token) return;
+    for (const row of next) {
+      if (row.type === "narration" && row.tokens.some(word => word.id === token)) {
+        this.joins.set(step, { id: row.id, text: row.text });
+        break;
+      }
+    }
   }
 
   /** Send again whatever the server refused (for example after a brief outage). */
@@ -575,7 +593,15 @@ export class CollaborationClient {
     return true;
   }
 
-  undo(): void { if (!this.pendingDraft) this.undoManager.undo(); }
+  undo(): void {
+    if (this.pendingDraft) return;
+    const stack = this.undoManager.undoStack;
+    const step = stack.at(-1);
+    const joined = step && this.joins.get(step);
+    if (!joined) this.undoManager.undo();
+    else if (findDraftRowText(this.doc, joined.id)?.toJSON() !== joined.text) stack.pop();
+    else this.undoJoin(joined.id, joined.text);
+  }
   redo(): void { if (!this.pendingDraft) this.undoManager.redo(); }
 
   /** Publish this person's presence (cursor, selected row, ...). Never saved. */

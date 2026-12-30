@@ -475,6 +475,27 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#2501 plain client Undo keeps a peer's continuation in the joined row", async () => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      joinPrevious(a, source);
+      await settle(la, lb);
+      editRow(b, target, text => text + ". BELL-76.");
+      await settle(la, lb);
+      a.undo();
+      await settle(la, lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row\nsecond paragraph. BELL-76." }]);
+      }
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 a refused Undo Join preserves earlier Undo steps", async () => {
     const h = await harness(["first row", "second paragraph"]);
     const [target, source] = h.rowIds as [string, string];
