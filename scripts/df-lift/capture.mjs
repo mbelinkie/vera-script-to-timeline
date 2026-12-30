@@ -116,27 +116,35 @@ export function captureDocument({ selector, allRows, frame, shell = false, layou
   return { root, ...(frame ? { body: walk(document.body, true) } : {}) };
 }
 
-export async function withCapture(use) {
+const captureResources = {
+  loadFidelityInputs, verifyReferences, stageDesign,
+  loadRenderer: () => import("../visual-fidelity-capture.mjs"),
+  async launchBrowser(args) {
+    const { chromium } = await import("playwright");
+    return chromium.launch({ headless: true, args });
+  },
+};
+
+export async function withCapture(use, resources = captureResources) {
   let inputs, renderer, server, browser;
   const staged = new Map();
   try {
     return await use(async (options) => {
-      inputs ??= await loadFidelityInputs();
+      inputs ??= await resources.loadFidelityInputs();
       const resolved = resolveInput(inputs, options);
       if (!renderer) {
         // The checkout is read-only for this session. Verify the entire lock
         // before retaining any staged design, and start fresh for each job.
-        const verification = await verifyReferences(inputs.references);
+        const verification = await resources.verifyReferences(inputs.references);
         if (!verification.pass) throw Error("Locked reference verification failed:\n" + verification.problems.join("\n"));
-        renderer = await import("../visual-fidelity-capture.mjs");
+        renderer = await resources.loadRenderer();
       }
       if (!staged.has(resolved.design.id)) {
-        staged.set(resolved.design.id, await stageDesign(resolved.design, { stagingRoot: renderer.STAGING_ROOT }));
+        staged.set(resolved.design.id, await resources.stageDesign(resolved.design, { stagingRoot: renderer.STAGING_ROOT }));
       }
       if (!browser) {
-        const { chromium } = await import("playwright");
         server = await renderer.startStaticServer(REPOSITORY_ROOT);
-        browser = await chromium.launch({ headless: true, args: renderer.LAUNCH_ARGS });
+        browser = await resources.launchBrowser(renderer.LAUNCH_ARGS);
       }
       return await captureViewports(options, inputs, resolved, { renderer, browser, server, staged });
     });

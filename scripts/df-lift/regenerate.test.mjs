@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, URL } from "node:url";
+import { openDesign } from "../visual-fidelity-capture.mjs";
 import { executePlan, familyMembers, familyOutputs, generatedFiles, outputsFor, planCommands, readManifests } from "./regenerate.mjs";
 
 const args = name => ["--design", "s03-r36", "--state", "s03.default",
@@ -108,9 +109,61 @@ test("a family owns a base, a module per state and an optional delta per state",
   const plan = planCommands([...manifests, ...manifest], [...files, ...familyFiles], { check: true });
   assert.deepEqual(plan.map(item => item.region), ["a", "b", "f"]);
   const calls = [];
-  await executePlan(plan, (script, argv, capture) => calls.push({ script, argv, capture }));
+  await executePlan(plan, (script, argv) => calls.push({ script, argv }));
   assert.deepEqual(calls.map(({ script, argv }) => [script, argv]), plan.map(({ script = "cli.mjs", args }) => [script, args]));
-  assert.equal(new Set(calls.map(({ capture }) => capture)).size, 1);
+});
+
+test("two recipe captures share verified resources and each closes a fresh context", async () => {
+  const design = { id: "s03-r36", entries: { default: "index.html" }, viewports: ["1280x800"] };
+  const events = [];
+  const noop = () => {};
+  let nextContext = 0;
+  const resources = {
+    loadFidelityInputs: async () => ({ references: { designs: [design], runtime: {} }, states: { states: [] } }),
+    verifyReferences: async () => { events.push("verify"); return { pass: true }; },
+    stageDesign: async () => { events.push("stage"); return fileURLToPath(new URL("./fixture", import.meta.url)); },
+    launchBrowser: async () => {
+      events.push("launch");
+      return {
+        newContext: async () => {
+          const id = ++nextContext;
+          events.push("open context " + id);
+          return {
+            route: noop,
+            newPage: async () => ({
+              addInitScript: noop, on: noop, goto: noop, mouse: { move: noop },
+              clock: { install: noop, pauseAt: noop },
+              locator: () => ({ first: () => ({ waitFor: noop }) }),
+              evaluate: async (_capture, { selector }) => ({ root: selector, context: id }),
+            }),
+            close: async () => { events.push("close context " + id); },
+          };
+        },
+        close: async () => { events.push("close browser"); },
+      };
+    },
+    loadRenderer: async () => ({
+      startStaticServer: async () => {
+        events.push("start server");
+        return { baseUrl: "http://127.0.0.1", async close() { events.push("close server"); } };
+      },
+      openDesign,
+      pauseClock: noop,
+      settle: async () => ({ stable: true }),
+    }),
+  };
+  const plan = planCommands(manifests, files, { check: true });
+  const captures = [];
+  await executePlan(plan, async (_script, argv, capture) => {
+    const selector = "#" + argv[argv.indexOf("--name") + 1];
+    captures.push(...await capture({ design: design.id, selector }));
+  }, resources);
+  assert.deepEqual(captures, [
+    { viewport: "1280x800", root: "#one", context: 1 },
+    { viewport: "1280x800", root: "#frame", context: 2 },
+  ]);
+  assert.deepEqual(events, ["verify", "stage", "start server", "launch", "open context 1", "close context 1",
+    "open context 2", "close context 2", "close browser", "close server"]);
 });
 
 test("invalid family entries are refused before any browser starts", () => {

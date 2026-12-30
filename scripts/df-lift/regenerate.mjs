@@ -109,7 +109,7 @@ function runRecipe(script, args, capture) {
   return run(args, capture);
 }
 
-export function executePlan(plan, run = runRecipe) {
+export function executePlan(plan, run = runRecipe, resources) {
   return withCapture(async (capture) => {
     for (const { region, args, script = "cli.mjs" } of plan) {
       console.log("df-lift", region, JSON.stringify(args));
@@ -119,7 +119,7 @@ export function executePlan(plan, run = runRecipe) {
         throw Error("Lift failed: " + region, { cause: error });
       }
     }
-  });
+  }, resources);
 }
 
 export async function main(args = process.argv.slice(2)) {
