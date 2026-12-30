@@ -11,9 +11,11 @@
 import { footageCatalogCards } from "./z41-library-data.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
+import { quoteBoxRequest } from "./z33-quote-box-action.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveLibraryPlacement, preparedLibraryUse, resolvePickerTarget, resolveStillCard, resolveMoveRow, captureNarratedCard, captureReplacement } from "./z53-card-drag-model.js";
 import { documentStashSnapshot, captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
+import { articleEdit, articleProjectionMatches } from "./article-presentation-model.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
 import { rangeChoiceBody, rangeFailure, rangeRefusal, savedRangeUse } from "./z36-range-model.js";
@@ -1332,12 +1334,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     !same(owners(document).find(item => item.payload.payloadId === occurrenceId)?.payload, expectedPayload);
   const pageRefusal = { 400: "VERA can’t capture that link. Use the address of a public web page.",
     403: "You can’t capture pages for this script.", 404: "That capture is no longer available.",
-    409: "This placement changed. Open it again.", 503: "Page capture isn’t set up here, or isn’t running." };
+    409: "This placement changed. Open it again.", 503: "Page capture isn’t set up here, or isn’t running.",
+    ARTICLE_PRESENTATION_OUTSIDE_CAPTURE: "A highlight or camera move falls outside the new capture. Move or delete it in Cues and framing, then try again." };
   async function pageAnswer(route, body) {
     const response = await send(pagePath + route, "POST", body, undefined, 40_000);
     const value = await response.json();
     return response.ok ? { ok: true, value } : { ok: false, status: response.status, code: value.operationCode,
-      message: limited(response, value) ?? pageRefusal[response.status] ?? "The page capture request was refused." };
+      message: limited(response, value) ?? pageRefusal[value.operationCode] ?? pageRefusal[response.status] ?? "The page capture request was refused." };
   }
   // A capture changes nothing in the script. Only its basis waits in the command queue, so
   // typing and saving go on while the host answers.
@@ -1351,9 +1354,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     try { return await pageAnswer(route, basis.body); }
     catch { return { ok: false, message: "The page capture could not be confirmed." }; }
   }
-  async function pageRequest(route, occurrenceId, command, mutationId, expectedPayload) {
+  async function pageRequest(route, occurrenceId, command, mutationId, expectedPayload, expectedHead) {
     if (blocked() || !await pageHead()) return refuse("Finish saving before changing this page.");
-    if (pageMoved(occurrenceId, expectedPayload)) return refuse(pageRefusal[409]);
+    if (pageMoved(occurrenceId, expectedPayload) ||
+        expectedHead && (revision !== expectedHead.revision || digest !== expectedHead.digest)) return refuse(pageRefusal[409]);
     const body = { occurrenceId, expectedRevision: revision, expectedDigest: digest, command,
       ...(mutationId ? { clientMutationId: mutationId } : {}) };
     for (let attempt = 0; attempt < (mutationId ? 2 : 1); attempt++) {
@@ -1363,20 +1367,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return mutationId ? refuse("Page save could not be confirmed. Reload the saved script.", true) :
       { ok: false, message: "The page capture could not be confirmed." };
   }
-  async function pageWrite(occurrenceId, command, expectedPayload) {
+  async function pageWrite(occurrenceId, command, expectedPayload, expectedHead) {
     group = null;
     trustedPending = true; changed();
     try {
       const mutationId = newId();
-      const result = await pageRequest("operations", occurrenceId, command, mutationId, expectedPayload);
+      const result = await pageRequest("operations", occurrenceId, command, mutationId, expectedPayload, expectedHead);
       if (!result.ok) return result;
       const originalRevision = revision;
       const receipt = result.value;
       if (receipt.revision !== originalRevision + 1 || !savedDigest.test(receipt.digest))
         return refuse("Page save could not be confirmed. Reload the saved script.", true);
       if (live) {
-        await live.arrived(receipt.revision);
-        document = latest();
+        const arrived = await live.arrived(receipt.revision);
+        if (command.kind === "article_presentation" || command.originalCommand?.kind === "article_presentation") {
+          const exact = arrived && await live.settledHead();
+          if (!exact || exact.revision !== receipt.revision || exact.digest !== receipt.digest)
+            return refuse("Page presentation save could not be confirmed. Reload the saved script.", true);
+          ({ document, revision, digest } = exact);
+        } else document = latest();
       } else if (!await adoptRange(receipt)) {
         return refuse("Page save could not be confirmed. Reload the saved script.", true);
       }
@@ -1391,6 +1400,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (direction === "undo") {
       command = { kind: "undo", originalRevision: page.originalRevision, originalMutationId: page.mutationId,
         originalCommand: page.command };
+    } else if (page.command.kind === "article_presentation") {
+      command = page.command;
     } else {
       const preview = await pageRequest("preview", page.occurrenceId, { kind: "preview", jobId: page.command.jobId });
       if (!preview.ok || preview.value.identity?.revisionId !== page.command.revisionId ||
@@ -1398,7 +1409,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return refuse("The exact capture is no longer available.");
       command = { ...page.command, expectedPreviousSelectionId: preview.value.expectedPreviousSelectionId };
     }
-    const result = await pageWrite(page.occurrenceId, command);
+    const result = await pageWrite(page.occurrenceId, command, undefined, headNow());
     if (result.ok) entry.page = { ...page, ...result, command: direction === "undo" ? page.command : command };
     return result;
   }
@@ -1851,6 +1862,54 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         return result;
       }, false, null, true);
+    },
+    async articlePresentation(card, signal) {
+      await settled();
+      if (signal?.aborted || !read().writable || read().save !== "saved") return null;
+      const head = live ? await live.shownHead() : headNow();
+      if (!head) return null;
+      try {
+        const result = await pageAnswer("article-presentation", { occurrenceId: card.payloadId,
+          expectedRevision: head.revision, expectedDigest: head.digest, command: { kind: "article_presentation" } });
+        const now = live ? await live.shownHead() : headNow();
+        return result.ok && !signal?.aborted && read().writable && read().save === "saved" &&
+          articleProjectionMatches(now, projectId, card, result.value) ? result.value : null;
+      } catch { return null; }
+    },
+    setArticlePresentation(card, projection, frames, groups, label, focus) {
+      const target = structuredClone(card);
+      const identity = structuredClone(projection?.identity);
+      const pin = structuredClone(projection?.saved?.capture);
+      const presentation = articleEdit(projection, frames, groups);
+      return run(async () => {
+        if (!presentation || !await pageHead() || !articleProjectionMatches(headNow(), projectId, target,
+          { kind: "article", identity, saved: { capture: pin }, capture: { pin } }))
+          return refuse("The saved article changed. Reopen Page presentation.");
+        const command = { kind: "article_presentation", presentation };
+        const result = await pageWrite(target.payloadId, command, undefined, identity);
+        if (!result.ok) return result;
+        const entry = { focus, label: label || "Edit Page presentation", page: { occurrenceId: target.payloadId, command, ...result } };
+        if (live) live.recordSaved(entry.label, { ...entry, replay: direction => replayPage(entry, direction) });
+        else { undo.push(entry); redo.length = 0; }
+        historyChanged(); changed();
+        return { ...result, undoToken: undoEpoch };
+      });
+    },
+    articleHistoryAvailable(card, direction) {
+      const entry = (live ? live.top(direction) : (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1))?.page;
+      return read().save === "saved" && read().writable && entry?.occurrenceId === card.payloadId &&
+        entry.command.kind === "article_presentation";
+    },
+    articleHistory(card, projection, direction, epoch) {
+      return run(async () => {
+        const entry = (live ? live.top(direction) : (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1))?.page;
+        if (epoch !== undoEpoch || entry?.occurrenceId !== card.payloadId ||
+            entry.command.kind !== "article_presentation" || !await pageHead() ||
+            !articleProjectionMatches(headNow(), projectId, card, projection))
+          return refuse("Page presentation history changed. Reopen the editor.");
+        if (live) return liveHistory(direction, 1);
+        return direction === "undo" ? historyStep(undo, redo) : historyStep(redo, undo);
+      });
     },
     pageCapture(occurrenceId, command, expectedPayload) {
       const route = ["job", "preview", "current"].includes(command.kind) ? command.kind : "acquire";
@@ -2767,6 +2826,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
+      const quoteBoxAction = command?.kind === "quote_box_action";
+      const quoteBox = quoteBoxAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
       let typeChange = null, confirmReplacement;
@@ -2837,6 +2898,27 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: true, focus, undoToken: undoEpoch };
         }
         if (command?.kind === "rename_visual_placement") return refuse("Reopen Rename on the current placement.");
+        if (quoteBoxAction) {
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before editing this quote box.");
+          if (live && latest() !== document) throw scriptMoved;
+          const before = document, stale = "This quote box changed. Open it again.", failed = "This quote box could not be saved.";
+          const edit = quoteBox?.basis?.rowId === rowId ? quoteBoxRequest(before, quoteBox) : null;
+          if (!edit) return refuse(stale);
+          let next;
+          try {
+            next = await applyDocument("/authoring/research-quote-box-edit", { document: before,
+              expectedDocumentRevision: before.rowEditRevision ?? 0, ...edit });
+          } catch (error) {
+            // The route answers with a code, not a sentence, unless the script's own rules refused the edit.
+            return refuse(error.message === "quote_box_changed" ? stale : /\s/u.test(error.message) ? error.message : failed);
+          }
+          if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          if (next.id !== before.id || same(next, before)) return refuse(failed);
+          commit({ document: before, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
         if (tableIntent) {
           while (saving) await saving;
           if (failure || dirty || pending || trustedPending || placementPending || !read().writable)

@@ -33,7 +33,11 @@ export type ResolvedHighlight = Readonly<{
   fadeOutSeconds?: number;
   boxes: readonly HighlightBox[];
 }>;
+export type PresentationPage = Readonly<{ width: number; height: number; maxCameraWidth?: number }>;
+const YOUTUBE_PAGE: PresentationPage = { width: PAGE_WIDTH, height: PAGE_HEIGHT };
+
 export type CameraEvaluationInput = Readonly<{
+  page?: PresentationPage;
   use: SourceRange;
   frames: readonly ResolvedFrame[];
 }>;
@@ -71,15 +75,15 @@ function validRange(range: SourceRange): boolean {
     range.startSeconds >= 0 && range.endSeconds > range.startSeconds;
 }
 
-function validRect(x: number, y: number, w: number, h: number): boolean {
+function validRect(x: number, y: number, w: number, h: number, page: PresentationPage): boolean {
   return finite(x, y, w, h) && x >= 0 && y >= 0 && w > 0 && h > 0 &&
-    x + w <= PAGE_WIDTH && y + h <= PAGE_HEIGHT;
+    x + w <= page.width && y + h <= page.height;
 }
 
 /** Any 16:9 framing that still shows some of the page. */
-export function validCameraCrop({ x, y, width }: CameraCrop): boolean {
-  return finite(x, y, width) && width >= MIN_CAMERA_WIDTH && width <= MAX_CAMERA_WIDTH &&
-    x < PAGE_WIDTH && x + width > 0 && y < PAGE_HEIGHT && y + width * 9 / 16 > 0;
+export function validCameraCrop({ x, y, width }: CameraCrop, page: PresentationPage = YOUTUBE_PAGE): boolean {
+  return finite(x, y, width) && width >= MIN_CAMERA_WIDTH && width <= (page.maxCameraWidth ?? MAX_CAMERA_WIDTH) &&
+    x < page.width && x + width > 0 && y < page.height && y + width * 9 / 16 > 0;
 }
 
 function uniqueIds(ids: readonly string[]): boolean {
@@ -90,7 +94,7 @@ function validFade(seconds: number): boolean {
   return Number.isFinite(seconds) && seconds >= 0.1 && seconds <= 2;
 }
 
-function validateGroups(groups: readonly ResolvedHighlight[]): void {
+function validateGroups(groups: readonly ResolvedHighlight[], page: PresentationPage): void {
   requireValid(uniqueIds(groups.map((group) => group.id)), "duplicate/empty group ID");
   requireValid(uniqueIds(groups.flatMap((group) => group.boxes.map((box) => box.id))),
     "duplicate/empty box ID");
@@ -105,7 +109,7 @@ function validateGroups(groups: readonly ResolvedHighlight[]): void {
     }
     requireValid(group.boxes.length > 0, "empty highlight group: " + group.id);
     for (const box of group.boxes) {
-      requireValid(validRect(box.x, box.y, box.width, box.height), "invalid highlight box: " + box.id);
+      requireValid(validRect(box.x, box.y, box.width, box.height, page), "invalid highlight box: " + box.id);
     }
   }
 }
@@ -122,11 +126,11 @@ function project(id: string, start: number, end: number, use: SourceRange): Trim
   };
 }
 
-function validateAndOrderFrames(frames: readonly ResolvedFrame[]): ResolvedFrame[] {
+function validateAndOrderFrames(frames: readonly ResolvedFrame[], page: PresentationPage): ResolvedFrame[] {
   requireValid(uniqueIds(frames.map((frame) => frame.id)), "duplicate/empty frame ID");
   for (const frame of frames) {
     requireValid(validRange(frame.hold), "invalid hold: " + frame.id);
-    requireValid(validCameraCrop(frame.crop), "invalid camera crop: " + frame.id);
+    requireValid(validCameraCrop(frame.crop, page), "invalid camera crop: " + frame.id);
     requireValid(frame.outgoing === "ease" || frame.outgoing === "linear" ||
       frame.outgoing === "cut", "invalid outgoing type: " + frame.id);
   }
@@ -146,11 +150,11 @@ function mix(a: CameraCrop, b: CameraCrop, p: number): CameraCrop {
 }
 
 function cameraAt(ordered: readonly ResolvedFrame[], projected: readonly TrimProjection[],
-  t: number): CameraCrop {
+  t: number, page: PresentationPage): CameraCrop {
   const active = ordered.flatMap((frame, index) =>
     projected[index]?.status === "inactive" ? [] : [{ frame, index }]);
   const first = active[0];
-  if (!first) return { x: 0, y: 0, width: PAGE_WIDTH };
+  if (!first) return { x: 0, y: 0, width: page.width };
   if (t < first.frame.hold.startSeconds) return { ...first.frame.crop };
 
   let previous = first;
@@ -177,13 +181,15 @@ function cameraAt(ordered: readonly ResolvedFrame[], projected: readonly TrimPro
  * throws RangeError rather than clamping, dropping IDs or inventing timing.
  */
 export function evaluateYouTubeCamera(input: CameraEvaluationInput, sourceSeconds: number): CameraSample {
-  const { use } = input;
+  const { use, page = YOUTUBE_PAGE } = input;
+  requireValid(finite(page.width, page.height, page.maxCameraWidth ?? MAX_CAMERA_WIDTH) &&
+    page.width > 0 && page.height > 0 && (page.maxCameraWidth ?? MAX_CAMERA_WIDTH) >= MIN_CAMERA_WIDTH, "invalid page bounds");
   requireValid(validRange(use), "invalid use range");
   requireValid(Number.isFinite(sourceSeconds) && sourceSeconds >= use.startSeconds &&
     sourceSeconds <= use.endSeconds, "sample outside use");
-  const ordered = validateAndOrderFrames(input.frames);
+  const ordered = validateAndOrderFrames(input.frames, page);
   const frames = ordered.map((frame) => project(frame.id, frame.hold.startSeconds, frame.hold.endSeconds, use));
-  return { crop: cameraAt(ordered, frames, sourceSeconds), frames };
+  return { crop: cameraAt(ordered, frames, sourceSeconds, page), frames };
 }
 
 function opacityAt(group: ResolvedHighlight, t: number): number {
@@ -205,7 +211,7 @@ function opacityAt(group: ResolvedHighlight, t: number): number {
  */
 export function evaluateYouTubePresentation(input: EvaluationInput, sourceSeconds: number): ShotSample {
   const camera = evaluateYouTubeCamera(input, sourceSeconds);
-  validateGroups(input.groups);
+  validateGroups(input.groups, input.page ?? YOUTUBE_PAGE);
   const appearance = resolveHighlightAppearance(input.appearance);
   const values = input.groups.map((group) => {
     // A simultaneous On/Off never lights; treat its support as empty.

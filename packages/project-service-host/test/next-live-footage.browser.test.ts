@@ -1173,6 +1173,160 @@ it("#2249 keeps the words chosen for EV24 Quote Box while switching between quot
       revisionLabel: "2", attribution: "separate" }] : [] }) }, [other]);
 }, 120_000);
 
+it("#2461 a placed Quote Box opens its saved fields; each change saves, survives a reload and undoes, and a Viewer changes nothing", async () => {
+  await footage(true, async ({ h, rows, open, errors }) => {
+    const page = await open("editor", "&panel=library");
+    const read = async () => {
+      const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === rows[0]);
+      if (row?.type !== "narration") throw new Error("Missing narration");
+      return { text: row.text, box: row.overlayEvents.find(event => event.quoteBox)?.quoteBox };
+    };
+    const { text } = await read();
+    await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
+    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+    await page.locator("[data-q30go]").click();
+    await expect.poll(async () => (await read()).box?.displayText, { timeout: 15_000 }).toBe(quoteText);
+    const placed = (await read()).box!;
+    const card = (on: Page) => on.locator("#z20-script [data-z33-quote]");
+    const field = (on: Page, name: string) => card(on).locator(`[data-q30ed-f="${name}"]`);
+    const focused = (on: Page) => on.evaluate(() => document.activeElement?.getAttribute("data-q30ed-f") ??
+      (document.activeElement?.hasAttribute("data-z33-quote") ? "card" : document.activeElement?.tagName));
+    const note = (on: Page) => card(on).evaluate(node => getComputedStyle(node, "::after").content);
+
+    // Before #2461 the card said "Not available yet" and opened nothing.
+    await card(page).hover();
+    expect(await note(page)).toBe("none");
+    await card(page).click({ position: { x: 12, y: 12 } });
+    expect(await card(page).getAttribute("aria-expanded")).toBe("true");
+    expect(await Promise.all(["text", "name", "title", "cite"].map(name => field(page, name).inputValue())))
+      .toEqual([quoteText, quote.speakerName, quote.speakerTitle, citationText]);
+    expect(await card(page).innerText()).toContain("Quote box · this use only");
+    // The script's range lines follow the taller card, and nothing in it reaches past its edge.
+    expect(await card(page).evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const slot = (await card(page).getAttribute("data-z33-card"))!;
+    const lane = page.locator(`[data-z34-lane="${slot}"]`).first();
+    // The lane itself has no height: its drawn parts carry the line to the card's left edge.
+    await expect.poll(() => lane.evaluate((node, cardId) => {
+      const box = document.querySelector(`[data-z33-card="${cardId}"]`)!.getBoundingClientRect();
+      return [...node.querySelectorAll("*")].map(part => part.getBoundingClientRect()).some(part =>
+        part.height > 0 && part.top <= box.bottom && part.bottom >= box.top && part.left <= box.left + 1 && part.right >= box.left - 1);
+    }, slot)).toBe(true);
+
+    // Leaving a field saves it. Typing goes on in the next one while the script is drawn again.
+    await field(page, "text").fill("A shorter quote.");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("End");
+    await page.keyboard.type(", MD", { delay: 25 });
+    await expect.poll(async () => (await read()).box?.displayText).toBe("A shorter quote.");
+    await expect.poll(() => focused(page)).toBe("name");
+    expect(await field(page, "name").inputValue()).toBe(quote.speakerName + ", MD");
+    // Escape saves the last words, closes the fields and goes back to the card. Enter opens them again.
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await read()).box?.speakerName).toBe(quote.speakerName + ", MD");
+    expect(await field(page, "text").count()).toBe(0);
+    await expect.poll(() => focused(page)).toBe("card");
+    await page.keyboard.press("Enter");
+    expect(await field(page, "text").inputValue()).toBe("A shorter quote.");
+    // Only this box changed: not the narration, the picture, the template or the quote's identity.
+    expect(await read()).toEqual({ text, box: { ...placed, displayText: "A shorter quote.", speakerName: quote.speakerName + ", MD" } });
+    await field(page, "cite").fill("The Harbor Ledger, 1932.");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await read()).box).toMatchObject({ citationText: "The Harbor Ledger, 1932.", citationOverridden: true });
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).box?.citationText).toBe(citationText);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).box?.speakerName).toBe(quote.speakerName);
+
+    await page.reload();
+    await card(page).focus();
+    await page.keyboard.press("Space");
+    expect(await field(page, "text").inputValue()).toBe("A shorter quote.");
+    expect(await field(page, "name").inputValue()).toBe(quote.speakerName);
+    await page.keyboard.press("Escape");
+
+    const saved = await read();
+    await h.addResearcher();
+    for (const role of ["viewer", "researcher"]) {
+      const reader = await open(role);
+      await card(reader).hover();
+      expect(await note(reader)).toBe('"You can view this graphic but not edit it."');
+      await card(reader).click();
+      await card(reader).press("Enter");
+      expect(await card(reader).getAttribute("aria-expanded")).toBe("false");
+      expect(await reader.locator("[data-q30ed-f]").count()).toBe(0);
+    }
+    expect(await read()).toEqual(saved);
+    expect(errors).toEqual([]);
+  });
+}, 120_000);
+
+async function openPlacedQuote({ h, rows, open }: Studio) {
+  const page = await open("editor", "&panel=library");
+  const read = async () => {
+    const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = head.document.activeDraft.blocks.find(block => block.id === rows[0]);
+    if (row?.type !== "narration") throw new Error("Missing narration");
+    return { text: row.text, box: row.overlayEvents.find(event => event.quoteBox)?.quoteBox };
+  };
+  const { text } = await read();
+  await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
+  await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
+  await page.locator("[data-q30go]").click();
+  const card = page.locator("#z20-script [data-z33-quote]");
+  await card.click({ position: { x: 12, y: 12 } });
+  return { page, card, read };
+}
+
+it("#2461 warns on reload with unsaved Display text still in the focused field", async () => {
+  await footage(true, async studio => {
+    const { page, card, read } = await openPlacedQuote(studio);
+    const display = card.locator('[data-q30ed-f="text"]');
+    const edited = "An unfinished edit.";
+    await display.click();
+    await display.fill(edited);
+    expect(await display.evaluate(input => input === document.activeElement)).toBe(true);
+
+    let warning: string | undefined;
+    page.once("dialog", async dialog => { warning = dialog.type(); await dialog.dismiss(); });
+    await page.reload().catch((error: unknown) => { if (warning !== "beforeunload") throw error; });
+    expect(warning).toBe("beforeunload");
+    expect(await display.inputValue()).toBe(edited);
+    expect((await read()).box?.displayText).toBe(quoteText);
+
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await read()).box?.displayText).toBe(edited);
+    await page.reload();
+    await card.click({ position: { x: 12, y: 12 } });
+    expect(await display.inputValue()).toBe(edited);
+  });
+}, 120_000);
+
+it("#2461 closing the card after Undo keeps the original citation when the edit ended in a space", async () => {
+  await footage(true, async studio => {
+    const { page, card, read } = await openPlacedQuote(studio);
+    const citation = card.locator('[data-q30ed-f="cite"]');
+    const original = await read();
+    const edited = "The Harbor Ledger, 1932.";
+    await citation.fill(edited + " ");
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await read()).box).toMatchObject({ citationText: edited, citationOverridden: true });
+    await page.locator('#next-frame[data-save="saved"]').waitFor();
+
+    const previous = await card.elementHandle();
+    await page.locator("[data-undo]").click();
+    await expect.poll(read).toEqual(original);
+    await page.waitForFunction(node => !node.isConnected, previous);
+    const shown = await citation.inputValue();
+    await citation.press("Escape");
+    await citation.waitFor({ state: "detached" });
+    expect(shown).toBe(original.box?.citationText);
+    await page.reload();
+    await card.click({ position: { x: 12, y: 12 } });
+    expect(await citation.inputValue()).toBe(original.box?.citationText);
+    expect(await read()).toEqual(original);
+  });
+}, 120_000);
+
 it("navigates every Library quote use with keyboard and read-only access (#2245)", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const page = await open("owner", "&panel=library");
