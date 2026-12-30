@@ -588,8 +588,10 @@ export class ProjectCollaborationService {
     if (update.byteLength > this.maxUpdateBytes) throw new CollaborationError("update_too_large");
     let clients: number[];
     const inserted: Y.ID[] = [];
+    let deleted: ReturnType<typeof Y.createDeleteSet>;
     try {
       const { structs, ds } = Y.decodeUpdate(update);
+      deleted = ds;
       clients = [...new Set(structs.map((struct) => struct.id.client))];
       if (ds.clients.size) for (const struct of structs) {
         if (struct instanceof Y.Item && struct.content instanceof Y.ContentString &&
@@ -616,7 +618,7 @@ export class ProjectCollaborationService {
     try {
       Y.applyUpdate(room.doc, update, "client");
       if (changed && inserted.length) room.doc.transact(() => {
-        for (const id of inserted) discardRepeatedJoin(room.doc, previousDocument, id);
+        for (const id of inserted) discardRepeatedJoin(room.doc, previousDocument, id, deleted);
       }, "join_correction");
     } catch {
       throw new CollaborationError("update_refused");

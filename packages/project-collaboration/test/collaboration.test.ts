@@ -448,6 +448,34 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#2501 preserves revisions made between two joins of the same rows", async () => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      lb.drop();
+      for (const writer of [a, b]) {
+        const doc = documentOf(writer);
+        const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+          { kind: "join_rows", rowId: source, direction: "previous", words: null });
+        expect(result.ok).toBe(true);
+        writer.change(root => { root.document = result.document as unknown as JsonObject; });
+      }
+      await settle(la);
+      editRow(a, target, text => text.replace("second", "revised"));
+      await settle(la);
+      await settle(la, await link(h.hub, h.projectId, h.editor, b));
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row\nrevised paragraph" }]);
+      }
+      expect([a.state, b.state]).toEqual(["synced", "synced"]);
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 joins the same rows concurrently just once, including after reopening", async () => {
     // Identical paragraphs are intentional. Only the second move of the same words is redundant.
     const h = await harness(["again here", "again here"]);

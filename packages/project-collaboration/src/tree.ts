@@ -516,12 +516,11 @@ export function findDraftRowText(doc: Y.Doc, rowId: string, field: "text" | "tit
   return text instanceof Y.Text ? text : undefined;
 }
 
-/**
- * Concurrent whole-row joins insert the same paragraph twice under different
- * character IDs. Only discard a fresh insertion if its words already occupied
- * that row with the very same token IDs. Equal prose alone proves nothing.
- */
-export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: Y.ID): void {
+/** Record the deleted row incarnation and the exact paragraph revision in the
+ * shared state. A delayed second Join still names both even after more typing.
+ * The receiving row's current wording is deliberately not part of the key. */
+export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: Y.ID,
+  deleted: ReturnType<typeof Y.createDeleteSet>): void {
   if (Y.getState(doc.store, id.client) <= id.clock) return;
   const item = Y.getItem(doc.store, id);
   if (!(item instanceof Y.Item) || item.deleted || item.id.clock !== id.clock ||
@@ -537,14 +536,25 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
   const tokenId = seed(first);
   if (typeof tokenId !== "string" || !isObject(previous) || !isObject(previous.activeDraft) ||
       !keyable(previous.activeDraft.blocks)) return;
+  const joins = doc.getMap<{ source: string; client: number; clock: number }>("vera-joins");
+  const key = derivedUuid(JSON.stringify([row.get("id"), tokenId, insert]));
+  const prior = joins.get(key);
+  const blocks = row.parent;
+  if (!(blocks instanceof Y.Map)) return;
+  const original = prior && blocks._map.get(prior.source);
+  if (!prior || original?.id.client !== prior.client || original.id.clock !== prior.clock || !Y.isDeleted(deleted, original.id)) {
+    const source = previous.activeDraft.blocks.find(block => block.type === "narration" &&
+      typeof block.text === "string" && insert.trim() === block.text.trim() &&
+      consistentTokens(block.text, block.tokens) && block.tokens[0]?.id === tokenId);
+    if (!source || typeof source.id !== "string") return;
+    // The map keeps the deleted item's ID, including after Yjs collects its content.
+    const removed = blocks._map.get(source.id);
+    if (removed && removed.deleted && Y.isDeleted(deleted, removed.id))
+      joins.set(key, { source: source.id, client: removed.id.client, clock: removed.id.clock });
+    return;
+  }
   const before = previous.activeDraft.blocks.find(block => block.id === row.get("id"));
-  if (!before || typeof before.text !== "string" || !consistentTokens(before.text, before.tokens)) return;
-  const moved = before.tokens.find(token => token.id === tokenId);
-  if (!moved) return;
-  const start = moved.startOffset - first, end = start + insert.length;
-  if (start < 0 || before.text.slice(start, end) !== insert ||
-      before.tokens.some(token => token.startOffset >= start && token.startOffset < end &&
-        seed(token.startOffset - start) !== token.id)) return;
+  if (!before || typeof before.text !== "string") return;
   const at = Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, id), doc);
   if (at?.type !== text) return;
   const live = text.toJSON();
