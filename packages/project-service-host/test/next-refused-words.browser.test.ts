@@ -86,7 +86,7 @@ it("#2503 keeps refused input across reload for its author only until a full cop
     // The same writer left copy-only drafts in a different script and project.
     await page.evaluate(({ projectId, actorId, documentId }) => new Promise<void>((resolve, reject) => {
       const open = indexedDB.open("vera-authoring-waiting-edits");
-      open.onerror = () => reject(open.error);
+      open.onerror = () => reject(new Error("Could not open draft storage", { cause: open.error }));
       open.onsuccess = () => {
         const tx = open.result.transaction("edits", "readwrite");
         for (const scope of [{ projectId, documentId: crypto.randomUUID() }, { projectId: crypto.randomUUID(), documentId }]) {
@@ -94,7 +94,7 @@ it("#2503 keeps refused input across reload for its author only until a full cop
             refused: true, copyOnly: true, counted: true, items: [{ text: "Other script" }] });
         }
         tx.oncomplete = () => { open.result.close(); resolve(); };
-        tx.onabort = () => reject(tx.error);
+        tx.onabort = () => reject(new Error("Could not seed drafts", { cause: tx.error }));
       };
     }), { projectId: h.projectId, actorId: h.actors.owner!.principalId, documentId: h.document.id });
     const signIn = async (who: string) => {
