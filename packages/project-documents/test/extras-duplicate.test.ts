@@ -4,12 +4,12 @@ import { fileURLToPath } from "node:url";
 import {
   deserializeAuthoringDocumentV2, hasPresenterChoicesV2, presenterWordMarkV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
-import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "../src/extras-operations.js";
 import { documentFor, extrasDocumentFor } from "./helpers.js";
-import { researchId, researchMirroredNote } from "../../contracts/test/issue-367-fixture.js";
+import { boundPrimaryFixture, researchId, researchMirroredNote } from "../../contracts/test/issue-367-fixture.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 const fixturePath = fileURLToPath(new URL("../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url));
@@ -57,6 +57,43 @@ function refuseWithoutMutation(document: ScriptDocumentV2, raw: unknown, code: s
 }
 
 describe("Extras atomic duplicate-as-new", () => {
+  it("rekeys narration presentation entities and exact copied word anchors without repairing stale ones", () => {
+    const { row, slot } = boundPrimaryFixture();
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
+    const document = documentFor(id(2));
+    document.id = id(1);
+    document.activeDraft.blocks = [{ type: "section", id: gap.sectionId, orderKey: "1", title: "Draft", version: 1 }, row];
+    const hash = `sha256:${"a".repeat(64)}`;
+    const anchor = { blockId: row.id, tokenId: row.tokens[0]!.id, quotedWord: row.tokens[0]!.value,
+      affinity: "before" as const, anchorVersion: row.version };
+    const stale = { ...anchor, tokenId: researchId(992099), quotedWord: "deleted" };
+    const state: YouTubePresentationV2 = { enabled: true, capture: { captureId: researchId(992001), revisionId: researchId(992002), rasterDigest: hash },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash }, frames: [], groups: [], narration: {
+        frames: [{ id: researchId(992003), first: anchor, last: anchor, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" as const }],
+        groups: [{ id: researchId(992004), on: stale, fadeInSeconds: 0.3, fadeOutSeconds: 0.3,
+          boxes: [{ id: researchId(992005), x: 1, y: 2, width: 20, height: 40 }] }],
+      } };
+    slot.payload.youtubePresentation = structuredClone(state);
+    const parked = applyExtrasStorageOperation(document, { kind: "stash_rows", rowIds: [row.id], bundleId: researchId(992006) });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    const before = structuredClone(parked.document);
+    const result = applyExtrasStorageOperation(parked.document, command([row.id]), allocator());
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const fresh = copied(result.document);
+    const freshSlot = fresh.primaryVisualSequence!.slots[0]!;
+    if (freshSlot.kind !== "content" || freshSlot.payload.kind !== "visual") throw new Error("Expected visual");
+    const cues = freshSlot.payload.youtubePresentation!.narration!;
+    expect(cues.frames[0]!.first).toEqual({ ...anchor, blockId: fresh.id, tokenId: fresh.tokens[0]!.id });
+    expect(cues.frames[0]!.last).toEqual(cues.frames[0]!.first);
+    expect(cues.groups[0]!.on).toEqual({ ...stale, blockId: fresh.id });
+    expect(cues.frames[0]!.id).not.toBe(state.narration!.frames[0]!.id);
+    expect(cues.groups[0]!.id).not.toBe(state.narration!.groups[0]!.id);
+    expect(cues.groups[0]!.boxes[0]!.id).not.toBe(state.narration!.groups[0]!.boxes[0]!.id);
+    expect(freshSlot.payload.youtubePresentation!.capture).toEqual(state.capture);
+    expect(result.document.stash).toEqual(before.stash);
+    expect(validateScriptDocumentV2(result.document).valid).toBe(true);
+  });
+
   it("copies a row without its take choices, says so, and leaves the original's alone", () => {
     const { document, row } = fixture();
     const source = document.stash![0]!.rows[0] as NarrationBlockV2;

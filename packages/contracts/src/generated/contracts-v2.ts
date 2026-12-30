@@ -1154,6 +1154,7 @@ export interface YouTubePresentationV2 {
    * @maxItems 500
    */
   frames: YouTubePresentationFrameV2[];
+  narration?: YouTubeNarrationCuesV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1231,12 +1232,38 @@ export interface YouTubePresentationCropV2 {
   width: number;
 }
 /**
+ * Narration-clock authored intent. Nonempty narration cues are exclusive with nonempty source-clock frames and groups. Retained anchors can become stale without losing the saved intent.
+ */
+export interface YouTubeNarrationCuesV2 {
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  frames: YouTubeNarrationFrameV2[];
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  groups: YouTubeNarrationHighlightV2[];
+}
+export interface YouTubeNarrationFrameV2 {
+  id: string;
+  first: WordInpointAnchor;
+  last: WordInpointAnchor;
+  crop: YouTubePresentationCropV2;
+  outgoing: "ease" | "linear" | "cut";
+  /**
+   * The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.
+   */
+  preset?: "whole_player" | "video" | "details" | "top_comment";
+}
+/**
  * Absent off word means the highlight remains on through the end.
  */
-export interface YouTubePresentationHighlightV2 {
+export interface YouTubeNarrationHighlightV2 {
   id: string;
-  on: YouTubePresentationWordV2;
-  off?: YouTubePresentationWordV2;
+  on: WordInpointAnchor;
+  off?: WordInpointAnchor;
   fadeInSeconds: number;
   fadeOutSeconds: number;
   /**
@@ -1251,6 +1278,21 @@ export interface YouTubePresentationBoxV2 {
   y: number;
   width: number;
   height: number;
+}
+/**
+ * Absent off word means the highlight remains on through the end.
+ */
+export interface YouTubePresentationHighlightV2 {
+  id: string;
+  on: YouTubePresentationWordV2;
+  off?: YouTubePresentationWordV2;
+  fadeInSeconds: number;
+  fadeOutSeconds: number;
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  boxes: [YouTubePresentationBoxV2, ...YouTubePresentationBoxV2[]];
 }
 export interface MediaReferenceSource {
   kind: "media_reference";

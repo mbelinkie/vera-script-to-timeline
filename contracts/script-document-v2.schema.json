@@ -1577,6 +1577,7 @@
             "$ref": "#/$defs/YouTubePresentationFrameV2"
           }
         },
+        "narration": { "$ref": "#/$defs/YouTubeNarrationCuesV2" },
         "groups": {
           "type": "array",
           "minItems": 0,
@@ -1587,6 +1588,117 @@
         }
       },
       "description": "Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority."
+    },
+    "YouTubeNarrationCuesV2": {
+      "description": "Narration-clock authored intent. Nonempty narration cues are exclusive with nonempty source-clock frames and groups. Retained anchors can become stale without losing the saved intent.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frames",
+        "groups"
+      ],
+      "properties": {
+        "frames": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubeNarrationFrameV2"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubeNarrationHighlightV2"
+          }
+        }
+      }
+    },
+    "YouTubeNarrationFrameV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "first",
+        "last",
+        "crop",
+        "outgoing"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "first": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "last": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "crop": {
+          "$ref": "#/$defs/YouTubePresentationCropV2"
+        },
+        "outgoing": {
+          "type": "string",
+          "enum": [
+            "ease",
+            "linear",
+            "cut"
+          ]
+        },
+        "preset": {
+          "description": "The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.",
+          "type": "string",
+          "enum": [
+            "whole_player",
+            "video",
+            "details",
+            "top_comment"
+          ]
+        }
+      }
+    },
+    "YouTubeNarrationHighlightV2": {
+      "description": "Absent off word means the highlight remains on through the end.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "on",
+        "fadeInSeconds",
+        "fadeOutSeconds",
+        "boxes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "on": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "off": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "fadeInSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "fadeOutSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "boxes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationBoxV2"
+          }
+        }
+      }
     },
     "YouTubePresentationPlayerV2": {
       "description": "Where the clip plays on the page. Absent uses the template rectangle. A measurement never replaces a writer's correction for the same revision.",

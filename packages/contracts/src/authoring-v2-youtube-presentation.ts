@@ -1,11 +1,15 @@
 import type {
   YouTubePresentationV2,
+  NarrationBlockV2, ScriptDocumentV2, WordInpointAnchor, YouTubeNarrationCuesV2,
   YouTubePresentationWordV2,
 } from "./generated/contracts-v2.js";
 import {
   evaluateYouTubePresentation, PAGE_HEIGHT, PAGE_WIDTH, validCameraCrop,
   type EvaluationInput, type ResolvedFrame, type ResolvedHighlight, type TrimProjection,
 } from "./youtube-presentation-evaluator.js";
+import { projectPrimarySequenceV2 } from "./authoring-v2-projection.js";
+import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import type {
   PresentationTime, PresentationWordRef, PresentationWordHold,
   ResearchPresentationTimeBase, ResearchPresentationTiming,
@@ -105,12 +109,32 @@ export function youtubePresentationStaticProblemsV2(
     });
     boxCount += group.boxes.length;
   });
+  if (state.narration) {
+    if ((state.frames.length || state.groups.length) && (state.narration.frames.length || state.narration.groups.length)) {
+      report("/narration", "Source and narration cues cannot both be authored on a placement.");
+    }
+    state.narration.frames.forEach((frame, index) => {
+      const path = `/narration/frames/${index}`;
+      addId(frame.id, `${path}/id`);
+      if (!validCameraCrop(frame.crop)) report(`${path}/crop`, "Camera crop must be 160 to 2560 page units wide and show some of the page.");
+    });
+    state.narration.groups.forEach((group, index) => {
+      const path = `/narration/groups/${index}`;
+      addId(group.id, `${path}/id`);
+      group.boxes.forEach((box, boxIndex) => {
+        const boxPath = `${path}/boxes/${boxIndex}`;
+        addId(box.id, `${boxPath}/id`);
+        if (!validRect(box.x, box.y, box.width, box.height)) report(boxPath, "Highlight box must be inside the page.");
+      });
+      boxCount += group.boxes.length;
+    });
+  }
   if (boxCount > 2000) report("/groups", "A placement may contain at most 2000 highlight boxes.");
   return problems;
 }
 
 export type YouTubePresentationReviewReasonV2 =
-  "missing" | "version" | "rewritten" | "ambiguous" | "order" | "invalid_timing";
+  "missing" | "version" | "rewritten" | "ambiguous" | "outside" | "order" | "invalid_timing";
 export type YouTubePresentationWordLookupV2 =
   | { ok: true; word: PresentationWordHold }
   | { ok: false; reason: YouTubePresentationReviewReasonV2 };
@@ -235,8 +259,108 @@ function labels(projections: readonly TrimProjection[], orderedIds: readonly str
 
 /** The page with its default camera: nothing in it is anchored to a word, so it
  * needs no word timing to save, preview or build. */
-export function isDefaultYouTubeMoveV2(state: Pick<YouTubePresentationV2, "frames" | "groups">): boolean {
-  return state.frames.length === 0 && state.groups.length === 0;
+type AuthoredCues = Pick<YouTubePresentationV2, "frames" | "groups" | "narration">;
+
+export function isDefaultYouTubeMoveV2(state: AuthoredCues): boolean {
+  return state.frames.length === 0 && state.groups.length === 0 &&
+    !state.narration?.frames.length && !state.narration?.groups.length;
+}
+
+/** Saved populated intent wins; empty presentations follow the current owner. */
+export function youtubePresentationModeV2(state: AuthoredCues | undefined, narrated: boolean): "source" | "narration" {
+  if (state?.frames.length || state?.groups.length) return "source";
+  if (state?.narration?.frames.length || state?.narration?.groups.length) return "narration";
+  return narrated ? "narration" : "source";
+}
+
+/** Current visible words of this exact primary occurrence, using the same
+ * structural projection as authoring (including cutaways and returns). */
+export function youtubeNarrationCoverageV2(document: ScriptDocumentV2, rowId: string,
+  slotId: string, payloadId: string): WordInpointAnchor[] {
+  const rows = document.activeDraft.blocks.filter(row => row.id === rowId);
+  const row = rows.length === 1 ? rows[0] : undefined;
+  if (row?.type !== "narration" || row.state !== "active" || row.attachedFootage) return [];
+  const slots = row.primaryVisualSequence?.slots.filter(slot => slot.id === slotId);
+  const slot = slots?.length === 1 ? slots[0] : undefined;
+  if (slot?.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.payloadId !== payloadId) return [];
+  const projection = projectPrimarySequenceV2(document).rows.find(item => item.blockId === row.id);
+  const words = spokenTokensV2(row);
+  return (projection?.tokens ?? []).flatMap((token, index) => {
+    const word = words[index];
+    if (token.primarySlotId !== slotId || token.payloadId !== payloadId || !word || token.tokenId !== word.id ||
+        row.tokens.filter(item => item.id === word.id).length !== 1 ||
+        row.text.slice(word.startOffset, word.endOffset) !== word.value) return [];
+    return [{ blockId: row.id, tokenId: word.id, quotedWord: word.value, affinity: "before" as const, anchorVersion: row.version }];
+  });
+}
+
+export type YouTubeNarrationAnchorLookupV2 =
+  { ok: true; index: number } | { ok: false; reason: YouTubePresentationReviewReasonV2 };
+
+/** A historical anchorVersion and changed ordinal do not invalidate an exact
+ * surviving word. Never resolve by spelling, ordinal, or an unrelated row. */
+export function lookupYouTubeNarrationAnchorV2(anchor: WordInpointAnchor, row: NarrationBlockV2 | undefined,
+  coverage: readonly WordInpointAnchor[]): YouTubeNarrationAnchorLookupV2 {
+  if (!row || row.state !== "active" || anchor.blockId !== row.id || anchor.affinity !== "before") return { ok: false, reason: "outside" };
+  const matches = row.tokens.filter(word => word.id === anchor.tokenId);
+  if (!matches.length) return { ok: false, reason: "missing" };
+  if (matches.length !== 1) return { ok: false, reason: "ambiguous" };
+  const word = matches[0]!;
+  if (!spokenTokensV2(row).some(item => item.id === word.id)) return { ok: false, reason: "outside" };
+  if (word.value !== anchor.quotedWord || row.text.slice(word.startOffset, word.endOffset) !== word.value) return { ok: false, reason: "rewritten" };
+  const indices = coverage.flatMap((item, index) => item.blockId === anchor.blockId && item.tokenId === anchor.tokenId &&
+    item.quotedWord === anchor.quotedWord && item.affinity === "before" ? [index] : []);
+  if (!indices.length) return { ok: false, reason: "outside" };
+  if (indices.length !== 1) return { ok: false, reason: "ambiguous" };
+  return { ok: true, index: indices[0]! };
+}
+
+/** Current-word review, not saved-document validity. Text and structural edits
+ * retain the whole authored intent even when one or more anchors become stale. */
+export function youtubeNarrationCueProblemsV2(cues: YouTubeNarrationCuesV2,
+  row: NarrationBlockV2 | undefined, coverage: readonly WordInpointAnchor[]): YouTubePresentationReviewV2[] {
+  const issues: YouTubePresentationReviewV2[] = [];
+  const report = (id: string, edge: string, reason: YouTubePresentationReviewReasonV2) => { issues.push({ id, edge, reason }); };
+  const resolve = (id: string, edge: string, anchor: WordInpointAnchor): number | undefined => {
+    const result = lookupYouTubeNarrationAnchorV2(anchor, row, coverage);
+    if (result.ok) return result.index;
+    report(id, edge, result.reason);
+    return undefined;
+  };
+  const holds = cues.frames.flatMap(frame => {
+    const first = resolve(frame.id, "first", frame.first), last = resolve(frame.id, "last", frame.last);
+    if (first === undefined || last === undefined) return [];
+    if (first > last) { report(frame.id, "hold", "order"); return []; }
+    return [{ id: frame.id, first, last }];
+  }).sort((a, b) => a.first - b.first);
+  let furthest: typeof holds[number] | undefined;
+  for (const hold of holds) {
+    if (furthest && hold.first <= furthest.last) {
+      report(hold.id, "hold", "order");
+      report(furthest.id, "hold", "order");
+    }
+    if (!furthest || hold.last > furthest.last) furthest = hold;
+  }
+  for (const group of cues.groups) {
+    const on = resolve(group.id, "on", group.on);
+    const off = group.off ? resolve(group.id, "off", group.off) : undefined;
+    if (on !== undefined && off !== undefined && off < on) report(group.id, "fade", "order");
+  }
+  return issues;
+}
+
+/** A repair can leave an unrelated stale cue intact, but cannot introduce a
+ * new invalid cue, change a stale cue without repairing it, or create overlap. */
+export function validYouTubeNarrationCueEditV2(next: YouTubeNarrationCuesV2, previous: YouTubeNarrationCuesV2 | undefined,
+  row: NarrationBlockV2 | undefined, coverage: readonly WordInpointAnchor[]): boolean {
+  const problems = youtubeNarrationCueProblemsV2(next, row, coverage);
+  if (!problems.length) return true;
+  if (!previous) return false;
+  const prior = youtubeNarrationCueProblemsV2(previous, row, coverage);
+  const nextCues = [...next.frames, ...next.groups];
+  const priorCues = [...previous.frames, ...previous.groups];
+  return problems.every(problem => prior.some(item => sameAuthoringJsonV2(item, problem)) &&
+    sameAuthoringJsonV2(nextCues.find(cue => cue.id === problem.id), priorCues.find(cue => cue.id === problem.id)));
 }
 
 /**
@@ -247,6 +371,9 @@ export function isDefaultYouTubeMoveV2(state: Pick<YouTubePresentationV2, "frame
  */
 export function resolveYouTubePresentationV2(state: YouTubePresentationV2,
   timing: ResearchPresentationTiming): YouTubePresentationResolutionV2 {
+  if (state.narration?.frames.length || state.narration?.groups.length) {
+    return { status: "review", issues: [{ id: "presentation", edge: "narration", reason: "invalid_timing" }] };
+  }
   if (timing.status !== "word") return { status: "unavailable", timingStatus: timing.status };
   const base = timing.sourceBasis;
   const issues: YouTubePresentationReviewV2[] = [];
