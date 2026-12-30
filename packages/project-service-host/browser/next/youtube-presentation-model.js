@@ -208,17 +208,17 @@ export function withAuthoredPresentation(saved, edit) {
 }
 
 // Exact acknowledged basis; do not submit pins, timing or other client evidence.
-export function setAuthoredBody(projectId, head, card, projection, frames, groups, clientMutationId, kind = "set_authored") {
+export function setAuthoredBody(projectId, head, card, projection, frames, groups, clientMutationId, kind = "set_authored", history) {
   const narrated = kind === "set_narration_authored";
   const editable = narrated ? !!projection?.narrationClock?.editorResolution : projection?.resolution?.status === "ready";
   const edit = { kind, frames, groups };
   if (!matchesPresentationProjection(head, card, projection) || head.document.projectId !== projectId ||
-      !projection.saved?.enabled || !editable ||
+      !projection.saved?.enabled || (!editable && !history) ||
       typeof clientMutationId !== "string" || !Array.isArray(frames) || !Array.isArray(groups) ||
       same(withAuthoredPresentation(projection.saved, edit), projection.saved)) return null;
   const i = projection.identity;
   return { timelineProjectId: projectId, expectedRevision: i.revision, expectedDigest: i.digest,
-    expectedRowEditRevision: i.rowEditRevision, clientMutationId,
+    expectedRowEditRevision: i.rowEditRevision, clientMutationId, ...(history && { history }),
     command: { kind: "edit_youtube_presentation", rowId: i.rowId, payloadId: i.payloadId,
       expectedRowVersion: i.rowVersion, expectedSequenceVersion: i.sequenceVersion,
       expectedSlotVersion: i.slotVersion, edit } };

@@ -757,7 +757,7 @@ it("persists three independently verified YouTube gestures, refuses raw writes a
 });
 
 it("atomically saves exact narration cues without Research word timing and rejects forged or stale anchors", async () => {
-  const { service, owner, viewer, auth } = await setup();
+  const { service, owner, viewer, editor, auth } = await setup();
   const { doc, row, slot } = boundPrimaryFixture();
   if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
   const payloadId = slot.payload.payloadId;
@@ -766,6 +766,7 @@ it("atomically saves exact narration cues without Research word timing and rejec
   const template = { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash };
   await service.createProject(owner, { projectId: doc.projectId, title: "Narration cues", clientRequestId: randomUUID(), document: doc });
   await auth.changeMembership(doc.projectId, owner, viewer.principalId, "viewer");
+  await auth.changeMembership(doc.projectId, owner, editor.principalId, "editor");
   const request = (head: Awaited<ReturnType<ProjectDocumentService["getDocument"]>>, edit: YouTubePresentationCommandV2["edit"]) => {
     const placement = findYouTubePresentationOwnerV2(head.document, row.id, payloadId)!;
     const command: YouTubePresentationCommandV2 = { kind: "edit_youtube_presentation", rowId: row.id, payloadId,
@@ -802,7 +803,100 @@ it("atomically saves exact narration cues without Research word timing and rejec
   });
   await expect(service.saveYouTubePresentation(doc.projectId, owner, request(head, { ...edit, frames: [] }))).rejects.toMatchObject({ status: 409 });
   expect(await service.getDocument(doc.projectId, owner)).toEqual(saved);
-  await service.saveYouTubePresentation(doc.projectId, owner, request(saved, { ...edit, frames: [] }));
+  // Rewriting the exact word retains the old authored intent in review.
+  const rewritten = applyRowEditV2(saved.document, saved.document.rowEditRevision ?? 0, {
+    kind: "edit_narration_text", rowId: row.id, startOffset: 0, endOffset: 4,
+    insertedText: "See", editId: researchId(982004),
+  });
+  expect(rewritten.ok, JSON.stringify(rewritten.diagnostics)).toBe(true);
+  await service.putDocument(doc.projectId, owner, { expectedRevision: saved.revision,
+    clientMutationId: randomUUID(), document: rewritten.document });
+  const review = await service.getDocument(doc.projectId, owner);
+  const replacement = youtubeNarrationCoverageV2(review.document, row.id, slot.id, payloadId)[0]!;
+  expect(replacement.quotedWord).toBe("See");
+  const repairedEdit = { ...edit, frames: [{ ...edit.frames[0]!, first: replacement, last: replacement }] };
+  const repair = request(review, repairedEdit);
+  await service.saveYouTubePresentation(doc.projectId, owner, repair);
+  const repaired = await service.getDocument(doc.projectId, owner);
+  const history = { originalMutationId: repair.clientMutationId, originalCommand: repair.command };
+  const undo = request(repaired, edit);
+  await expect(service.saveYouTubePresentation(doc.projectId, owner, undo)).rejects.toMatchObject({ status: 409 });
+  await expect(service.saveYouTubePresentation(doc.projectId, editor, { ...undo, history })).rejects.toMatchObject({ status: 409 });
+  await expect(service.saveYouTubePresentation(doc.projectId, owner, { ...undo, history: {
+    ...history, originalCommand: { ...history.originalCommand, edit: { ...repairedEdit, frames: [] } },
+  } })).rejects.toMatchObject({ status: 409 });
+  await expect(service.saveYouTubePresentation(doc.projectId, owner, { ...request(repaired, forged), history })).rejects.toMatchObject({ status: 409 });
+  expect(await service.getDocument(doc.projectId, owner)).toEqual(repaired);
+  await service.saveYouTubePresentation(doc.projectId, owner, { ...undo, history });
+  const restored = await service.getDocument(doc.projectId, owner);
+  expect(findYouTubePresentationOwnerV2(restored.document, row.id, payloadId)?.payload.youtubePresentation?.narration)
+    .toEqual({ frames: edit.frames, groups: [] });
+  await service.saveYouTubePresentation(doc.projectId, owner, { ...request(restored, repairedEdit), history });
+  const redone = await service.getDocument(doc.projectId, owner);
+  expect(findYouTubePresentationOwnerV2(redone.document, row.id, payloadId)?.payload.youtubePresentation?.narration)
+    .toEqual({ frames: repairedEdit.frames, groups: [] });
+  await service.saveYouTubePresentation(doc.projectId, owner, request(redone, { ...edit, frames: [] }));
   const undone = await service.getDocument(doc.projectId, owner);
   expect(findYouTubePresentationOwnerV2(undone.document, row.id, payloadId)?.payload.youtubePresentation?.narration).toBeUndefined();
+});
+
+it("restores the final legacy source cue on a narrated placement only through verified gesture history", async () => {
+  const { service, owner } = await setup();
+  const { doc, row, first, slot } = boundPrimaryFixture();
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
+  const payloadId = first.payload.payloadId;
+  expect(slot.payload.payloadId).toBe(payloadId);
+  doc.activeDraft.blocks = [first];
+  const projectId = doc.projectId;
+  await service.createProject(owner, { projectId, title: "Legacy cue history", clientRequestId: randomUUID(), document: doc });
+  const hash = "sha256:" + "a".repeat(64);
+  const capture = { captureId: researchId(982101), revisionId: researchId(982102), rasterDigest: hash };
+  const template = { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash };
+  const track = { transcriptVersionId: "synthetic-v4", trackId: researchId(710005), trackVersion: 4 };
+  const word = { ref: { ...track, tokenId: "a" }, text: "first", ordinal: 0 };
+  const t = (numerator: number, denominator = 1) => ({ numerator, denominator });
+  const request = (head: Awaited<ReturnType<ProjectDocumentService["getDocument"]>>, rowId: string,
+    edit: YouTubePresentationCommandV2["edit"], sourceTiming = true) => {
+    const placement = findYouTubePresentationOwnerV2(head.document, rowId, payloadId)!;
+    const command: YouTubePresentationCommandV2 = { kind: "edit_youtube_presentation", rowId, payloadId,
+      expectedRowVersion: placement.row.version, expectedSequenceVersion: placement.sequence?.version ?? null,
+      expectedSlotVersion: placement.slot?.version ?? null, edit };
+    const evidence: TrustedYouTubePresentationV2 = { documentId: head.document.id, rowEditRevision: head.document.rowEditRevision ?? 0,
+      rowId, payloadId, rowVersion: placement.row.version, sequenceVersion: placement.sequence?.version ?? null,
+      slotVersion: placement.slot?.version ?? null, researchClip: placement.researchClip,
+      frameBinding: placement.frameBinding!, selectedSourceRange: placement.selectedSourceRange!, capture, template,
+      timing: sourceTiming ? { status: "word", sourceTrackRole: "original", sourceBasis: presentationTimeBase({
+        ...track, firstFrame: t(1), frameDuration: t(1, 24), frameCount: 108,
+        words: [{ tokenId: "a", segmentId: "one", text: "first", startMs: 1100, endMs: 1200 }],
+      }, t(0), placement.selectedSourceRange!) } : { status: "unavailable", reason: "missing_clock" } };
+    return { expectedRevision: head.revision, expectedDigest: head.digest,
+      expectedRowEditRevision: head.document.rowEditRevision ?? 0, clientMutationId: randomUUID(), command, evidence };
+  };
+  const initial = await service.getDocument(projectId, owner);
+  await service.saveYouTubePresentation(projectId, owner, request(initial, first.id, { kind: "set_enabled", enabled: true }));
+  const enabled = await service.getDocument(projectId, owner);
+  const legacy: YouTubePresentationCommandV2["edit"] = { kind: "set_authored", frames: [{
+    id: researchId(982103), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease",
+  }], groups: [] };
+  await service.saveYouTubePresentation(projectId, owner, request(enabled, first.id, legacy));
+  const authored = await service.getDocument(projectId, owner);
+  // Existing move keeps the same exact source, payload, capture and authored intent.
+  const moved = structuredClone(authored.document);
+  const state = findYouTubePresentationOwnerV2(authored.document, first.id, payloadId)!.payload.youtubePresentation!;
+  slot.payload.youtubePresentation = state;
+  moved.activeDraft.blocks = [row];
+  await service.putDocument(projectId, owner, { expectedRevision: authored.revision, clientMutationId: randomUUID(), document: moved });
+  const onNarration = await service.getDocument(projectId, owner);
+  const clear = request(onNarration, row.id, { kind: "set_authored", frames: [], groups: [] });
+  await service.saveYouTubePresentation(projectId, owner, clear);
+  const cleared = await service.getDocument(projectId, owner);
+  const undo = request(cleared, row.id, legacy, false);
+  await expect(service.saveYouTubePresentation(projectId, owner, undo)).rejects.toMatchObject({ status: 409 });
+  const history = { originalMutationId: clear.clientMutationId, originalCommand: clear.command };
+  await service.saveYouTubePresentation(projectId, owner, { ...undo, history });
+  const restored = await service.getDocument(projectId, owner);
+  expect(findYouTubePresentationOwnerV2(restored.document, row.id, payloadId)?.payload.youtubePresentation).toEqual(state);
+  await service.saveYouTubePresentation(projectId, owner, { ...request(restored, row.id, clear.command.edit), history });
+  expect(findYouTubePresentationOwnerV2((await service.getDocument(projectId, owner)).document, row.id, payloadId)
+    ?.payload.youtubePresentation).toEqual({ ...state, frames: [], groups: [] });
 });

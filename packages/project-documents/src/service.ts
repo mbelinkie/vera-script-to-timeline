@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, applyVisualSequenceEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type StashWordPlacementV2, type TrustedYouTubePresentationV2, type VisualSequenceEditCommandV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type StashWordPlacementV2, type TrustedYouTubePresentationV2, type VisualSequenceEditCommandV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import type { ReplacedShotV2 } from "@vera/contracts/authoring-v2-comments";
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
@@ -440,6 +440,8 @@ export interface YouTubePresentationSave {
   clientMutationId: string;
   command: YouTubePresentationCommandV2;
   evidence?: TrustedYouTubePresentationV2;
+  /** A reference to the original actor-owned ordinary authored gesture. */
+  history?: { originalMutationId: string; originalCommand: YouTubePresentationCommandV2 };
 }
 export interface ExtrasOperationInput {
   expectedRevision: number;
@@ -2533,8 +2535,15 @@ export class ProjectDocumentService {
     const expected = requireRevision(input.expectedRevision);
     const rowRevision = requireRevision(input.expectedRowEditRevision);
     if (!validYouTubePresentationCommandV2(input.command)) throw new ProjectDocumentInputError("Invalid presentation gesture.");
+    const history = input.history;
+    if (history && (!validYouTubePresentationCommandV2(history.originalCommand) ||
+        !["set_authored", "set_narration_authored"].includes(input.command.edit.kind) ||
+        history.originalCommand.edit.kind !== input.command.edit.kind ||
+        history.originalCommand.rowId !== input.command.rowId || history.originalCommand.payloadId !== input.command.payloadId)) {
+      throw new ProjectDocumentInputError("Invalid presentation history gesture.");
+    }
     const requestDigest = fingerprint({ operation: "youtube_presentation", expected,
-      expectedDigest: input.expectedDigest, rowRevision, command: input.command });
+      expectedDigest: input.expectedDigest, rowRevision, command: input.command, ...(history && { history }) });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
       const prior = await db.query<MutationRow>(
@@ -2558,8 +2567,45 @@ export class ProjectDocumentService {
       try { checkedDocument(priorHead.document, projectId, current.document_id); } catch { throw unavailable(); }
       if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest ||
           (priorHead.document.rowEditRevision ?? 0) !== rowRevision) throw conflict();
+      // Verify the original immutable ordinary edit and its before/after
+      // documents under the current authorized head lock. A client cannot
+      // declare arbitrary stale anchors to be an undo, or restore another
+      // occurrence's intent. The same receipt supports both directions.
+      let restoration;
+      if (history) {
+        const priorMutation = await db.query<MutationRow>(
+          "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+            "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+          [projectId, actor, requireUuid(history.originalMutationId)]);
+        const original = priorMutation.rows[0];
+        if (!original) throw conflict();
+        const afterRevision = int(original.revision);
+        if (afterRevision < 2 || afterRevision > expected) throw conflict();
+        const before = await this.selectRevision(db, projectId, afterRevision - 1);
+        const after = await this.selectRevision(db, projectId, afterRevision);
+        if (before.document.id !== priorHead.document.id || after.document.id !== priorHead.document.id ||
+            after.digest !== original.content_digest || original.request_digest !== fingerprint({
+              operation: "youtube_presentation", expected: before.revision, expectedDigest: before.digest,
+              rowRevision: before.document.rowEditRevision ?? 0, command: history.originalCommand,
+            })) throw conflict();
+        const { rowId, payloadId } = input.command;
+        const locate = (doc: ScriptDocumentV2) => findYouTubePresentationOwnerV2(doc, rowId, payloadId);
+        const old = locate(before.document), saved = locate(after.document), now = locate(priorHead.document);
+        const basis = (owner: NonNullable<ReturnType<typeof locate>>) => ({
+          sequence: owner.sequence?.id, slot: owner.slot?.id, researchClip: owner.researchClip,
+          frameBinding: owner.frameBinding, range: owner.selectedSourceRange, pictureKind: owner.payload.pictureKind,
+        });
+        if (!old?.payload.youtubePresentation || !saved?.payload.youtubePresentation || !now?.payload.youtubePresentation ||
+            !isDeepStrictEqual(basis(old), basis(saved)) || !isDeepStrictEqual(basis(saved), basis(now))) throw conflict();
+        const oldState = old.payload.youtubePresentation, savedState = saved.payload.youtubePresentation;
+        const currentState = now.payload.youtubePresentation;
+        if (isDeepStrictEqual(oldState, savedState)) throw conflict();
+        if (isDeepStrictEqual(currentState, savedState)) restoration = oldState;
+        else if (isDeepStrictEqual(currentState, oldState)) restoration = savedState;
+        else throw conflict();
+      }
       const result = applyRowEditV2(priorHead.document, rowRevision, input.command,
-        undefined, undefined, [], undefined, undefined, undefined, input.evidence);
+        undefined, undefined, [], undefined, undefined, undefined, input.evidence, undefined, restoration);
       if (!result.ok) throw new ProjectDocumentError("version_conflict", 409,
         { operationCode: result.diagnostics[0]?.code ?? "YOUTUBE_PRESENTATION_INVALID" });
       const next = checkedDocument(result.document, projectId, current.document_id);

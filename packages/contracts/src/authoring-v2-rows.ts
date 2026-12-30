@@ -2314,6 +2314,9 @@ export function applyRowEditV2(
   trustedTransitionMenu?: TrustedTransitionMenuV2,
   trustedYouTubePresentation?: TrustedYouTubePresentationV2,
   pairedPresenterTakeIds?: ReadonlyMap<string, string>,
+  // Exact previously saved intent, proved by the authorized document service.
+  // Never sourced from a row command or browser-provided evidence.
+  trustedYouTubeHistory?: YouTubePresentationV2,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -2547,6 +2550,8 @@ export function applyRowEditV2(
     }
     const old = payload.youtubePresentation;
     const edit = command.edit;
+    const restoring = trustedYouTubeHistory !== undefined &&
+      (edit.kind === "set_authored" || edit.kind === "set_narration_authored");
     if (edit.kind === "set_enabled" && (old?.enabled ?? false) === edit.enabled) {
       return refused(document, "ROW_EDIT_NO_CHANGE", "Presentation is already in this state.");
     }
@@ -2584,14 +2589,17 @@ export function applyRowEditV2(
     } else {
       const mode = youtubePresentationModeV2(old, row.type === "narration" && spokenTokensV2(row).length > 0);
       if (edit.kind === "set_narration_authored") {
-        if (mode !== "narration") return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "Clear existing source cues before authoring narration cues.");
+        if (mode !== "narration" && !restoring) return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "Clear existing source cues before authoring narration cues.");
         if (edit.frames.length || edit.groups.length) candidate.narration = { frames: structuredClone(edit.frames), groups: structuredClone(edit.groups) };
         else delete candidate.narration;
       } else {
-        if (mode !== "source") return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "This placement uses narration cues.");
+        if (mode !== "source" && !restoring) return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "This placement uses narration cues.");
         candidate.frames = structuredClone(edit.frames);
         candidate.groups = structuredClone(edit.groups);
       }
+    }
+    if (trustedYouTubeHistory !== undefined && (!restoring || !sameAuthoringJsonV2(candidate, trustedYouTubeHistory))) {
+      return refused(document, "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED", "The presentation is not the verified history state.");
     }
     if (sameAuthoringJsonV2(old, candidate)) return refused(document, "ROW_EDIT_NO_CHANGE", "Presentation is unchanged.");
     payload.youtubePresentation = candidate;
@@ -2599,7 +2607,9 @@ export function applyRowEditV2(
     const candidateValidation = validateScriptDocumentV2(working);
     const invalid = candidateValidation.diagnostics.filter(d => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "YOUTUBE_PRESENTATION_INVALID"].includes(d.code));
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
-    if (!disabling && !isDefaultYouTubeMoveV2(candidate)) {
+    // A replay restores only an exact previously saved state (which may need
+    // review); it does not assert that its old timing is currently valid.
+    if (!disabling && !restoring && !isDefaultYouTubeMoveV2(candidate)) {
       let ready: boolean;
       if (candidate.narration && youtubePresentationModeV2(candidate, false) === "narration") {
         const narrated = row.type === "narration" ? row : undefined;

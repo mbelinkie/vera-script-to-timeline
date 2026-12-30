@@ -38,11 +38,12 @@ export function toggleBody(projectId: string, head: Head, card: Card, projection
 
 type NarrationCues = NonNullable<YouTubePresentationV2["narration"]>;
 type NarrationEdit = Extract<YouTubePresentationCommandV2["edit"], { kind: "set_narration_authored" }>;
+type PresentationHistory = { originalMutationId: string; originalCommand: YouTubePresentationCommandV2 };
 export function narrationEditorProjection(projection: YouTubePresentationProjection): YouTubePresentationProjection;
 export function narrationAuthored(projection: YouTubePresentationProjection, frames: YouTubePresentationV2["frames"],
   groups: YouTubePresentationV2["groups"]): NarrationEdit | null;
 export function setAuthoredBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
-  frames: YouTubePresentationV2["frames"] | NarrationCues["frames"], groups: YouTubePresentationV2["groups"] | NarrationCues["groups"], clientMutationId: string, kind?: "set_authored" | "set_narration_authored"):
-  Omit<ReadBody, "rowId" | "payloadId" | "action"> & { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;
+  frames: YouTubePresentationV2["frames"] | NarrationCues["frames"], groups: YouTubePresentationV2["groups"] | NarrationCues["groups"], clientMutationId: string, kind?: "set_authored" | "set_narration_authored", history?: PresentationHistory):
+  Omit<ReadBody, "rowId" | "payloadId" | "action"> & { clientMutationId: string; command: YouTubePresentationCommandV2; history?: PresentationHistory } | null;
 /** The acknowledged state with its measurements put back, to compare with what was saved. */
 export function remeasured(prior: YouTubePresentationV2, state: YouTubePresentationV2): YouTubePresentationV2;
