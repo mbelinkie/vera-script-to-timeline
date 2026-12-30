@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createAuthoringHandler } from "../src/authoring.js";
-import { problemReportsFromEnvironment, type ProblemReportConfig } from "../src/problem-reports.js";
+import { createProblemReportsReadiness, problemReportsFromEnvironment, type ProblemReportConfig } from "../src/problem-reports.js";
 import { serveQaFromEnvironment } from "../src/serve.js";
 import { accountFixture } from "./account-fixture.js";
 
@@ -61,6 +61,17 @@ async function reportFixture() {
     });
   return { h, github, send };
 }
+
+it("reports readiness from verified issue listing access without creating an issue", async () => {
+  const github = fakeGitHub();
+  expect(await createProblemReportsReadiness()()).toBe(false);
+  github.listingStatus = 403;
+  expect(await createProblemReportsReadiness(github.config)()).toBe(false);
+  github.listingStatus = 200;
+  expect(await createProblemReportsReadiness(github.config)()).toBe(true);
+  expect(github.listings).toHaveLength(2);
+  expect(github.requests).toEqual([]);
+});
 
 it("finds a report after GitHub loses the reply, and never reposts it when the lookup fails", async () => {
   const { h, github, send } = await reportFixture();
