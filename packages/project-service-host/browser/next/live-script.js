@@ -1034,15 +1034,18 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (action && action !== previous) {
         const kinds = doc => new Map(allRows(doc).map(row => [row.id, row.type]));
         const had = kinds(basis), has = kinds(next);
-        const removed = [...had.keys()].filter(id => had.get(id) !== has.get(id));
+        // A Stash edit can create or remove the outline entry along with its row.
+        const changedRows = (doc, from, to) => [...from.keys()].filter(id => from.get(id) !== to.get(id))
+          .map(id => ({ id, stashed: doc.stashOutline?.some(item => item.rowId === id) }));
+        const removed = changedRows(basis, had, has);
         // A whole-row join moves the source tokens into an existing row.
-        const source = removed.length === 1 && rowOf(basis, removed[0]);
+        const source = removed.length === 1 && rowOf(basis, removed[0].id);
         const moved = source && wordsMovedTo(basis, next, source.id, source.text, 0);
         const joined = moved && rowOf(next, moved.rowId);
         entries.set(action, { focus: entry.focus, reverseFocus: entry.reverseFocus, split: entry.split,
           joined: joined && { id: joined.id, text: joined.text }, removed,
           // Also a cleared row typed into again: its words are new even if the row is not.
-          created: [...has.keys()].filter(id => had.get(id) !== has.get(id)) });
+          created: changedRows(next, has, had) });
       }
       const rowId = typing.rowId;
       // A join or a paste also puts words into a row that was already there.
@@ -1071,9 +1074,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         if (binding.history(direction).at(-1) !== action || (!writable() && (count !== 1 || !lockedCommentStep(direction, action)))) { message = refused; break; }
         // Undoing "Add row" or a split, or redoing a deletion, removes a row.
         // Someone else's work in it is not this person's to remove.
-        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id =>
+        const theirs = (undoing ? entry?.created : entry?.removed)?.some(({ id, stashed }) =>
           peerRows.has(id) && allRows(before).some(row => row.id === id) ||
-          before.stashOutline?.some(item => item.rowId === id));
+          !stashed && before.stashOutline?.some(item => item.rowId === id));
         // Undo would restore only the original paragraph, leaving later words behind.
         const joined = undoing && entry?.joined;
         const changedJoin = joined && peerRows.has(joined.id) && rowOf(before, joined.id)?.text !== joined.text;
