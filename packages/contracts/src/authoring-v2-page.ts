@@ -2,6 +2,8 @@ import type { NarrationBlockV2, VisualOnlyBlockV2, PageSpotlightCueV2, NarratedV
 import type { PagePlacementPin, PageRevision } from "./page-revision.js";
 import type { SpotlightCue } from "./authoring-v2-spotlight-cues.js";
 
+import { articlePresentationProblem } from "./article-presentation.js";
+
 type Visual = NarratedVisualPayloadV2 | StandaloneVisualPayloadV2;
 
 export function cuedPageGroups(cues: readonly SpotlightCue[]): string[] {
@@ -64,6 +66,8 @@ function inside(rect: PageRasterRectV2, width: number, height: number): boolean 
  * server-side command/read responsibilities, never inferred from document fields.
  */
 export function pagePlacementProblem(payload: Visual, projectId: string): string | undefined {
+  const articleProblem = articlePresentationProblem(payload);
+  if (articleProblem) return articleProblem;
   const { source, pagePin, pageCues, pageFraming } = payload;
   if (source.kind === "research_saved_page") {
     if (payload.pictureKind !== "capture" || !pageFraming) return "Selected Pages require capture visuals and explicit framing.";

@@ -1,10 +1,11 @@
-import { createPresenterImageAccess } from "./presenter-image-settings.js";
+import { createPresenterImage } from "./presenter-image.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
 import { createSpellcheckSettings } from "./spellcheck-settings-model.js";
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
+import { createCatalogMembers } from "./catalog-members.js";
 import { createCatalogSettingsClient } from "./catalog-settings-client.js";
 import { createProjectClosure } from "./project-closure.js";
 import { createResolveCheck } from "./resolve-check.js";
@@ -171,6 +172,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     return Response.json(view);
   };
   const settings = {
+    presenterImage: createPresenterImage(access),
     dictionary: createSpellcheckSettings(access, onDictionaryChanged),
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),
@@ -222,6 +224,11 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     canRead: () => ["producer", "editor", "viewer", "researcher"].includes(access.role),
   });
   const canManageMembers = () => signedIn && !sharedCatalog && access.role === "producer" && !access.archived;
+  const canManageCatalogMembers = () => signedIn && sharedCatalog && uuid(actorId) && uuid(access.projectId) &&
+    access.role === "producer" && !access.archived && !lifetime.signal.aborted;
+  const catalogSettings = sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null;
+  const catalogMembers = catalogSettings && createCatalogMembers({ client: catalogSettings, projectId: access.projectId,
+    actorId, allowed: canManageCatalogMembers, signal: lifetime.signal, recheckAccess: recheckMemberAccess });
   const denied = error => error?.status === 401 || error?.status === 403;
   const rosterListeners = new Set();
   const memberFeedbackListeners = new Set();
@@ -250,6 +257,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     const moved = role !== access.role || archived !== !!access.archived;
     Object.assign(access, { role, headers, archived });
     if (!canManageMembers()) memberAddFeedback = "";
+    catalogMembers?.accessChanged();
     void settings.dictionary.setAccess({ role, headers, archived });
     if (moved) { resolveCheck.accessChanged(); if (view.open) void resolveCheck.open(); emit({}); }
   }
@@ -261,7 +269,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     } catch (error) {
       if (!denied(error)) return;
     }
-    if (!lifetime.signal.aborted && canManageMembers()) {
+    if (!lifetime.signal.aborted && (canManageMembers() || canManageCatalogMembers())) {
       const sameActor = fresh && fresh.actorId === actorId;
       setAccess({ role: sameActor ? fresh.role : null, headers: access.headers, archived: sameActor && fresh.archived === true });
     }
@@ -271,13 +279,13 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     resolveCheck,
     quoteTemplateLabel,
     get quoteChoices() { return quoteChoices; },
-    presenterImage: createPresenterImageAccess(access),
     get role() { return access.role; },
     get writable() { return access.role === "producer"; },
     get canManageMembers() { return canManageMembers(); },
     get archived() { return access.archived === true; },
     sharedCatalog,
-    catalogSettings: sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null,
+    get canManageCatalogMembers() { return canManageCatalogMembers(); },
+    catalogSettings, catalogMembers,
     get nameDraft() { return nameDraft; },
     setNameDraft(value) { nameDraft = value; },
     hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { cuedPageGroups } from "../src/authoring-v2-page.js";
-import { compileTimelineV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, planArticleShotsV2 } from "../src/compiler-core-v2.js";
 import type { CompilerDependenciesV2, NarrationBlockV2, PageSpotlightInputV1, ScriptDocumentV2, StandaloneVisualPayloadV2 } from "../src/generated/contracts-v2.js";
 import { applyPageEdit, pageHead, pinNewPlacement } from "../src/page-revision.js";
 import { pageSpotlight, type PageSpotlightPlacement } from "../src/page-spotlight.js";
@@ -39,7 +39,7 @@ function fixture(name: string) {
   return JSON.parse(bytes) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
 }
 
-function compilePage(scenario: "ready" | "colored background" | "several shots" | "without its own narration") {
+function pageInputs(scenario: "ready" | "colored background" | "several shots" | "without its own narration", article = false) {
   const still = fixture("narrated-image-still-holds");
   const { document, dependencies } = scenario === "several shots" ? fixture("root-child-overlay-return")
     : scenario === "without its own narration" ? fixture("visual-only-capture-still-25fps-default") : still;
@@ -54,6 +54,11 @@ function compilePage(scenario: "ready" | "colored background" | "several shots" 
     tokenId: word.id, quotedWord: word.value };
   Object.assign(payload, { pictureKind: "capture", source, pageFraming: saved.pageFraming,
     pagePin: { ...saved.pagePin, placementId: payload.payloadId }, pageCues: [{ ...saved.pageCues![0], anchor }] });
+  if (article) payload.articlePresentation = {
+    captureId: source.captureId, captureVersion: source.revisionHash, rasterDigest: source.rasterDigest,
+    frames: [{ id: id(987), first: anchor, last: anchor, crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease" }],
+    groups: [],
+  };
   if ("sourceUsage" in payload) payload.sourceUsage = null;
   if (block.type === "narration") block.overlayEvents = [];
   const descriptor = { ...still.dependencies.occurrenceResolutions[0]!, owner: dependencies.occurrenceResolutions[0]!.owner,
@@ -77,10 +82,94 @@ function compilePage(scenario: "ready" | "colored background" | "several shots" 
     dependencies.authoringDefaults.imageBackground = background;
     binding.stillBackground = { ...background, width: dependencies.timeline.width, height: dependencies.timeline.height };
   }
+  return { document, dependencies };
+}
+function compilePage(scenario: Parameters<typeof pageInputs>[0], article = false) {
+  const { document, dependencies } = pageInputs(scenario, article);
   return compileTimelineV2(document, dependencies);
 }
 
 describe("compiler Spotlight refusals", () => {
+  it("plans the exact article shot after preparation but not a stale descriptor", () => {
+    const { document, dependencies } = pageInputs("ready", true);
+    const planned = planArticleShotsV2(document, dependencies);
+    if (!planned.ok) throw new Error(JSON.stringify(planned.diagnostics));
+    expect(planned.entries.length).toBe(1);
+    const entry = planned.entries[0]!;
+    expect(entry.mediaReferenceId).toBe(dependencies.occurrenceResolutions[0]!.mediaReferenceId);
+    expect(entry.plan.pin.rasterDigest).toBe(dependencies.occurrenceResolutions[0]!.sourceSnapshot.contentHash);
+    expect(entry.plan.recordRange.endFrame).toBeGreaterThan(entry.plan.recordRange.startFrame);
+    expect(entry.plan.frameRate).toEqual(dependencies.timeline.frameRate);
+    expect(entry.plan.input.frames.length).toBe(1);
+    delete dependencies.occurrenceResolutions[0]!.selectedPage;
+    expect(planArticleShotsV2(document, dependencies).ok).toBe(false);
+  });
+  it("does not plan legacy cues as article renders", () => {
+    const { document, dependencies } = pageInputs("ready");
+    expect(planArticleShotsV2(document, dependencies)).toEqual({ ok: true, entries: [] });
+  });
+
+  it("refuses a recorded article shot until its distinct rendered delivery is bound", () => {
+    const result = compilePage("ready", true);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("blocked");
+    expect(result.report.diagnostics.find(item => item.code === "PAGE_SPOTLIGHT_UNAVAILABLE")?.message)
+      .toMatch(/Build renderer is not available/);
+  });
+
+  it("keeps legacy cue data but does not apply legacy masks, motion or background to an article", () => {
+    const { document, dependencies } = pageInputs("ready", true);
+    const block = document.activeDraft.blocks[0]!;
+    if (block.type !== "narration") throw new Error("Missing narration");
+    const slot = block.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing article");
+    slot.payload.framingPolicy = "cover";
+    dependencies.authoringDefaults.imageBackground = { mode: "solid", color: "#224466" };
+    const before = JSON.stringify(document);
+    const result = compileTimelineV2(document, dependencies);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("blocked");
+    const payloadId = slot.payload.payloadId;
+    const event = result.manifest.events.find(event => event.provenance.payloadId === payloadId && event.kind === "primary_visual");
+    expect(event?.pictureTreatment).toEqual({ kind: "still_frame", pictureKind: "capture", framingPolicy: "contain", imageMotion: { mode: "none" } });
+    expect(event?.pageSpotlight).toBeUndefined();
+    expect(JSON.stringify(document)).toBe(before);
+    expect(result.report.diagnostics.some(item => /Build renderer is not available/u.test(item.message))).toBe(true);
+  });
+
+  it("binds an exact article inventory to a ready package event", () => {
+    const { document, dependencies } = pageInputs("ready", true);
+    const planned = planArticleShotsV2(document, dependencies);
+    if (!planned.ok) throw new Error(JSON.stringify(planned.diagnostics));
+    const { payloadId, eventId, mediaReferenceId, plan } = planned.entries[0]!;
+    const shot = { payloadId, eventId, mediaReferenceId, ...plan.pin,
+      recordRange: plan.recordRange, frameRate: plan.frameRate,
+      frameCount: plan.recordRange.endFrame - plan.recordRange.startFrame };
+    const hash = "sha256:" + "a".repeat(64);
+    dependencies.articleFrameDelivery = {
+      inventoryHash: hash, baseDependenciesHash: hash, documentBytesHash: hash,
+      width: dependencies.timeline.width, height: dependencies.timeline.height, shots: [shot],
+    };
+    const bound = compileTimelineV2(document, dependencies);
+    if (!bound.ok) throw new Error(JSON.stringify(bound.diagnostics));
+    expect(bound.report.status, JSON.stringify(bound.report.diagnostics)).toBe("ready");
+    expect(bound.manifest.events.find(event => event.eventId === eventId)?.articleFrameComposite)
+      .toEqual({ inventoryHash: hash, shot });
+    for (const bad of [{ ...shot, eventId: id(998) }, { ...shot, frameCount: shot.frameCount + 1 },
+      { ...shot, captureVersion: "other" }, { ...shot, recordRange: { ...shot.recordRange, startFrame: shot.recordRange.startFrame + 1 } }]) {
+      dependencies.articleFrameDelivery.shots = [bad];
+      const refused = compileTimelineV2(document, dependencies);
+      if (!refused.ok) throw new Error(JSON.stringify(refused.diagnostics));
+      expect(refused.report.status).toBe("blocked");
+      expect(refused.manifest.events.some(event => event.articleFrameComposite)).toBe(false);
+      expect(refused.report.diagnostics.some(item => /differs from its exact capture or recorded shot/u.test(item.message))).toBe(true);
+    }
+    dependencies.articleFrameDelivery.shots = [shot, shot];
+    const duplicate = compileTimelineV2(document, dependencies);
+    if (!duplicate.ok) throw new Error(JSON.stringify(duplicate.diagnostics));
+    expect(duplicate.manifest.events.some(event => event.articleFrameComposite)).toBe(false);
+  });
+
   it("builds a single unpadded shot over its narration with the saved cues", () => {
     const result = compilePage("ready");
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
