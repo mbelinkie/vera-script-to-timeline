@@ -668,7 +668,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     } else if (trigger) {
       close(false);
     } else {
-      const choice = open && event.target.closest?.("[data-menu-pop] [data-z51-action]");
+      const choice = open && (event.target.closest?.("[data-menu-pop] [role=menuitem]") ??
+        event.target.closest?.("[data-menu-pop] [role=menuitemcheckbox]"));
       if (choice && inside(choice)) void pick(choice, keyboard);
     }
     endPointer();
