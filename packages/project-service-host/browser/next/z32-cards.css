@@ -201,3 +201,7 @@
 #z20-script [data-z32-kind="wall-of-text"]:is(:hover, :focus-within)::after,
 #z20-script [data-z32-kind]:has([data-holdin]:not([data-z32-unwired]):is(:hover, :focus))::after,
 #z20-script [data-z32-kind]:has(.z32-page-capture:is(:hover, :focus-within))::after { display: none; }
+
+.article-shot-player { width: min(90vw, 960px); max-height: 90vh; color: #eef1f7; background: #202733; border: 1px solid #758298; border-radius: 8px; }
+.article-shot-player canvas { display: block; width: 100%; height: auto; }
+.article-shot-player button { margin: 8px 8px 0 0; }

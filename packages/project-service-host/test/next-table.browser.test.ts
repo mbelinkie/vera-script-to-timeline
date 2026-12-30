@@ -67,11 +67,11 @@ it("opens the exact saved Table card by mouse or keyboard, not another occurrenc
     await expect.poll(() => at(page, "title").inputValue()).toBe("Table 2");
     await page.keyboard.press("Escape");
     const unsupported = page.locator(`[data-z33-card="${unsupportedId}"]`);
-    expect(await unsupported.getAttribute("data-z33-unwired")).toBe("");
+    expect(await unsupported.getAttribute("data-z33-note")).toBe("This graphic has no fields to edit.");
     await unsupported.click();
     await unsupported.press("Enter");
     expect(await page.locator(`${panel}, [data-z72-panel]`).count()).toBe(0);
-    expect(await unsupported.getAttribute("data-z33-unwired")).toBe("");
+    expect(await unsupported.getAttribute("data-z33-note")).toBe("This graphic has no fields to edit.");
     await s.h.addResearcher();
     for (const role of ["viewer", "researcher"]) {
       const reader = await s.open(role);
