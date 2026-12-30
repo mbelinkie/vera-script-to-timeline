@@ -397,48 +397,12 @@
       ]
     },
     {
-      "id": "header.research",
-      "area": "header-navigation",
-      "control": "Switch to Research",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2460",
-      "sites": [
-        "z10-header.js#renderHeader"
-      ]
-    },
-    {
       "id": "header.toolbar.build",
       "area": "script-toolbar",
       "control": "Build",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/70",
       "sites": [
         "z11-row2.js#renderRow2"
-      ]
-    },
-    {
-      "id": "stash.attachment-preview-thumb",
-      "area": "library",
-      "control": "Open a note's attached footage from its picture",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.attachment-preview-title",
-      "area": "library",
-      "control": "Open a note's attached footage from its title",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.clip-open",
-      "area": "library",
-      "control": "Open a Stash clip from its picture or title",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2430",
-      "sites": [
-        "z44-stash.js#z44Inert"
       ]
     },
     {
@@ -511,15 +475,6 @@
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2432",
       "sites": [
         "project-settings-sections.js#loadRoster"
-      ]
-    },
-    {
-      "id": "script.card.graphic.open",
-      "area": "cards-clips",
-      "control": "Open a placed Quote Box or other graphic card",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2461",
-      "sites": [
-        "z33-graphics.js#createGraphicCard"
       ]
     },
     {
@@ -646,15 +601,6 @@
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
       "sites": [
         "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "script.picker.open-research",
-      "area": "cards-clips",
-      "control": "Open in VERA Research, in the Add visual picker",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2460",
-      "sites": [
-        "z51-library-picker.js#refresh"
       ]
     }
   ],

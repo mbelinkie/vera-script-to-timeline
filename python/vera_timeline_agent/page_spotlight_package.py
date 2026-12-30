@@ -108,6 +108,23 @@ def check_page_spotlights(
         payload_id = event["provenance"].get("payloadId")
         payload = payloads.get(payload_id or "", {})
         visual = event["kind"] in {"primary_visual", "overlay_visual"}
+        # Article frames supersede the old masks without deleting the authored cues
+        # or their frozen revision. Validate the revision but do not draw it again.
+        if (
+            visual
+            and payload.get("articlePresentation")
+            and "articleFrameComposite" in event
+        ):
+            require(
+                not is_spotlight_event(event), "article must not repeat legacy masks"
+            )
+            if payload.get("pageCues"):
+                require(
+                    payload_id in inputs, "article has no retained highlight revision"
+                )
+                checked_revision(inputs[payload_id]["revision"], payload["source"])
+                shown.append(payload_id)
+            continue
         # The PDF route draws its own masks.
         cues = payload.get("pageCues") if "ordinaryPdfComposite" not in event else None
         label = f"visual event {event['eventId']}"
