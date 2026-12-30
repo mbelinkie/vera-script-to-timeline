@@ -28,7 +28,7 @@ import * as Y from "yjs";
 import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
 
 import {
-  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
+  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, staleJoinUndo, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -592,8 +592,12 @@ export class ProjectCollaborationService {
     if (update.byteLength > this.maxUpdateBytes) throw new CollaborationError("update_too_large");
     let clients: number[];
     const inserted: Y.ID[] = [];
+    let deleted: ReturnType<typeof Y.createDeleteSet>;
     try {
-      const { structs, ds } = Y.decodeUpdate(update);
+      const decoded = Y.decodeUpdate(update);
+      if (lostAppendAnchor(room.doc, decoded) || staleJoinUndo(room.doc, decoded)) throw new CollaborationError("update_refused");
+      const { structs, ds } = decoded;
+      deleted = ds;
       clients = [...new Set(structs.map((struct) => struct.id.client))];
       if (ds.clients.size) for (const struct of structs) {
         if (struct instanceof Y.Item && struct.content instanceof Y.ContentString &&
@@ -620,7 +624,7 @@ export class ProjectCollaborationService {
     try {
       Y.applyUpdate(room.doc, update, "client");
       if (changed && inserted.length) room.doc.transact(() => {
-        for (const id of inserted) discardRepeatedJoin(room.doc, previousDocument, id);
+        for (const id of inserted) discardRepeatedJoin(room.doc, previousDocument, id, deleted);
       }, "join_correction");
     } catch {
       throw new CollaborationError("update_refused");
@@ -632,6 +636,14 @@ export class ProjectCollaborationService {
     // The transaction/serial error path discards the mutated room cache.
     let cueChange: boolean;
     const nextDocument = readRoot(room.doc).document;
+    // A stale Undo or Redo can delete a row just moved to Stash by a peer.
+    // Reject the merge before it poisons the live head and blocks every save.
+    const script = nextDocument as unknown as ScriptDocumentV2;
+    if (script?.stashOutline?.length) {
+      const saved = new Set(script.stash?.flatMap(bundle => bundle.rows.map(row => row.id)));
+      if (script.stashOutline.some(entry => !saved.has(entry.rowId) ||
+          (entry.parentRowId !== null && !saved.has(entry.parentRowId)))) throw new CollaborationError("update_refused");
+    }
     try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, nextDocument); }
     catch { throw new CollaborationError("update_refused"); }
     if (producer && !sameJson(withoutLiveFields(previousDocument), withoutLiveFields(nextDocument))) {

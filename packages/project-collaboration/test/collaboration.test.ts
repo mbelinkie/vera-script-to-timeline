@@ -412,6 +412,122 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#2501 refuses a stale Undo merged over a saved Stash move before it can orphan the outline", async () => {
+    const h = await harness(["keep writing"]);
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      const row = narrationRow("new row");
+      a.change(root => { (root.document as unknown as ScriptDocumentV2).activeDraft.blocks.push(row); });
+      await settle(la, lb);
+      la.drop();
+      editRow(b, row.id, text => text + " by B");
+      await settle(lb);
+      const doc = documentOf(b);
+      const move = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+        { kind: "stash_rows", rowIds: [row.id], bundleId: randomUUID() });
+      expect(move.ok, JSON.stringify(move.diagnostics)).toBe(true);
+      b.change(root => { root.document = move.document as unknown as JsonObject; });
+      await settle(lb);
+      a.undo();
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      expect(a.retainedRestoreDrafts.at(-1)?.reason).toBe("update_refused");
+      const rejoined = await link(h.hub, h.projectId, h.owner, a);
+      await settle(rejoined, lb);
+      editRow(a, h.rowIds[0]!, text => text + " A");
+      await settle(rejoined, lb);
+      editRow(b, h.rowIds[0]!, text => text + " B");
+      await settle(rejoined, lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.stashOutline).toMatchObject([{ rowId: row.id }]);
+        expect(current.stash?.flatMap(bundle => bundle.rows)).toMatchObject([{ id: row.id, text: "new row by B" }]);
+        expect(current.activeDraft.blocks[1]).toMatchObject({ id: h.rowIds[0], text: "keep writing A B" });
+      }
+    } finally { await h.hub.close(); }
+  });
+
+  it("#2501 preserves revisions made between two joins of the same rows", async () => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      lb.drop();
+      for (const writer of [a, b]) {
+        const doc = documentOf(writer);
+        const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0,
+          { kind: "join_rows", rowId: source, direction: "previous", words: null });
+        expect(result.ok).toBe(true);
+        writer.change(root => { root.document = result.document as unknown as JsonObject; });
+      }
+      await settle(la);
+      editRow(a, target, text => text.replace("second", "revised"));
+      await settle(la);
+      await settle(la, await link(h.hub, h.projectId, h.editor, b));
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row\nrevised paragraph" }]);
+      }
+      expect([a.state, b.state]).toEqual(["synced", "synced"]);
+    } finally { await h.hub.close(); }
+  });
+
+  it.each(["", " five"])("#2501 refuses an append delivered after the server committed a split (later keys: %s)", async later => {
+    const h = await harness(["one two three"]);
+    const row = h.rowIds[0]!, tail = randomUUID();
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      const send = la.connection.receive.bind(la.connection);
+      const held: Uint8Array[] = [];
+      vi.spyOn(la.connection, "receive").mockImplementation(bytes => { held.push(bytes); });
+      editRow(a, row, text => text + " four");
+      await settle(la);
+      const doc = documentOf(b);
+      const split = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: row,
+        newRowId: tail, at: { beforeTokenId: narrationOf(b, row).tokens[1]!.id } });
+      expect(split.ok).toBe(true);
+      b.change(root => { root.document = split.document as unknown as JsonObject; });
+      await settle(lb);
+      expect(held.some(bytes => decodeMessage(bytes)?.type === "clientUpdate")).toBe(true);
+      if (later) editRow(a, row, text => text + later);
+      held.forEach(send);
+      await settle(la, lb);
+      const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
+      expect(saved.activeDraft.blocks.filter(block => block.type === "narration"))
+        .toMatchObject([{ id: row, text: "one" }, { id: tail, text: "two three" }]);
+      const draft = a.retainedRestoreDrafts.at(-1);
+      expect(draft?.reason).toBe("update_refused");
+      const original = draft?.root.document as unknown as ScriptDocumentV2;
+      expect(original.activeDraft.blocks.find(block => block.id === row)).toMatchObject({ text: "one two three four" + later });
+    } finally { await h.hub.close(); }
+  });
+
+  it("#2501 merges an offline append after removal of punctuation", async () => {
+    const h = await harness(["one two."]);
+    const row = h.rowIds[0]!;
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      la.drop();
+      editRow(a, row, text => text + " Three.");
+      editRow(b, row, text => text.slice(0, -1));
+      await settle(lb);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      expect(rowText(b, row)).toBe("one two Three.");
+      expect(rowText(a, row)).toBe("one two Three.");
+      expect(a.retainedRestoreDrafts).toEqual([]);
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 joins the same rows concurrently just once, including after reopening", async () => {
     // Identical paragraphs are intentional. Only the second move of the same words is redundant.
     const h = await harness(["again here", "again here"]);

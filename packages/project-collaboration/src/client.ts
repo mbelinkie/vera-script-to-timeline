@@ -4,7 +4,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, guardJoinUndo, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -70,28 +70,6 @@ function base64ToBytes(text: string): Uint8Array {
 }
 
 /**
- * A split copies the tail to another Y.Text and deletes its old characters.
- * An offline append still names that last character. Yjs would silently put
- * it at the shortened row's end. Keep it for copying if its anchor was lost.
- * Whole-row removals already have their own per-row recovery.
- */
-function lostAppendAnchor(doc: Y.Doc, update: Uint8Array, incoming?: ReturnType<typeof Y.createDeleteSet>): boolean {
-  const { structs, ds } = Y.decodeUpdate(update);
-  return structs.some(item => {
-    if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
-        item.rightOrigin || Y.isDeleted(ds, item.id) || Y.isDeleted(ds, item.origin) ||
-        item.origin.clock >= Y.getState(doc.store, item.origin.client)) return false;
-    if (!incoming && item.id.clock < Y.getState(doc.store, item.id.client)) return false;
-    const anchor = Y.getItem(doc.store, item.origin);
-    if (!(anchor instanceof Y.Item) || !(anchor.parent instanceof Y.Text)) return false;
-    const text = anchor.parent, row = text.parent;
-    if (!(row instanceof Y.Map) || row.get("type") !== "narration" || row.get("text") !== text ||
-        !text._item || text._item.deleted) return false;
-    return incoming ? Y.isDeleted(incoming, item.origin) && !Y.isDeleted(incoming, text._item.id) : anchor.deleted;
-  });
-}
-
-/**
  * One person's copy of a project's shared document. Offline edits merge on
  * reconnect within the same Restore generation.
  */
@@ -114,6 +92,8 @@ export class CollaborationClient {
   private draftReadState: RestoreDraftReadState = "idle";
   /** A waiter belongs to this live document, not its replacement after retention. */
   private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
+  private standaloneUndo: number | undefined;
+  private deferredSplit: Uint8Array | undefined;
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
   private refusedByLock = 0;
@@ -304,7 +284,7 @@ export class CollaborationClient {
    * checkpoint was restored since: those edits have no place in this document.
    */
   adopt({ update, restoreRevision }: { update: Uint8Array; restoreRevision: number }): boolean {
-    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision || lostAppendAnchor(this.doc, update)) return false;
+    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision || lostAppendAnchor(this.doc, Y.decodeUpdate(update))) return false;
     Y.applyUpdate(this.doc, update, this.earlierOrigin);
     return true;
   }
@@ -353,6 +333,7 @@ export class CollaborationClient {
   detached(): void {
     if (!this.transport) return;
     this.transport = undefined;
+    this.deferredSplit = undefined;
     this.handshaken = false;
     this.lockAsked = this.finishing = false;
     this.batch = [];
@@ -408,6 +389,11 @@ export class CollaborationClient {
     if (this.destroyed) return;
     this.pendingDraft = undefined;
     if (this.pendingDraftMissedRestore) this.keptOfflineDraft = true;
+    this.reloadAcceptedHead();
+  }
+
+  private reloadAcceptedHead(): void {
+    this.standaloneUndo = undefined;
     this.failure = undefined;
     this.resend = false;
     this.loaded = false;
@@ -463,13 +449,24 @@ export class CollaborationClient {
         this.undoManager.clear();
         this.restoreRevision = revision;
       }
-      if (!this.handshaken && this.batch.length) {
-        const incoming = Y.decodeUpdate(message.update).ds;
-        if (this.batch.some(update => lostAppendAnchor(this.doc, update, incoming))) {
-          // Retain the original wording before the remote split can change it.
-          this.retainRestoreDraft("update_refused");
-          this.notify();
-          return;
+      if (this.deferredSplit) {
+        this.deferredSplit = Y.mergeUpdates([this.deferredSplit, message.update]);
+        return;
+      }
+      if (this.hasUnsyncedChanges) {
+        const incoming = Y.decodeUpdate(message.update);
+        if (incoming.ds.clients.size && incoming.structs.some(item => item instanceof Y.Item && (item.parent as unknown) === "vera-splits")) {
+          const pending = this.handshaken ? this.unsentUpdate() : undefined;
+          if (pending && lostAppendAnchor(this.doc, Y.decodeUpdate(pending.update), incoming)) {
+            // Keep typing on the original line until the server decides. A
+            // refusal must retain even keys typed while its reply was in flight.
+            this.deferredSplit = message.update;
+            return;
+          } else if (!this.handshaken && this.batch.some(update => lostAppendAnchor(this.doc, Y.decodeUpdate(update), incoming))) {
+            this.retainRestoreDraft("update_refused");
+            this.notify();
+            return;
+          }
         }
       }
       Y.applyUpdate(this.doc, message.update, REMOTE);
@@ -481,6 +478,10 @@ export class CollaborationClient {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, message.update, REMOTE);
     } else if (message.type === "status") {
       this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);
+      if (!this.hasUnsyncedChanges && this.deferredSplit) {
+        Y.applyUpdate(this.doc, this.deferredSplit, REMOTE);
+        this.deferredSplit = undefined;
+      }
       if (this.status && message.body.status.liveSequence < this.status.liveSequence) return;
       this.status = message.body.status;
       this.acceptedEdit = message.body.acceptedEdit;
@@ -493,6 +494,12 @@ export class CollaborationClient {
       if (message.body.code === "restore_epoch_mismatch") this.retainRestoreDraft();
       // Sending it again after an unlock would surprise everyone, so it is only kept to copy.
       else if (message.body.code === "script_locked") this.retainRestoreDraft("script_locked");
+      else if (message.body.code === "update_refused" && message.body.seq === this.standaloneUndo &&
+          this.localSeq === this.standaloneUndo) {
+        // Only the rejected Undo was pending. No new writing needs a copy prompt.
+        this.syncGeneration.refusal = "update_refused";
+        this.reloadAcceptedHead();
+      }
       else if (message.body.code === "update_refused") {
         // A rejected Yjs update cannot be removed from the local document or
         // safely included in a later diff. Keep the unaccepted draft (including
@@ -546,6 +553,18 @@ export class CollaborationClient {
     this.resend = false;
     this.sendUpdate(Y.encodeStateAsUpdate(this.doc, base64ToBytes(this.status.stateVector)));
     this.notify();
+  }
+
+  /** The Undo and its guard must travel in the same microtask batch. */
+  undoJoin(rowId: string, text: string): boolean {
+    if (this.pendingDraft) return false;
+    const standalone = !this.hasUnsyncedChanges;
+    this.sendBatch();
+    if (!this.undoManager.undo()) return false;
+    guardJoinUndo(this.doc, rowId, text);
+    if (standalone) this.standaloneUndo = this.localSeq;
+    this.sendBatch();
+    return true;
   }
 
   undo(): void { if (!this.pendingDraft) this.undoManager.undo(); }
