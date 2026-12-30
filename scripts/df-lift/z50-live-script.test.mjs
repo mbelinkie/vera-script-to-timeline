@@ -284,6 +284,25 @@ test("a Stash command refuses a changed saved branch or lost edit access during 
   }
 });
 
+test("#2269 a stale manual checklist revision cannot overwrite a peer's completion", async () => {
+  const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "note", {
+    stashChecklist: { completed: false, manualRevision: 1 },
+  })], supportingItems: [] }], stashOutline: [{ rowId: "saved", kind: "note", sectionId: null, parentRowId: null }] };
+  const shared = structuredClone(original);
+  shared.stash[0].rows[0].stashChecklist = { completed: false, manualRevision: 3 };
+  let requests = 0, commits = 0;
+  const live = { document: () => shared, state: () => ({ writable: true, revision: 3, digest: "d", save: "saved", message: "" }),
+    labels: () => [], acknowledged: async () => true, commit() { commits++; return true; } };
+  const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+    request: async () => { requests++; throw Error("Stale completion must not reach authoring"); } });
+  const result = await writer.stashCommand(() => ({ kind: "set_stash_completion", rowId: "saved", completed: true }),
+    "Complete Stash note", null, original);
+  assert.equal(result.ok, false);
+  assert.equal(requests, 0);
+  assert.equal(commits, 0);
+  assert.deepEqual(shared.stash[0].rows[0].stashChecklist, { completed: false, manualRevision: 3 });
+});
+
 test("a proven comment receipt records exactly one external history step, even before readback", async () => {
   const document = script(row("a", "unchanged"));
   const at = { document, revision: 1, digest: sha("a") };
