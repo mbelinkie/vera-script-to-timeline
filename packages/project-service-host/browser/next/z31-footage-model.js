@@ -3,6 +3,7 @@ import { z20Blocks } from "./z20-model.js";
 import { spokenBoundary } from "./narration-data.js";
 import { projectReturnCards } from "./z35-data.js";
 import { hasApproximateTimes } from "./approximate-times.js";
+import { plainResearchCard } from "../plain-research-card.js";
 
 const identity = value => typeof value === "string" && value.length > 0;
 const text = value => typeof value === "string" ? value.trim() : "";
@@ -112,17 +113,20 @@ export function footageOccurrences(document, commentCounts = new Map(), localFil
     const selected = selectedRange(payload, pin, binding, range);
     const fileId = kind === "visual_only" && localVideoId({ payload, researchClip: pin, frameBinding: binding });
     const localVideo = fileId && localFiles?.file(fileId);
-    const sourceTitle = text(pin?.video?.title) || text(payload.source?.description) || "Footage";
+    const plain = plainResearchCard(pin);
+    const sourceTitle = plain?.title || text(pin?.video?.title) || text(payload.source?.description) || "Footage";
     const displayName = text(payload.displayName);
     const title = displayName || sourceTitle;
     const isLocalVideo = localVideo?.kind === "video";
-    const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || (isLocalVideo ? title : sourceTitle);
+    const transcript = plain ? plain.words :
+      text(pin?.englishText) || text(pin?.loggedSelection?.text) || (isLocalVideo ? title : sourceTitle);
     const comments = footageCommentAnchorId({ kind, placementId: id, payloadId: payload.payloadId })
       ? commentCounts.get(key) : 0;
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
       kind, cue, ordinal, cutaway, title, ...(displayName && !isLocalVideo ? { sourceTitle } : {}),
       displayName, transcript, selected, clipKey: clipKey(pin),
+      ...(plain ? { plain } : {}),
       selectedSeconds: isLocalVideo ? localVideoSeconds(localVideo, selected) : selectedSeconds(selected, pin, binding),
       ...(isLocalVideo ? { localVideoId: fileId, hasLocalPicture: localVideo.hasPicture } : {}),
       needSeconds: kind === "primary" ? needSeconds(row, id, blocks) : null,

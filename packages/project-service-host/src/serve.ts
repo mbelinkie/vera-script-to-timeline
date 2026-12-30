@@ -664,7 +664,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
-      Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
+      Boolean(accountResearchCatalog), speech, readSavedHead,
       principal => requestService.listUnread(principal),
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
