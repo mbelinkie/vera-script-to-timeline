@@ -71,6 +71,8 @@ export interface CommentAttachmentV2 {
   quotedText: string | null;
   /** Replay-derived provenance for a single document edit, not an auto-repair hint. */
   orphanedByDocumentOperationId?: string;
+  /** An explicit shot replacement can be reversed by restoring this exact occurrence. */
+  replacedShotPayloadId?: string;
   /** Replay-only evidence of uninterrupted ownership of the exact text in Stash. */
   parkedStashRangeV1?: { rowId: string; raw: string; sourceTokens?: CommentTextRangeV2["tokens"] };
   /** Exact return proof awaiting capture in the corresponding live save. */
@@ -100,6 +102,7 @@ export interface ReattachmentHistoryV2 {
 type Attribution = { id: string; actorId: string };
 type Anchored = { anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 };
 type MessageInput = { messageId: string; body: string; mentionActorIds: string[] };
+export type ReplacedShotV2 = { blockId: string; slotId: string; payloadId: string };
 export type CommentOperationV2 = Attribution & (
   /** An omitted type is ordinary, which is how every comment saved before types existed reads. */
   | ({ kind: "create"; threadId: string; type?: CommentTypeV2 } & Anchored & MessageInput)
@@ -115,7 +118,7 @@ export type CommentOperationV2 = Attribution & (
     targetLabel?: string } & Anchored)
   | { kind: "reattach_history"; threadId: string; originalOperationId: string; direction: "undo" | "redo" }
   | { kind: "complete_stash_return"; threadId: string; anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 }
-  | { kind: "replace_document"; document: ScriptDocumentV2; stashReturnV1?: true;
+  | { kind: "replace_document"; document: ScriptDocumentV2; replacedShot?: ReplacedShotV2; stashReturnV1?: true;
       stashNoteReturnsV1?: string[]; liveStashParkThreadsV1?: string[];
       stashWordPlacementsV2?: StashWordPlacementV2[]; reversibleStashCopyIdsV2?: string[] }
   | { kind: "undo_document"; document: ScriptDocumentV2; undoOfOperationId: string }
@@ -219,6 +222,7 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
   if (!names) throw new Error("Unsupported comment operation.");
   const capture = (op.kind === "create" || op.kind === "reattach" || op.kind === "complete_stash_return") && Object.hasOwn(op, "anchorCapture");
   const typed = op.kind === "create" && Object.hasOwn(op, "type");
+  const replacement = op.kind === "replace_document" && Object.hasOwn(op, "replacedShot");
   if (typed && !isCommentTypeV2(op.type)) throw new Error("Unsupported comment type.");
   const stashReturn = op.kind === "replace_document" && Object.hasOwn(op, "stashReturnV1");
   if (stashReturn && op.stashReturnV1 !== true) throw new Error("Invalid Stash return mode.");
@@ -258,11 +262,16 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
   const history = op.kind === "reattach" && Object.hasOwn(op, "reattachHistory");
   const label = op.kind === "reattach" && Object.hasOwn(op, "targetLabel");
   fields(op, names + (capture ? " anchorCapture" : "") + (typed ? " type" : "") +
-    (history ? " reattachHistory" : "") + (label ? " targetLabel" : "") + (stashReturn ? " stashReturnV1" : "") +
+    (replacement ? " replacedShot" : "") + (history ? " reattachHistory" : "") + (label ? " targetLabel" : "") + (stashReturn ? " stashReturnV1" : "") +
     (stashNoteReturns ? " stashNoteReturnsV1" : "") + (liveStashParks ? " liveStashParkThreadsV1" : "") +
     (placements ? " stashWordPlacementsV2" : "") + (reversibleCopies ? " reversibleStashCopyIdsV2" : ""));
   if (label && (!nonempty(op.targetLabel) || op.targetLabel.length > MAX_COMMENT_TARGET_LABEL_UNITS)) {
     throw new Error("Invalid reattachment target label.");
+  }
+  if (replacement) {
+    const shot = record(op.replacedShot);
+    fields(shot, "blockId slotId payloadId");
+    if (![shot.blockId, shot.slotId, shot.payloadId].every(nonempty)) throw new Error("Invalid replaced shot.");
   }
   if (history) {
     const proof = record(op.reattachHistory);
@@ -270,11 +279,14 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
     for (const target of [proof.before, proof.after]) {
       const value = record(target);
       const anchor = anchorInput(value.anchor);
+      const replaced = Object.hasOwn(value, "replacedShotPayloadId");
       fields(value, "anchor status tokens quotedText" +
         (Object.hasOwn(value, "anchorCapture") ? " anchorCapture" : "") +
-        (Object.hasOwn(value, "orphanedByDocumentOperationId") ? " orphanedByDocumentOperationId" : ""));
+        (Object.hasOwn(value, "orphanedByDocumentOperationId") ? " orphanedByDocumentOperationId" : "") +
+        (replaced ? " replacedShotPayloadId" : ""));
       if ((value.status !== "attached" && value.status !== "stale") || !Array.isArray(value.tokens) ||
           value.quotedText !== null && typeof value.quotedText !== "string" ||
+          replaced && (value.status !== "stale" || anchor.kind !== "card" || !nonempty(value.replacedShotPayloadId)) ||
           Object.hasOwn(value, "orphanedByDocumentOperationId") && !nonempty(value.orphanedByDocumentOperationId))
         throw new Error("Invalid reattachment history evidence.");
       for (const item of value.tokens) {
@@ -821,6 +833,8 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           undoRevision !== beforeRevision + 1) throw new Error("Undo document is not the verified pre-edit image.");
       }
       next.document = document;
+      const newRows = new Map(document.activeDraft.blocks.map(row => [row.id, row]));
+      const replacedShot = op.kind === "replace_document" ? op.replacedShot : undefined;
       for (const thread of next.threads) {
         const saved = thread.attachment;
         if (saved.pendingStashReturnV1) {
@@ -873,6 +887,16 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           continue;
         }
         if (thread.attachment.status === "stale") {
+          const { anchor, replacedShotPayloadId } = thread.attachment;
+          if (anchor.kind === "card" && replacedShotPayloadId) {
+            const row = newRows.get(anchor.blockId);
+            const shot = row?.type === "narration" && row.primaryVisualSequence?.slots.find(slot => slot.id === anchor.cardId);
+            if (shot && shot.kind === "content" && shot.payload.kind === "visual" &&
+                shot.payload.researchClip && shot.payload.payloadId === replacedShotPayloadId) {
+              const restored = attachment(document, anchor);
+              if (restored) thread.attachment = restored;
+            }
+          }
           if (op.kind === "undo_document" && thread.attachment.orphanedByDocumentOperationId === op.undoOfOperationId) {
             const restored = attachment(document, thread.attachment.anchor);
             if (restored && sameAuthoringJsonV2(restored.tokens, thread.attachment.tokens) &&
@@ -917,6 +941,9 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           if (op.kind === "replace_document") {
             thread.attachment.orphanedByDocumentOperationId = op.id;
             parkStashRange(state.document, document, thread.attachment);
+          }
+          if (anchor.kind === "card" && replacedShot?.blockId === anchor.blockId && replacedShot.slotId === anchor.cardId) {
+            thread.attachment.replacedShotPayloadId = replacedShot.payloadId;
           }
         }
         else thread.attachment.quotedText = current.quotedText;

@@ -1,4 +1,4 @@
-import { createPresenterImageAccess } from "./presenter-image-settings.js";
+import { createPresenterImage } from "./presenter-image.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
 import { createSpellcheckSettings } from "./spellcheck-settings-model.js";
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
@@ -171,6 +171,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     return Response.json(view);
   };
   const settings = {
+    presenterImage: createPresenterImage(access),
     dictionary: createSpellcheckSettings(access, onDictionaryChanged),
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),
@@ -271,7 +272,6 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     resolveCheck,
     quoteTemplateLabel,
     get quoteChoices() { return quoteChoices; },
-    presenterImage: createPresenterImageAccess(access),
     get role() { return access.role; },
     get writable() { return access.role === "producer"; },
     get canManageMembers() { return canManageMembers(); },

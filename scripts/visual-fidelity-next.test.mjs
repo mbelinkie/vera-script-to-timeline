@@ -822,10 +822,10 @@ test("Z33 capture setup shows the row's \u22ef without another card's note, and 
           <div data-z20-mount="left" style="width:300px">Rain gathers along the window</div>
           <div data-z20-mount="right">
             <div data-z32-kind="still" data-slot="still" data-next-card-order="0" role="button" tabindex="0" style="${card}">Still</div>
-            <div data-z33-card="${cardId}" data-z33-kind="overlay" data-z33-unwired data-slot="${cardId}" data-next-card-order="1" role="button" tabindex="0" onclick="document.body.dataset.opened = 'lower third'" style="${card}">Graphic${
+            <div data-z33-card="${cardId}" data-z33-kind="overlay" data-z33-note="You can view this graphic but not edit it." data-slot="${cardId}" data-next-card-order="1" role="button" tabindex="0" onclick="document.body.dataset.opened = 'lower third'" style="${card}">Graphic${
               state === "default" ? '<button data-vmore="x" data-z33-unwired tabindex="0">more</button>' : ""}</div>
           </div></div><div style="height:3000px"></div></div>`);
-      const notes = () => page.evaluate(() => [...document.querySelectorAll("[data-z32-kind], [data-z33-unwired]")]
+      const notes = () => page.evaluate(() => [...document.querySelectorAll("[data-z32-kind], [data-z33-note], [data-z33-unwired]")]
         .filter(el => getComputedStyle(el, "::after").display !== "none").map(el => el.getAttribute("data-slot") ?? "more"));
       // The seeded state plan and the gate each replay the setup once.
       for (let replay = 0; replay < 2; replay += 1) {

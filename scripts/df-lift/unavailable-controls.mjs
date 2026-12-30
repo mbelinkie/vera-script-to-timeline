@@ -72,7 +72,6 @@ const messageSites = new Map([
   ["z70-dark-panel.js#button", ["Not available yet"]],
   ["z41-library-footage.js#renderFootageCard", ["Preview and dragging are not available yet."]],
   ["z41-library-footage.js#render", ["Preview is not available yet."]],
-  ["z51-library-picker.js#refresh", ["Not available yet in this view"]],
   ["youtube-presentation-editor.js#render", ["Creating and saving geometry is not available yet.", "Geometry and timing editing is not available yet."]],
 ]);
 
