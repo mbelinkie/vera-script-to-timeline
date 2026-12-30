@@ -4,7 +4,7 @@ import { createZ32Card } from "./z32-card-renderer.js";
 import { pagePayload, mountPageCapture } from "./z32-page-capture.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 
-export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor", edits) {
+export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor", edits, frame) {
   const rows = z32Rows(savedDocument);
   const expected = new Map(rows.map(row => [row.id, row]));
   if (root.id !== "z20-script" || root.querySelector("[data-z32-occurrence]")) {
@@ -54,7 +54,7 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
       insertCard(right, savedDocument, "z32", card.occurrenceId, element);
       const payload = pagePayload(savedDocument, card);
       if (payload && (payload.source.kind !== "unresolved_visual" || writable))
-        pageDisposers.push(mountPageCapture(element, payload, writable ? edits ?? null : null, card));
+        pageDisposers.push(mountPageCapture(element, payload, writable ? edits ?? null : null, card, frame));
     }
   } catch (error) {
     dispose();
