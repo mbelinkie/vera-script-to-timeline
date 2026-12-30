@@ -909,7 +909,7 @@ it("durably duplicates narrated YouTube cues only through server-generated Extra
   expect(cues.frames[0]!.id).not.toBe(original.narration!.frames[0]!.id);
   expect(cues.groups[0]!.on).toEqual(anchor);
   expect(cues.groups[0]!.id).not.toBe(original.narration!.groups[0]!.id);
-  expect(cues.groups[0]!.boxes[0]!.id).not.toBe(original.narration!.groups[0]!.boxes[0]!.id);
+  expect(cues.groups[0]!.boxes[0].id).not.toBe(original.narration!.groups[0]!.boxes[0].id);
 });
 
 it("restores the final legacy source cue on a narrated placement only through verified gesture history", async () => {

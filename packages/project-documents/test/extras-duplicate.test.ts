@@ -88,7 +88,7 @@ describe("Extras atomic duplicate-as-new", () => {
     expect(cues.groups[0]!.on).toEqual({ ...stale, blockId: fresh.id });
     expect(cues.frames[0]!.id).not.toBe(state.narration!.frames[0]!.id);
     expect(cues.groups[0]!.id).not.toBe(state.narration!.groups[0]!.id);
-    expect(cues.groups[0]!.boxes[0]!.id).not.toBe(state.narration!.groups[0]!.boxes[0]!.id);
+    expect(cues.groups[0]!.boxes[0].id).not.toBe(state.narration!.groups[0]!.boxes[0].id);
     expect(freshSlot.payload.youtubePresentation!.capture).toEqual(state.capture);
     expect(result.document.stash).toEqual(before.stash);
     expect(validateScriptDocumentV2(result.document).valid).toBe(true);

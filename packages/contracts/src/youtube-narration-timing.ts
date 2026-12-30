@@ -80,7 +80,7 @@ export function planYouTubeNarrationTiming(options: YouTubeNarrationTimingInput)
     frames: cues.frames.map((frame, index) => ({ id: frame.id, crop: { ...frame.crop }, outgoing: frame.outgoing,
       hold: { startSeconds: seconds(frames[index]!.startFrame), endSeconds: seconds(frames[index]!.endFrame) } })),
     groups: cues.groups.map((group, index) => ({ id: group.id, onSeconds: seconds(groups[index]!.onFrame),
-      ...(groups[index]!.offFrame !== undefined ? { offSeconds: seconds(groups[index]!.offFrame!) } : {}),
+      ...(groups[index]!.offFrame !== undefined ? { offSeconds: seconds(groups[index]!.offFrame) } : {}),
       boxes: group.boxes.map(box => ({ ...box })), fadeInSeconds: group.fadeInSeconds, fadeOutSeconds: group.fadeOutSeconds })),
   };
   try {

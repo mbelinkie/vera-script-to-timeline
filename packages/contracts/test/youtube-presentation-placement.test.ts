@@ -70,8 +70,8 @@ describe("narration-clock YouTube presentation intent", () => {
     for (const corrupt of [
       (next: YouTubePresentationV2) => { next.frames = presentation(920000).frames; },
       (next: YouTubePresentationV2) => { next.narration!.frames[0]!.crop.x = 1280; },
-      (next: YouTubePresentationV2) => { next.narration!.groups[0]!.boxes[0]!.x = 1250; },
-      (next: YouTubePresentationV2) => { next.narration!.groups[0]!.boxes[0]!.id = next.narration!.frames[0]!.id; },
+      (next: YouTubePresentationV2) => { next.narration!.groups[0]!.boxes[0].x = 1250; },
+      (next: YouTubePresentationV2) => { next.narration!.groups[0]!.boxes[0].id = next.narration!.frames[0]!.id; },
       (next: YouTubePresentationV2) => { next.narration!.frames[0]!.id = row.id; },
       (next: YouTubePresentationV2) => { Object.assign(next.narration!.frames[0]!.first, { affinity: "after" }); },
     ]) {

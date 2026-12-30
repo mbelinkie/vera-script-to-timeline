@@ -145,7 +145,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     narrationClock = { plan: null, frameRate: preview?.frameRate ?? null, editorResolution: null, staleIds: [] };
     if (candidate && validCandidate && owner.row.type === "narration" && owner.slot && preview?.documentId === head.document.id) {
       const row = owner.row;
-      const picture = preview.pictures.find(item => item.id === owner.slot!.id && item.rowId === row.id && item.payloadId === payloadId);
+      const picture = preview.pictures.find(item => item.id === owner.slot.id && item.rowId === row.id && item.payloadId === payloadId);
       const words = preview.rows.find(item => item.rowId === row.id);
       if (picture && words) {
         const coverage = youtubeNarrationCoverageV2(head.document, rowId, owner.slot.id, payloadId);
