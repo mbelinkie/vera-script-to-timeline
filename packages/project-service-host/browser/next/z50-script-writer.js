@@ -9,7 +9,7 @@ import { normalizeResearchStillPage } from "../research-still-panel.js";
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
-import { researchCaptureIntent, matchesResearchCapture } from "./z44-research-capture.js";
+import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "./z44-research-capture.js";
 import { footageCatalogCards } from "./z41-library-data.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
@@ -66,6 +66,7 @@ import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
 import { resolveExtraCueRestore, matchesExtraCueRestore } from "./z68-extras-model.js";
 import { renameFor, stashFor, removeGraphicOverlayFor } from "./z51-card-action-model.js";
+import { selectedDropPlacement } from "../visual-selection.js";
 import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
@@ -2722,6 +2723,29 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         });
       } catch (error) { return refuse(error.message || "Research capture refused."); }
       finally { if (audio) { audioPending = false; changed(); } }
+    },
+    /** Consume the exact frozen quote or still only after placement succeeds. */
+    placeStashedResearch(item, target, { current = () => true } = {}) {
+      const chosen = structuredClone(item), snapshot = structuredClone(target);
+      return run(async () => {
+        group = null;
+        const active = () => current() && read().writable && !blocked();
+        if (!active() || !await acknowledged()) return refuse("Finish saving before placing the Stash item.");
+        const prior = document, placement = selectedDropPlacement(prior, snapshot);
+        if (!placement || !["quote", "still"].includes(chosen?.kind) ||
+            !same(prior.stashResearchItems?.find(entry => entry.id === chosen.id), chosen))
+          return refuse("The saved item or selected words changed. Choose again.");
+        try {
+          const next = await applyDocument("/authoring/research-stash", { action: "place", timelineProjectId: projectId,
+            document: prior, expectedDocumentRevision: prior.rowEditRevision ?? 0, itemId: chosen.id, placement });
+          if (!active() || latest() !== prior || document !== prior || !matchesResearchStashPlacement(prior, next, chosen, placement))
+            return refuse("The returned placement did not match the saved Research item.");
+          const focus = { rowId: snapshot.rowId, offset: snapshot.startOffset };
+          commit({ document: prior, label: "Place Research item from Stash", focus: { selector: "#next-z11-row2 [data-undo]" }, reverseFocus: focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        } catch (error) { return refuse(error.message || "Research placement refused."); }
+      });
     },
     /** #961, #2444: slow audio preparation never occupies the authoring queue. */
     async placeAudio(source, target, { confirmed = false, current = () => true } = {}) {

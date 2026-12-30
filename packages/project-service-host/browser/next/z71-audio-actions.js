@@ -92,6 +92,35 @@ export function mountAudioActions(ctx) {
     parent.append(b);
     stashButtons.add(b);
   }
+  function stashVisualButton(node, itemId) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "Place on selected words";
+    b.setAttribute("data-z44-place-research", "");
+    let captured = null;
+    b.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      captured = readSelection(root, document.getSelection())?.target;
+      event.preventDefault(); event.stopPropagation();
+    }, options);
+    b.addEventListener("click", async event => {
+      event.preventDefault(); event.stopPropagation();
+      const raw = captured ?? readSelection(root, document.getSelection())?.target;
+      captured = null;
+      if (b.disabled || !b.isConnected || !current()) return;
+      const item = edits.state()?.document.stashResearchItems?.find(entry => entry.id === itemId);
+      if (!item || !["quote", "still"].includes(item.kind) || !raw) {
+        status.textContent = "Select words in the script first."; node.after(status); return;
+      }
+      b.disabled = true;
+      try {
+        const target = await edits.captureSelection(raw);
+        if (!target || !b.isConnected || !current()) return;
+        await edits.placeStashedResearch(item, target, { current: () => b.isConnected && current() });
+      } finally { if (b.isConnected && current()) b.disabled = false; }
+    }, options);
+    node.append(b); buttons.set(node, b);
+  }
   function refresh() {
     if (!current()) return;
     for (const node of frame.querySelectorAll("[data-z41-card]")) {
@@ -108,6 +137,9 @@ export function mountAudioActions(ctx) {
         const item = edits.state()?.document.stashResearchItems?.find(i => i.id === node.getAttribute("data-z44-research-id"));
         return item && { kind: "stash", item };
       });
+    }
+    for (const node of frame.querySelectorAll('[data-z44-research-kind="quote"], [data-z44-research-kind="still"]')) {
+      if (!buttons.has(node)) stashVisualButton(node, node.getAttribute("data-z44-research-id"));
     }
     for (const [node] of buttons) if (!node.isConnected) buttons.delete(node);
     for (const b of stashButtons) if (!b.isConnected) stashButtons.delete(b);

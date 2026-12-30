@@ -45,7 +45,7 @@
 [data-z71-library-audio] > div > span:first-child { font: 500 12.5px/16px Inter, sans-serif; color: #16181c; }
 [data-z71-library-audio] > div > span { font: 400 11.5px/17px Inter, sans-serif; color: #3f4650; }
 [data-z71-library-audio] > p { margin: 2px 0 6px; font: 400 11px/16px Inter, sans-serif; color: #3f4650; text-wrap: pretty; }
-:is([data-z71-place-audio], [data-z44-capture-audio], [data-z44-capture-quote]) {
+:is([data-z71-place-audio], [data-z44-capture-audio], [data-z44-capture-quote], [data-z44-place-research]) {
   height: 28px;
   padding: 0 10px;
   border: 1px solid #9aa1ab;
@@ -55,8 +55,8 @@
   font: 600 12px/1 Inter, sans-serif;
   cursor: pointer;
 }
-:is([data-z71-place-audio], [data-z44-capture-audio], [data-z44-capture-quote]):disabled { color: #5b626c; cursor: default; }
-:is([data-z71-place-audio], [data-z44-capture-audio], [data-z44-capture-quote]):focus-visible { outline: 2px solid #1d5fbf; outline-offset: 2px; }
+:is([data-z71-place-audio], [data-z44-capture-audio], [data-z44-capture-quote], [data-z44-place-research]):disabled { color: #5b626c; cursor: default; }
+:is([data-z71-place-audio], [data-z44-capture-audio], [data-z44-capture-quote], [data-z44-place-research]):focus-visible { outline: 2px solid #1d5fbf; outline-offset: 2px; }
 [data-z44-research-kind="audio"] { color: #16181c; font: 500 12.5px/1.35 Inter, sans-serif; }
 [data-z44-research-kind="audio"] [data-z71-place-audio] { display: block; margin-top: 5px; }
 [data-z71-placement-status] { margin: 4px 0; font: 500 11.5px/16px Inter, sans-serif; color: #16181c; }

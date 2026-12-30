@@ -1,6 +1,8 @@
 // Capture a versioned Research identity without requiring a script selection.
 // The host resolves every source (including credit and verified audio).
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
+import { matchesQuoteDestination } from "./z54-quote-placement-model.js";
+import { projectReturnCards } from "./z35-data.js";
 
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
 const version = value => Number.isSafeInteger(value) && value > 0;
@@ -57,6 +59,46 @@ export function matchesResearchCapture(prior, next, intent, source) {
   ordered.splice(at < 0 ? ordered.length : at + (after === null ? 0 : 1), 0, item);
   expected.rowEditRevision = next.rowEditRevision;
   return same(expected, next);
+}
+
+// Only the chosen occurrence may disappear, and only the destination row may
+// change. The host owns visual coverage and the creation of fresh IDs.
+export function matchesResearchStashPlacement(prior, next, item, placement) {
+  if (placement?.kind !== "selected_words" || !next || next.id !== prior.id ||
+      next.projectId !== prior.projectId || next.rowEditRevision !== (prior.rowEditRevision ?? 0) + 1) return false;
+  const saved = prior.stashResearchItems ?? [];
+  if (saved.filter(entry => entry.id === item.id && same(entry, item)).length !== 1) return false;
+  const old = prior.activeDraft.blocks.find(row => row.id === placement.rowId);
+  const row = next.activeDraft?.blocks?.find(row => row.id === placement.rowId);
+  if (old?.type !== "narration" || row?.type !== "narration" || old.text !== row.text || !same(old.tokens, row.tokens)) return false;
+  const expected = structuredClone(prior);
+  const index = expected.activeDraft.blocks.findIndex(block => block.id === row.id);
+  expected.activeDraft.blocks[index] = row;
+  expected.stashResearchItems = saved.filter(entry => entry.id !== item.id);
+  if (!expected.stashResearchItems.length) delete expected.stashResearchItems;
+  expected.rowEditRevision = next.rowEditRevision;
+  if (!same(expected, next)) return false;
+  if (item.kind === "quote") {
+    const additions = row.overlayEvents.filter(event => !old.overlayEvents.some(previous => previous.id === event.id));
+    if (additions.length !== 1 || !old.overlayEvents.every(previous => row.overlayEvents.some(event => same(previous, event)))) return false;
+    const event = additions[0], box = event.quoteBox;
+    const fields = Object.entries(item.quote).filter(([key]) => key !== "spokenText");
+    return !!box?.researchQuoteUseId && fields.every(([key, value]) => same(box[key], value)) &&
+      matchesQuoteDestination(prior, placement, row, event, next);
+  }
+  if (item.kind !== "still") return false;
+  const existing = new Set([...(old.primaryVisualSequence?.slots ?? []).map(slot => slot.payload?.payloadId),
+    ...(old.unattachedVisuals ?? []).map(slot => slot.payload?.payloadId)]);
+  const added = (row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content" &&
+    !existing.has(slot.payload?.payloadId) && same(slot.payload?.researchStill, item.still));
+  if (added.length !== 1) return false;
+  const spoken = row.tokens.filter(token => token.spoken !== false);
+  const start = spoken.findIndex(token => token.id === placement.startTokenId), end = spoken.findIndex(token => token.id === placement.endTokenId);
+  if (start < 0 || end < start) return false;
+  const projection = projectReturnCards(row, next.activeDraft.blocks);
+  const cards = projection.cards.filter(card => card.slotId === added[0].id);
+  return projection.renderable && cards.length === 1 && cards[0].kind === "visual" && !cards[0].compact &&
+    cards[0].startTokenIndex === start && cards[0].endTokenIndexExclusive === end + 1;
 }
 
 // Shared action for catalog-owned controls. No mutation is sent from a viewer

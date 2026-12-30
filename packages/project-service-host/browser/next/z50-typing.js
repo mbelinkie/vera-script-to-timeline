@@ -786,6 +786,15 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, "Research item added to Stash.");
       return result;
     },
+    async placeStashedResearch(item, target, { current = () => true } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.placeStashedResearch(item, target, { current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, "Research item placed from Stash.");
+      return result;
+    },
     async placeAudio(source, target, confirmed, { current = () => true } = {}) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;

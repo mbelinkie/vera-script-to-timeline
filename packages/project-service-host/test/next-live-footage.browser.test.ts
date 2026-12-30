@@ -9,7 +9,7 @@ import type { FootageReplacementRequest, ProjectQuoteTemplates } from "@vera/pro
 import type { Locator, Page, Response as PlaywrightResponse } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
-import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
+import { researchCandidate, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
 import { caret, narration, opened, prose, savedTexts, status, texts, type Fixture, type Studio } from "./next-live-studio.js";
 import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
@@ -1602,8 +1602,23 @@ it("replaces footage from a normal signed-in project link and keeps Undo after a
 }, 60_000);
 
 it("#2518 adds a Research quote to Stash without selected words, reloads and undoes once", async () => {
-  await footage(true, async ({ h, open }) => {
-    const page = await open("owner", "&panel=library");
+  const { doc } = researchStashFixture(false);
+  doc.activeDraft.blocks = [narration("Choose these spoken words")];
+  delete doc.stash;
+  delete doc.stashOutline;
+  const base = presentationSeedCatalog();
+  const selected = { ...quote, researchProjectId: researchCandidate().projectId };
+  const catalog = { ...base, quotes: () => Promise.resolve({ quotes: [selected], nextOffset: null }),
+    quote: () => Promise.resolve(selected), quotePicture: () => Promise.resolve(null) };
+  const host = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, { accountResearchCatalog: () => catalog }, doc);
+  await opened(host, async ({ h, open, rows }) => {
+    const page = await open("owner", "&panel=library", async page => {
+      page.on("pageerror", error => console.error("#2518 startup page error:", error.message));
+      page.on("response", response => {
+        if (response.status() >= 400) console.error("#2518 HTTP:", response.status(), new URL(response.url()).pathname);
+      });
+    });
     const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
     const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
     const before = await read();
@@ -1639,5 +1654,20 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
     } finally { await context.close(); }
     await page.locator("[data-undo]").click();
     await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual(before.stashResearchItems ?? []);
+    await card.getByRole("button", { name: "Add quote to Stash", exact: true }).click();
+    await expect.poll(async () => (await read()).stashResearchItems?.length ?? 0).toBe(1);
+    const kept = (await read()).stashResearchItems![0]!;
+    await page.locator("[data-stash-btn]").click();
+    const saved = page.locator(`[data-z44-research-id="${kept.id}"]`);
+    await saved.waitFor();
+    await page.reload();
+    await saved.waitFor();
+    expect((await read()).stashResearchItems).toEqual([kept]);
+    await caret(page, rows[0]!, 0, 6);
+    await saved.getByRole("button", { name: "Place on selected words", exact: true }).click();
+    await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual([]);
+    const placed = (await read()).activeDraft.blocks[0]!;
+    expect(placed).toMatchObject({ type: "narration", overlayEvents: [{ quoteBox: {
+      researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion } }] });
   });
 }, 90_000);
