@@ -1667,11 +1667,20 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
     await saved.waitFor();
     expect((await read()).stashResearchItems).toEqual([kept]);
     await caret(page, rows[0]!, 0, 6);
-    await saved.getByRole("button", { name: "Place on selected words", exact: true }).click();
+    const placeQuote = saved.getByRole("button", { name: "Place on selected words", exact: true });
+    // An abandoned mouse press on Choose, then keyboard activation on these,
+    // must not reuse the old first-word selection.
+    await placeQuote.dispatchEvent("pointerdown", { button: 0, pointerId: 1 });
+    await caret(page, rows[0]!, 7, 12);
+    const currentRow = (await read()).activeDraft.blocks[0]!;
+    if (currentRow.type !== "narration") throw new Error("Missing narration");
+    await placeQuote.press("Enter");
     await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual([]);
     const placed = (await read()).activeDraft.blocks[0]!;
     expect(placed).toMatchObject({ type: "narration", overlayEvents: [{ quoteBox: {
-      researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion } }] });
+      researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion }, timing: {
+      start: { anchor: { tokenId: currentRow.tokens[1]!.id } },
+      end: { anchor: { tokenId: currentRow.tokens[1]!.id } } } }] });
     // Restore the frozen item, then close the owner's tab before opening a
     // separate Viewer. This keeps the permission assertion, not two live loads.
     await page.locator("[data-undo]").click();

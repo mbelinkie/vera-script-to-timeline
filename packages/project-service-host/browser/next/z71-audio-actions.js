@@ -103,9 +103,13 @@ export function mountAudioActions(ctx) {
       captured = readSelection(root, document.getSelection())?.target;
       event.preventDefault(); event.stopPropagation();
     }, options);
+    b.addEventListener("pointercancel", () => { captured = null; }, options);
+    b.addEventListener("blur", () => { captured = null; }, options);
     b.addEventListener("click", async event => {
       event.preventDefault(); event.stopPropagation();
-      const raw = captured ?? readSelection(root, document.getSelection())?.target;
+      // A keyboard activation must never reuse a selection left by an
+      // abandoned pointer gesture. A new pointer press captures afresh.
+      const raw = (event.detail === 0 ? null : captured) ?? readSelection(root, document.getSelection())?.target;
       captured = null;
       if (b.disabled || !b.isConnected || !current()) return;
       const item = edits.state()?.document.stashResearchItems?.find(entry => entry.id === itemId);

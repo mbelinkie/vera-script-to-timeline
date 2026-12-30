@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { captureResearchStashItemV2, consumeResearchStashItemV2 } from "../../contracts/src/research-stash-v2.js";
 import type { StashResearchQuoteV2, StashResearchStillV2 } from "@vera/contracts/v2";
-import { researchNote, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
+import { boundPrimaryFixture, researchId, researchNote, researchStashFixture, researchStillFixture } from "../../contracts/test/issue-367-fixture.js";
 // @ts-expect-error Browser module is plain JavaScript.
 import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "../browser/next/z44-research-capture.js";
 
@@ -95,4 +95,27 @@ it.each(["quote", "still"] as const)("#2518 checks actual %s placement and prese
     slot.payload.researchStill.credit = "Changed credit";
   }
   expect(matchesResearchStashPlacement(before, wrong, item, placement)).toBe(false);
+});
+
+it("#2518 keeps the saved still when canonical placement refuses a media-led sequence", () => {
+  const { doc, row, slot } = boundPrimaryFixture();
+  slot.playoutPolicy = "complete_logged_clip";
+  row.primaryVisualSequence!.slots.push({
+    id: researchId(931100), kind: "content", version: 1, relation: { kind: "sequential" },
+    boundaryBefore: { kind: "previous_media_end", controllingSlotId: slot.id },
+    payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval",
+  });
+  const { still } = researchStillFixture(932000);
+  const item: StashResearchStillV2 = { id: id(72), sectionId: null, noteRowId: null, kind: "still", still };
+  const captured = captureResearchStashItemV2(doc, doc.rowEditRevision ?? 0, item);
+  expect(captured.ok, JSON.stringify(captured.diagnostics)).toBe(true);
+  const before = captured.document;
+  const result = consumeResearchStashItemV2(before, item.id, { kind: "still",
+    expectedDocumentRevision: before.rowEditRevision!,
+    placement: { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
+      expectedSequenceVersion: row.primaryVisualSequence!.version, startTokenId: row.tokens[1]!.id,
+      endTokenId: row.tokens[1]!.id } });
+  expect(result.ok).toBe(false);
+  expect(result.diagnostics[0]?.code).toBe("RANGE_SEQUENCE_UNRESOLVED");
+  expect(result.document).toEqual(before);
 });
