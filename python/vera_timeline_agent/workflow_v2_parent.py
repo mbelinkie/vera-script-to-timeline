@@ -269,6 +269,29 @@ def status(
                         "state": "live",
                         "elapsedSeconds": time.monotonic() - begin,
                     }
+        context = {
+            "requestSha256": expected,
+            "releaseSha256": request["releaseSha256"],
+            "attestationSha256": request["attestationSha256"],
+            "requestedProjectName": request["projectName"],
+            "requestedTimelineName": request["timelineName"],
+            "parentInvocationId": session["invocationId"],
+        }
+        report_path = evidence / f"result-{expected}.json"
+        hashes_path = evidence / f"hashes-{expected}.json"
+        started_path = evidence / f"started-{expected}.json"
+        if (
+            not report_path.exists()
+            and not report_path.is_symlink()
+            and not hashes_path.exists()
+            and not hashes_path.is_symlink()
+            and started_path.is_file()
+        ):
+            started = _read(started_path)
+            if all(started.get(key) == value for key, value in context.items()):
+                # A correlated start, released worker lock, and no result. Keep
+                # the existing unresolved parent state so it cannot be replayed.
+                response["interrupted"] = True
         exit_record = _read(evidence / "parent-exit.json")
         if exit_record["requestSha256"] != expected:
             raise ValueError("parent exit/request mismatch")
@@ -283,18 +306,9 @@ def status(
             and not _native_evidence(evidence)
         ):
             return {**response, "state": "not_started"}
-        report_path = evidence / f"result-{expected}.json"
-        hashes = _read(evidence / f"hashes-{expected}.json")
+        hashes = _read(hashes_path)
         report = _read(report_path)
-        started = _read(evidence / f"started-{expected}.json")
-        context = {
-            "requestSha256": expected,
-            "releaseSha256": request["releaseSha256"],
-            "attestationSha256": request["attestationSha256"],
-            "requestedProjectName": request["projectName"],
-            "requestedTimelineName": request["timelineName"],
-            "parentInvocationId": session["invocationId"],
-        }
+        started = _read(started_path)
         if any(
             any(v.get(k) != value for k, value in context.items())
             for v in (started, report, hashes)
