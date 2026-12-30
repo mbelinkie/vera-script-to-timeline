@@ -26,6 +26,8 @@ import {
   availableMusicFrames, planAmbienceFrames, planAnchoredMusicFrames, planMusicSpanFrames, planRowAudioFrames,
   planSpeechSpanFrames, type MusicRowBounds,
 } from "./row-audio-music.js";
+import { youtubeNarrationCoverageV2, youtubePresentationModeV2 } from "./authoring-v2-youtube-presentation.js";
+import { planYouTubeNarrationTiming, youtubeVisibleRanges, type YouTubeNarrationPlan } from "./youtube-narration-timing.js";
 import { countdownPlacementV2 } from "./wall-countdown-v2.js";
 
 /** The project default pace (packages/project-documents/src/model.ts), used only when no valid pace is supplied. */
@@ -154,6 +156,8 @@ export interface PreviewPlanV2 {
   shots: PreviewShotV2[];
   graphics: PreviewGraphicV2[];
   sounds: PreviewSoundV2[];
+  /** Derived narration-clock cues; source-clock presentations keep their existing path. */
+  youtubeNarration?: { payloadId: string; pictureId: string; plan: YouTubeNarrationPlan }[];
   /** Content that belongs to the script but has no moment in it. */
   unplaced: PreviewUnplacedV2[];
 }
@@ -819,9 +823,27 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       source: span.source, endRowId: rowAt(range.endFrame - 1)?.rowId ?? to.rowId, sourceRange, gainDb: gain.ok ? gain.offsetDb : null });
   }
 
+  const youtubeNarration: NonNullable<PreviewPlanV2["youtubeNarration"]> = [];
+  for (const { block, row } of planned) {
+    if (block.type !== "narration") continue;
+    for (const slot of block.primaryVisualSequence?.slots ?? []) {
+      if (slot.kind !== "content" || slot.payload.kind !== "visual") continue;
+      const state = slot.payload.youtubePresentation;
+      if (!state || youtubePresentationModeV2(state, true) !== "narration") continue;
+      const picture = pictures.find(item => item.id === slot.id && item.rowId === block.id);
+      const coverage = youtubeNarrationCoverageV2(document, block.id, slot.id, slot.payload.payloadId);
+      const plan: YouTubeNarrationPlan = picture ? planYouTubeNarrationTiming({
+        state, row: block, coverage, words: row.words, picture: { startFrame: picture.startFrame, endFrame: picture.endFrame },
+        visible: youtubeVisibleRanges(picture, pictures.filter(item => picture.layer === "main" && item.rowId === block.id && item.layer === "cutaway")),
+        frameRate, timing: row.wordTiming === "measured" ? picture.timing : "estimated",
+      }) : { status: "review", issues: [{ id: "presentation", edge: "picture", reason: "outside" }] };
+      youtubeNarration.push({ payloadId: slot.payload.payloadId, pictureId: slot.id, plan });
+    }
+  }
   const order = (a: Entry, b: Entry): number => a.startFrame - b.startFrame;
   return { schemaVersion: "preview-plan/v2", documentId: document.id, frameRate, durationFrames: programEnd, pace, rows: planned.map(({ row }) => row),
-    pictures, shots, graphics: graphics.sort(order), sounds: sounds.sort(order), unplaced };
+    pictures, shots, graphics: graphics.sort(order), sounds: sounds.sort(order), unplaced,
+    ...(youtubeNarration.length ? { youtubeNarration } : {}) };
 }
 
 function flattenShots(pictures: readonly PreviewPictureV2[], rows: readonly PreviewRowV2[], frameRate: RationalRate): PreviewShotV2[] {

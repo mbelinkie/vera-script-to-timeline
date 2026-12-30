@@ -7,7 +7,8 @@ import type {
   CompilerDependenciesV2, ResearchClipSnapshotV2, ScriptDocumentV2, YouTubePresentationV2,
 } from "@vera/contracts/v2";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
-import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
+import { compileTimelineV2, planYouTubeNarrationShotsV2 } from "@vera/contracts/compiler-core-v2";
+import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { PNG } from "pngjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -146,5 +147,59 @@ describe("page preparation details", () => {
     const settings = await options(input, { readCapture: () => Promise.reject(new Error("must not read")) });
     expect(await prepareYouTubePageComposites(input.document, settings)).toMatchObject({ youtubePages: [], pages: [] });
     await expect(prepareYouTubePageComposites(input.document, { ...settings, projectId: id(5) })).rejects.toThrow();
+  });
+});
+
+describe("frozen narration page preparation", () => {
+  it("uses the measured program clock, not nonzero source trim or clip timing", async () => {
+    const input = await fixture("reuse-nonzero-inpoint");
+    const row = input.document.activeDraft.blocks[0]!;
+    if (row.type !== "narration") throw new Error("fixture");
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture");
+    // A previous wordless shot makes the narration cue absolute rather than
+    // row-relative; neither value equals the clip's 30-frame source trim.
+    row.orderKey = "a1";
+    input.document.activeDraft.blocks.unshift({ type: "visual_only", id: id(920), orderKey: "a0", version: 1,
+      payload: { kind: "visual", payloadId: id(921), pictureKind: "intentional_placeholder",
+        source: { kind: "intentional_placeholder", text: "Opening" }, framingPolicy: "contain", audioPolicy: "mute" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 1000 } });
+    row.text = "hello again";
+    row.tokens.push({ id: id(922), value: "again", startOffset: 6, endOffset: 11 });
+    const map = input.dependencies.narrationTimingMaps[0]!;
+    map.textHash = sha(Buffer.from(row.text));
+    input.dependencies.document.textHash = map.textHash;
+    map.tokens.push({ tokenId: id(922), quotedText: "again", startOffset: 6, endOffset: 11,
+      startTime: { numerator: 3, denominator: 2 }, audibleEnd: { numerator: 2, denominator: 1 }, endBasis: "evidenced_audible_end" });
+    const token = row.tokens[1]!;
+    const anchor = { blockId: row.id, tokenId: token.id, quotedWord: token.value, affinity: "before" as const, anchorVersion: row.version };
+    const crop = { x: 10, y: 100, width: 640 };
+    slot.payload.youtubePresentation!.narration = { frames: [{ id: id(914), first: anchor, last: anchor, crop, outgoing: "cut" }], groups: [] };
+    const readTiming = vi.fn(() => Promise.reject(new Error("must not read Research clock")));
+    const result = await prepareYouTubePageComposites(input.document, await options(input, { readTiming }));
+    expect(readTiming).not.toHaveBeenCalled();
+    expect(result.pages[0]!.status).toBe("timing_pending");
+    expect(result.youtubePages[0]).not.toHaveProperty("framing");
+    const deps = { ...input.dependencies, youtubePages: result.youtubePages };
+    const measured = planYouTubeNarrationShotsV2(result.document, deps);
+    if (!measured.ok) throw new Error(JSON.stringify(measured));
+    expect(measured.entries).toMatchObject([{ plan: { status: "ready", timing: "measured", frames: [{ startFrame: 75, endFrame: 150 }] } }]);
+    const preview = { document: result.document, frameRate: deps.timeline.frameRate, visualOnlyStillDurationMs: 4000,
+      wordsPerMinute: 150, sourceDescriptors: deps.occurrenceResolutions };
+    expect(buildPreviewPlanV2(preview).youtubeNarration).toMatchObject([{ plan: { status: "ready", timing: "estimated", frames: [{ startFrame: 42, endFrame: 54 }] } }]);
+    expect(buildPreviewPlanV2({ ...preview, timing: deps.narrationTimingMaps }).youtubeNarration).toMatchObject([{ plan: { status: "ready", timing: "measured", frames: [{ startFrame: 75, endFrame: 150 }] } }]);
+    const built = build(input, result.document, result.youtubePages);
+    expect(built.events.find(event => event.kind === "primary_visual")?.youtubePageComposite?.framing).toEqual(crop);
+    const missing = planYouTubeNarrationShotsV2(result.document, { ...deps, narrationTimingMaps: [] });
+    expect(missing.ok).toBe(false);
+    // An authored highlight is planned, not silently flattened even with a
+    // supplied still framing matching the saved crop.
+    slot.payload.youtubePresentation!.narration.groups = [{ id: id(915), on: anchor, fadeInSeconds: 0.3, fadeOutSeconds: 0.3,
+      boxes: [{ id: id(916), x: 10, y: 20, width: 50, height: 50 }] }];
+    const dynamicDeps = { ...deps, youtubePages: [{ ...result.youtubePages[0]!, framing: crop }] };
+    expect(planYouTubeNarrationShotsV2(input.document, dynamicDeps)).toMatchObject({ ok: true, entries: [{ plan: { status: "ready", groups: [{ onFrame: 75 }] } }] });
+    const blocked = compileTimelineV2(input.document, dynamicDeps);
+    const diagnostics = blocked.ok ? blocked.report.diagnostics : blocked.diagnostics;
+    expect(diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "YOUTUBE_PAGE_UNAVAILABLE" })]));
   });
 });
