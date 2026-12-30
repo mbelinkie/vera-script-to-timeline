@@ -26,6 +26,7 @@ import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-
 import { createLibraryImportCapability } from "./library-import-target.js";
 import { veraLogo } from "./vera-logo.js";
 import { mountClipBreaker } from "../clip-breaker.js";
+import { mountMusicWarnings } from "./music-warnings.js";
 import { readRuntimePace } from "./footer.js";
 
 const frame = document.getElementById("next-frame");
@@ -66,6 +67,7 @@ let scriptWriter;
 let liveScript;
 let buildHandoff;
 let syncClipBreaker;
+let musicWarnings;
 const clipBreakerLifetime = new AbortController();
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
@@ -159,6 +161,7 @@ function leaveProject(left) {
   let stayed;
   leaving = new Promise(resolve => { stayed = resolve; });
   clipBreakerLifetime.abort();
+  musicWarnings?.stop();
   const say = staying => {
     // Kept words follow this in the same narrow line, so nothing more goes in front of them.
     // They can also come back after this, so each redraw asks again.
@@ -216,6 +219,7 @@ function regionReceipt(project) {
       // Leave the comment in place so any unposted text can still be copied.
       commentAccount?.dispose();
       clipBreakerLifetime.abort();
+      musicWarnings?.stop();
       if (projectSettings?.canManageMembers || projectSettings?.canManageCatalogMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
       void explainEnd();
     },
@@ -611,6 +615,23 @@ async function start() {
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncClipBreaker = startClipBreaker(projectId, project.head);
+    // A completed report is optional: only request it for a verified project
+    // member, never hold the script's readiness on this independent read.
+    if (context?.role && actorId) {
+      musicWarnings = mountMusicWarnings(document, {
+        projectId: project.project.projectId,
+        headers: () => requestHeaders,
+        access: () => !leaving && savedProject?.project.projectId === project.project.projectId &&
+          requestHeaders && actorId && context.role ? JSON.stringify([actorId, membershipVersion,
+            admissionGeneration, context.role, requestHeaders]) : null,
+        saved: () => ({ documentId: project.head.document.id, revision: project.head.revision }),
+      });
+      void musicWarnings.refresh();
+      addEventListener("pagehide", event => {
+        if (event.persisted) musicWarnings?.suspend();
+        else musicWarnings?.stop();
+      });
+    }
     syncSpelling(project);
     if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
@@ -665,6 +686,8 @@ function signInButton() {
 }
 
 function failProject(reason, memberCode) {
+  musicWarnings?.stop();
+  musicWarnings = undefined;
   clipBreakerLifetime.abort();
   buildHandoff?.stop();
   buildHandoff = undefined;

@@ -46,3 +46,59 @@ it("#2520 shows the real latest completed build's sound warnings in rebuilt Auth
       documentRevision: saved.revision, musicWarnings: warnings } });
   } finally { await browser.close(); await h.stop(); }
 }, 90_000);
+
+it("#2520 distinguishes no report, overflow, an empty report and a failed optional read", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const path = `/projects/${h.projectId}/music-warnings`;
+    async function publish(musicWarnings: { code: string; message: string }[], builtAt: string) {
+      const buildId = randomUUID();
+      const response = await fetch(h.origin + "/v1" + path, {
+        method: "POST", headers: { authorization: h.bearers.owner!, "content-type": "application/json" },
+        body: JSON.stringify({ projectId: h.projectId, documentId: saved.document.id,
+          documentDigest: sha256CanonicalJson(saved.document), buildId, builtAt, musicWarnings }),
+      });
+      expect(response.status).toBe(201);
+      return buildId.slice(0, 8);
+    }
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: "reduce" });
+    await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin,
+      httpOnly: true, sameSite: "Strict" }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const panel = page.getByRole("region", { name: "Latest build" });
+    const status = panel.getByRole("status");
+    const items = panel.getByRole("listitem");
+    await page.goto(h.origin + "/next/?project=" + h.projectId);
+    await panel.waitFor();
+    expect(await status.textContent()).toBe("No completed build report is available for this project yet.");
+    expect(await items.count()).toBe(0);
+
+    const overflow = await publish([
+      { code: "MUSIC_FILE_MISSING", message: "bed.wav is missing." },
+      { code: "MORE_MUSIC_WARNINGS", message: "More warnings were omitted." },
+    ], "2025-01-01T00:00:00.000Z");
+    await page.reload();
+    await panel.waitFor();
+    expect(await status.textContent()).toBe(`Build ${overflow} · saved script · sound warnings.`);
+    expect(await items.allTextContents()).toEqual([
+      "Sound file missing: bed.wav is missing.", "Additional warnings: More warnings were omitted.",
+    ]);
+
+    const empty = await publish([], "2025-01-01T00:00:01.000Z");
+    await page.reload();
+    await panel.waitFor();
+    expect(await status.textContent()).toBe(`Build ${empty} · saved script · no sound warnings.`);
+    expect(await items.count()).toBe(0);
+
+    await page.route(h.origin + "/authoring" + path, route => route.fulfill({ status: 503, json: { error: "unavailable" } }));
+    await page.reload();
+    await panel.waitFor();
+    expect(await status.textContent()).toBe("Latest build warnings could not be loaded.");
+    expect(await items.count()).toBe(0);
+    expect(await page.locator("#next-frame[data-project-id='" + h.projectId + "']").count()).toBe(1);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(saved);
+  } finally { await browser.close(); await h.stop(); }
+}, 90_000);
