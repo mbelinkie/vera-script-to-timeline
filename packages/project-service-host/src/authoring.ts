@@ -16,7 +16,7 @@ import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isQuoteBackground, quotePassageRevision, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
@@ -1920,9 +1920,8 @@ export function createAuthoringHandler(
               if (slot.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.payloadId !== payloadId) return [];
               const boxes = row.overlayEvents.flatMap(({ quoteBox }) => quoteBox?.backgroundPayloadId === payloadId ? [quoteBox] : []);
               const box = boxes.length === 1 ? boxes[0] : undefined;
-              if (box?.highlightPassage && box.passage && isQuoteBackground(slot.payload) && quotePassageRevision(box)) {
-                return [box.passage.picture];
-              }
+              const passage = box?.highlightPassage && isQuoteBackground(slot.payload) && quotePassageEvidence(box);
+              if (passage) return [passage.picture];
               return slot.payload.researchQuotePicture ? [slot.payload.researchQuotePicture] : [];
             });
           })[0];

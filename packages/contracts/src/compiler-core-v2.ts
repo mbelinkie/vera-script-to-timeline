@@ -46,7 +46,7 @@ import type {
   VisualSequenceResolutionV2,
   YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
-import { quotePassageRevision } from "./research-quote-spotlight.js";
+import { quotePassageEvidence } from "./research-quote-spotlight.js";
 import { pageSpotlight, fadeFrames } from "./page-spotlight.js";
 import { planArticleShot, type ArticleShotPlan } from "./article-presentation-timing.js";
 import { ordinaryPdfComposite, savedPageEnlargement, savedPageSoftMessage } from "./ordinary-pdf-composite.js";
@@ -829,18 +829,26 @@ function attachPageSpotlights(document: ScriptDocumentV2, dependencies: Compiler
         refuse(payloadId, "This quote background is shared. Highlighting the passage needs a background for just one quote.");
         continue;
       }
-      const revision = quotePassageRevision(box), input = inputs.get(payloadId);
+      const passage = quotePassageEvidence(box), input = inputs.get(payloadId);
+      if (!passage || !input) {
+        refuse(payloadId, "The quote’s saved passage picture and highlight rectangles are unavailable.");
+        continue;
+      }
+      const { groupId, picture: { original }, rectangles } = passage;
+      const capture = { rasterDigest: `sha256:${original.sha256}`, width: original.width, height: original.height };
+      const revision = { capture, groups: [{ id: groupId, regions: rectangles.map(box => ({ shape: "box", box })) }] };
+      const revisionHash = sha256CanonicalJson(revision);
       const pictures = events.filter(event => event.provenance.payloadId === payloadId && event.kind === "primary_visual");
       const event = pictures[0];
-      if (!revision || !input || !sameJson(revision, input.revision) || !event ||
-          pictures.length !== 1 || event.provenance.deliveredSourceHash !== revision.capture.rasterDigest ||
+      if (!sameJson({ ...revision, revisionHash }, input.revision) || !event ||
+          pictures.length !== 1 || event.provenance.deliveredSourceHash !== capture.rasterDigest ||
           !event.pictureTreatment || "background" in event.pictureTreatment) {
         refuse(payloadId, "The quote’s saved passage picture and highlight rectangles could not be prepared for this background.");
         continue;
       }
-      event.pageSpotlight = { version: 1, revisionHash: revision.revisionHash, appearance: input.appearance,
+      event.pageSpotlight = { version: 1, revisionHash, appearance: input.appearance,
         fadeFrames: fadeFrames(dependencies.timeline.frameRate),
-        cues: [{ cueId: box.researchQuoteUseId!, frame: 0, groupIds: [box.researchQuoteUseId!] }] };
+        cues: [{ cueId: groupId, frame: 0, groupIds: [groupId] }] };
     }
   }
   for (const [payloadId, payload] of authoredVisualPayloads(document)) {

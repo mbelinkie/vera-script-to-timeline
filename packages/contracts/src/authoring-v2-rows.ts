@@ -1,7 +1,7 @@
 import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
-import { isQuoteBackground, quotePassageRevision } from "./research-quote-spotlight.js";
+import { isQuoteBackground, quotePassageEvidence } from "./research-quote-spotlight.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
@@ -3190,7 +3190,7 @@ export function applyRowEditV2(
     const box = owner?.quoteBox;
     if (owners.length !== 1 || owner?.id !== command.overlayId || !box ||
         slot?.kind !== "content" || slot.payload.kind !== "visual" || !isQuoteBackground(slot.payload) ||
-        !quotePassageRevision(box)) {
+        !quotePassageEvidence(box)) {
       return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "Highlighting requires one quote with a saved passage picture and rectangles on this background.");
     }
     if (Boolean(box.highlightPassage) === command.enabled) return refused(document, "ROW_EDIT_NO_CHANGE", "The passage already has that setting.");
