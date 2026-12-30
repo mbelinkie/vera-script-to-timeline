@@ -75,8 +75,11 @@ class Transport:
         assert (job_id, epoch) == (self.value["jobId"], 1)
         return dict(self.value)
 
-    def progress(self, *args: Any) -> None:
-        print("progress", args[2:], flush=True)
+    def progress(self, *args: Any, partial_project_name: str | None = None) -> None:
+        details = args[2:]
+        if partial_project_name is not None:
+            details = (*details, partial_project_name)
+        print("progress", details, flush=True)
 
     def inspect(self, *args: Any) -> None:
         print("inspected receipt", args[2:], flush=True)
