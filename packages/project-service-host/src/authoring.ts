@@ -3025,7 +3025,7 @@ export function createAuthoringHandler(
             }
           }
           if (rowCommand.kind === "set_quote_passage_highlight") {
-            const result = await prepareQuotePassageHighlight(document, body.expectedRowEditRevision,
+            const result = await prepareQuotePassageHighlight(document, body.expectedRowEditRevision as number,
               rowCommand, research?.catalog);
             if (result.ok) lastSplit = null;
             return Response.json(result);
