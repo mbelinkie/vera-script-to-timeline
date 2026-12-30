@@ -516,12 +516,64 @@ export function findDraftRowText(doc: Y.Doc, rowId: string, field: "text" | "tit
   return text instanceof Y.Text ? text : undefined;
 }
 
-/**
- * Concurrent whole-row joins insert the same paragraph twice under different
- * character IDs. Only discard a fresh insertion if its words already occupied
- * that row with the very same token IDs. Equal prose alone proves nothing.
- */
-export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: Y.ID): void {
+/** Only a tail moved into a new row invalidates an append. A character
+ * deleted in place (for example punctuation) still has a useful position. */
+function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefined): void {
+  if (!isObject(before) || !isObject(after) || !isObject(before.activeDraft) || !isObject(after.activeDraft)) return;
+  const old = before.activeDraft.blocks, next = after.activeDraft.blocks;
+  if (!Array.isArray(old) || !Array.isArray(next) || next.length <= old.length || !keyable(old) || !keyable(next)) return;
+  const byId = new Map(old.map(row => [row.id, row]));
+  const added = next.filter(row => row.type === "narration" && !byId.has(row.id));
+  for (const row of next) {
+    const source = byId.get(row.id)?.text, head = row.text;
+    if (typeof source !== "string" || typeof head !== "string" || !source.startsWith(head)) continue;
+    const tail = source.slice(head.length).trim();
+    if (!tail || !added.some(part => typeof part.text === "string" && part.text.trim() === tail)) continue;
+    const text = findDraftRowText(doc, row.id as string);
+    const anchor = text && characterKey(text, source.length - 1);
+    if (anchor) doc.getMap("vera-splits").set(anchor, true);
+  }
+}
+
+type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
+/** Keep the precondition with the Undo bytes, including across reconnects.
+ * Outside ROOT_KEY so it never becomes a separate Undo step. */
+export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string): void {
+  const key = `${doc.clientID}:${Y.getState(doc.store, doc.clientID)}`;
+  doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text) });
+}
+
+export function staleJoinUndo(doc: Y.Doc, update: DecodedUpdate): boolean {
+  return update.structs.some(item => {
+    if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-undo-join" ||
+        item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+    const guard: unknown = item.content.getContent()[0];
+    if (!isObject(guard) || typeof guard.rowId !== "string") return true;
+    const text = findDraftRowText(doc, guard.rowId);
+    return !text || derivedUuid(text.toJSON()) !== guard.revision;
+  });
+}
+
+export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate): boolean {
+  return update.structs.some(item => {
+    if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
+        item.rightOrigin || Y.isDeleted(update.ds, item.id) || Y.isDeleted(update.ds, item.origin) ||
+        item.origin.clock >= Y.getState(doc.store, item.origin.client)) return false;
+    if (!incoming && item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+    const key = `${item.origin.client}:${item.origin.clock}`;
+    if (incoming) return Y.isDeleted(incoming.ds, item.origin) && incoming.structs.some(marker =>
+      marker instanceof Y.Item && (marker.parent as unknown) === "vera-splits" && marker.parentSub === key);
+    return doc.getMap("vera-splits").has(key) && Y.getItem(doc.store, item.origin).deleted &&
+      !update.structs.some(marker => marker instanceof Y.Item && (marker.parent as unknown) === "vera-after-split" &&
+        marker.parentSub === `${item.id.client}:${item.id.clock}`);
+  });
+}
+
+/** Record the deleted row incarnation and the exact paragraph revision in the
+ * shared state. A delayed second Join still names both even after more typing.
+ * The receiving row's current wording is deliberately not part of the key. */
+export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: Y.ID,
+  deleted: ReturnType<typeof Y.createDeleteSet>): void {
   if (Y.getState(doc.store, id.client) <= id.clock) return;
   const item = Y.getItem(doc.store, id);
   if (!(item instanceof Y.Item) || item.deleted || item.id.clock !== id.clock ||
@@ -537,14 +589,25 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
   const tokenId = seed(first);
   if (typeof tokenId !== "string" || !isObject(previous) || !isObject(previous.activeDraft) ||
       !keyable(previous.activeDraft.blocks)) return;
+  const joins = doc.getMap<{ source: string; client: number; clock: number }>("vera-joins");
+  const key = derivedUuid(JSON.stringify([row.get("id"), tokenId, insert]));
+  const prior = joins.get(key);
+  const blocks = row.parent;
+  if (!(blocks instanceof Y.Map)) return;
+  const original = prior && blocks._map.get(prior.source);
+  if (!prior || original?.id.client !== prior.client || original.id.clock !== prior.clock || !Y.isDeleted(deleted, original.id)) {
+    const source = previous.activeDraft.blocks.find(block => block.type === "narration" &&
+      typeof block.text === "string" && insert.trim() === block.text.trim() &&
+      consistentTokens(block.text, block.tokens) && block.tokens[0]?.id === tokenId);
+    if (!source || typeof source.id !== "string") return;
+    // The map keeps the deleted item's ID, including after Yjs collects its content.
+    const removed = blocks._map.get(source.id);
+    if (removed && removed.deleted && Y.isDeleted(deleted, removed.id))
+      joins.set(key, { source: source.id, client: removed.id.client, clock: removed.id.clock });
+    return;
+  }
   const before = previous.activeDraft.blocks.find(block => block.id === row.get("id"));
-  if (!before || typeof before.text !== "string" || !consistentTokens(before.text, before.tokens)) return;
-  const moved = before.tokens.find(token => token.id === tokenId);
-  if (!moved) return;
-  const start = moved.startOffset - first, end = start + insert.length;
-  if (start < 0 || before.text.slice(start, end) !== insert ||
-      before.tokens.some(token => token.startOffset >= start && token.startOffset < end &&
-        seed(token.startOffset - start) !== token.id)) return;
+  if (!before || typeof before.text !== "string") return;
   const at = Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, id), doc);
   if (at?.type !== text) return;
   const live = text.toJSON();
@@ -639,6 +702,18 @@ function textEdits(before: string, after: string): TextEdit[] {
   return edits.reverse();
 }
 
+function insertText(text: Y.Text, at: number, value: string): void {
+  const doc = text.doc;
+  const clock = doc && at === text.length ? Y.getState(doc.store, doc.clientID) : undefined;
+  text.insert(at, value);
+  if (!doc || clock === undefined) return;
+  // Yjs can use the deleted tail as the left neighbour even when the writer
+  // saw the split and deliberately typed at the end of the shorter row.
+  const origin = Y.getItem(doc.store, Y.createID(doc.clientID, clock)).origin;
+  if (origin && doc.getMap("vera-splits").has(`${origin.client}:${origin.clock}`))
+    doc.getMap("vera-after-split").set(`${doc.clientID}:${clock}`, true);
+}
+
 /**
  * Apply the edits that turn `before` into `after`. If the live text has moved
  * on from `before` (a save made against an older copy), the new characters
@@ -652,7 +727,7 @@ function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTe
     if (before.slice(0, startOffset) + insertedText + before.slice(endOffset) === after) {
       // Preserve positions inside repeated text, as supplied by the editor.
       if (endOffset > startOffset) text.delete(startOffset, endOffset - startOffset);
-      if (insertedText) text.insert(startOffset, insertedText);
+      if (insertedText) insertText(text, startOffset, insertedText);
       return;
     }
   }
@@ -666,7 +741,7 @@ function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTe
       remove = 0;
     }
     if (remove) text.delete(at, remove);
-    if (edit.insert) text.insert(at, edit.insert);
+    if (edit.insert) insertText(text, at, edit.insert);
   }
 }
 
@@ -781,6 +856,7 @@ function longestIncreasing(positions: (string | undefined)[]): Set<number> {
  */
 export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObject, draftEdit?: DraftTextEdit): void {
   upgradeRows(doc);
+  recordSplit(doc, before.document, after.document);
   const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
   applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
     draftEdit && target ? { ...draftEdit, target } : undefined);

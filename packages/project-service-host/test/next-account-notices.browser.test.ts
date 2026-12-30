@@ -196,21 +196,27 @@ it.each(["reconnect", "reload"])("#2501 offers the original offline line after a
 
 it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once after a %s drop", async drop => {
   await people(["one two"], async ({ h, rows, open }) => {
-    let disconnected = false;
-    const page = await open("editor", "", p => p.routeWebSocket(/collaboration/u, socket => {
-      const server = socket.connectToServer();
-      socket.onMessage(bytes => { if (!disconnected) server.send(bytes); });
-    }));
+    const page = await open("editor");
     let warned = false;
     page.on("dialog", dialog => { warned = dialog.type() === "beforeunload"; void dialog.accept(); });
     await caret(page, rows[0]!, 7);
-    disconnected = true;
-    if (drop === "detected") await cutOff(page);
+    // Cut only this document's connection. Page routes survive reload and can
+    // block the new document's first ticket or handshake before we reconnect.
+    await page.evaluate(mode => {
+      if (mode === "silent") {
+        WebSocket.prototype.send = () => undefined;
+        return;
+      }
+      const request = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if (typeof input === "string" && input.endsWith("/collaboration-ticket")) throw new TypeError("Failed to fetch");
+        return request(input, init);
+      };
+      window.dispatchEvent(new Event("test-cut-sockets"));
+    }, drop);
     await page.keyboard.type(" three!");
     await page.reload({ waitUntil: "commit" });
     expect(warned).toBe(true);
-    disconnected = false;
-    if (drop === "detected") await reconnect(page);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three!"]);
     await shows(page, ["one two three!"]);

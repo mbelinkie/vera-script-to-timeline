@@ -1092,13 +1092,22 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         } else {
           applying = true;
           try {
-            if (theirs || changedJoin || !binding[direction]()) {
+            const generation = binding.readState().documentsReplaced;
+            if (theirs || changedJoin || !binding[direction](joined)) {
               message = refused;
               // It stays refused. Kept, it would block every earlier step behind it.
               binding.dropHistory(direction, action);
               break;
             }
-          } finally { applying = false; }
+            if (joined && binding.readState().state !== "offline") {
+              await until(() => !binding.readState().hasUnsyncedChanges || binding.readState().state === "offline", acknowledgeMs);
+              if (binding.readState().documentsReplaced !== generation) {
+                await until(ready, acknowledgeMs);
+                message = refused;
+                break;
+              }
+            }
+          } finally { applying = false; if (message && joined) changed(); }
         }
         done++;
         batches.delete(action);
