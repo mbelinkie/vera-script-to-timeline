@@ -475,6 +475,36 @@ describe("live collaboration", () => {
     } finally { await h.hub.close(); }
   });
 
+  it("#2501 a refused Undo Join preserves earlier Undo steps", async () => {
+    const h = await harness(["first row", "second paragraph"]);
+    const [target, source] = h.rowIds as [string, string];
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      editRow(a, target, () => "first line");
+      await settle(la, lb);
+      joinPrevious(a, source);
+      await settle(la, lb);
+      la.drop();
+      editRow(b, target, text => text + " peer words");
+      await settle(lb);
+      expect(a.undoJoin(target, rowText(a, target))).toBe(true);
+      await settle(await link(h.hub, h.projectId, h.owner, a), lb);
+      const back = await link(h.hub, h.projectId, h.owner, a);
+      await settle(back, lb);
+      for (const writer of [a, b]) expect(rowText(writer, target)).toBe("first line\nsecond paragraph peer words");
+      expect(a.undoManager.undoStack).toHaveLength(1);
+      a.undo();
+      await settle(back, lb);
+      for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
+          .toMatchObject([{ id: target, text: "first row\nsecond paragraph peer words" }]);
+      }
+    } finally { await h.hub.close(); }
+  });
+
   it("#2501 refuses a stale Undo merged over a saved Stash move before it can orphan the outline", async () => {
     const h = await harness(["keep writing"]);
     const a = client(), b = client();

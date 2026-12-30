@@ -92,7 +92,7 @@ export class CollaborationClient {
   private draftReadState: RestoreDraftReadState = "idle";
   /** A waiter belongs to this live document, not its replacement after retention. */
   private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
-  private standaloneUndo: number | undefined;
+  private standaloneUndo: { seq: number; before: Uint8Array } | undefined;
   private deferredSplit: Uint8Array | undefined;
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
@@ -392,20 +392,26 @@ export class CollaborationClient {
     this.reloadAcceptedHead();
   }
 
-  private reloadAcceptedHead(): void {
+  private reloadAcceptedHead(beforeUndo?: Uint8Array): void {
     this.standaloneUndo = undefined;
     this.failure = undefined;
     this.resend = false;
     this.loaded = false;
     this.localSeq = this.ackedSeq = 0;
     this.syncGeneration = {};
-    this.restoreRevision = 0;
+    if (!beforeUndo) this.restoreRevision = 0;
     this.draftBasis = undefined;
     const previous = this.shared;
     const presence = previous.awareness.getLocalState();
     this.shared = this.createDocument();
-    // A Yjs document cannot unapply just the unaccepted operations. The next
-    // connection asks for the full live head using the new, empty document.
+    if (beforeUndo) {
+      // Stack items refer to Yjs IDs, including deleted text that the host
+      // may already have collected. Keep it while loading the accepted base.
+      this.doc.gc = false;
+      Y.applyUpdate(this.doc, beforeUndo, REMOTE);
+      this.doc.gc = true;
+      this.undoManager.undoStack = previous.undoManager.undoStack.slice();
+    }
     const connected = this.transport !== undefined;
     this.disconnect();
     previous.undoManager.destroy();
@@ -478,6 +484,7 @@ export class CollaborationClient {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, message.update, REMOTE);
     } else if (message.type === "status") {
       this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);
+      if (this.standaloneUndo && this.ackedSeq >= this.standaloneUndo.seq) this.standaloneUndo = undefined;
       if (!this.hasUnsyncedChanges && this.deferredSplit) {
         Y.applyUpdate(this.doc, this.deferredSplit, REMOTE);
         this.deferredSplit = undefined;
@@ -494,11 +501,11 @@ export class CollaborationClient {
       if (message.body.code === "restore_epoch_mismatch") this.retainRestoreDraft();
       // Sending it again after an unlock would surprise everyone, so it is only kept to copy.
       else if (message.body.code === "script_locked") this.retainRestoreDraft("script_locked");
-      else if (message.body.code === "update_refused" && message.body.seq === this.standaloneUndo &&
-          this.localSeq === this.standaloneUndo) {
+      else if (message.body.code === "update_refused" && message.body.seq === this.standaloneUndo?.seq &&
+          this.localSeq === this.standaloneUndo.seq) {
         // Only the rejected Undo was pending. No new writing needs a copy prompt.
         this.syncGeneration.refusal = "update_refused";
-        this.reloadAcceptedHead();
+        this.reloadAcceptedHead(this.standaloneUndo.before);
       }
       else if (message.body.code === "update_refused") {
         // A rejected Yjs update cannot be removed from the local document or
@@ -558,12 +565,12 @@ export class CollaborationClient {
   /** The Undo and its guard must travel in the same microtask batch. */
   undoJoin(rowId: string, text: string): boolean {
     if (this.pendingDraft) return false;
-    const standalone = !this.hasUnsyncedChanges;
+    const before = !this.hasUnsyncedChanges ? Y.encodeStateAsUpdate(this.doc) : undefined;
     this.sendBatch();
     const step = this.undoManager.undo();
     if (!step) return false;
     guardJoinUndo(this.doc, rowId, text, step.insertions);
-    if (standalone) this.standaloneUndo = this.localSeq;
+    if (before) this.standaloneUndo = { seq: this.localSeq, before };
     this.sendBatch();
     return true;
   }
