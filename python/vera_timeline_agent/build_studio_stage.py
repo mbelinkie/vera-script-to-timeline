@@ -567,7 +567,7 @@ class BuildStudioStagePort:
     def reconcile_problem(
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> None:
-        """Resolve failures against the original intent even without a usable package."""
+        """Reconcile the original intent when package checks are unavailable."""
         intent = _stage_file(context, snapshot, context.stage, "intent.json")
         if not intent.exists() and not intent.is_symlink():
             return
@@ -634,7 +634,11 @@ class BuildStudioStagePort:
             return Inspection(EffectState.ABSENT)
         # Reconciliation is read-only, but it cannot promote a result after
         # local native authorization or the current frozen scope was revoked.
-        self._authorized(context, snapshot, digest)
+        try:
+            self._authorized(context, snapshot, digest)
+        except BuildStageProblem:
+            self.reconcile_problem(context, snapshot)
+            raise
         hash_file(intent)
         if intent.read_bytes() != canonical_json(
             _intent_body(context, snapshot, self.authorization, target, digest)

@@ -285,8 +285,10 @@ class ConnectedStillReadback:
                     properties.get("DynamicZoomEnabled"),
                     properties.get("Scaling"),
                 )
-                scaling_available = type(scaling) in (int, float) and math.isfinite(
-                    scaling
+                scaling_available = (
+                    isinstance(scaling, (int, float))
+                    and not isinstance(scaling, bool)
+                    and math.isfinite(scaling)
                 )
                 if _property_equal(zoom, False) or (
                     scaling_available
