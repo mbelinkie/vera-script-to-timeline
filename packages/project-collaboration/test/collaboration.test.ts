@@ -502,7 +502,7 @@ describe("live collaboration", () => {
       await settle(la, lb);
       la.drop();
       joinPrevious(a, source);
-      if (undone) expect(a.undoJoin(target, rowText(a, target))).toBe(true);
+      if (undone) expect(a.undoJoin(target)).toBe(true);
       editRow(a, target, text => text + " my words");
       editRow(b, source, text => text + " peer words");
       await settle(lb);
@@ -591,7 +591,7 @@ describe("live collaboration", () => {
       editRow(b, target, text => text + " peer words");
       await settle(lb);
       if (redone) a.undo();
-      else expect(a.undoJoin(target, rowText(a, target))).toBe(true);
+      else expect(a.undoJoin(target)).toBe(true);
       await settle(await link(h.hub, h.projectId, h.owner, a), lb);
       const back = await link(h.hub, h.projectId, h.owner, a);
       await settle(back, lb);
@@ -656,7 +656,7 @@ describe("live collaboration", () => {
         { kind: "join_rows", rowId: source, direction: "previous", words: null });
       expect(result.ok).toBe(true);
       a.change(root => { root.document = result.document as unknown as JsonObject; });
-      expect(a.undoJoin(target, rowText(a, target))).toBe(true);
+      expect(a.undoJoin(target)).toBe(true);
       editRow(a, other, text => text + " saved");
       await settle(await link(h.hub, h.projectId, h.owner, a), lb);
       for (const current of [documentOf(b), documentOf(a), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {

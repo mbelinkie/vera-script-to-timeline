@@ -28,7 +28,7 @@ import * as Y from "yjs";
 import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
 
 import {
-  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, staleRowChange, upgradeRows,
+  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, checkRowRemovals, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -587,11 +587,13 @@ export class ProjectCollaborationService {
   ): Promise<Uint8Array | undefined> {
     if (update.byteLength > this.maxUpdateBytes) throw new CollaborationError("update_too_large");
     let clients: number[];
+    let unguardedWriters: () => Set<number>;
     const inserted: Y.ID[] = [];
     let deleted: ReturnType<typeof Y.createDeleteSet>;
     try {
       const decoded = Y.decodeUpdate(update);
-      if (lostAppendAnchor(room.doc, decoded) || staleRowChange(room.doc, decoded)) throw new CollaborationError("update_refused");
+      if (lostAppendAnchor(room.doc, decoded)) throw new CollaborationError("update_refused");
+      unguardedWriters = checkRowRemovals(room.doc, decoded);
       const { structs, ds } = decoded;
       deleted = ds;
       clients = [...new Set(structs.map((struct) => struct.id.client))];
@@ -628,6 +630,13 @@ export class ProjectCollaborationService {
       room.doc.off("update", onUpdate);
     }
     if (!changed) return undefined;
+    for (const client of unguardedWriters()) {
+      const owner = await db.query<{ actor_id: string }>(
+        "SELECT actor_id FROM stt_live_clients WHERE project_id=$1 AND yjs_client_id=$2",
+        [projectId, client],
+      );
+      if (owner.rows[0]?.actor_id !== actor) throw new CollaborationError("update_refused");
+    }
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
     let cueChange: boolean;

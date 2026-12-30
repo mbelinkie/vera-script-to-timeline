@@ -367,8 +367,9 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
             assert.ok(draft.length === 2 && alice.undoManager.canUndo(), "invalid join Undo");
             const appended = trace.includes("Bob appends BELL-76");
             alice.undo();
-            draft = startingWords();
-            if (appended) draft[1]!.text += ". BELL-76.";
+            // Refuse the Undo and leave Bob's sentence in the joined row.
+            if (appended) assert.equal(alice.undoManager.canUndo(), false);
+            else draft = startingWords();
             break;
           }
         }

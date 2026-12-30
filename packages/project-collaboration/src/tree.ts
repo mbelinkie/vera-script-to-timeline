@@ -502,11 +502,16 @@ export function readRoot(doc: Y.Doc): JsonObject {
   return projectRows(readFields(doc.getMap(ROOT_KEY), ROOT_SHAPE));
 }
 
-function findDraftRow(doc: Y.Doc, rowId: string): YMap | undefined {
+function savedRows(doc: Y.Doc): YMap | undefined {
   let node: unknown = doc.getMap(ROOT_KEY);
-  for (const key of ["document", "activeDraft", "blocks", rowId]) {
+  for (const key of ["document", "activeDraft", "blocks"]) {
     node = node instanceof Y.Map ? (node as YMap).get(key) : undefined;
   }
+  return node instanceof Y.Map ? node as YMap : undefined;
+}
+
+function findDraftRow(doc: Y.Doc, rowId: string): YMap | undefined {
+  const node = savedRows(doc)?.get(rowId);
   if (!(node instanceof Y.Map) || node.has(STASH_BUNDLE)) return undefined;
   return node as YMap;
 }
@@ -542,65 +547,66 @@ function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefin
 const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
 
 type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
-/** Keep the precondition with the Undo bytes, including across reconnects.
- * Outside ROOT_KEY so it never becomes a separate Undo step. */
-export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string, inserted: ReturnType<typeof Y.createDeleteSet>): void {
+// Outside the Undo scope. Each action keeps its own receipt even if another
+// action restores and removes the same row before the next reconnect.
+export function guardRemoval(doc: Y.Doc, rowId: string): void {
   const key = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
-  const source = [...doc.getMap("vera-remove-row")._map.values()].find(item => Y.isDeleted(inserted, item.id));
-  doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text), removal: source?.parentSub ?? null });
+  doc.getMap("vera-remove-row").set(key, { rowId, seen: Y.encodeStateVector(doc) });
 }
 
-// A visible character has the same ID on every replica. Keep runs instead
-// of the words, so the server can exclude typing still in this same update.
-function rowRuns(text: Y.Text): number[][] {
-  const runs: number[][] = [];
-  for (let item = text._start; item; item = item.right) {
-    if (!item.deleted && item.countable) runs.push([item.id.client, item.id.clock, item.length]);
-  }
-  return runs;
+export function guardUndoRemoval(doc: Y.Doc, item: Y.Item): void {
+  if (item.parentSub && !item.deleted && item.parent === savedRows(doc)) guardRemoval(doc, item.parentSub);
 }
 
-function matchesRow(doc: Y.Doc, text: Y.Text, runs: unknown): boolean {
-  if (!Array.isArray(runs)) return false;
-  let live = text._start, offset = 0;
-  for (const [client, clock, length] of runs as [number, number, number][]) {
-    const known = Math.min(length, Y.getState(doc.store, client) - clock);
-    for (let i = 0; i < known; i++) {
-      while (live && (live.deleted || !live.countable)) live = live.right;
-      if (!live || live.id.client !== client || live.id.clock + offset !== clock + i) return false;
-      if (++offset === live.length) { live = live.right; offset = 0; }
+function* visibleCharacters(row: YMap) {
+  for (const field of ["text", "title"]) {
+    const text = row.get(field);
+    if (!(text instanceof Y.Text)) continue;
+    for (let item = text._start; item; item = item.right) {
+      if (!item.deleted && item.countable) yield item.lastId;
     }
   }
-  while (live && (live.deleted || !live.countable)) live = live.right;
-  return !live;
 }
 
-export function staleRowChange(doc: Y.Doc, update: DecodedUpdate): boolean {
-  // A deleted map takes even unseen concurrent text with it. Compare the
-  // source before applying the deletion, including a delete + offline Undo.
+// Check the locked, pre-merge text, including transient removals (Join then
+// Undo) and the destination shortened by Undo Join. Clocks are exclusive.
+export function checkRowRemovals(doc: Y.Doc, update: DecodedUpdate): () => Set<number> {
+  const rows = savedRows(doc);
   const checked = new Set<string>();
   for (const item of update.structs) {
     if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-remove-row" ||
         item.id.clock < Y.getState(doc.store, item.id.client)) continue;
     const guard: unknown = item.content.getContent()[0];
-    if (!isObject(guard) || typeof guard.rowId !== "string") return true;
-    const row = findDraftRow(doc, guard.rowId);
-    if (!row) continue; // A concurrent Join may already have moved this row.
-    const text = row.get("text");
-    if (!(text instanceof Y.Text) || !matchesRow(doc, text, guard.runs)) return true;
-    if (item.parentSub) checked.add(item.parentSub);
+    if (!isObject(guard) || typeof guard.rowId !== "string" || !(guard.seen instanceof Uint8Array)) {
+      throw new Error("Missing removal state vector");
+    }
+    const row = rows?.get(guard.rowId);
+    if (!(row instanceof Y.Map)) continue;
+    const seen = Y.decodeStateVector(guard.seen);
+    for (const id of visibleCharacters(row)) {
+      if (id.clock >= (seen.get(id.client) ?? 0)) throw new Error("Unseen writing in removed row");
+    }
+    checked.add(guard.rowId);
   }
-  return update.structs.some(item => {
-    if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-undo-join" ||
-        item.id.clock < Y.getState(doc.store, item.id.client)) return false;
-    const guard: unknown = item.content.getContent()[0];
-    if (!isObject(guard) || typeof guard.rowId !== "string") return true;
-    // Only a Join whose own source was checked in this very update can
-    // be undone before the joined paragraph has ever reached the server.
-    if (typeof guard.removal === "string" && checked.has(guard.removal)) return false;
-    const text = findDraftRowText(doc, guard.rowId);
-    return !text || derivedUuid(text.toJSON()) !== guard.revision;
+
+  // A legacy or incomplete update can omit a receipt. Preserve authors
+  // before Yjs collects deleted text, then compare actual membership.
+  // Stash moves retain the same entry in the shared blocks map.
+  const unguarded = new Map<string, Set<number>>();
+  if (update.ds.clients.size) rows?.forEach((row, key) => {
+    if (checked.has(key) || !(row instanceof Y.Map)) return;
+    const writers = new Set<number>();
+    for (const id of visibleCharacters(row)) writers.add(id.client);
+    if (writers.size) unguarded.set(key, writers);
   });
+  return () => {
+    const remaining = savedRows(doc);
+    const missing = new Set<number>();
+    for (const [key, writers] of unguarded) {
+      if (!remaining?.has(key)) for (const client of writers) missing.add(client);
+    }
+    return missing;
+  };
 }
 
 export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate): boolean {
@@ -879,13 +885,7 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
   // to a bundle that another update just emptied. Empty bundles are not shown.
   if (!shape.retainRemoved) {
     for (const id of beforeById.keys()) if (!afterIds.has(id)) {
-      const doc = listMap.doc;
-      const row = listMap.get(prefix + id);
-      const text: unknown = shape.element === ROW && row instanceof Y.Map && row.get("text");
-      if (doc && text instanceof Y.Text) {
-        const key = `${doc.clientID}:${Y.getState(doc.store, doc.clientID)}`;
-        doc.getMap("vera-remove-row").set(key, { rowId: id, runs: rowRuns(text) });
-      }
+      if (shape.element === ROW && listMap.doc) guardRemoval(listMap.doc, id);
       listMap.delete(prefix + id);
     }
   }

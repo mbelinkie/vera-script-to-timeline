@@ -5,7 +5,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardJoinUndo, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, guardUndoRemoval, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -46,6 +46,7 @@ export interface RestoreDraftStore {
 const REMOTE = "remote";
 
 function canDeleteUndoItem(doc: Y.Doc, item: Y.Item): boolean {
+  guardUndoRemoval(doc, item);
   if (item.deleted || item.parentSub !== "version" || !(item.parent instanceof Y.Map)) {
     return true;
   }
@@ -186,6 +187,11 @@ export class CollaborationClient {
     });
     // Not tracked: carrying IDs must neither become an Undo step nor drop the Redo stack.
     undoManager.on("stack-item-popped", ({ stackItem }: { stackItem: { deletions: RestoredItems } }) => {
+      // Redo creates a fresh stack item. Keep the Join destination for
+      // another Undo, including after the editor has gone offline.
+      const joined = this.joins.get(stackItem);
+      const opposite = (undoManager.undoing ? undoManager.redoStack : undoManager.undoStack).at(-1);
+      if (joined && opposite) this.joins.set(opposite, joined);
       carryRestoredTokenIds(doc, stackItem.deletions, this.carryOrigin);
     });
     doc.on("update", (update: Uint8Array, origin: unknown) => {
@@ -581,13 +587,13 @@ export class CollaborationClient {
   }
 
   /** The Undo and its guard must travel in the same microtask batch. */
-  undoJoin(rowId: string, text: string): boolean {
+  undoJoin(rowId: string): boolean {
     if (this.pendingDraft) return false;
     const before = !this.hasUnsyncedChanges ? Y.encodeStateAsUpdate(this.doc) : undefined;
     this.sendBatch();
     const step = this.undoManager.undo();
     if (!step) return false;
-    guardJoinUndo(this.doc, rowId, text, step.insertions);
+    guardRemoval(this.doc, rowId);
     if (before) this.standaloneUndo = { seq: this.localSeq, before };
     this.sendBatch();
     return true;
@@ -600,7 +606,7 @@ export class CollaborationClient {
     const joined = step && this.joins.get(step);
     if (!joined) this.undoManager.undo();
     else if (findDraftRowText(this.doc, joined.id)?.toJSON() !== joined.text) stack.pop();
-    else this.undoJoin(joined.id, joined.text);
+    else this.undoJoin(joined.id);
   }
   redo(): void { if (!this.pendingDraft) this.undoManager.redo(); }
 
