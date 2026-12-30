@@ -16,13 +16,13 @@ import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isQuoteBackground, quotePassageRevision, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePassageV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
@@ -689,6 +689,10 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
       if (!exact(value, ["kind", "stashRowId", "destinationRowId", "destinationSlotId"]) ||
           ![value.stashRowId, value.destinationRowId, value.destinationSlotId].every(uuid)) return null;
       break;
+    case "set_quote_passage_highlight":
+      if (!exact(value, ["kind", "rowId", "payloadId", "overlayId", "enabled"]) ||
+          ![value.rowId, value.payloadId, value.overlayId].every(uuid) || typeof value.enabled !== "boolean") return null;
+      break;
     case "rename_visual_placement":
       if (!exact(value, ["kind", "rowId", "payloadId", "name"]) ||
           !uuid(value.rowId) || !uuid(value.payloadId) || typeof value.name !== "string") return null;
@@ -806,6 +810,7 @@ export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips"
   Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "setClipLabel" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
+    quotePassage(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePassageV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
     clipAudioCredentials?: { origin: string; currentBearer: () => Promise<string> };
     quoteThumbnail(projectId: string, quote: ResearchQuoteRecord, signal?: AbortSignal): Promise<{
@@ -835,8 +840,16 @@ async function resolveResearchQuote(
   if (picture && (picture.researchProjectId !== researchProjectId ||
       picture.ownerKind === "source" && picture.ownerId !== quote.sourceId ||
       picture.ownerKind === "quote" && picture.ownerId !== quoteId)) picture = null;
+  let passage: ResearchQuotePassageV2 | null = null;
+  try {
+    passage = await catalog.quotePassage?.(researchProjectId, quote) ?? null;
+  } catch (error) {
+    if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
+    // A missing or unverifiable passage simply has no spotlight option.
+  }
   return {
     quote: {
+      ...(passage ? { passage } : {}),
       researchQuoteId: quoteId, researchProjectId, researchSourceId: quote.sourceId,
       researchQuoteVersion: quoteVersion,
       spokenText: /[[\]]/u.test(quote.displayText) ? quote.text : quote.displayText,
@@ -1900,11 +1913,19 @@ export function createAuthoringHandler(
           const savedRows = [...doc.activeDraft.blocks, ...(doc.stash ?? []).flatMap((bundle) => bundle.rows)];
           const picture = savedRows.flatMap((row) => {
             if (row.type !== "narration" || row.state !== "active") return [];
-            return (row.primaryVisualSequence?.slots ?? []).flatMap((slot) =>
-              slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === payloadId &&
-              slot.payload.researchQuotePicture ? [slot.payload.researchQuotePicture] : []);
+            return (row.primaryVisualSequence?.slots ?? []).flatMap((slot) => {
+              if (slot.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.payloadId !== payloadId) return [];
+              const boxes = row.overlayEvents.flatMap(({ quoteBox }) => quoteBox?.backgroundPayloadId === payloadId ? [quoteBox] : []);
+              const box = boxes.length === 1 ? boxes[0] : undefined;
+              if (box?.highlightPassage && box.passage && isQuoteBackground(slot.payload) && quotePassageRevision(box)) {
+                return [box.passage.picture];
+              }
+              return slot.payload.researchQuotePicture ? [slot.payload.researchQuotePicture] : [];
+            });
           })[0];
-          if (!picture) return researchResponse(404, { error: "research_quote_picture_unavailable" });
+          if (!picture || url.searchParams.has("revision") && url.searchParams.get("revision") !== picture.revisionId) {
+            return researchResponse(404, { error: "research_quote_picture_unavailable" });
+          }
           if (!visible.some(({ id }) => id.toLowerCase() === picture.researchProjectId.toLowerCase())) {
             return researchResponse(403, { error: "research_project_forbidden" });
           }

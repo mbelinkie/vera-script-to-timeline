@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { NarratedVisualPayloadV2, NarrationBlockV2, ResearchQuotePictureV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
-import { createRowEditSessionV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, createRowEditSessionV2 } from "../src/authoring-v2-rows.js";
 import { attachVisualToWordsV2 } from "../src/authoring-v2-visual-lifecycle.js";
 import {
   placeResearchQuoteV2,
@@ -108,6 +108,40 @@ function placed(document: ScriptDocumentV2, rowId?: string) {
 }
 
 describe("place Research quote as one document edit", () => {
+  it("defaults off, saves a per-use toggle and refuses activation for shared or missing evidence", () => {
+    const { doc, row } = fixture();
+    const first = quote();
+    first.passage = { picture: { ...picturePin(), ownerKind: "quote", ownerId: first.researchQuoteId },
+      rectangles: [{ x: 2, y: 4, width: 50, height: 12 }] };
+    const result = placeResearchQuoteV2(doc, first, picture(), request(row, {
+      kind: "insert", beforeTokenId: row.tokens[1]!.id,
+    }), generator());
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const { row: edited, overlay, background } = placed(result.document);
+    expect(overlay.quoteBox?.highlightPassage).toBeUndefined();
+    const toggle = { kind: "set_quote_passage_highlight" as const, rowId: edited.id,
+      payloadId: background.payload.payloadId, overlayId: overlay.id, enabled: true };
+    const on = applyRowEditV2(result.document, 1, toggle);
+    expect(on.ok, JSON.stringify(on.diagnostics)).toBe(true);
+    expect(placed(on.document).overlay.quoteBox?.highlightPassage).toBe(true);
+    expect(placed(on.document).background.payload).toEqual(background.payload);
+    const off = applyRowEditV2(on.document, 2, { ...toggle, enabled: false });
+    expect(off.ok).toBe(true);
+    expect(placed(off.document).overlay.quoteBox?.highlightPassage).toBeUndefined();
+
+    const missing = structuredClone(result.document);
+    delete placed(missing).overlay.quoteBox!.passage;
+    expect(applyRowEditV2(missing, 1, toggle).diagnostics[0]?.code).toBe("QUOTE_PASSAGE_UNAVAILABLE");
+
+    const shared = placeResearchQuoteV2(result.document, { ...quote(), researchQuoteId: researchId(890020) },
+      picture(), { ...request(edited, { kind: "insert", beforeTokenId: edited.tokens.at(-1)!.id }),
+        expectedDocumentRevision: 1 }, generator(910000));
+    expect(shared.ok, JSON.stringify(shared.diagnostics)).toBe(true);
+    expect(placed(shared.document).row.overlayEvents.map(item => item.quoteBox?.backgroundPayloadId))
+      .toEqual([toggle.payloadId, toggle.payloadId]);
+    expect(applyRowEditV2(shared.document, 2, toggle).diagnostics[0]?.code).toBe("QUOTE_PASSAGE_UNAVAILABLE");
+  });
+
   it("inserts spoken text and linked still/box on the exact new words; preserves other coverage", () => {
     const { doc, row } = fixture(true);
     const before = structuredClone(doc);

@@ -8,6 +8,8 @@ const uuidPart = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const clipPicturePath = new RegExp(
   "^/authoring/research/" + uuidPart + "/projects/" + uuidPart +
   "/clips/" + uuidPart + "/picture\\?version=([1-9][0-9]*)$", "u");
+const quotePicturePath = new RegExp(
+  "^/authoring/research/" + uuidPart + "/quote-pictures/" + uuidPart + "\\?revision=" + uuidPart + "$", "u");
 const validClipPicturePath = path => {
   if (typeof path !== "string") return false;
   const match = clipPicturePath.exec(path);
@@ -97,6 +99,12 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
     /** Read the current verified cut picture for one saved version, or null. */
     loadClipPicture(path) {
       if (controller.signal.aborted || !validClipPicturePath(path)) return Promise.resolve(null);
+      const key = "GET\n" + path;
+      if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET"));
+      return cache.get(key);
+    },
+    loadQuotePicture(path) {
+      if (controller.signal.aborted || typeof path !== "string" || !quotePicturePath.test(path)) return Promise.resolve(null);
       const key = "GET\n" + path;
       if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET"));
       return cache.get(key);

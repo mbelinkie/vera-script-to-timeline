@@ -1,3 +1,4 @@
+import { quotePassageFor } from "../quote-passage.js";
 import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-camera-data.js";
 import { captureMoveRow } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";
@@ -96,7 +97,9 @@ export function visualOf(savedDocument, rowId, slotId) {
   const renameBasis = (kind === "clip" || kind === "still") && capturePlacement(savedDocument, rowId, slotId, payloadId);
   const stashBasis = STASHABLE.includes(kind) && captureStashCard(savedDocument, rowId, slotId, payloadId);
   const stashRefused = placement !== "standalone" && kind === "capture" && payload.pageCues?.length;
+  const passage = placement === "placed" ? quotePassageFor(row, payload) : null;
   return { rowId, slotId, kind, words, cutaway, pinned: !!(pin || payload?.researchStill), placement,
+    ...(passage ? { passage } : {}),
     ...(replacePinned ? { replacePinned } : {}),
     ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}),
     ...(stashBasis ? { stashBasis } : {}), ...(stashRefused ? { stashRefused: true } : {}) };
@@ -118,7 +121,7 @@ function canChange(visual, type) {
 const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { meta } : {}) });
 
 /** r36 "vmore": the card's ⋯. Pinned clips use a new occurrence when their type changes. */
-export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete }) {
+export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete, passage }) {
   if (placement === "overlay") return { label: "Graphic actions", items: [
     ...(commentAnchor ? [entry("Comment", "comment")] : []),
     ...(overlayBasis && overlayDelete ? [entry("Delete", "delete")] : []),
@@ -128,6 +131,7 @@ export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placemen
   const named = kind === "clip" || kind === "still";
   if (named) items.push(entry("Rename…", renameBasis ? "rename" : null, "this placement only; the source file keeps its name"));
   if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
+  if (passage) items.push({ ...entry("Highlight the passage", "passage:" + !passage.enabled), checked: passage.enabled });
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", (kind === "oc" ? camera : visual && (!pinned || replacePinned)) ? "type" : null));
   if (stashBasis) items.push(entry("Stash", "stash"));
@@ -169,6 +173,11 @@ export function selectionMenu(words, shortcut, graphics = false, picker = false)
 export function menuAction(action, { visual, rowId, wallAllowed }, newId) {
   if (visual?.placement === "overlay") return action === "delete" && visual.overlayBasis && visual.overlayDelete
     ? { command: { kind: "graphic_delete_intent", basis: visual.overlayBasis }, label: "Delete Graphic" } : null;
+  if (visual?.passage && action === "passage:" + !visual.passage.enabled) {
+    const enabled = !visual.passage.enabled;
+    return { command: { kind: "set_quote_passage_highlight", rowId, payloadId: visual.payloadId,
+      overlayId: visual.passage.overlayId, enabled }, label: enabled ? "Highlight the passage" : "Show top of article" };
+  }
   if (action === "stash" && visual?.stashBasis) {
     return { command: { kind: "stash_card_intent", basis: visual.stashBasis }, label: "Stash " + SHORT_NAME[visual.kind] };
   }
@@ -224,6 +233,11 @@ export function renderMenu(document, viewport, menu) {
     const node = choice.meta
       ? itemMeta.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label, "0.0.1.0.0:text": choice.meta })
       : item.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label });
+    if (typeof choice.checked === "boolean") {
+      node.setAttribute("role", "menuitemcheckbox");
+      node.setAttribute("aria-checked", String(choice.checked));
+      if (choice.checked) node.querySelector("[data-df-node='0.0.0.0']").prepend("✓ ");
+    }
     if (choice.action) node.setAttribute("data-z51-action", choice.action);
     else node.setAttribute("aria-disabled", "true");
     root.append(node);
@@ -570,6 +584,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         if (stillOpen) close(false);
         return;
       }
+      if (action.startsWith("passage:") &&
+          live.visual?.passage?.overlayId !== trigger.visual?.passage?.overlayId) { if (stillOpen) close(false); return; }
       const choices = action === "type" ? cardMenu(live.visual) : live.visual
         ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
       if (!choices.items.some(item => item.action === action)) { if (stillOpen) close(false); return; }
@@ -697,7 +713,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       return;
     }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
-    const items = [...(open.submenu?.contains(event.target) ? open.submenu : open.node).querySelectorAll("[role=menuitem]")];
+    const items = [...(open.submenu?.contains(event.target) ? open.submenu : open.node).querySelectorAll("[role=menuitem], [role=menuitemcheckbox]")];
     event.preventDefault();
     const index = items.indexOf(document.activeElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1

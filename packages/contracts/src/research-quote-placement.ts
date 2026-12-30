@@ -23,7 +23,7 @@ type QuoteRowCommand = Extract<RowEditCommandV2, { kind: "edit_row" | "create_ro
 
 /** The host has already authorized and resolved the quote. The box's fields remain editable per use. */
 export type AuthorizedResearchQuoteV2 = Omit<QuoteBoxV2,
-  "backgroundPayloadId" | "researchProjectId" | "researchSourceId" | "researchQuoteUseId" | "researchQuoteVersion"> & {
+  "backgroundPayloadId" | "highlightPassage" | "researchProjectId" | "researchSourceId" | "researchQuoteUseId" | "researchQuoteVersion"> & {
   /** Full words for an insertion; not substituted for the independently editable box display text. */
   spokenText: string;
   researchProjectId: string;
@@ -267,6 +267,7 @@ function addQuoteOverlay(
     templateRevision: quote.templateRevision,
     ...(quote.templateProjectRevisionId ? { templateProjectRevisionId: quote.templateProjectRevisionId } : {}),
     backgroundPayloadId,
+    ...(quote.passage ? { passage: structuredClone(quote.passage) } : {}),
     ...(quote.citationOverridden ? { citationOverridden: true as const } : {}),
   };
   const graphicId = nextId();

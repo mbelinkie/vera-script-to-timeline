@@ -321,6 +321,7 @@ export function captureResearchQuoteBoxV2(
     speakerName: box.speakerName, speakerTitle: box.speakerTitle,
     citationText: box.citationText, italicSpan: box.italicSpan, templateRevision: box.templateRevision,
     ...(box.templateProjectRevisionId ? { templateProjectRevisionId: box.templateProjectRevisionId } : {}),
+    ...(box.passage ? { passage: box.passage } : {}),
     ...(box.citationOverridden ? { citationOverridden: true as const } : {}),
   };
   const captured = captureResearchStashItemV2(document, request.expectedDocumentRevision, {

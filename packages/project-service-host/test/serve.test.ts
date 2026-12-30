@@ -21,7 +21,7 @@ import { applyRowEditV2, createResearchClipOccurrenceV2, projectPrimarySequenceV
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
-import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ResearchQuotePassageV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { checkedDocument, createProjectApiHandler, PROJECT_SETTINGS_DEFAULTS, type DocumentView } from "@vera/project-documents";
 import { harness } from "../../project-documents/test/helpers.js";
 import { boundPrimaryFixture, noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
@@ -1859,6 +1859,7 @@ function fakeResearchCatalog() {
       (await client.readQuotePicture(projectId, quote))?.picture ?? null,
     quoteThumbnail: (projectId: string, quote: Awaited<ReturnType<typeof client.quote>>, signal?: AbortSignal) =>
       client.readQuotePicture(projectId, quote, true, signal),
+    quotePassage: vi.fn<NonNullable<AuthoringResearchCatalog["quotePassage"]>>(() => Promise.resolve(null)),
     retainedQuotePicture: vi.fn(() => Promise.resolve(thumbnailBytes)),
   }, state, calls };
 }
@@ -3358,6 +3359,45 @@ describe("protected Research quote placement", () => {
     h.projects.mockResolvedValueOnce(Response.json(head));
     expect((await h.read(route)).status).toBe(403);
     expect(h.fake.catalog.retainedQuotePicture).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches a placed quote picture to the saved passage and back", async () => {
+    const h = await researchBrowserRequests();
+    h.fake.state.quoteImage = "valid";
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQQsAAAAASUVORK5CYII=", "base64");
+    h.fake.catalog.retainedQuotePicture.mockResolvedValueOnce(png);
+    const passage = { picture: { researchProjectId: RESEARCH_PROJECT, ownerKind: "quote" as const,
+      ownerId: RESEARCH_QUOTE, revisionId: researchId(739001), original: { ...keptStillAsset, mimeType: "image/png" as const, byteCount: png.length,
+        sha256: createHash("sha256").update(png).digest("hex") } },
+      rectangles: [{ x: 0, y: 0, width: 1, height: 1 }] } satisfies ResearchQuotePassageV2;
+    h.fake.catalog.quotePassage.mockResolvedValueOnce(passage);
+    const placed = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
+    const { document } = await placed.json() as CommandResult;
+    const row = document.activeDraft.blocks[0] as NarrationBlockV2;
+    const overlay = row.overlayEvents[0]!;
+    const payloadId = overlay.quoteBox!.backgroundPayloadId;
+    expect(overlay.quoteBox).toMatchObject({ passage });
+    expect(overlay.quoteBox?.highlightPassage).toBeUndefined();
+    const route = `research/${TIMELINE_PROJECT}/quote-pictures/${payloadId}`;
+    const toggle = async (current: ScriptDocumentV2, enabled: boolean) => {
+      const response = await h.read("command", { method: "POST", body: {
+        document: current, expectedRowEditRevision: current.rowEditRevision ?? 0,
+        command: { kind: "set_quote_passage_highlight", rowId: row.id, overlayId: overlay.id, payloadId, enabled },
+      } });
+      const result = await response.json() as CommandResult;
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      return result.document;
+    };
+    const on = await toggle(document, true);
+    h.projects.mockResolvedValueOnce(Response.json({ document: on }));
+    expect((await h.read(route + "?revision=" + passage.picture.revisionId)).status).toBe(200);
+    expect(h.fake.catalog.retainedQuotePicture).toHaveBeenLastCalledWith(passage.picture);
+    const off = await toggle(on, false);
+    h.projects.mockResolvedValueOnce(Response.json({ document: off }));
+    expect((await h.read(route + "?revision=" + passage.picture.revisionId)).status).toBe(404);
+    h.projects.mockResolvedValueOnce(Response.json({ document: off }));
+    expect((await h.read(route + "?revision=" + RESEARCH_QUOTE_PICTURE)).status).toBe(200);
+    expect(h.fake.catalog.retainedQuotePicture).toHaveBeenLastCalledWith(expect.objectContaining({ revisionId: RESEARCH_QUOTE_PICTURE }));
   });
 
   it("updates the Library default from the exact saved box and uses the fresh Research version", async () => {

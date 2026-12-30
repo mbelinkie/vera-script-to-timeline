@@ -240,7 +240,7 @@ class _Case:
         }
         for name, value in (
             ("compiler-dependencies.json", self.dependencies),
-            ("page-captures.json", handoff),
+            *([("page-captures.json", handoff)] if self.entry else []),
             ("media-paths.json", {k: str(v) for k, v in self.sound.items()}),
         ):
             (self.inputs / name).write_bytes(canonical_json_bytes(value))
@@ -735,3 +735,143 @@ def test_each_fade_continues_from_whatever_already_shows() -> None:
     ]
     assert 'Input = Input { SourceOp = "Fade3"' in text
     assert "RenderRange = { 0, 95 }" in text
+
+
+@pytest.mark.slow
+def test_saved_quote_passage_uses_retained_png_and_spotlight_matte(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent import quote_box_inputs
+    from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(
+        quote_box_inputs,
+        "verify_installed_quote_box_setting",
+        lambda: tmp_path / "fake-setting",
+    )
+    case = _Case(tmp_path)
+    passage = BytesIO()
+    Image.new("RGB", (80, 50), "white").save(passage, "PNG")
+    data = passage.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    project, quote_id, revision, use = (_id(i) for i in range(901, 905))
+    picture: Json = {
+        "researchProjectId": project,
+        "ownerKind": "quote",
+        "ownerId": quote_id,
+        "revisionId": revision,
+        "original": {
+            "versionId": "kept-passage",
+            "sha256": digest,
+            "byteCount": len(data),
+            "mimeType": "image/png",
+            "width": 80,
+            "height": 50,
+        },
+    }
+    quote: Json = {
+        "researchQuoteId": quote_id,
+        "researchProjectId": project,
+        "researchSourceId": _id(905),
+        "researchQuoteUseId": use,
+        "researchQuoteVersion": 1,
+        "displayText": "sales grew",
+        "speakerName": "",
+        "speakerTitle": "",
+        "citationText": "",
+        "italicSpan": None,
+        "templateRevision": QUOTE_BOX_TEMPLATE_REVISION,
+        "backgroundPayloadId": case.payload["payloadId"],
+        "passage": {
+            "picture": picture,
+            "rectangles": [{"x": 8, "y": 6, "width": 19, "height": 9}],
+        },
+        "highlightPassage": True,
+    }
+    case.row["overlayEvents"] = [
+        {
+            "id": _id(906),
+            "version": 1,
+            "quoteBox": quote,
+            "payload": {
+                "kind": "visual",
+                "payloadId": _id(907),
+                "pictureKind": "graphic",
+                "source": {
+                    "kind": "graphic_revision",
+                    "graphicId": _id(908),
+                    "revisionId": _id(909),
+                },
+                "sourceUsage": None,
+                "audioPolicy": "mute",
+                "framingPolicy": "contain",
+            },
+            "timing": {
+                "kind": "timed",
+                "start": {"kind": "word", "anchor": case._cue(1, {})["anchor"]},
+                "durationMs": 1000,
+            },
+        }
+    ]
+    for key in ("pagePin", "pageFraming", "pageCues"):
+        del case.payload[key]
+    case.payload.update(
+        pictureKind="unresolved_visual",
+        source={
+            "kind": "unresolved_visual",
+            "description": "Find a picture for this Research quote.",
+        },
+    )
+    case.entry = {}
+    del case.document["liveContentHash"]
+    case.document["liveContentHash"] = _compiler_hash(case.document)
+    case.dependencies["document"]["contentHash"] = case.document["liveContentHash"]
+    retained = (
+        tmp_path
+        / ".local/state/vera/research-quote-pictures"
+        / project
+        / revision
+        / digest
+    )
+    with pytest.raises(NeedsAction, match="saved quote passage picture is unavailable"):
+        case.prepare()
+    retained.parent.mkdir(parents=True)
+    retained.write_bytes(data)
+    package, _ = case.package()
+    (event,) = [
+        item for item in case.manifest["events"] if item["kind"] == "primary_visual"
+    ]
+    assert event["provenance"]["deliveredSourceHash"] == f"sha256:{digest}"
+    assert event["pageSpotlight"]["cues"] == [
+        {"cueId": use, "frame": 0, "groupIds": [use]}
+    ]
+    (matte,) = _highlights(package)
+    with Image.open(matte) as image:
+        assert image.size == (80, 50)
+        assert image.getpixel((12, 10)) == (255, 255, 255)
+        assert image.getpixel((0, 0)) == (115, 115, 115)
+    assert len(list(matte.parent.glob("*.comp"))) == 1
+
+    authored = {"documentJson": json.dumps(case.document)}
+    frozen, paths = _freeze_page_inputs(
+        authored, canonical_json_bytes(case.dependencies), case.inputs, None
+    )
+    assert (
+        json.loads(frozen)["pageSpotlights"][0]["revision"]["capture"]["rasterDigest"]
+        == f"sha256:{digest}"
+    )
+    assert paths[f"source:{use}"].read_bytes() == data
+
+    # The second quote reuses the same background. The old toggle must block.
+    second = {**quote, "researchQuoteId": _id(910), "researchQuoteUseId": _id(911)}
+    second.pop("passage")
+    second.pop("highlightPassage")
+    case.row["overlayEvents"].append({"quoteBox": second})
+    with pytest.raises(AgentTransportRefusal, match="background is shared"):
+        _freeze_page_inputs(
+            authored | {"documentJson": json.dumps(case.document)},
+            canonical_json_bytes(case.dependencies),
+            case.inputs,
+            None,
+        )

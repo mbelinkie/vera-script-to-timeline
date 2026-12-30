@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { ResearchClipSnapshotV2, ResearchQuotePictureV2, ResearchStillAssetV2 } from "./generated/contracts-v2.js";
+import type { ResearchClipSnapshotV2, ResearchQuotePassageV2, ResearchQuotePictureV2, ResearchStillAssetV2 } from "./generated/contracts-v2.js";
 import {
   snapshotResearchCandidateV2,
   type ResearchLoggedCandidateInputV2,
@@ -303,7 +303,7 @@ export function createResearchClient(options: {
   }
   const request = options.request ?? fetch;
 
-  async function send(path: string, accept: string, update?: LibraryUpdate, timeoutMs = 10_000, signal?: AbortSignal): Promise<Response> {
+  async function send(path: string, accept: string, update?: LibraryUpdate, timeoutMs = 10_000, signal?: AbortSignal, quoteId?: string): Promise<Response> {
     const clipEdit = update && "tags" in update;
     signal?.throwIfAborted();
     const token = typeof bearer === "function" ? await bearer() : bearer;
@@ -316,6 +316,7 @@ export function createResearchClient(options: {
         redirect: "manual",
         headers: {
           Accept: accept, Authorization: `Bearer ${token}`,
+          ...(quoteId ? { "X-Vera-Quote-Id": quoteId } : {}),
           ...(update ? { "Content-Type": "application/json" } : {}),
         },
         ...(update ? { body: JSON.stringify(update) } : {}),
@@ -806,7 +807,54 @@ export function createResearchClient(options: {
     return attached;
   }
 
+  async function readQuotePassage(projectId: string, quote: ResearchQuoteRecord) {
+    if (!validId(projectId) || projectId !== quote.researchProjectId || !validId(quote.sourceId) || !validId(quote.itemId)) {
+      throw new Error("Research passage owner does not match the quote.");
+    }
+    const project = `/api/projects/${projectId}`;
+    const stop = AbortSignal.timeout(10_000);
+    const response = await send(`${project}/sources/${quote.sourceId}/extension-captures?role=top`,
+      "application/json", undefined, 10_000, stop, quote.itemId);
+    const manifest: unknown = await abortable(response.json(), stop);
+    // Older Research returns the receipt array even when given the quote header.
+    const asset = record(manifest) ? manifest.passagePicture : null;
+    if (!record(asset) || asset.state !== "available" || asset.mimeType !== "image/png" ||
+        typeof asset.path !== "string" || !asset.path.startsWith(project + "/")) return null;
+    const original = readKeptOriginalAsset(asset);
+    const path = new URL(asset.path, origin);
+    const relative = path.pathname.slice(project.length);
+    const extension = /^\/extension-captures\/([0-9a-f-]+)\/assets\/passage$/u.exec(relative);
+    const strip = /^\/saved-pages\/([0-9a-f-]+)\/strips\/(?:0|[1-9][0-9]*)$/u.exec(relative);
+    const pdf = new RegExp(`^/pdfs/${quote.sourceId}/pages/[1-9][0-9]*/picture$`, "u").test(relative);
+    const query = extension && validId(extension[1]) && validId(asset.revisionId)
+      ? new URLSearchParams({ revisionId: asset.revisionId })
+      : !extension && (validId(strip?.[1]) || pdf)
+        ? new URLSearchParams({ quoteId: quote.itemId, versionId: original.versionId, sha256: original.sha256 })
+        : null;
+    if (!query || asset.path !== `${project}${relative}?${query}`) return null;
+    if (!Array.isArray(asset.pixelRectangles) || asset.pixelRectangles.length === 0 ||
+        asset.pixelRectangles.length > 200) return null;
+    const rectangles: ResearchQuotePassageV2["rectangles"][number][] = [];
+    for (const box of asset.pixelRectangles as unknown[]) {
+      if (!record(box) || !nonnegativeMs(box.x) || !nonnegativeMs(box.y) || !positiveInt(box.width) ||
+          !positiveInt(box.height) || box.x + box.width > original.width || box.y + box.height > original.height) return null;
+      rectangles.push({ x: box.x, y: box.y, width: box.width, height: box.height });
+    }
+    // The kept-picture store requires a UUID. Strip and PDF pins have a version
+    // and checksum but no revision UUID, so give that exact image a stable key.
+    const key = createHash("sha256").update(asset.path).digest("hex");
+    const revisionId = extension && validId(asset.revisionId) ? asset.revisionId.toLowerCase()
+      : `${key.slice(0, 8)}-${key.slice(8, 12)}-${key.slice(12, 16)}-${key.slice(16, 20)}-${key.slice(20, 32)}`;
+    const picture: ResearchQuotePictureV2 = { researchProjectId: projectId, ownerKind: "quote", ownerId: quote.itemId, revisionId, original };
+    const [first, ...remaining] = rectangles;
+    if (!first) return null;
+    const bytes = await readKeptImage(await send(asset.path, original.mimeType, undefined, 10_000, stop), original, stop);
+    const passage: ResearchQuotePassageV2 = { picture, rectangles: [first, ...remaining] };
+    return { passage, bytes };
+  }
+
   return {
+    readQuotePassage,
     exactPageRevision, exactPageRaster, exactPagePdf, latestPage,
     exactSavedPage, exactSavedPageWords, exactSavedPageStrip,
     item,

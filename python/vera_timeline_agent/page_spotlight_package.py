@@ -15,8 +15,10 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter
 
+from .build_jobs import NeedsAction
 from .narration.models import identity_hash
 from .native_image_motion import native_still_stem
+from .quote_spotlight import highlighted_quotes, quote_passage_revision
 from .youtube_page_package import SOURCE_TOKEN, media_out, picture_loader
 
 Json = dict[str, Any]
@@ -104,10 +106,48 @@ def check_page_spotlights(
     }
     rate = manifest["timeline"]["frameRate"]
     shown: list[str] = []
+    quotes = {}
+    for _, boxes in highlighted_quotes(dict(document)):
+        require(len(boxes) == 1, "a highlighted quote background is shared")
+        box = boxes[0]
+        quotes[box["backgroundPayloadId"]] = box
     for event in manifest["events"]:
         payload_id = event["provenance"].get("payloadId")
         payload = payloads.get(payload_id or "", {})
         visual = event["kind"] in {"primary_visual", "overlay_visual"}
+        if visual and payload_id in quotes:
+            box = quotes[payload_id]
+            label = f"quote background {payload_id}"
+            try:
+                revision = quote_passage_revision(box)
+            except NeedsAction as error:
+                raise SpotlightPackageError(str(error)) from error
+            given = inputs.get(payload_id)
+            require(
+                is_spotlight_event(event)
+                and given is not None
+                and given["revision"] == revision,
+                f"{label} does not show its saved passage highlight",
+            )
+            group_id = box["researchQuoteUseId"]
+            require(
+                event["pageSpotlight"]
+                == {
+                    "version": 1,
+                    "revisionHash": revision["revisionHash"],
+                    "appearance": given["appearance"],
+                    "fadeFrames": ceil(
+                        Fraction(3 * rate["numerator"], 10 * rate["denominator"])
+                    ),
+                    "cues": [{"cueId": group_id, "frame": 0, "groupIds": [group_id]}],
+                }
+                and event["provenance"]["deliveredSourceHash"]
+                == revision["capture"]["rasterDigest"]
+                and "background" not in event["pictureTreatment"],
+                f"{label} shows different highlights from the saved passage",
+            )
+            shown.append(payload_id)
+            continue
         # Article frames supersede the old masks without deleting the authored cues
         # or their frozen revision. Validate the revision but do not draw it again.
         if (
@@ -165,6 +205,10 @@ def check_page_spotlights(
             and "background" not in event["pictureTreatment"],
             f"{label} does not show the page its highlights were marked on",
         )
+    require(
+        all(payload_id in shown for payload_id in quotes),
+        "a saved passage highlight has no picture",
+    )
     require(
         len(inputs) == len(prepared) and sorted(shown) == sorted(inputs),
         "prepared highlights and the pages that show them differ",

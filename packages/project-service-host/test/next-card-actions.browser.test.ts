@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { PNG } from "pngjs";
-import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { placeResearchQuoteV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { createPage } from "@vera/contracts/page-revision";
+import { EV24_QUOTE_BOX_TEMPLATE_REVISION } from "@vera/contracts/compiler-core-v2";
 import type { VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { researchClipTitleV2, transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
@@ -1316,3 +1317,62 @@ it("#2226 a visuals-only card can be renamed, commented on and stashed, each sav
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 180_000);
+
+it("shows the saved passage picture only while the quote’s highlight is on", async () => {
+  const { doc, row } = boundPrimaryFixture();
+  const quoteId = randomUUID();
+  const projectId = randomUUID();
+  const sourceId = randomUUID();
+  const top = randomUUID(), passage = randomUUID();
+  const image = new PNG({ width: 2, height: 2 });
+  image.data.fill(255);
+  const topPng = PNG.sync.write(image);
+  image.data[0] = 0;
+  const passagePng = PNG.sync.write(image);
+  const original = (png: Buffer) => ({ versionId: "kept", sha256: createHash("sha256").update(png).digest("hex"),
+    byteCount: png.length, mimeType: "image/png" as const, width: 2, height: 2 });
+  const result = placeResearchQuoteV2(doc, {
+    researchQuoteId: quoteId, researchProjectId: projectId, researchSourceId: sourceId, researchQuoteVersion: 1,
+    spokenText: "A saved quote", displayText: "A saved quote", speakerName: "", speakerTitle: "", citationText: "",
+    italicSpan: null, templateRevision: EV24_QUOTE_BOX_TEMPLATE_REVISION,
+    passage: { picture: { researchProjectId: projectId, ownerKind: "quote", ownerId: quoteId, revisionId: passage, original: original(passagePng) },
+      rectangles: [{ x: 1, y: 0, width: 1, height: 1 }] },
+  }, { kind: "still_image", picture: { researchProjectId: projectId, ownerKind: "source", ownerId: sourceId,
+    revisionId: top, original: original(topPng) } }, { expectedDocumentRevision: doc.rowEditRevision ?? 0,
+    destination: { kind: "gap", sectionId: null, afterRowId: row.id, beforeRowId: null } });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  const quoteRow = result.document.activeDraft.blocks.at(-1)!;
+  if (quoteRow.type !== "narration") throw new Error("Expected placed quote row");
+  const box = quoteRow.overlayEvents[0]!.quoteBox!;
+  await opened(await pinnedFixture(result.document), async ({ h, open }) => {
+    const revisions: string[] = [];
+    const page = await open("editor", "", async page => {
+      await page.route(`**/quote-pictures/${box.backgroundPayloadId}?revision=*`, async route => {
+        const revision = new URL(route.request().url()).searchParams.get("revision")!;
+        revisions.push(revision);
+        await route.fulfill({ body: revision === top ? topPng : passagePng, contentType: "image/png" });
+      });
+    });
+    const card = page.locator(`[data-rowid="${quoteRow.id}"] [data-z32-occurrence]`);
+    const checked = page.getByRole("menuitemcheckbox", { name: /Highlight the passage/u });
+    const openMenu = async () => { await card.hover(); await card.locator("[data-vmore]").click(); };
+    const picture = card.locator("img.z32-quote-picture");
+    await picture.waitFor();
+    const topSrc = await picture.getAttribute("src");
+    expect(revisions.at(-1)).toBe(top);
+    await openMenu();
+    expect(await checked.getAttribute("aria-checked")).toBe("false");
+    await checked.click();
+    await expect.poll(() => revisions.at(-1), poll).toBe(passage);
+    const highlight = async () => (await saved(h)).document.activeDraft.blocks
+      .flatMap(block => block.type === "narration" ? block.overlayEvents : [])
+      .find(event => event.quoteBox?.researchQuoteId === quoteId)?.quoteBox?.highlightPassage;
+    await expect.poll(highlight, poll).toBe(true);
+    await expect.poll(() => picture.getAttribute("src"), poll).not.toBe(topSrc);
+    await openMenu();
+    expect(await checked.getAttribute("aria-checked")).toBe("true");
+    await checked.click();
+    await expect.poll(highlight, poll).toBeUndefined();
+    await expect.poll(() => picture.getAttribute("src"), poll).toBe(topSrc);
+  });
+}, 60_000);
