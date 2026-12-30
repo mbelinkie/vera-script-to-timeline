@@ -10,7 +10,7 @@
 // scripts/design-seed-extract.mjs) and does what a writer would do in the browser:
 // it opens the app with the launch code in Chromium, and every request is the page's
 // own same-origin call (`POST /authoring/command`, then `PUT …/document`), exactly as
-// browser/app.js sends it. Nothing is written to the database directly.
+// the editor sends it. Nothing is written to the database directly.
 //
 // Layers, in order (DESIGN-FIDELITY-PLAN.md 8.2):
 //   script   project, title, sections, narration rows, On Camera framing, then s07
@@ -44,7 +44,7 @@ export function seedId(...parts) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-/** The smallest valid blank row, as the Add row control makes it (rows-editor.js createBlankNarrationRow). */
+/** The smallest valid blank row, as the Add row control makes it (z50-script-writer.js). */
 export function blankNarrationRow(rowKey) {
   const id = seedId("row", rowKey);
   return {
@@ -126,7 +126,7 @@ export class AppSession {
   }
 }
 
-/** One open script: applies commands the way app.js does and saves each result. */
+/** One open script: applies commands the way the editor does and saves each result. */
 class ScriptWriter {
   constructor(session, projectId, saved) {
     this.session = session;
@@ -144,7 +144,7 @@ class ScriptWriter {
     return result;
   }
 
-  /** A visual command, sent as the card menus send it (app.js applyBrowserCommand with the sequence version). */
+  /** A visual command, sent as the card menus send it (with the sequence version). */
   async visual(command) {
     const row = this.row(command.blockId);
     const result = await this.session.request("/authoring/command", "POST", {
@@ -226,7 +226,7 @@ class ScriptWriter {
     return this.blocks().find((block) => block.id === id);
   }
 
-  /** A revisioned row edit (music cues), sent as rows-editor.js sends it. */
+  /** A revisioned row edit (music cues), sent as the editor sends it. */
   async rowEdit(command) {
     const result = await this.session.request("/authoring/command", "POST", {
       document: this.document, command, expectedRowEditRevision: this.document.rowEditRevision ?? 0,
@@ -238,7 +238,7 @@ class ScriptWriter {
   }
 
   /** Bind one placed Research clip to its verified cut, as the footage panel's Bind button does
-   * (app.js researchMediaRequest "bind"). The host saves the binding itself. */
+   * ("bind"). The host saves the binding itself. */
   async bind(owner) {
     const head = await this.session.request(`/authoring/projects/${this.projectId}/document`);
     await this.session.request("/authoring/research-media", "POST", { timelineProjectId: this.projectId, ...owner,
@@ -1042,8 +1042,8 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false, editor
       researchCounts = { clips: clipItems.length, videos: sourceVideos(clipItems),
         quotes: (await count("quote")).length, stills: (await count("still")).length };
     }
-    await page.goto(`${origin}/classic?project=${projectId}`);
-    await page.locator("[data-row-id]").first().waitFor({ timeout: 30_000 });
+    await page.goto(`${origin}/?project=${projectId}`);
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 120_000 });
     await page.waitForTimeout(2_000);
     let comments = null;
     let members = null;

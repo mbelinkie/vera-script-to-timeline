@@ -189,10 +189,10 @@ export async function startSeededApp(seedRun, { viewer: wantViewer = false, edit
   return { ...app, stop: async () => { release(); await finished; } };
 }
 
-/** Which app hosts the selected regions need: the classic app at / or the seeded /next/. */
+/** Which app hosts the selected regions need: an empty one, or the one with the seeded script. */
 export function appHostsFor(regions) {
   const states = regions.filter((region) => region.app).map((region) => region.app.state);
-  return { classic: states.some((state) => state !== "next-project" && state !== "youtube-presentation"),
+  return { plain: states.some((state) => state !== "next-project" && state !== "youtube-presentation"),
     next: states.includes("next-project"), ...(states.includes("youtube-presentation") ? { youtube: true } : {}) };
 }
 
@@ -800,11 +800,6 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
   let clipBreaker;
   if (isClipBreakerState(region.app.state)) {
     clipBreaker = await openClipBreakerState(page, app, region.app.state);
-  } else if (region.app.state === "new-project") {
-    await page.goto(new URL("/classic", app.origin).href, { waitUntil: "load" });
-    await page.locator("#new-project-title").fill(region.app.title);
-    await page.locator("#new-project-form button[type=submit]").click();
-    await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "youtube-presentation") {
     await page.goto(nextProjectUrl(app, undefined, "/"), { waitUntil: "load" });
     await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: NEXT_READY_TIMEOUT_MS });
@@ -1277,7 +1272,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     const font = await fontCheck(browser);
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
     const hosts = appHostsForWork(work, skipApp);
-    if (verification.pass && hosts.classic) {
+    if (verification.pass && hosts.plain) {
       app = await startAppHost({ clipBreaker: work.some(({ groups }) => groups.some(group =>
         group.regions.some(region => isClipBreakerState(region.app?.state)))) });
       appStorage = await enrollAppStorage(browser, app);

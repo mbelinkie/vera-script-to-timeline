@@ -32,7 +32,7 @@ declare global {
 }
 interface Command { document: Put["document"]; command: { startOffset: number; endOffset: number; insertedText: string } }
 interface Put { expectedRevision: number; clientMutationId: string; document: { activeDraft: { blocks: { text: string }[] } } }
-// Modules the rebuilt page shares with the classic page, at their host paths.
+// Modules the page loads from outside /next/, at their host paths.
 const sharedModule = (path: string) => /^\/[a-z0-9-]+\.js$/u.test(path) ? new URL("../browser" + path, import.meta.url)
   : path === "/contracts/browser/authoring-v2-json.js" ? new URL("../.." + path, import.meta.url) : null;
 interface Seen { save: string; message: string; revision: number; text: string; at: number }

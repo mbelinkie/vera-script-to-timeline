@@ -99,17 +99,6 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
     expect(h.errors).toEqual([]);
   }, 90_000);
 
-  it("keeps the older page's name field read-only too", async () => {
-    const page = await h.open("owner");
-    await page.goto(new URL("/classic?project=" + h.projectId, page.url()).href);
-    const name = page.locator("#project-title");
-    await expect.poll(() => name.inputValue()).toBe("Renamed by administrator");
-    expect(await page.locator("#script-title").innerText()).toBe("Renamed by administrator");
-    await expect.poll(() => name.evaluate((el: HTMLInputElement) => el.readOnly)).toBe(true);
-    await page.context().close();
-    expect(h.errors).toEqual([]);
-  }, 60_000);
-
   // Archived (Research #286): a page that was open goes to the project list (project-closure.browser.test.ts).
   // One opened afterwards behaves like a Viewer's, and comes back by itself.
   it("opens an archived project read-only for its owner, and follows it back", async () => {

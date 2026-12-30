@@ -30,8 +30,7 @@ export default {
     for (const card of footageOccurrences(head.document)) {
       const cardId = footageCommentAnchorId(card);
       if (!cardId) continue;
-      // Same count as comments-authoring.js paint(): the saved script threads,
-      // not a presumed Research discussion merely because a clip is pinned.
+      // Count the saved script threads, not a presumed Research discussion merely because a clip is pinned.
       const count = cardCommentCount(reply, card.rowId, cardId);
       if (count) counts.set(card.key, count);
     }

@@ -596,7 +596,7 @@ test("Z11 Viewer capture enrolls only its exact state and verifies real account 
   for (const wrong of [
     { ...region, state: "s03.default" },
     { ...region, app: { ...region.app, selector: "#wrong" } },
-    { ...region, app: { ...region.app, state: "new-project" } },
+    { ...region, app: { ...region.app, state: "home" } },
     { ...region, design: { selector: "#wrong" } },
   ]) assert.equal(resolveState(wrong, [stateHook], { role: "viewer" }), null);
 

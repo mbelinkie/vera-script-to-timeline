@@ -186,3 +186,15 @@ Claude took this over at `eec122a7`. An independent tester tried ordinary ways i
 - Home from the classic editor forgot the project, and the Open form refused a `/?open=<id>` address.
 
 The sixth was classic-only member management. #2218 moved the controls to the rebuilt Members section. #2147 covers the member code on a denied link and feedback after a pending add fails.
+
+## Retired (#2147)
+
+Everything above is the record of the cutover as it happened; paths such as `browser/app.js` and `/classic` in it no longer exist.
+
+- `/` is the home page: `browser/index.html`, `home.js` and `home.css`. It starts a script, opens a saved one, connects a private launch link and, on account hosts, signs in and out and shows the member code.
+- `/classic` answers 308 to `/` with its query, so a saved link opens the same script in the rebuilt editor. No other old address is served.
+- Removed: the old shell and its views (`app.js`, `authoring.css`, `rows-editor.js`, `typed-drafts.js`, the account, collaboration, comments, History and Stash panels), `research-search.js`, and the parts of `research-panel.js`, `research-still-panel.js`, `narration-editor.js` and `row-model.js` that only those views used.
+- Kept, because the rebuilt editor imports them: every module listed in `next-assets.test.ts` ("serves every module the editor reaches").
+- Clip Breaker's design captures, the design seed's inventory and the Footage comment count now read the rebuilt editor.
+
+**Lost with it, with no replacement in the rebuilt editor:** sending a Research quote, still or sound to Stash (rebuilt Stash takes clips and notes); "Show credit on screen" for a Research still (`set_research_still_credit`); and the sound warnings read from the latest build (`music-warnings`). The commands and routes behind all three are still in the service.

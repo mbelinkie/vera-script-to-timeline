@@ -7,7 +7,7 @@ import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
 const asset = (name: string) => readFile(new URL(`../browser/${name}`, import.meta.url), "utf8");
 
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
-  "Chromium: rebuilt Authoring observes builds and plays Clip Breaker at $width x $height", async viewport => {
+  "Chromium: Authoring observes builds and plays Clip Breaker at $width x $height", async viewport => {
     const h = await accountFixture();
     const browser = await chromium.launch();
     try {
@@ -65,12 +65,12 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         return { active: node === document.activeElement, width: style.outlineWidth,
           style: style.outlineStyle, color: style.outlineColor, offset: style.outlineOffset };
       };
-      const classicRing = { active: true, width: "3px", style: "solid", color: "rgb(225, 180, 94)", offset: "3px" };
-      expect(await field.evaluate(focusRing)).toEqual(classicRing);
+      const ring = { active: true, width: "3px", style: "solid", color: "rgb(225, 180, 94)", offset: "3px" };
+      expect(await field.evaluate(focusRing)).toEqual(ring);
       await page.keyboard.press("Shift+Tab");
-      expect(await close.evaluate(focusRing)).toEqual(classicRing);
+      expect(await close.evaluate(focusRing)).toEqual(ring);
       await page.keyboard.press("Tab");
-      expect(await field.evaluate(focusRing)).toEqual(classicRing);
+      expect(await field.evaluate(focusRing)).toEqual(ring);
       const paddle = game.locator(".cb-paddle");
       const ball = game.locator(".cb-ball");
       expect(await game.locator(".cb-brick").allTextContents()).toContain(narration.text.split(/\s+/u)[0]);
@@ -137,104 +137,6 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
   }, 120_000,
 );
 
-it("Chromium: real authoring app observes the exact saved build, opens only on click and presents verified result", async () => {
-  const h = await accountFixture();
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: "reduce" });
-    await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
-      url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-    await context.addInitScript(() => localStorage.setItem("vera.clipBreaker.best", "2480"));
-    const page = await context.newPage();
-    const saved = await (await h.request(`/authoring/projects/${h.projectId}/document`)).json() as { revision: number; digest: string };
-    const build = { projectId: h.projectId, jobId: "synthetic-job", targetId: null as string | null,
-      revision: saved.revision, documentDigest: saved.digest, mode: "studio", status: "running",
-      stageKey: "compiling", leaseEpoch: 1, buildElapsedMs: null as number | null };
-    let responseStatus = 200, reads = 0;
-    const methods: string[] = [];
-    const errors: string[] = [];
-    page.on("pageerror", error => errors.push(error.message));
-    await page.route("**/builds/latest-display", async route => {
-      reads++; methods.push(route.request().method());
-      await route.fulfill({ status: responseStatus, json: { build: { ...build } } });
-    });
-    await page.goto(h.origin + `/classic?project=${h.projectId}`);
-    const offer = page.getByRole("button", { name: /Play while you wait/ });
-    const dialog = page.locator("#clip-breaker");
-    const progress = dialog.getByRole("progressbar");
-    await expect.poll(() => reads).toBeGreaterThan(0);
-    expect(await offer.isVisible()).toBe(false);
-    await offer.waitFor({ state: "visible", timeout: 15_000 });
-    expect(await dialog.isVisible()).toBe(false);
-    await offer.click();
-    await dialog.waitFor({ state: "visible" });
-    expect(await progress.getAttribute("aria-valuenow")).toBe("28");
-    expect(await dialog.locator(".cb-brick").count()).toBeGreaterThan(0);
-    const before = await dialog.locator(".cb-ball").getAttribute("style");
-    const readCount = reads;
-    await expect.poll(() => reads).toBeGreaterThan(readCount);
-    expect(await dialog.locator(".cb-ball").getAttribute("style")).toBe(before);
-    await dialog.getByRole("button", { name: "Step ball" }).click();
-    expect(await dialog.locator(".cb-ball").getAttribute("style")).not.toBe(before);
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "hidden" });
-    expect(await dialog.locator(".cb-brick").count()).toBe(0);
-    expect(await offer.evaluate(node => node === document.activeElement)).toBe(true);
-    await offer.click();
-    await dialog.waitFor({ state: "visible" });
-    // Replacement lease is not the job the user opted into.
-    build.leaseEpoch++;
-    await dialog.waitFor({ state: "hidden", timeout: 10_000 });
-    await offer.waitFor({ state: "visible", timeout: 15_000 });
-    await offer.click();
-    await dialog.waitFor({ state: "visible" });
-    build.stageKey = "uploading";
-    await expect.poll(() => progress.getAttribute("aria-valuenow")).toBeNull();
-    const step = dialog.getByRole("button", { name: "Step ball" });
-    for (let i = 0; i < 16 && await dialog.locator(".cb-gone").count() === 0; i++) await step.click();
-    expect(await dialog.locator(".cb-gone").count()).toBeGreaterThan(0);
-    const score = await dialog.locator("[data-cb-score]").innerText();
-    expect(Number(score.replace(/[^0-9]/g, ""))).toBeGreaterThan(0);
-    build.status = "verified_native"; build.targetId = "synthetic-target"; build.buildElapsedMs = 134_000;
-    await dialog.getByRole("heading", { name: "Timeline ready" }).waitFor({ state: "visible" });
-    expect(await progress.getAttribute("aria-valuenow")).toBe("100");
-    expect(await dialog.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s. 1 row.");
-    expect(await dialog.locator("[data-cb-final-score]").innerText()).toBe(score);
-    const best = await dialog.locator("[data-cb-final-best]").innerText();
-    expect(best).toBe(await dialog.locator("[data-cb-best]").innerText());
-    expect(Number(best.replace(/[^0-9]/g, ""))).toBe(2480);
-    expect(await dialog.locator("[data-cb-final-best]").getAttribute("data-cb-new")).toBeNull();
-    expect(await dialog.locator("[data-cb-final-level]").innerText()).toBe("Level 1");
-    expect(await page.locator("#music-warning-status").isVisible()).toBe(true);
-    // Click performs another exact GET and displays the verified identity, not a native URL.
-    await dialog.getByRole("button", { name: "Open timeline" }).click();
-    await dialog.waitFor({ state: "hidden" });
-    expect(await page.locator(".cb-result").innerText()).toContain("synthetic-target");
-    expect(await offer.isVisible()).toBe(false);
-    build.leaseEpoch++; build.status = "running"; build.targetId = null; build.stageKey = "compiling";
-    build.mode = "free"; build.buildElapsedMs = null;
-    await offer.waitFor({ state: "visible", timeout: 15_000 });
-    await offer.click();
-    await dialog.waitFor({ state: "visible" });
-    build.status = "verified_package"; build.targetId = "synthetic-free-target";
-    await dialog.getByRole("button", { name: "View verified package" }).waitFor({ state: "visible" });
-    expect(await dialog.locator("[data-cb-ready-copy]").innerText()).toBe("The import package has been independently verified. 1 row.");
-    await dialog.getByRole("button", { name: "View verified package" }).click();
-    await dialog.waitFor({ state: "hidden" });
-    expect(await page.locator(".cb-result").innerText()).toContain("synthetic-free-target");
-    build.leaseEpoch++; build.status = "running"; build.targetId = null; build.stageKey = "compiling";
-    await offer.waitFor({ state: "visible", timeout: 15_000 });
-    await offer.click();
-    await dialog.waitFor({ state: "visible" });
-    responseStatus = 403;
-    await dialog.waitFor({ state: "hidden", timeout: 10_000 });
-    expect(await dialog.locator(".cb-brick").count()).toBe(0);
-    expect(await offer.isVisible()).toBe(false);
-    expect(methods.every(method => method === "GET")).toBe(true);
-    expect(errors).toEqual([]);
-  } finally { await browser.close(); await h.stop(); }
-}, 120_000);
-
 // Test-only asset host mounts the real production HTML, CSS and controller.
 // It supplies saved-document fixtures, not production fixture parameters.
 it("Chromium: approved wall layouts fit both sizes; reduced motion and typed wall accessibility", async () => {
@@ -242,7 +144,7 @@ it("Chromium: approved wall layouts fit both sizes; reduced motion and typed wal
   try {
     const context = await browser.newContext({ reducedMotion: "reduce" });
     const page = await context.newPage();
-    const html = await asset("index.html");
+    const html = await asset("next/index.html");
     const long = Array.from({ length: 180 }, (_, i) => `passage${i} with readable words.`).join(" ");
     const cases = [
       { text: "", rows: 3, label: "Warm-up" },
@@ -257,15 +159,13 @@ it("Chromium: approved wall layouts fit both sizes; reduced motion and typed wal
           const pathname = new URL(route.request().url()).pathname;
           if (pathname === "/") {
             await route.fulfill({ contentType: "text/html", body: html });
-          } else if (pathname === "/app.js") {
+          } else if (pathname === "/next/app.js") {
             await route.fulfill({ contentType: "text/javascript", body: `
               import { mountClipBreaker } from "/clip-breaker.js";
-              document.getElementById("authoring-view").hidden = false;
-              document.getElementById("home-view").hidden = true;
               const controller = mountClipBreaker({
                 dialog: document.getElementById("clip-breaker"),
                 status: document.getElementById("clip-breaker-status"),
-                heading: document.getElementById("music-warning-heading"),
+                heading: document.getElementById("next-status"),
                 readBuild: async () => ({ build: { projectId: "p", jobId: "j", leaseEpoch: 1,
                   revision: 1, documentDigest: "digest", mode: "studio", status: "running", stageKey: "compiling" } }),
                 openResult() {},

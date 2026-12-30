@@ -1,49 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
 import { Socket } from "node:net";
-import { join } from "node:path";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { ProjectCollaborationService } from "@vera/project-collaboration";
-import { chromium, type Browser, type BrowserContext, type Page, type Request } from "playwright";
-import { expect, it, vi } from "vitest";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
-const syncText = (page: Page) => page.locator(".collaboration-panel__sync")
-  .evaluateAll(([label]) => label?.textContent);
-const presence = (page: Page) => page.locator(".collaboration-panel__presence");
-const narration = (page: Page) => page.locator("[data-narration-editor]").first();
-const retry = (page: Page) => page.locator(".collaboration-panel__retry");
-const saved = (page: Page) => expect.poll(() => page.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
-const status = (page: Page, text: string) => expect.poll(() => syncText(page), { timeout: 15_000 }).toBe(text);
-const peer = (page: Page, actor: string, activity: string) => expect.poll(() => presence(page).getAttribute("aria-label"),
-  { timeout: 15_000 }).toContain(`${actor} ${activity}`);
+const narration = (page: Page) => page.locator("[data-prose]").first();
 
 function gate() {
   let release!: () => void;
   const promise = new Promise<void>(resolve => { release = resolve; });
   return { promise, release };
-}
-
-// Use an actual insertion at a collapsed selection, as in the live authoring
-// suite. Locator.fill replaces the entire contenteditable selection, which
-// makes concurrent prepend/append operations competing whole-row replacements.
-async function insertAt(page: Page, offset: number, text: string, row = 0) {
-  await page.locator("[data-narration-editor]").nth(row).evaluate((root, edit) => {
-    (root as HTMLElement).focus();
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let remaining = edit.offset;
-    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-      if (remaining <= node.length) {
-        document.getSelection()!.setBaseAndExtent(node, remaining, node, remaining);
-        if (!document.execCommand("insertText", false, edit.text)) throw new Error("Chromium refused fixture insertion");
-        return;
-      }
-      remaining -= node.length;
-    }
-    throw new Error("Fixture insertion is outside the narration row");
-  }, { offset, text });
 }
 
 async function actorContext(browser: Browser, h: Fixture, who: string) {
@@ -75,9 +44,8 @@ async function trackedPage(context: BrowserContext) {
 async function actorPage(browser: Browser, h: Fixture, who: string, projectId = h.projectId) {
   const context = await actorContext(browser, h, who);
   const tab = await trackedPage(context);
-  await tab.page.goto(`${h.origin}/classic?project=${projectId}`);
-  await status(tab.page, "Synced");
-  await saved(tab.page);
+  await tab.page.goto(`${h.origin}/?project=${projectId}`);
+  await tab.page.locator('#next-frame[data-state="ready"]').waitFor();
   return { ...tab, context };
 }
 
@@ -89,21 +57,6 @@ function actorSockets(h: Fixture, who: string) {
     socket.once("close", () => sockets.delete(socket));
   });
   return sockets;
-}
-
-async function submitProject(page: Page, projectId: string) {
-  await page.evaluate(id => {
-    const input = document.querySelector<HTMLInputElement>("#open-script-link")!;
-    input.value = id;
-    input.form!.requestSubmit();
-  }, projectId);
-}
-
-async function expectProject(page: Page, title: string) {
-  await expect.poll(() => page.locator("#script-title").innerText(), { timeout: 10_000 }).toBe(title);
-  await status(page, "Synced");
-  await saved(page);
-  expect(await page.locator(".collaboration-panel").count()).toBe(1);
 }
 
 async function addProject(h: Fixture, title: string, twoRows = false) {
@@ -124,487 +77,6 @@ async function addProject(h: Fixture, title: string, twoRows = false) {
   return projectId;
 }
 
-it("keeps the access-ended screen when removal aborts the first projection", async () => {
-  const h = await accountFixture();
-  const browser = await chromium.launch();
-  const projectionGate = gate();
-  try {
-    const { page, errors, sockets } = await trackedPage(await actorContext(browser, h, "viewer"));
-    await page.route("**/authoring/projection", async route => {
-      await projectionGate.promise;
-      await route.abort();
-    });
-    const projection = page.waitForRequest("**/authoring/projection");
-    await page.goto(`${h.origin}/classic?project=${h.projectId}`);
-    const request = await projection;
-    await expect.poll(() => sockets.size).toBe(1);
-    const failed = page.waitForEvent("requestfailed", candidate => candidate === request);
-    expect((await h.request(`/authoring/projects/${h.projectId}/members/${h.actors.viewer!.principalId}`,
-      "owner", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: null }) })).status).toBe(200);
-    await page.locator("#account-access-ended").waitFor({ state: "visible" });
-    projectionGate.release();
-    await failed;
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    expect(await page.locator("#authoring-view").isHidden()).toBe(true);
-    expect(await page.locator("#script-rows [data-row-id]").count()).toBe(0);
-    expect(await page.locator(".collaboration-panel").count()).toBe(0);
-    await expect.poll(() => sockets.size).toBe(0);
-    expect(errors).toEqual([]);
-  } finally {
-    projectionGate.release();
-    await browser.close();
-    await h.stop();
-  }
-}, 90_000);
-
-it("drops old presence and late projections when project opens overlap", async () => {
-  const h = await accountFixture();
-  const browser = await chromium.launch();
-  const projectionGate = gate();
-  try {
-    const title = "Another synthetic live script";
-    const nextProject = await addProject(h, title);
-    const editor = await actorPage(browser, h, "editor");
-    const nextProjection = (request: Request) => request.url().endsWith("/authoring/projection") &&
-      (request.postDataJSON() as { document: { projectId: string } }).document.projectId === nextProject;
-    await editor.page.route("**/authoring/projection", async route => {
-      if (nextProjection(route.request())) await projectionGate.promise;
-      await route.continue();
-    });
-    const initial = editor.page.waitForRequest(nextProjection);
-    await submitProject(editor.page, nextProject);
-    await initial;
-    await expect.poll(() => editor.opened()).toBe(2);
-    await submitProject(editor.page, h.projectId);
-    await expect.poll(() => editor.opened()).toBe(3);
-    await expectProject(editor.page, h.document.title);
-    projectionGate.release();
-    const owner = await actorPage(browser, h, "owner");
-    await peer(owner.page, h.actors.editor!.principalId, "is present");
-    expect(new URL(editor.page.url()).searchParams.get("project")).toBe(h.projectId);
-    await expect.poll(() => editor.sockets.size).toBe(1);
-    await submitProject(editor.page, nextProject);
-    await expectProject(editor.page, title);
-    await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
-    expect(await presence(editor.page).isHidden()).toBe(true);
-    expect(editor.errors).toEqual([]);
-  } finally {
-    projectionGate.release();
-    await browser.close();
-    await h.stop();
-  }
-}, 90_000);
-
-it.each(["blur", "peer redraw"])("clears selected card presence after %s", async loss => {
-  const h = await accountFixture();
-  const editorBrowser = await chromium.launch();
-  const ownerBrowser = await chromium.launch();
-  try {
-    const projectId = await addProject(h, "Synthetic two-row script", true);
-    const owner = await actorPage(ownerBrowser, h, "owner", projectId);
-    const editor = await actorPage(editorBrowser, h, "editor", projectId);
-    const editorId = h.actors.editor!.principalId;
-    const card = editor.page.locator("#script-rows .visual-card[data-slot-id]").first();
-    await card.focus();
-    await peer(owner.page, editorId, "selected");
-    if (loss === "blur") {
-      await card.evaluate(root => (root as HTMLElement).blur());
-    } else {
-      const second = editor.page.locator("[data-narration-editor]").nth(1);
-      await insertAt(owner.page, 0, "Peer changes row two. ", 1);
-      await expect.poll(() => second.innerText()).toBe("Peer changes row two. hello");
-      expect(await card.evaluate(root => document.activeElement === root)).toBe(false);
-    }
-    await peer(owner.page, editorId, "is present");
-  } finally {
-    await Promise.all([editorBrowser.close(), ownerBrowser.close()]);
-    await h.stop();
-  }
-}, 90_000);
-
-it("announces an accepted row edit from its verified actor even after they blur", async () => {
-  const h = await accountFixture();
-  const editorBrowser = await chromium.launch();
-  const ownerBrowser = await chromium.launch();
-  try {
-    const owner = await actorPage(ownerBrowser, h, "owner");
-    const editor = await actorPage(editorBrowser, h, "editor");
-    const editorId = h.actors.editor!.principalId;
-    const refuse = vi.spyOn(ProjectCollaborationService.prototype, "applyUpdate")
-      .mockRejectedValueOnce(new Error("Synthetic temporary storage failure"));
-    try {
-      await insertAt(editor.page, 0, "Accepted edit. ");
-      await status(editor.page, "Sync failed");
-      await editor.page.locator("#script-title").focus();
-      await peer(owner.page, editorId, "is present");
-      expect(await narration(owner.page).innerText()).toBe("hello");
-    } finally { refuse.mockRestore(); }
-    const announcement = `${editorId} edited Accepted edit. hello · just now`;
-    await retry(editor.page).click();
-    await peer(owner.page, editorId, "edited Accepted edit. hello · just now");
-    expect(await owner.page.locator(".collaboration-panel__live").textContent()).toContain(announcement);
-    await peer(owner.page, editorId, "is present");
-  } finally {
-    await Promise.all([editorBrowser.close(), ownerBrowser.close()]);
-    await h.stop();
-  }
-}, 90_000);
-
-it("#782 mounts verified presence, retries a refused edit, and recovers two tabs across transport loss and host restart", async () => {
-  const h = await accountFixture();
-  const evidence = process.env.VERA_915_EVIDENCE_DIR;
-  const editorWires = actorSockets(h, "editor");
-  let ownerBrowser: Browser | undefined;
-  let editorBrowser: Browser | undefined;
-  try {
-    if (evidence) await mkdir(evidence, { recursive: true });
-    // Independent Chromium instances keep both real editing surfaces visible.
-    ownerBrowser = await chromium.launch();
-    editorBrowser = await chromium.launch({ channel: "chromium" });
-    const owner = await actorPage(ownerBrowser, h, "owner");
-    const editor = await actorPage(editorBrowser, h, "editor");
-    const ownerId = h.actors.owner!.principalId;
-    const editorId = h.actors.editor!.principalId;
-    const first = narration(editor.page);
-    const original = await first.innerText();
-    await peer(owner.page, editorId, "is present");
-    await peer(editor.page, ownerId, "is present");
-    await first.focus();
-    await editor.page.keyboard.press("End");
-    await peer(owner.page, editorId, "is editing");
-    const card = editor.page.locator("#script-rows .visual-card[data-slot-id]").first();
-    const cardLabel = await card.getAttribute("aria-label");
-    expect(cardLabel).toBeTruthy();
-    await card.focus();
-    await peer(owner.page, editorId, `selected ${cardLabel!}`);
-    // Simulate an ordinary transient storage exception at the real service
-    // boundary. The hub sends its real refused frame; no browser response is mocked.
-    const refuse = vi.spyOn(ProjectCollaborationService.prototype, "applyUpdate")
-      .mockRejectedValueOnce(new Error("Synthetic temporary storage failure"));
-    const edit = original + " Retry from editor.";
-    try {
-      await insertAt(editor.page, original.length, " Retry from editor.");
-      await status(editor.page, "Sync failed");
-      expect(refuse).toHaveBeenCalledTimes(1);
-      expect(await first.innerText()).toBe(edit);
-      expect(await narration(owner.page).innerText()).toBe(original);
-      expect(await retry(editor.page).isVisible()).toBe(true);
-      expect(await editor.page.locator("#retry-save").isHidden()).toBe(true);
-      expect(await editor.page.locator("#save-status").innerText()).not.toBe("Saved");
-    } finally { refuse.mockRestore(); }
-    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
-      await editor.page.setViewportSize(viewport);
-      const button = (await retry(editor.page).boundingBox())!;
-      expect(button.x).toBeGreaterThanOrEqual(0);
-      expect(button.x + button.width).toBeLessThanOrEqual(viewport.width);
-      expect(await editor.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-      expect(await presence(editor.page).getAttribute("aria-label")).toContain(ownerId);
-      if (evidence) await editor.page.screenshot({ path: join(evidence, `${viewport.width}x${viewport.height}.png`) });
-    }
-    await retry(editor.page).click();
-    await status(editor.page, "Synced");
-    await saved(editor.page);
-    await expect.poll(() => narration(owner.page).innerText()).toBe(edit);
-    expect(await retry(editor.page).isHidden()).toBe(true);
-    expect(editor.opened()).toBe(1);
-
-    const second = await trackedPage(editor.context);
-    await second.page.goto(`${h.origin}/classic?project=${h.projectId}`);
-    await status(second.page, "Synced");
-    // Playwright normally emulates document focus on every page. Use Chromium's
-    // actual window focus so both tabs cannot report a foreground selection.
-    for (const page of [editor.page, second.page]) {
-      const cdp = await editor.context.newCDPSession(page);
-      await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
-    }
-    await editor.page.bringToFront();
-    await expect.poll(() => second.page.evaluate(() => document.hasFocus())).toBe(false);
-    const restoreNetwork = gate();
-    await editor.context.route("**/collaboration-ticket", async route => {
-      await restoreNetwork.promise;
-      await route.continue();
-    });
-    // Blackhole traffic to both tabs below WebSocket. With no incoming ping,
-    // neither Chromium connection can pong. The host must detect the timeout.
-    const outage = [...editorWires];
-    expect(outage).toHaveLength(2);
-    try {
-      outage.forEach(socket => socket.cork());
-      await expect.poll(() => editorWires.size, { timeout: 27_000 }).toBe(0);
-      const offlineScreen = (page: Page) => page.evaluate(() => ({
-        sync: document.querySelector(".collaboration-panel__sync")?.textContent,
-        notice: document.querySelector<HTMLElement>("#account-notice")?.hidden ? null :
-          document.querySelector("#account-notice-title")?.textContent,
-        accessEnded: document.querySelector<HTMLElement>("#account-access-ended")?.hidden === false,
-      }));
-      await expect.poll(() => Promise.all([editor.page, second.page].map(offlineScreen)), { timeout: 15_000 }).toEqual([
-        { sync: "Offline", notice: null, accessEnded: false },
-        { sync: "Offline", notice: null, accessEnded: false },
-      ]);
-      await expect.poll(() => [editor.tickets(), second.tickets()]).toEqual([2, 2]);
-      expect(editor.sockets.size + second.sockets.size).toBe(0);
-      await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
-      await expect.poll(() => editor.page.evaluate(() => ({
-        focused: document.hasFocus(),
-        editable: Boolean(document.querySelector("[data-narration-editor]")),
-      }))).toEqual({ focused: true, editable: true });
-      await insertAt(editor.page, edit.length, " Offline text.");
-      await status(editor.page, "Offline · changes kept here");
-      expect(await first.innerText()).toBe(edit + " Offline text.");
-      await insertAt(owner.page, 0, "Peer text. ");
-      await saved(owner.page);
-      expect(await narration(owner.page).innerText()).toBe("Peer text. " + edit);
-
-      // Switch tabs back-to-back while both reconnect tickets are still in flight.
-      await second.page.bringToFront();
-      await second.page.locator("#script-rows .visual-card[data-slot-id]").first().focus();
-      await editor.page.bringToFront();
-      await first.focus();
-      await editor.page.keyboard.press("End");
-    } finally {
-      restoreNetwork.release();
-      outage.forEach(socket => socket.destroy());
-    }
-    // A background tab can process the ticket response later than the foreground
-    // tab. Sample both panels without waiting for a locator to appear.
-    await expect.poll(() => Promise.all([editor.page, second.page].map(syncText)), { timeout: 75_000 })
-      .toEqual(["Synced", "Synced"]);
-    await saved(editor.page);
-    const combined = "Peer text. " + edit + " Offline text.";
-    await expect.poll(() => first.innerText()).toBe(combined);
-    await expect.poll(() => narration(owner.page).innerText()).toBe(combined);
-    await expect.poll(() => narration(second.page).innerText()).toBe(combined);
-    await expect.poll(() => presence(owner.page).getAttribute("aria-label")).toContain(editorId);
-    const editorMentions = async () => (await presence(owner.page).getAttribute("aria-label") ?? "")
-      .split(editorId).length - 1;
-    expect(await editorMentions()).toBe(1);
-    expect([editor.tickets(), second.tickets()]).toEqual([2, 2]);
-    expect([editor.opened(), second.opened()]).toEqual([2, 2]);
-    expect([editor.peak(), second.peak()]).toEqual([1, 1]);
-    expect(editorWires.size).toBe(2);
-    const recovery = [editor, second].map(tab => ({ ticketRequests: tab.tickets(), sockets: tab.opened(), peak: tab.peak() }));
-
-    // A later card selection in the background tab must not survive the switch.
-    await second.page.bringToFront();
-    await second.page.locator("#script-rows .visual-card[data-slot-id]").first().focus();
-    await editor.page.bringToFront();
-    await expect.poll(() => second.page.evaluate(() => document.hasFocus())).toBe(false);
-    await first.focus();
-    await editor.page.keyboard.press("End");
-    await peer(owner.page, editorId, "is editing");
-    expect(await editorMentions()).toBe(1);
-    await editor.page.locator("#script-title").focus();
-    await peer(owner.page, editorId, "is present");
-    await second.page.close();
-    // Closing a tab can detach Playwright before its websocket close event.
-    // The host socket set also proves cleanup after the browser target is gone.
-    await expect.poll(() => [editor.sockets.size, editorWires.size]).toEqual([1, 1]);
-    const socketsAfterTabClose = editorWires.size;
-    await peer(owner.page, editorId, "is present");
-
-    await editor.page.locator("#undo").click();
-    await expect.poll(() => narration(owner.page).innerText()).toBe("Peer text. " + edit);
-    await saved(editor.page);
-    const final = "Peer text. " + edit;
-    const persisted = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    expect(persisted.document.activeDraft.blocks[0]).toMatchObject({ text: final });
-    expect(owner.opened()).toBe(1);
-    expect([...owner.errors, ...editor.errors, ...second.errors]).toEqual([]);
-    await editor.context.close();
-    await expect.poll(() => editorWires.size).toBe(0);
-    const socketsAfterContextClose = editorWires.size;
-    await expect.poll(() => presence(owner.page).isHidden()).toBe(true);
-    await owner.context.close();
-
-    // Recreate the real host and collaboration service against the same
-    // disposable database. A fresh browser must see the persisted head.
-    await h.restart();
-    const reopened = await actorPage(ownerBrowser, h, "owner");
-    expect(await narration(reopened.page).innerText()).toBe(final);
-    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(persisted);
-    const viewer = await actorPage(editorBrowser, h, "viewer");
-    await peer(reopened.page, h.actors.viewer!.principalId, "is present");
-    expect(await viewer.page.locator('[contenteditable="true"]').count()).toBe(0);
-    expect(await viewer.page.locator("#undo").isHidden()).toBe(true);
-    expect(await retry(viewer.page).isHidden()).toBe(true);
-    await viewer.page.locator("#script-rows .visual-card[data-slot-id]").first().focus();
-    await peer(reopened.page, h.actors.viewer!.principalId, "selected");
-    const response = await h.request(`/authoring/projects/${h.projectId}/members/${h.actors.viewer!.principalId}`,
-      "owner", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: null }) });
-    expect(response.status).toBe(200);
-    await viewer.page.locator("#account-access-ended").waitFor({ state: "visible", timeout: 15_000 });
-    expect(await viewer.page.locator(".collaboration-panel").count()).toBe(0);
-    await expect.poll(() => presence(reopened.page).isHidden()).toBe(true);
-    expect([...reopened.errors, ...viewer.errors]).toEqual([]);
-    if (evidence) {
-      await writeFile(join(evidence, "service-outcome.json"), JSON.stringify({
-        persisted: { revision: persisted.revision, digest: persisted.digest, narration: final },
-        sameHeadAfterRestart: true, viewerRemovalStatus: response.status,
-        recovery, socketsAfterTabClose, socketsAfterContextClose,
-      }, null, 2) + "\n");
-    }
-  } finally {
-    await Promise.all([ownerBrowser?.close(), editorBrowser?.close()]);
-    await h.stop();
-  }
-}, 300_000);
-
-it("#912 gives a refused reconnect exclusively to toolbar Retry and saves buffered text after recovery", async () => {
-  const h = await accountFixture();
-  const editorWires = actorSockets(h, "editor");
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.launch();
-    const owner = await actorPage(browser, h, "owner");
-    const editor = await actorPage(browser, h, "editor");
-    const first = narration(editor.page);
-    const original = await first.innerText();
-    const expected = original + " Buffered before reconnect.";
-    const toolbar = editor.page.locator("#retry-save");
-    const header = editor.page.locator("#save-status");
-    let refused = 0;
-    let allowed = 0;
-    // Release the outage only when the actual toolbar click starts a ticket
-    // request. An automatic retry after an inert click must not pass.
-    await editor.page.evaluate(() => {
-      Math.random = () => 0.99;
-      let clicking = false;
-      const button = document.querySelector("#retry-save")!;
-      button.addEventListener("click", () => { clicking = true; }, { capture: true });
-      button.addEventListener("click", () => { clicking = false; });
-      const nativeFetch = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        if (clicking && typeof input === "string" && input.endsWith("/collaboration-ticket")) {
-          performance.mark("test-toolbar-retry-request");
-        }
-        return nativeFetch(input, init);
-      };
-    });
-    await editor.page.route("**/authoring/projects/*/collaboration-ticket", async route => {
-      const clicked = await editor.page.evaluate(() =>
-        performance.getEntriesByName("test-toolbar-retry-request").length > 0);
-      if (!clicked) {
-        refused++;
-        await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
-      } else {
-        allowed++;
-        await route.continue();
-      }
-    });
-    expect(editorWires.size).toBe(1);
-    const [editorWire] = editorWires;
-    editorWire!.destroy();
-    await status(editor.page, "Sync failed");
-    expect(refused).toBeGreaterThan(0);
-    expect(allowed).toBe(0);
-    expect(await header.innerText()).toBe("sync failed");
-    expect(await toolbar.isVisible()).toBe(true);
-    expect(await retry(editor.page).isHidden()).toBe(true);
-    await insertAt(editor.page, original.length, " Buffered before reconnect.");
-    await expect.poll(() => first.innerText()).toBe(expected);
-    await status(editor.page, "Sync failed");
-    expect(await header.innerText()).toBe("sync failed");
-    expect(await toolbar.isVisible()).toBe(true);
-    expect(await retry(editor.page).isHidden()).toBe(true);
-    expect(await narration(owner.page).innerText()).toBe(original);
-    expect((await h.documents.getDocument(h.projectId, h.actors.owner!))
-      .document.activeDraft.blocks[0]).toMatchObject({ text: original });
-    expect(editor.opened()).toBe(1);
-    const clicked = () => editor.page.evaluate(() =>
-      performance.getEntriesByName("test-toolbar-retry-request").length > 0);
-    // An automatic attempt may already be in flight. Keep the outage closed
-    // until a real toolbar click starts a request, rather than racing its completion.
-    await expect.poll(async () => {
-      if (await clicked()) return true;
-      await toolbar.click();
-      return clicked();
-    }, { timeout: 15_000 }).toBe(true);
-    await status(editor.page, "Synced");
-    await saved(editor.page);
-    expect(allowed).toBe(1);
-    expect(editor.opened()).toBe(2);
-    expect(await toolbar.isHidden()).toBe(true);
-    expect(await retry(editor.page).isHidden()).toBe(true);
-    await expect.poll(() => narration(owner.page).innerText()).toBe(expected);
-    expect((await h.documents.getDocument(h.projectId, h.actors.owner!))
-      .document.activeDraft.blocks[0]).toMatchObject({ text: expected });
-    expect(await first.innerText()).toBe(expected);
-    expect([...owner.errors, ...editor.errors]).toEqual([]);
-  } finally {
-    await browser?.close();
-    await h.stop();
-  }
-}, 60_000);
-
-it("keeps toolbar Retry available after a refused reconnect with a blank project name", async () => {
-  const h = await accountFixture();
-  const ownerWires = actorSockets(h, "owner");
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.launch();
-    const owner = await actorPage(browser, h, "owner");
-    const toolbar = owner.page.locator("#retry-save");
-    const header = owner.page.locator("#save-status");
-    const title = owner.page.locator("#project-title");
-    const savedTitle = (await h.documents.getProject(h.projectId, h.actors.owner!)).title;
-    let refused = 0;
-    let allowed = 0;
-    await owner.page.evaluate(() => {
-      Math.random = () => 0.99;
-      let clicking = false;
-      const button = document.querySelector("#retry-save")!;
-      button.addEventListener("click", () => { clicking = true; }, { capture: true });
-      button.addEventListener("click", () => { clicking = false; });
-      const nativeFetch = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        if (clicking && typeof input === "string" && input.endsWith("/collaboration-ticket")) {
-          performance.mark("test-blank-name-toolbar-retry-request");
-        }
-        return nativeFetch(input, init);
-      };
-    });
-    await owner.page.route("**/authoring/projects/*/collaboration-ticket", async route => {
-      const clicked = await owner.page.evaluate(() =>
-        performance.getEntriesByName("test-blank-name-toolbar-retry-request").length > 0);
-      if (!clicked) {
-        refused++;
-        await route.fulfill({ status: 503, json: { error: "collaboration_unavailable" } });
-      } else {
-        allowed++;
-        await route.continue();
-      }
-    });
-    await title.fill("");
-    await expect.poll(() => header.innerText()).toBe("Project name is required. Your change is unsaved.");
-    expect(ownerWires.size).toBe(1);
-    const [ownerWire] = ownerWires;
-    ownerWire!.destroy();
-    await status(owner.page, "Sync failed");
-    expect(refused).toBeGreaterThan(0);
-    expect(allowed).toBe(0);
-    await expect.poll(() => header.innerText()).toBe("Project name is required. Your change is unsaved.");
-    expect(await toolbar.isVisible()).toBe(true);
-    expect(await retry(owner.page).isHidden()).toBe(true);
-    const clicked = () => owner.page.evaluate(() =>
-      performance.getEntriesByName("test-blank-name-toolbar-retry-request").length > 0);
-    await expect.poll(async () => {
-      if (await clicked()) return true;
-      await toolbar.click();
-      return clicked();
-    }, { timeout: 15_000 }).toBe(true);
-    await status(owner.page, "Synced");
-    await expect.poll(() => header.innerText()).toBe("Project name is required. Your change is unsaved.");
-    await expect.poll(() => owner.opened()).toBe(2);
-    expect(allowed).toBe(1);
-    expect(await title.inputValue()).toBe("");
-    expect((await h.documents.getProject(h.projectId, h.actors.owner!)).title).toBe(savedTitle);
-    expect(owner.errors).toEqual([]);
-  } finally {
-    await browser?.close();
-    await h.stop();
-  }
-}, 60_000);
-
 it("shows verified Script activity on /next/ and shares selections without editing", async () => {
   const h = await accountFixture();
   const browser = await chromium.launch();
@@ -621,8 +93,9 @@ it("shows verified Script activity on /next/ and shares selections without editi
     const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
     await expect.poll(label).toBe(name + " is present");
     await narration(editor.page).click();
-    await expect.poll(label).toBe(name + " is editing row 1");
-    await insertAt(editor.page, 0, "Accepted edit. ");
+    await expect.poll(label).toBe(name + " selected row 1");
+    await editor.page.keyboard.press("Home");
+    await editor.page.keyboard.type("Accepted edit. ");
     await expect.poll(label).toBe(name + " edited row 1 · just now");
     await page.setViewportSize({ width: 1024, height: 768 });
     // Resizing replaces the header. Focus the chip in the new layout.
@@ -633,7 +106,8 @@ it("shows verified Script activity on /next/ and shares selections without editi
     expect(await tip.count()).toBe(0);
     expect(await chip.evaluate(node => node === document.activeElement)).toBe(true);
     await page.locator("[data-rowband]").first().click();
-    await peer(editor.page, h.actors.viewer!.principalId, "selected");
+    await expect.poll(() => editor.page.locator("[data-r32pres]").getAttribute("aria-label", { timeout: 3000 }))
+      .toBe("Member " + h.actors.viewer!.principalId.slice(0, 8) + " selected row 1");
     await editor.context.close();
     await expect.poll(() => chip.count()).toBe(0);
     expect(viewer.opened()).toBe(1);

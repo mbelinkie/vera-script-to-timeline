@@ -1,0 +1,155 @@
+:root {
+  color-scheme: light;
+  --ink: #1d2026;
+  --line: #e1e5e8;
+  font-size: 16px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background: #f1f2f4;
+  color: var(--ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 0.875rem;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button,
+a,
+input {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 3px solid #e1b45e;
+  outline-offset: 3px;
+}
+
+.home-view {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 2rem 1rem;
+}
+
+.home-card {
+  width: min(100%, 38rem);
+  padding: 2.5rem;
+  border: 1px solid #dce0e4;
+  border-radius: 0.75rem;
+  background: #fff;
+  box-shadow: 0 0.75rem 2.5rem rgb(24 30 38 / 8%);
+}
+
+.eyebrow {
+  margin: 0 0 0.8rem;
+  color: #6d7580;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+
+.home-card h1 {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+
+.home-action {
+  padding: 1.15rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.home-action h2 {
+  margin: 0 0 0.8rem;
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+.home-action form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.5rem 0.75rem;
+}
+
+.home-action label {
+  grid-column: 1 / -1;
+  color: #535b65;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.home-action input {
+  width: 100%;
+  min-width: 0;
+  height: 2.55rem;
+  padding: 0 0.75rem;
+  border: 1px solid #cdd3d9;
+  border-radius: 0.35rem;
+  background: #fff;
+  color: var(--ink);
+}
+
+.home-action button {
+  min-height: 2.55rem;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid #c89b45;
+  border-radius: 0.35rem;
+  background: #d7ad5a;
+  color: #202126;
+  cursor: pointer;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.home-action button:hover {
+  background: #e2bd75;
+}
+
+.form-status {
+  min-height: 1.25rem;
+  margin: 0.4rem 0 0;
+  color: #545d68;
+  font-size: 0.78rem;
+}
+
+@media (max-width: 680px) {
+  .home-card {
+    padding: 1.5rem;
+  }
+
+  .home-action form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.account-panel { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:8px 16px; background:#15181c; color:#e7e4dd; border-bottom:1px solid #333a44; font:13px/1.5 system-ui,sans-serif; }
+.account-panel[hidden] { display:none; }
+.account-panel > span:nth-child(2) { overflow-wrap:anywhere; margin-right:auto; color:#adb4be; }
+.account-panel button { font:inherit; padding:6px 10px; border:1px solid #58616f; border-radius:5px; background:#20252d; color:#f2efe8; }
+.account-panel button { cursor:pointer; }
+.account-panel :focus-visible { outline:2px solid #e1bf7b; outline-offset:3px; }

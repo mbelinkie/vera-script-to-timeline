@@ -69,9 +69,8 @@ export function placePreparedRowAudioV2(document: ScriptDocumentV2, expectedRevi
 
 let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 
-// Stable public paths consumed by both shells (including transitive imports).
-// Do not retire these with the classic view. Generated schema/collaboration
-// modules are handled by their existing dedicated routes.
+// Page files the editor uses from outside browser/next (including transitive
+// imports). Generated schema/collaboration modules have their own routes.
 const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
   ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
@@ -90,7 +89,6 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
   ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
   ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
-  ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
   ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
   ["/table-paste.js", ["table-paste.js", "text/javascript; charset=utf-8"]],
   ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
@@ -107,7 +105,7 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/spellcheck-worker.js", ["spellcheck-worker.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-vendor.js", ["spellcheck-vendor.js", "text/javascript; charset=utf-8"]],
   ["/spellcheck-dictionary-key.js", ["spellcheck-dictionary-key.js", "text/javascript; charset=utf-8"]],
-  // Edit row on a Stash item (#2229) opens this editor in both shells.
+  // Edit row on a Stash item (#2229) opens this editor.
   ["/stash-row-editor.js", ["stash-row-editor.js", "text/javascript; charset=utf-8"]],
   ["/stash-row-editor.css", ["stash-row-editor.css", "text/css; charset=utf-8"]],
   ["/view.js", ["view.js", "text/javascript; charset=utf-8"]],
@@ -119,35 +117,17 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/vera-icon-32.png", ["vera-icon-32.png", "image/png"]],
 ]);
 
-// Classic entry and view assets. Keep these until their supported callers
-// have a verified replacement or an explicit retirement decision.
-const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+// The home page: start a script or open a saved one.
+const HOME_ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
-  ["/classic", ["index.html", "text/html; charset=utf-8"]],
-  ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
-  ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
-  ["/typed-drafts.js", ["typed-drafts.js", "text/javascript; charset=utf-8"]],
-  ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],
-  ["/collaboration-panel.css", ["collaboration-panel.css", "text/css; charset=utf-8"]],
-  ["/history-panel.css", ["history-panel.css", "text/css; charset=utf-8"]],
-  ["/history-panel.js", ["history-panel.js", "text/javascript; charset=utf-8"]],
-  ["/history-compare.css", ["history-compare.css", "text/css; charset=utf-8"]],
-  ["/history-compare.js", ["history-compare.js", "text/javascript; charset=utf-8"]],
-  ["/history-restore.js", ["history-restore.js", "text/javascript; charset=utf-8"]],
-  ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
-  ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
-  ["/comments-composer.js", ["comments-composer.js", "text/javascript; charset=utf-8"]],
-  ["/comments-authoring.js", ["comments-authoring.js", "text/javascript; charset=utf-8"]],
-  ["/account-panel.css", ["account-panel.css", "text/css; charset=utf-8"]],
-  ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
-  ["/stash-panel.js", ["stash-panel.js", "text/javascript; charset=utf-8"]],
-  ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
+  ["/home.js", ["home.js", "text/javascript; charset=utf-8"]],
+  ["/home.css", ["home.css", "text/css; charset=utf-8"]],
 ]);
 /** Page files read from the checkout. They use no account, API or database, so
  * shared mode serves them without a maintenance lease. Anything not listed
  * here, or not a GET, takes one. */
 export function isPublicAssetRequest(method: string | undefined, path: string): boolean {
-  return method === "GET" && (SHARED_AUTHORING_ASSETS.has(path) || LEGACY_AUTHORING_ASSETS.has(path) || path === "/next" || path.startsWith("/next/") ||
+  return method === "GET" && (SHARED_AUTHORING_ASSETS.has(path) || HOME_ASSETS.has(path) || path === "/classic" || path === "/next" || path.startsWith("/next/") ||
     path === "/ev24-lower-third-schema.js" || path === "/ev24-table-schema.js" || path === "/collaboration-client.js");
 }
 // History exposes saved list/detail/comparison reads and checkpoint operations.
@@ -1214,13 +1194,17 @@ export function createAuthoringHandler(
         headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
       });
     }
+    // The old editor's address (#2147). Its links open the same script here.
+    if (request.method === "GET" && url.pathname === "/classic") {
+      return new Response(null, { status: 308, headers: { Location: "/" + url.search, "Referrer-Policy": "no-referrer" } });
+    }
     // Keep the chooser at bare root; a root address naming a project uses the
     // rebuilt shell and its existing asset headers. An empty or malformed link
     // stays with the chooser, which says what to enter. API authorization is unchanged.
     if (request.method === "GET" && isProjectEntry(url)) {
       return await serveNextAsset(request);
     }
-    const asset = request.method === "GET" ? (SHARED_AUTHORING_ASSETS.get(url.pathname) ?? LEGACY_AUTHORING_ASSETS.get(url.pathname)) : undefined;
+    const asset = request.method === "GET" ? (SHARED_AUTHORING_ASSETS.get(url.pathname) ?? HOME_ASSETS.get(url.pathname)) : undefined;
     if (asset) {
       const [file, mime] = asset;
       const contents = await readFile(new URL(`../browser/${file}`, import.meta.url));

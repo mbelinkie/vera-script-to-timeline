@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 
-it("#1193 Classic binding only retries draft reads in the active eligible scope", async () => {
+it("#1193 The live connection only retries draft reads in the active eligible scope", async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();

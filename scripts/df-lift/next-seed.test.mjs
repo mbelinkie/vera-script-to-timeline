@@ -113,9 +113,8 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     assertCutaway(saved, report);
     assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
-    // DF-65 (#1174): the seed's inventory reads the old editor, which stays at /classic.
-    assert.equal(new URL(page.url()).pathname, "/classic");
-    assert.ok(await page.locator("[data-row-id]").count() > 0, "old app renders the seeded script at /classic");
+    assert.equal(new URL(page.url()).pathname, "/");
+    assert.ok(await page.locator("[data-rowband]").count() > 0, "the seed leaves the script open");
     const inputs = await loadFidelityInputs();
     await loadCompositionCoverage(inputs.regions.regions);
     const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
@@ -161,7 +160,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           assert.equal(new URL(entry.url()).pathname, "/");
           assert.equal(await entry.locator(frame).getAttribute("data-project-id"), projectId);
           assert.ok(await entry.locator("#z20-script [data-z20-block]").count() > 0, "rebuilt editor renders the seeded script at /");
-          assert.equal(await entry.locator("#home-view, #script-rows").count(), 0, "the old editor is not at /");
+          assert.equal(await entry.locator("#home-view, #script-rows").count(), 0, "home is not shown for a script link");
         } finally { await entry.close(); }
         const next = await context.newPage();
         // Use the existing hidden-page fixture to pause background reads, including

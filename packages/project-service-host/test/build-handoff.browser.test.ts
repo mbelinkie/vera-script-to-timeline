@@ -385,8 +385,6 @@ async function finishedVideo(h: Fixture, frameBytes: Buffer, frame: string) {
     await send(dana, "Finished video", true);
     await says(message(alex), "Dana asked you for a finished video");
     expect(await message(alex).getAttribute("data-tone")).toBe("incoming");
-    await alex.goto(h.origin + "/classic?project=" + h.projectId);
-    await says(message(alex), "Dana asked you for a finished video");
     await alex.goto(h.origin + "/next/");
     await says(message(alex), "Dana asked you for a finished video");
     for (const who of ["viewer", "outsider"]) {

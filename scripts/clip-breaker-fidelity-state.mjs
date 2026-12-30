@@ -1,5 +1,5 @@
 /* global localStorage, URL, fetch */
-// Test-only classic capture recipes. No production build, auth or controller hooks.
+// Test-only capture recipes. No production build, auth or controller hooks.
 const recipes = Object.freeze({
   "clip-breaker-offer": { variant: "long", label: "Passage 1", rows: 6, screen: "offer" },
   "clip-breaker-long": { variant: "long", label: "Passage 1", rows: 6, screen: "play" },
@@ -26,6 +26,7 @@ export function clipBreakerMeasurementFailures(work, results, skipApp = false) {
         ? [] : [`${viewportName} ${region.id}: Clip Breaker measurement incomplete: ${app?.reason ?? "missing, duplicate or unstable capture"}`];
     })));
 }
+const EDITOR = '#next-frame[data-state="ready"]';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 function requireState(condition, message) {
   if (!condition) throw new Error("Clip Breaker fixture: " + message);
@@ -72,7 +73,7 @@ export async function verifyClipBreakerState(page, state, expectedProjectId) {
   const offer = page.locator(".clip-breaker-offer");
   const mounted = {
     expectedProjectId, projectId: new URL(page.url()).searchParams.get("project"),
-    authoring: await page.locator("#authoring-view").isVisible(),
+    authoring: await page.locator(EDITOR).isVisible(),
     offer: await offer.isVisible(), open: await dialog.evaluate(node => node.open),
     dialog: await dialog.isVisible(), ready: await ready.isVisible(),
     offerProgress: await page.locator("#clip-breaker-status [role=progressbar]").getAttribute("aria-valuenow"),
@@ -87,7 +88,7 @@ export async function verifyClipBreakerState(page, state, expectedProjectId) {
 }
 
 // Runs inside the actual browser origin. Account-backed hosts require the
-// session's CSRF token even for reads; the enrolled classic host instead
+// session's CSRF token even for reads; the enrolled local host instead
 // returns 404 from /authoring/account and requires its local browser proof.
 export async function readSavedClipBreakerDocument(projectId, request = fetch, storage = localStorage) {
   const headers = { "X-VERA-Authoring": "1" };
@@ -149,8 +150,8 @@ export async function openClipBreakerState(page, app, state) {
     if (ready) readyReads++;
     await route.fulfill({ status: 200, json: { build: ready ? verified : running } });
   });
-  await page.goto(app.origin + "/classic?project=" + expected.projectId, { waitUntil: "load" });
-  await page.locator("#authoring-view").waitFor({ state: "visible", timeout: 30_000 });
+  await page.goto(app.origin + "/?project=" + expected.projectId, { waitUntil: "load" });
+  await page.locator(EDITOR).waitFor({ state: "visible", timeout: 30_000 });
   const offer = page.getByRole("button", { name: /Play while you wait/ });
   await offer.waitFor({ state: "visible", timeout: 30_000 });
   requireState(reads >= 2, "no fresh running observation");

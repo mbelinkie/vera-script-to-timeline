@@ -14,7 +14,7 @@ const host = createAuthoringHandler(origin, "synthetic", upstream);
 const get = (path: string, method = "GET") => host.handle(new Request(origin + path, { method }));
 
 const entryId = "f0703a65-5e23-578d-b195-7ba6d5643394";
-it("serves the chooser, rebuilt project entry, explicit classic shell and bundled Inter faces", async () => {
+it("serves the chooser, project entry, old address and bundled Inter faces", async () => {
   const root = await get("/");
   expect(await root?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
   expect(root?.headers.get("x-content-type-options")).toBeNull();
@@ -39,10 +39,14 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   for (const path of ["/?project=", "/?project", "/?project=abc", "/?project=" + entryId + "/", "/?open=" + entryId]) {
     expect(await (await get(path))?.text(), path).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
   }
-  const classic = await get("/classic?project=synthetic");
-  expect(classic?.status).toBe(200);
-  expect(await classic?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
-  expect((await get("/classic"))?.status).toBe(200);
+  // #2147: the old editor is gone. Its address opens the same script, and its files are not served.
+  for (const query of ["", "?project=" + entryId]) {
+    const old = await get("/classic" + query);
+    expect(old?.status, query).toBe(308);
+    expect(old?.headers.get("location"), query).toBe("/" + query);
+  }
+  for (const file of ["app.js", "authoring.css", "rows-editor.js", "stash-panel.js", "comments-panel.js", "comments-composer.js",
+    "history-panel.js", "history-compare.js", "collaboration-panel.js", "account-panel.js", "typed-drafts.js"]) expect((await get("/" + file))?.status ?? 404, file).toBe(404);
   expect((await get("/classic", "POST"))?.status ?? 404).toBe(404);
   expect((await get("/?project=" + entryId, "POST"))?.status ?? 404).toBe(404);
   expect(html).toContain('src="/next/app.js"');
@@ -96,15 +100,15 @@ it("serves the DF-53 planner and its existing shared pure helpers through same-o
 });
 
 it("serves the rebuilt divider controller, planner and shared row helper", async () => {
-  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/next/z20-section-controls.js", "/row-model.js", "/rows-editor.js"]) {
+  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/next/z20-section-controls.js", "/row-model.js"]) {
     const response = await get(path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/javascript");
   }
 });
 
-it("serves only the shared spelling modules and allows same-origin module workers in both shells", async () => {
-  for (const shell of ["/", "/classic", "/next/"]) {
+it("serves only the shared spelling modules and allows same-origin module workers on both pages", async () => {
+  for (const shell of ["/", "/next/"]) {
     const response = await get(shell);
     expect(response?.headers.get("content-security-policy")).toContain("worker-src 'self';");
   }
@@ -120,7 +124,7 @@ it("serves only the shared spelling modules and allows same-origin module worker
   expect(await get("/spellcheck-vendor.LICENSE.txt")).toBeUndefined();
 });
 
-it("keeps the rebuilt module graph independent of classic view assets", async () => {
+it("serves every module the editor reaches, and lists each shared one", async () => {
   // Public root modules needed by the rebuilt shell, including literal lazy
   // imports. A new dependency must be intentionally classified as shared.
   const shared = new Set([
@@ -128,13 +132,13 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/live-authoring.js", "/comments-client.js", "/stash-actions.js",
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
     "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
-    "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
+    "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
     "/ev24-lower-third-schema.js", "/ev24-table-schema.js", "/table-paste.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
     "/spellcheck-controller.js", "/spellcheck-core.js", "/spellcheck-dictionary-key.js",
     "/spellcheck-input.js", "/spellcheck-menu.js", "/spellcheck-preference.js",
     "/clip-breaker.js", "/clip-breaker-model.js", "/clip-breaker-segments.js",
     "/clip-breaker-physics.js", "/clip-breaker-observer.js",
-    // Edit row on a Stash item opens the saved-row editor both shells use (#2229).
+    // Edit row on a Stash item opens the saved-row editor (#2229).
     "/stash-row-editor.js", "/narration-editor.js", "/view.js",
   ]);
   const pending = new Set(["/next/app.js"]);
@@ -147,7 +151,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
       if (visited.has(path)) return;
       visited.add(path);
       if (!path.startsWith("/next/")) {
-        expect(shared.has(path), "Rebuilt module depends on classic-only asset " + path).toBe(true);
+        expect(shared.has(path), "The editor depends on an unlisted root module " + path).toBe(true);
         rootDependencies.add(path);
       }
       // The collaboration bundle is served by the separately configured
@@ -171,12 +175,6 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     }));
   }
   expect(rootDependencies).toEqual(shared);
-  // The legacy route and view exports remain served during the transition.
-  for (const path of ["/app.js", "/rows-editor.js", "/comments-panel.js",
-    "/comments-composer.js", "/history-compare.js", "/authoring.css"]) {
-    expect((await get(path))?.status, path).toBe(200);
-    expect(visited.has(path), path).toBe(false);
-  }
   for (const path of ["/row-model.js", "/comment-model.js", "/history-comparison-model.js"]) {
     expect(await get(path, "POST"), path).toBeUndefined();
   }

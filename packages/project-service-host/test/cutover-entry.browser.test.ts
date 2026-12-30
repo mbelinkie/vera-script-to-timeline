@@ -1,5 +1,5 @@
 // DF-65 (#1174): ordinary ways into a script at the rebuilt address. Each was broken by the
-// cutover and found by an independent tester; /classic shows what the old address did.
+// cutover and found by an independent tester. #2147 took the old editor away; its links still work.
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -27,53 +27,46 @@ async function connect(page: Page, h: Fixture) {
 const ready = (page: Page) => page.locator('#next-frame[data-state="ready"]').waitFor();
 const chooserReady = (page: Page) => page.locator("#open-project-form button[type=submit]:enabled").waitFor();
 
-it.each(["/classic", "/"])("pressing Start again before the editor arrives makes one project at %s", async (root) => {
+it("pressing Start again before the editor arrives makes one project", async () => {
   const h = await local();
   await withPage(h, async (page) => {
     await connect(page, h);
-    await page.goto(h.origin + root);
+    await page.goto(h.origin);
     await chooserReady(page);
-    if (root === "/") {
-      // The editor's page is on its way but has not arrived; home is still on screen.
-      let release = () => {};
-      const held = new Promise<void>((resolve) => { release = resolve; });
-      let entries = 0, creates = 0, submits = 0;
-      page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/authoring/projects")) creates += 1; });
-      await page.exposeFunction("countSubmit", () => { submits += 1; });
-      await page.evaluate(() => document.querySelector("#new-project-form")!
-        .addEventListener("submit", () => (window as unknown as { countSubmit(): void }).countSubmit()));
-      await page.route((url) => url.pathname === "/" && url.searchParams.has("project"), async (route) => {
-        entries += 1;
-        await held;
-        await route.continue().catch(() => undefined); // A second press replaces the first navigation.
-      });
-      await page.locator("#new-project-title").fill("Pressed twice");
-      await page.keyboard.press("Enter");
-      await expect.poll(() => entries).toBe(1);
-      await page.keyboard.press("Enter");
-      await expect.poll(() => submits).toBe(2);
-      await new Promise((resolve) => setTimeout(resolve, 500)); // Long enough for a second save to be sent.
-      expect(creates).toBe(1);
-      release();
-      await ready(page);
-    } else {
-      await page.locator("#new-project-title").fill("Pressed twice");
-      await page.keyboard.press("Enter");
-      await page.keyboard.press("Enter");
-      await page.locator("#script-rows").waitFor();
-    }
+    // The editor's page is on its way but has not arrived; home is still on screen.
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let entries = 0, creates = 0, submits = 0;
+    page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/authoring/projects")) creates += 1; });
+    await page.exposeFunction("countSubmit", () => { submits += 1; });
+    await page.evaluate(() => document.querySelector("#new-project-form")!
+      .addEventListener("submit", () => (window as unknown as { countSubmit(): void }).countSubmit()));
+    await page.route((url) => url.pathname === "/" && url.searchParams.has("project"), async (route) => {
+      entries += 1;
+      await held;
+      await route.continue().catch(() => undefined); // A second press replaces the first navigation.
+    });
+    await page.locator("#new-project-title").fill("Pressed twice");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => entries).toBe(1);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => submits).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 500)); // Long enough for a second save to be sent.
+    expect(creates).toBe(1);
+    release();
+    await ready(page);
     const { rows } = await h.db.query<{ id: string }>("SELECT id FROM stt_projects WHERE title=$1", ["Pressed twice"]);
     expect(rows).toHaveLength(1);
     expect(new URL(page.url()).searchParams.get("project")).toBe(rows[0]!.id);
   });
 }, 60_000);
 
-it.each(["/classic", "/"])("a project link with the private launch code connects and opens the script at %s", async (root) => {
+it.each(["/classic", "/"])("a project link with the private launch code connects and opens the script from %s", async (root) => {
   const h = await local();
   await withPage(h, async (page) => {
     await page.goto(`${h.origin}${root}?project=${h.projectId}#launch=${h.host.authoringLaunchCode!}`);
-    await page.locator("[data-prose],[data-narration-editor]").first().waitFor();
-    await expect.poll(() => page.url()).toBe(`${h.origin}${root}?project=${h.projectId}`);
+    await page.locator("[data-prose]").first().waitFor();
+    await expect.poll(() => page.url()).toBe(`${h.origin}/?project=${h.projectId}`);
   });
 }, 60_000);
 
@@ -114,7 +107,7 @@ it("a refused or missing project, and an unconnected browser, each say what to d
   });
 }, 60_000);
 
-it("an empty or malformed link stays on home, and home from classic keeps the project", async () => {
+it("an empty or malformed link stays on home, and home opens a pasted link", async () => {
   const h = await local();
   await withPage(h, async (page) => {
     await connect(page, h);
@@ -122,19 +115,15 @@ it("an empty or malformed link stays on home, and home from classic keeps the pr
       await page.goto(`${h.origin}/${query}`);
       await expect.poll(() => page.locator("#home-status").innerText(), { message: query }).toBe("Enter a saved script link or project ID.");
     }
-    await page.goto(`${h.origin}/classic?project=${h.projectId}`);
-    await page.locator("[data-narration-editor]").first().waitFor();
-    await page.locator("#project-home").click();
-    await chooserReady(page);
-    expect(await page.locator("#other-editor").innerText()).toBe("Use rebuilt Authoring");
-    await page.locator("#other-editor").click();
-    await page.waitForURL(`${h.origin}/?open=${h.projectId}`);
-    await chooserReady(page);
-    // The home address itself is a link the Open form accepts.
-    await page.locator("#open-script-link").fill(page.url());
-    await page.locator("#open-project-form button[type=submit]").click();
-    await ready(page);
-    expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(h.projectId);
+    // A copied link to the old editor, and the home address that names a script, both open it.
+    for (const link of [`${h.origin}/classic?project=${h.projectId}`, `${h.origin}/?open=${h.projectId}`]) {
+      await page.goto(h.origin);
+      await chooserReady(page);
+      await page.locator("#open-script-link").fill(link);
+      await page.locator("#open-project-form button[type=submit]").click();
+      await ready(page);
+      expect(await page.locator("#next-frame").getAttribute("data-project-id"), link).toBe(h.projectId);
+    }
   });
 }, 60_000);
 

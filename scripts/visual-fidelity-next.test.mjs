@@ -131,10 +131,10 @@ test("a seed that fails, or ends without reaching the project, fails the start",
 
 test("the gate starts only the hosts its selected regions need", () => {
   const region = (state) => ({ id: state ?? "none", app: state ? { state } : null });
-  assert.deepEqual(appHostsFor([region(null)]), { classic: false, next: false });
-  assert.deepEqual(appHostsFor([region("new-project"), region("home")]), { classic: true, next: false });
-  assert.deepEqual(appHostsFor([region("next-project")]), { classic: false, next: true });
-  assert.deepEqual(appHostsFor([region("next-project"), region("new-project")]), { classic: true, next: true });
+  assert.deepEqual(appHostsFor([region(null)]), { plain: false, next: false });
+  assert.deepEqual(appHostsFor([region("clip-breaker-long"), region("home")]), { plain: true, next: false });
+  assert.deepEqual(appHostsFor([region("next-project")]), { plain: false, next: true });
+  assert.deepEqual(appHostsFor([region("next-project"), region("home")]), { plain: true, next: true });
 });
 
 test("the next-project state opens /next/ on the seeded project", () => {
@@ -215,7 +215,7 @@ test("invalid next state plans fail only their region; a later region is measure
   assert.match(failures[0], /short at 1280x800: locked region: .*app.unreachable needs a specific reason/u);
 });
 
-test("the per-region capture preserves ordinary refusal, classic capture and measurement failures", async () => {
+test("the per-region capture preserves ordinary refusal, home capture and measurement failures", async () => {
   const base = { id: "stash", state: "s03.stash", app: { state: "next-project" } };
   const reason = "The seeded project always has Stash items.";
   const neverMeasure = () => assert.fail("unreachable region must not be measured");
@@ -228,11 +228,11 @@ test("the per-region capture preserves ordinary refusal, classic capture and mea
   const next = { ...base, state: "s03.default" };
   assert.deepEqual(await captureRegionApp(next, async () => { throw new Error("selector missing\nextra details"); }, []),
     { measured: false, pass: false, captureFailed: true, reason: "app side could not be captured: selector missing" });
-  const classic = { ...base, app: { state: "home" } };
-  assert.deepEqual(await captureRegionApp(classic, async (plan) => {
+  const home = { ...base, app: { state: "home" } };
+  assert.deepEqual(await captureRegionApp(home, async (plan) => {
     assert.equal(plan, undefined);
     return { measured: true, pass: false };
-  }, [{ matches: () => assert.fail("classic capture must not resolve next state") }]), { measured: true, pass: false });
+  }, [{ matches: () => assert.fail("home capture must not resolve next state") }]), { measured: true, pass: false });
 });
 
 test("app evidence writes all three pictures or rejects even a pending capture", async () => {
@@ -331,15 +331,15 @@ test("shard planning preserves empty and routed groups and selects hosts from ac
     const combined = shards.flatMap(shard => shard[i].groups.map(group => group.key));
     assert.deepEqual(combined.sort(), groups.map(group => group.key).sort(), "every group assigned exactly once");
   }
-  assert.deepEqual(appHostsForWork(shards[0]), { classic: false, next: true }, "next needed only in narrow viewport");
-  assert.deepEqual(appHostsForWork(shards[1]), { classic: true, next: false }, "classic-only shard must not seed");
-  assert.deepEqual(appHostsForWork(shards[2]), { classic: false, next: true });
+  assert.deepEqual(appHostsForWork(shards[0]), { plain: false, next: true }, "next needed only in narrow viewport");
+  assert.deepEqual(appHostsForWork(shards[1]), { plain: true, next: false }, "a shard without the seeded script must not seed");
+  assert.deepEqual(appHostsForWork(shards[2]), { plain: false, next: true });
   const wideOnly = plan({ onlyViewports: [wide], shard: { index: 1, count: 3 } });
   assert.deepEqual(keys(wideOnly), [[wide, ["empty", "design-only"]]]);
-  assert.deepEqual(appHostsForWork(wideOnly), { classic: false, next: false }, "excluded narrow viewport must not seed");
-  assert.deepEqual(appHostsForWork(all), { classic: true, next: true });
-  assert.deepEqual(appHostsForWork(all, true), { classic: false, next: false });
-  assert.deepEqual(appHostsForWork(plan({ shard: { index: 6, count: 6 } })), { classic: false, next: false });
+  assert.deepEqual(appHostsForWork(wideOnly), { plain: false, next: false }, "excluded narrow viewport must not seed");
+  assert.deepEqual(appHostsForWork(all), { plain: true, next: true });
+  assert.deepEqual(appHostsForWork(all, true), { plain: false, next: false });
+  assert.deepEqual(appHostsForWork(plan({ shard: { index: 6, count: 6 } })), { plain: false, next: false });
 
   const aligned = { id: "aligned", state: "classic", alignPageY: true, design: { selector: "#card" },
     app: { state: "home", selector: "#card" }, viewports: [wide] };

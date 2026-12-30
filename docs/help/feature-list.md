@@ -296,16 +296,19 @@ The extension uses the Control key on a Mac too. You can change both at
 
 # Authoring
 
-There are **two versions of the script editor** right now.
+There is **one script editor**. The original one has been removed,
+and old links with `/classic` in them open the same script here.
 
-- **The rebuilt editor** opens by default. It is the new design. Parts of it
-  still say "Not available yet".
-- **The original editor** is still available for tasks such as adding an audio
-  bed. From an open script, press **VERA** to go home, then **Use classic Authoring**. Its address
-  has `/classic` in it. Both editors open the same saved script.
+**The tables from here to "Get the script out" were checked in the original
+editor.** They still need checking in this one, where some names and places
+differ. What was checked in this editor is under
+[What was checked in this editor](#what-was-checked-in-this-editor), and
+where the two disagree, go by that section. Parts of the editor still say
+"Not available yet".
 
-Everything below is about the original editor unless it says otherwise. The
-rebuilt one has its own section.
+Three things only the original editor did are not here yet: sending a quote, a
+still or a sound from the Library to the Stash, showing a Research still's
+credit on screen, and the warnings about sound from the last build.
 
 Authoring was tried on its own test server with made-up scripts. **There is no
 button to it from Research yet**, and it opens from a private link rather than
@@ -318,7 +321,7 @@ the normal sign-in.
 | **New script** | Type a **Project name** and press **Start script**. | Everyone | **Works** |
 | **Open a saved script** | Paste the script's address or its project ID. | Everyone in the project | **Works** |
 | Rename the project | Click the name beside **Project ·** at the top. | Producers | **Works** |
-| **Lock script for Editors** | A checkbox above the script, in both versions of the editor. While it is ticked only Producers can edit; everyone else can read and comment. | Producers | **Works, by test** |
+| **Lock script for Editors** | A checkbox above the script. While it is ticked only Producers can edit; everyone else can read and comment. | Producers | **Works, by test** |
 | Saving | Happens by itself as you type. The word **Saved** shows at the top. | — | **Works** |
 | **Aa** and **Thumbnails** sliders | Make the text or the pictures bigger. This changes only your own view. | Everyone | **Works** |
 
@@ -383,7 +386,7 @@ part of the video.
 | ★ Stash several rows | **Select range** in a row's **⋯** menu, then click the last row. | **Works, by test** |
 | **Restore…** | Puts a stashed row back. **Duplicate as new…** makes a copy. | **Works** |
 | **Insert into narration…** | Turns a note into words in the script. | **Works** |
-| Attach research | Add a clip, quote, still or audio to a note. | **Works, by test** |
+| Attach research | Add a clip to a note. | **Works, by test**. Quotes, stills and sound are **not yet**. |
 | Sections, order and nesting | Group the Stash, move items, or put one under another. | **Works, by test** |
 
 ## Rearrange the script
@@ -408,8 +411,8 @@ Open **History**.
 ## Write with other people
 
 This needs a script shared through VERA accounts.
-Every row here was checked **by test** only, except comments: those were read in
-both editors, and a Viewer posted a reply in the rebuilt one.
+Every row here was checked **by test** only, except comments: those were read,
+and a Viewer posted a reply.
 
 | Feature | What it does |
 | --- | --- |
@@ -433,7 +436,7 @@ both editors, and a Viewer posted a reply in the rebuilt one.
 | Feature | What it does | State |
 | --- | --- | --- |
 | ★ **Export prompter…** | Makes a plain text file for a teleprompter: the spoken words, with every stage direction in square brackets. It leaves out the Stash. Words with no camera choice are labeled `[OC]`; nothing unfinished in the script stops it. A second file records the beats. | **Works** to prepare both files. They were not downloaded. |
-| **Latest build** | Shows problems from the last time the video was built, such as music that ends early. | **Works** when there is no build. The rest passes by test. |
+| **Latest build** | Shows problems from the last time the video was built, such as music that ends early. | **Not yet**. Only the original editor had it. |
 | ★ **Play while you wait** | A small game, Clip Breaker, made from your own script. It is offered while a long build runs. | **Works, by test** |
 
 ## Build the video in DaVinci Resolve
@@ -451,7 +454,7 @@ is **Seen in code only**.
 | Find the takes | Goes through a presenter's recording and lists every attempt at each passage. |
 | Make a source list | Writes out your sources, ready for a YouTube description. |
 
-## The rebuilt editor
+## What was checked in this editor
 
 What worked on 23 December 2026. It was tested at its old address, `/next/`,
 which still works. The table also includes later additions.
@@ -502,7 +505,7 @@ which still works. The table also includes later additions.
 | Menus | `↑` `↓` `Home` `End`, `Esc` | Move, close |
 | Clip Breaker | `←` `→` or the mouse, `Esc` | Move, close |
 
-Only in the rebuilt editor:
+Sorting and the clip player:
 
 | Where | Keys | What happens |
 | --- | --- | --- |

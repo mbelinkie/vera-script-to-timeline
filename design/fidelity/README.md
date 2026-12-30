@@ -196,7 +196,7 @@ region ids are `s03.<part>.<state>`.
 `app: null` means the screen is not in the app yet; the gate still checks the
 design against itself. A seeded `next-project` capture normally uses the compatibility
 `/next/` entry; `entryPath: "/"` explicitly exercises the production project root
-with the same saved receipt. The legacy `new-project` recipe uses `/classic` only. Step actions are `click`, `hover`, `press` (with `key`),
+with the same saved receipt. Step actions are `click`, `hover`, `press` (with `key`),
 `focus` and `select` (with `value`: picks a `<select>` option by value, for
 harnesses that choose states from a list). Targets are `{ "selector" }` or `{ "role", "name", "nth" }`.
 
@@ -449,7 +449,7 @@ refuses one that disappears.
 The inventory is the starting queue, not a completed audit. In particular,
 #1857 owns Harbor Lights ranges and #1858 owns Build; do not duplicate their
 changes. Settings, other menu/dialog entries, Library/Viewer, card/clip
-workflows, responsive/role/classic cases and remaining destination families
+workflows, responsive/role cases and remaining destination families
 still require independent inspection and a per-control result. Split follow-up
 issues through the ordinary protected workflow and update the inventory with
 their actual issue links; no fabricated follow-up numbers or inferred PASS.

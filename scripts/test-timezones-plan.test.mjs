@@ -39,8 +39,8 @@ test("timezone plan covers every root/workspace test file once, or explicitly ex
 test("mixed host and capture suites select the pure cases, never the known real browser cases", () => {
   const { suites, skipped, warnings } = buildTimezonePlan(root);
   const mixed = suites.filter(s => s.expectedTests);
-  assert.equal(mixed.length, 7);
-  assert.equal(mixed.reduce((n, s) => n + s.expectedTests, 0), 26);
+  assert.equal(mixed.length, 5);
+  assert.equal(mixed.reduce((n, s) => n + s.expectedTests, 0), 20);
   for (const suite of mixed) {
     const pattern = new RegExp(suite.args.at(-1), "u");
     for (const omission of skipped.filter(s => s.file === suite.files[0] && s.test)) {
@@ -53,10 +53,10 @@ test("mixed host and capture suites select the pure cases, never the known real 
   const acceptancePattern = new RegExp(acceptance.args.at(-1), "u");
   assert.ok(acceptancePattern.test("#896 authenticated saved History seam: three real roles, exclusive paging and immutable approved checkpoint"));
   assert.ok(!acceptancePattern.test("#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access"));
-  const history = mixed.find(s => s.id.endsWith("/history-panel.test.ts"));
-  const pattern = new RegExp(history.args.at(-1), "u");
-  assert.ok(pattern.test("#1090 refreshes the newest page without consuming the older cursor, even during an older-page read"));
-  assert.ok(pattern.test("history controls using stored, attributed HTTP fixtures ignores delayed prior project pages and mutations; shows bounded read errors and retries"));
+  const worker = mixed.find(s => s.id.endsWith("/worker-browser.test.ts"));
+  const pattern = new RegExp(worker.args.at(-1), "u");
+  assert.ok(pattern.test("redacts paths and URLs from launch diagnostics"));
+  assert.ok(pattern.test("LocalPublicPageCaptureWorker browser boundary denies a redirect to a private peer before Chromium launches"));
   assert.ok(!pattern.test("unrelated new browser case"));
   const lift = suites.find(s => s.id === "root/lift");
   const skipPattern = new RegExp(lift.args[1].slice("--test-skip-pattern=".length), "u");
@@ -145,7 +145,7 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   const liftFile = "scripts/df-lift/z10-account.test.mjs";
   const otherLiftFile = "scripts/df-lift/z10-report.test.mjs";
   const accountCase = "live account menu: keyboard, resize, outside dismissal and fake signout";
-  const mixedFile = host + "history-panel.test.ts";
+  const mixedFile = "packages/public-page-capture/test/worker-browser.test.ts";
   const authoringFile = host + "authoring.browser.test.ts";
   put(authoringFile, [
     'import { chromium } from "playwright";',
@@ -178,17 +178,17 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   put(otherLiftFile, `import { chromium } from "playwright";
     test(${JSON.stringify(accountCase)}, async () => chromium.launch());`);
   put(mixedFile, `import { chromium } from "playwright";
-    describe("history controls using stored, attributed HTTP fixtures", () => {
-      it("pages stable identities, gates actions and retries an identical committed checkpoint/approval after a lost response", async () => chromium.launch());
-      it("mounts the standalone controls in Chromium and hands exact saved selections to the child callbacks", async () => chromium.launch());
+    describe("LocalPublicPageCaptureWorker browser boundary", () => {
+      it("denies a redirect to a private peer before Chromium launches", async () => chromium.launch());
+      it("renders a guarded isolated synthetic page as a 3840x2160 PNG", async () => chromium.launch());
       it(computedName, async () => chromium.launch());
     });
     describe.each(["x"])("computed %s", () => {
       it("not in positive pattern", async () => chromium.launch());
     });
     it("not in positive pattern", chromium.launch());
-    group("history controls using stored, attributed HTTP fixtures", () => {
-      it("pages stable identities, gates actions and retries an identical committed checkpoint/approval after a lost response", async () => chromium.launch());
+    group("LocalPublicPageCaptureWorker browser boundary", () => {
+      it("denies a redirect to a private peer before Chromium launches", async () => chromium.launch());
     });`);
   put(runs[1], `import { chromium as real } from "playwright";
     const chromium = { launch() {} };
@@ -206,7 +206,7 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   assert.deepEqual(launches.filter(w => w.includes(authoringFile + ":")).map(w =>
     Number(w.split(authoringFile + ":")[1].split(" :: ")[0])), [2, 7, 10]);
   for (const [file, name] of [[runs[0], "listed launch"], [runs[0], "server launch"], [runs[2], "unlisted launch"],
-    [liftFile, "new mixed launch"], [mixedFile, "pages stable identities"]]) {
+    [liftFile, "new mixed launch"], [mixedFile, "denies a redirect"]]) {
     assert.ok(launches.some(w => w.includes(file + ":") && w.includes(name)), `${file}: ${name}`);
   }
   assert.equal(launches.filter(w => w.includes(mixedFile + ":") && w.includes("unknown test")).length, 4);
@@ -214,7 +214,7 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   assert.ok(launches.some(w => w.includes(otherLiftFile + ":") && w.includes(" :: " + accountCase + ";")));
   assert.ok(launches.some(w => w.includes(liftFile + ":") && w.includes(" :: " + accountCase + " follow-up;")));
   assert.ok(!launches.some(w => w.includes(liftFile + ":") && w.includes(" :: " + accountCase + ";")));
-  for (const name of ["mounts the standalone controls", runs[1]]) {
+  for (const name of ["renders a guarded isolated", runs[1]]) {
     assert.ok(!launches.some(w => w.includes(name)), name);
   }
   assert.deepEqual(audited.suites, listed.suites);

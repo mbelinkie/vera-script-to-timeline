@@ -152,11 +152,13 @@ export async function inventory({ seed, document, research, page, comments, memb
         .every((revision) => revision.createdAt === timed.baseline || revision.createdAt > iso(events.at(-1).at)));
   } else check("Contributions (timed path F11)", 6, null, "Run with --timed");
   if (page) {
-    check("Rendered rows", designRows.length, await page.locator("[data-row-id]").count());
-    const rendered = await page.locator("[data-row-id]").evaluateAll((rows) => rows.map((row) => row.querySelectorAll("figure.visual-card").length));
+    check("Rendered rows", designRows.length, await page.locator("#next-page-scroller [data-rowband]").count());
+    // A return to On Camera is drawn as a small "resumes" piece, not another card.
+    const rendered = await page.locator("#next-page-scroller [data-rowband]").evaluateAll((rows) => rows.map((row) =>
+      row.querySelectorAll("[data-next-card-slot]:not([data-z35-return])").length));
     check("Rendered cards", seed.script.rendered.cards, rendered.reduce((total, count) => total + count, 0), RETURN_SLOT);
     check("Rendered cards per row", designRows.map((row) => row.visuals.length), rendered, RETURN_SLOT);
-    check("Rendered section headings", seed.script.sections.length, await page.locator(".script-section-heading[data-section-id]").count());
+    check("Rendered section headings", seed.script.sections.length, await page.locator("#next-page-scroller [data-sechead]").count());
   }
   return lines;
 }

@@ -537,7 +537,7 @@ function region(overrides) {
   return {
     id: "s03.row", kind: "region", status: "pending", authority: "s03-r29",
     reference: { design: "s03-r36", entry: "default" },
-    viewports: ["1280x800", "1024x768"], design: { selector: "[data-row]" }, app: { state: "new-project" },
+    viewports: ["1280x800", "1024x768"], design: { selector: "[data-row]" }, app: { state: "home" },
     ...overrides,
   };
 }
@@ -710,7 +710,7 @@ test("only locked regions and an unrepeatable design block a merge", () => {
 
 test("an app side that cannot be captured is reported: a pending region only reports, a locked one fails", async () => {
   const appResult = await captureAppSide(async () => {
-    throw new Error("locator.waitFor: Timeout 30000ms exceeded.\nwaiting for locator('#script-rows')");
+    throw new Error("locator.waitFor: Timeout 30000ms exceeded.\nwaiting for locator('#home-view')");
   });
   assert.deepEqual(appResult, {
     measured: false, pass: false, captureFailed: true,

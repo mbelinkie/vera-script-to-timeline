@@ -200,7 +200,7 @@ it("exempts only page files from the lease; every account, API and write request
   const index = await readFile(new URL("../browser/next/index.html", import.meta.url), "utf8");
   const linked = [...index.matchAll(/(?:src|href)="(\/next\/[^"]+|\.\/[^"]+)"/gu)].map(match => match[1]!.replace(/^\.\//u, "/next/"));
   expect(linked.length).toBeGreaterThan(0);
-  const files = ["/", "/classic", "/next/", "/next/regions-index.js", "/app.js", "/account-panel.js", "/ev24-table-schema.js", ...linked];
+  const files = ["/", "/home.js", "/home.css", "/next/", "/next/regions-index.js", "/ev24-table-schema.js", ...linked];
   const origin = "http://127.0.0.1:4100";
   // Each exempt file is served without the project API ever being called.
   const handler = createAuthoringHandler(origin, "unused", () => Promise.reject(new Error("a page file reached the API")));
@@ -208,6 +208,8 @@ it("exempts only page files from the lease; every account, API and write request
     expect(isPublicAssetRequest("GET", path), path).toBe(true);
     expect((await handler.handle(new Request(origin + path)))?.status, path).toBe(200);
   }
+  expect(isPublicAssetRequest("GET", "/classic")).toBe(true);
+  expect((await handler.handle(new Request(origin + "/classic")))?.status).toBe(308);
   const project = randomUUID();
   for (const path of ["/authoring/account", `/authoring/projects/${project}/document`, `/authoring/projects/${project}/access`,
     "/problem-reports", `/v1/projects/${project}/document`, "/v1/agent-pairing/consume", `/v1/agent/projects/${project}/queue`,

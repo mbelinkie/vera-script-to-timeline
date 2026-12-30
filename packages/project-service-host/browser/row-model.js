@@ -5,11 +5,6 @@ export function isRow(value) {
   return !!value && typeof value === "object" && ROW_TYPES.has(value.type) && typeof value.id === "string";
 }
 
-export function blocksOf(scriptDocument) {
-  const blocks = scriptDocument?.activeDraft?.blocks;
-  return Array.isArray(blocks) ? blocks : [];
-}
-
 function shortText(value, fallback) {
   const text = typeof value === "string" ? value.trim().replace(/\s+/gu, " ") : "";
   if (!text) return fallback;
@@ -104,16 +99,8 @@ export function transitionClipRow(row) {
     mutedClip(slot.payload);
 }
 
-export function deleteRowsCommand(rowIds) {
-  return { kind: "delete_rows", rowIds: [...rowIds] };
-}
-
 export function moveRowsCommand(rowIds, destination) {
   return { kind: "move_rows", rowIds: [...rowIds], destination: { ...destination } };
-}
-
-export function createRowCommand(row, destination) {
-  return { kind: "create_row", row, destination: { ...destination } };
 }
 
 /**

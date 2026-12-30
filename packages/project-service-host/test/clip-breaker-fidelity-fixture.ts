@@ -1,4 +1,4 @@
-// Disposable saved projects for classic Clip Breaker fidelity; no build is launched.
+// Disposable saved projects for Clip Breaker fidelity; no build is launched.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PrincipalRef } from "@vera/contracts";

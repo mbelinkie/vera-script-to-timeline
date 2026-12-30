@@ -357,41 +357,27 @@ export default {
           const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
           assert.deepEqual(receipt.head, saved);
           assert.equal(receipt.headerContext.mode, "account");
-          // Compare the actual saved clip's marker to the legacy authoring
-          // paint path, which calls cardCommentCount without an assumed
-          // Research discussion. A Research pin alone is not thread evidence.
-          const legacyCount = await page.evaluate(async ({ projectId, rowId, payloadId, clipId }) => {
-            const { cardCommentCount } = await import("/comments-panel.js");
+          // The saved clip's marker counts its real script threads. A Research pin alone is not a thread.
+          const counted = await page.evaluate(async ({ projectId, rowId, payloadId, clipId }) => {
+            const { cardCommentCount } = await import("/comment-model.js");
             // Account GETs require the authoring header and the session's CSRF
             // proof. Reuse the real read transport rather than an unauthenticated
             // fetch (the account gateway correctly rejects it).
             const { readProjectSession } = await import("/next/read-project.js");
             const { get } = await readProjectSession(projectId);
             const response = await get("/authoring/projects/" + projectId + "/comments");
-            if (!response.ok) throw Error("Missing legacy comment receipt: HTTP " + response.status);
+            if (!response.ok) throw Error("Missing comment receipt: HTTP " + response.status);
             const view = await response.json();
             const card = [...document.querySelectorAll("[data-z31-footage]")].find(el =>
               el.getAttribute("data-z31-row") === rowId &&
               el.getAttribute("data-z31-payload") === payloadId &&
               el.getAttribute("data-z31-clip") === clipId);
             if (!card) throw Error("Missing exact seeded clip");
-            return { count: cardCommentCount(view, rowId, payloadId), revision: view.documentRevision,
+            return { threads: cardCommentCount(view, rowId, payloadId), revision: view.documentRevision,
               marker: card.querySelector("[data-cmt-marker]")?.textContent };
           }, { projectId: saved.projectId, rowId: oracle.rowId, payloadId: oracle.payloadId, clipId: oracle.clipId });
-          assert.equal(legacyCount.revision, saved.revision);
-          assert.equal(legacyCount.count, 1, "one real script thread for this seeded Research clip");
-          assert.equal(legacyCount.marker, "❝ " + legacyCount.count);
-          // The classic app must actually paint the same saved occurrence's count.
-          const classic = await browser.newPage({ storageState: account.storageState, viewport: size });
-          try {
-            await classic.goto(account.origin + "/classic?project=" + saved.projectId);
-            const sameClip = classic.locator('[data-row-id="' + oracle.rowId + '"] .visual-card[data-payload-id="' +
-              oracle.payloadId + '"][data-footage-placement="' + oracle.placementId + '"]');
-            const classicMarker = sameClip.locator("[data-comment-marker]");
-            await classicMarker.waitFor({ state: "attached", timeout: 60_000 });
-            assert.equal(await sameClip.count(), 1);
-            assert.equal(await classicMarker.innerText(), legacyCount.count + " comment");
-          } finally { await classic.close(); }
+          assert.deepEqual(counted, { threads: 1, revision: saved.revision, marker: "❝ 1" },
+            "one real script thread for this seeded Research clip");
           // The row, not the card box or a screenshot mask, supplies the corner tint.
           const card = page.locator(region.app.selector);
           await page.mouse.move(0, 0);

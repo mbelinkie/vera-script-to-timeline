@@ -22,12 +22,12 @@ const browserFiles = {
     "script-preview-player.browser", "script-preview-panel.browser", "script-preview-graphics.browser",
     "account.browser", "capture-pdf-selection.browser", "saved-page-viewer.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "local-files.browser",
-    "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
-    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-approximate-times.browser", "next-first-row.browser", "next-checkpoint.browser", "next-footage-indent.browser", "next-live-edits.browser", "next-live-footage.browser", "next-live-panels.browser", "next-live-saved.browser", "next-live-shared.browser", "next-open-research.browser", "next-roles.browser", "next-save-receipt.browser", "project-settings-shared.browser", "project-settings.browser",
-    "research-still-panel.browser", "review-examples.browser", "review-inspection.browser", "review-pilot.browser", "review-rows.browser", "review-transitions.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
+    "countdown-settings.browser",
+    "image-background-settings.browser", "next-approximate-times.browser", "next-first-row.browser", "next-checkpoint.browser", "next-footage-indent.browser", "next-live-edits.browser", "next-live-footage.browser", "next-live-panels.browser", "next-live-saved.browser", "next-live-shared.browser", "next-open-research.browser", "next-roles.browser", "next-save-receipt.browser", "project-settings-shared.browser", "project-settings.browser",
+    "review-examples.browser", "review-inspection.browser", "review-pilot.browser", "review-rows.browser", "review-transitions.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "research-range.browser",
     "cutover-entry.browser", "history-visual-compare.browser", "next-spellcheck.browser", "presenter-recording-list.browser", "script-lock.browser",
-    "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
+    "contributions-annotations",
     "contributions-panel", "next-comment-delete", "next-comment-edit", "next-comment-live.browser", "next-comment-reattach.browser", "next-comment-types", "next-section-breaks.browser", "next-view-switch.browser", "next-z22-account", "next-z45-account", "next-z58-account",
   ],
   [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live", "youtube-watch-pdf.browser",
@@ -45,7 +45,7 @@ const mixedFiles = {
   [host]: {
     "account-collaboration": {
       names: ["accepts one exact browser upgrade per current, same-session ticket"],
-      omitted: ["loads the browser client under authoring CSP and enforces account revocation on a real binary connection", "#828 reconnects and saves buffered edits after the service cannot complete a handshake", "#1095 reloads a retained offline draft in the browser while showing the restored live head", "posts from an acknowledged browser capture through the composer and verified comment route"],
+      omitted: ["loads the browser client under authoring CSP and enforces account revocation on a real binary connection"],
     },
     "authoring.browser": {
       prefix: "pure plain clipboard grouping preserves paragraph and row boundaries in ",
@@ -56,22 +56,6 @@ const mixedFiles = {
       names: ["#896 authenticated saved History seam: three real roles, exclusive paging and immutable approved checkpoint"],
       omitted: ["#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access",
         "#896 walkthrough: an Editor names a checkpoint, the Producer approves it, and both restore it on the rebuilt screen"],
-    },
-    "history-compare": {
-      names: [
-        "saved text comparison matches stable row IDs, uses actual semantic #717 order and compares two checkpoint revisions against one head without mutation",
-        "saved text comparison bounds change count and long excerpts, including late edited words; distinguishes anchors and cards",
-        "saved text comparison refuses missing or mismatched exact revision evidence instead of falling back to current content",
-      ],
-      omitted: ["saved text comparison renders named approval labels and exact prose, retains picker focus and discards a late selection in Chromium"],
-    },
-    "history-panel": {
-      names: [
-        "#1090 refreshes the newest page without consuming the older cursor, even during an older-page read",
-        "history controls using stored, attributed HTTP fixtures pages stable identities, gates actions and retries an identical committed checkpoint/approval after a lost response",
-        "history controls using stored, attributed HTTP fixtures ignores delayed prior project pages and mutations; shows bounded read errors and retries",
-      ],
-      omitted: ["history controls using stored, attributed HTTP fixtures mounts the standalone controls in Chromium and hands exact saved selections to the child callbacks"],
     },
   },
   [capture]: {

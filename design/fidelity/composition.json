@@ -262,7 +262,7 @@
     },
     {
       "id": "responsive-and-role",
-      "workflow": "Wide, narrow/large text, Producer, Editor, Viewer, classic vs next",
+      "workflow": "Wide, narrow/large text, Producer, Editor, Viewer",
       "coverage": "deferred",
       "regions": [
         {

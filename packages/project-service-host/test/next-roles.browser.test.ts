@@ -37,9 +37,7 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             url: h.origin, httpOnly: true, sameSite: "Strict" }]);
           const unexpected: string[] = [];
           const scripts = new Set<string>();
-          const classicViews = new Set(["/app.js", "/authoring.css", "/view.js", "/rows-editor.js",
-            "/rows-editor.css", "/comments-composer.js", "/comments-panel.js", "/comments-panel.css",
-            "/history-compare.js", "/history-compare.css", "/history-panel.js"]);
+          const editorOnly = new Set(["/view.js", "/rows-editor.css"]);
           let noteStyles = 0;
           page.on("request", request => {
             const url = new URL(request.url());
@@ -117,8 +115,8 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
           expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
           expect(unexpected).toEqual([]);
           // Real account navigation, saved History comparisons and discussions
-          // must not load a classic view. Shared modules are ordinary assets.
-          expect([...scripts].filter(path => classicViews.has(path))).toEqual([]);
+          // must not load the narration field. Shared modules are ordinary assets.
+          expect([...scripts].filter(path => editorOnly.has(path))).toEqual([]);
           for (const path of ["/row-model.js", "/comment-model.js", "/history-comparison-model.js"]) {
             expect(scripts.has(path), path).toBe(true);
           }

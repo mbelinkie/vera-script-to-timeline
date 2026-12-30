@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { rowGaps, transitionClipRow } from "../../packages/project-service-host/browser/rows-editor.js";
+import { rowGaps, transitionClipRow } from "../../packages/project-service-host/browser/row-model.js";
 import { gapBoundary, captureGap, resolveGap, gapTransitionCommand }
   from "../../packages/project-service-host/browser/next/z20-gap-model.js";
 
@@ -99,7 +99,7 @@ test("all row types permit insertion but direction, note and excluded narration 
   }
 });
 
-test("structural eligibility matches the classic single full-row muted clip rule on either side", () => {
+test("structural eligibility is the single full-row muted clip rule on either side", () => {
   const variants = [
     [narration("x"), true], [clip("x"), true],
     [{ ...narration("x"), state: "excluded" }, false],
@@ -137,7 +137,7 @@ test("structural eligibility matches the classic single full-row muted clip rule
   }
 });
 
-test("exact and shared-row conflicts mirror classic, including reviewed and opening intents", () => {
+test("exact and shared-row conflicts refuse a transition, including reviewed and opening intents", () => {
   const prior = document(clip("a"), clip("b"), clip("c"), clip("d"));
   const capture = captureGap(prior, gap);
   for (const [from, to, state, canAdd] of [

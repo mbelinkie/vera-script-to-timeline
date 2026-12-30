@@ -5,7 +5,7 @@ import { URL } from "node:url";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
 import { createFootageCard, footageTemplate, mountFootage, jumpToFootageUse } from "../../packages/project-service-host/browser/next/z31-footage.js";
 import region from "../../packages/project-service-host/browser/next/81-z31-footage.region.js";
-import { cardCommentCount } from "../../packages/project-service-host/browser/comments-panel.js";
+import { cardCommentCount } from "../../packages/project-service-host/browser/comment-model.js";
 
 class Node {
   constructor(tag, attrs = {}) { this.tag = tag; this.attrs = attrs; this.children = []; this.ownerDocument = dom; }
