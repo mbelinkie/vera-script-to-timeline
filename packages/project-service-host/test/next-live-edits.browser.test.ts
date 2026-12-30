@@ -244,7 +244,16 @@ it.each(["Undo", "Redo"])("#2501 %s protects a collaborator's words in Stash", a
     const action = direction === "Undo" ? "Undo Split into new row" : "Redo Delete row";
     await expect.poll(() => status(a)).toBe(action + " could not be applied because the affected edit changed.");
     await shows(b, left);
+    for (const [page, suffix] of [[a, " A"], [b, " B"]] as const) {
+      await caret(page, rows[0]!, left[0]!.length);
+      await page.keyboard.type(suffix);
+      left[0] += suffix;
+      await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(left);
+      await shows(a, left);
+      await shows(b, left);
+    }
     const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.stashOutline).toMatchObject([{ rowId: id }]);
     expect(document.stash?.flatMap(bundle => bundle.rows)).toMatchObject([{ id, text: initial + " by B" }]);
   });
 }, 90_000);

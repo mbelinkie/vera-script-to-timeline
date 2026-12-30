@@ -628,6 +628,14 @@ export class ProjectCollaborationService {
     // The transaction/serial error path discards the mutated room cache.
     let cueChange: boolean;
     const nextDocument = readRoot(room.doc).document;
+    // A stale Undo or Redo can delete a row just moved to Stash by a peer.
+    // Reject the merge before it poisons the live head and blocks every save.
+    const script = nextDocument as unknown as ScriptDocumentV2;
+    if (script?.stashOutline?.length) {
+      const saved = new Set(script.stash?.flatMap(bundle => bundle.rows.map(row => row.id)));
+      if (script.stashOutline.some(entry => !saved.has(entry.rowId) ||
+          (entry.parentRowId !== null && !saved.has(entry.parentRowId)))) throw new CollaborationError("update_refused");
+    }
     try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, nextDocument); }
     catch { throw new CollaborationError("update_refused"); }
     if (producer && !sameJson(withoutLiveFields(previousDocument), withoutLiveFields(nextDocument))) {

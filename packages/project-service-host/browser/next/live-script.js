@@ -1063,7 +1063,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         if (binding.history(direction).at(-1) !== action || (!writable() && (count !== 1 || !lockedCommentStep(direction, action)))) { message = refused; break; }
         // Undoing "Add row" or a split, or redoing a deletion, removes a row.
         // Someone else's work in it is not this person's to remove.
-        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && allRows(before).some(row => row.id === id));
+        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id =>
+          peerRows.has(id) && allRows(before).some(row => row.id === id) ||
+          before.stashOutline?.some(item => item.rowId === id));
         if (action.extras) {
           const result = await entry.replay(direction);
           if (!result.ok) {
