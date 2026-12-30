@@ -234,8 +234,21 @@ describe.skipIf(!hasPostgres)("closing a catalog project from Authoring", () => 
         if (text) sessionStorage.setItem("said", (sessionStorage.getItem("said") ?? "") + text);
       }).observe(document.body, { childList: true, subtree: true, characterData: true });
     });
-    over.reply = async route => { await close(id, "closed"); await route.fulfill({ status: 403, json: { error: { code: "project_access_denied" } } }); };
+    let release = () => {};
+    const held = new Promise<void>(done => { release = done; });
+    over.reply = async route => {
+      await close(id, "closed");
+      await held;
+      await route.fulfill({ status: 403, json: { error: { code: "project_access_denied" } } });
+    };
     await page.locator("[data-closure-confirm]").click();
+    // The live connection learns that access ended before the command receipt.
+    // Revoking settings access must not discard the pending closure question.
+    try {
+      await expect.poll(() => page.locator(".ps-role").textContent(), { timeout: 20_000 }).toBe("You: Read only");
+      expect(await page.locator("[data-closure]").count()).toBe(1);
+      expect(await page.locator("[data-closure-confirm]").isDisabled()).toBe(true);
+    } finally { release(); }
     await expect.poll(() => page.evaluate(() => sessionStorage.getItem("said"))).toContain("You no longer have access to this project.");
     expect(await page.evaluate(() => sessionStorage.getItem("said"))).not.toContain("wasn’t deleted");
     await arrived(page);

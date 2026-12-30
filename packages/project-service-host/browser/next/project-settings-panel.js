@@ -84,6 +84,7 @@ function createPanel(doc, settings) {
       if (back) (from.isConnected ? from : dialog).focus();
     };
     question = createClosureQuestion(h, { kind, closure: settings.closure, onCancel: () => done(true),
+      canSubmit: () => settings.writable && !settings.archived,
       onDone: left => { done(false); settings.close(); settings.onClosed(left); } });
     question.done = done;
     for (const part of behind) part.inert = true;
@@ -92,7 +93,10 @@ function createPanel(doc, settings) {
   }
   // The role changed under an open panel. Redraw the section where the reader is, keeping what was typed.
   function redrawAccess() {
-    question?.done(false);
+    // Our own closure can revoke access before its response arrives. Keep the
+    // question alive to interpret that response; the controls behind it still
+    // lose access immediately.
+    if (!settings.closure?.pending) question?.done(false);
     const top = body.scrollTop;
     drawAccess(); drawTitle(); point(null);
     release?.(true);

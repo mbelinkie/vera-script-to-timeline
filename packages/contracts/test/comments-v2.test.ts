@@ -948,3 +948,90 @@ it("keeps graphic overlay discussions on exact occurrences through removal, Undo
   expect(applyCommentOperationV2(changed, changed.revision, inverse).ok).toBe(false);
   expect(apply(deserializeCommentStateV2(serializeCommentStateV2(attached)), inverse).threads[0]!.attachment).toEqual(proof.before);
 });
+
+describe("a deleted row that comes back (#1199)", () => {
+  const without = (document: ScriptDocumentV2, rowId: string): ScriptDocumentV2 => ({ ...structuredClone(document),
+    activeDraft: { ...structuredClone(document.activeDraft), blocks: document.activeDraft.blocks.filter(row => row.id !== rowId) } });
+  /** Threads on the first row's words, card and whole, after a save that deletes it. */
+  function deleted() {
+    const { document, first, second, anchors } = fixture();
+    let state = createCommentStateV2(document);
+    for (const [n, anchor] of [anchors[0]!, anchors[1]!, { kind: "block", blockId: first.id } as const, anchors[2]!].entries())
+      state = apply(state, create(anchor, n));
+    const threads = ["thread-0", "thread-1", "thread-2"];
+    const gone = apply(state, { id: "delete", actorId, kind: "replace_document",
+      document: without(document, first.id), removedRowThreadsV1: threads });
+    expect(gone.threads.map(thread => thread.attachment.status)).toEqual(["stale", "stale", "stale", "attached"]);
+    return { document, first, second, state, gone, threads };
+  }
+  const statuses = (state: CommentStateV2) => state.threads.map(thread => thread.attachment.status);
+
+  it("takes back its comments after other saves, and again after Redo and Undo", () => {
+    const { document, first, second, state, gone, threads } = deleted();
+    const retitled = apply(gone, { id: "peer", actorId, kind: "replace_document",
+      document: { ...without(document, first.id), title: "A peer's title" } });
+    const saved = deserializeCommentStateV2(serializeCommentStateV2(retitled));
+    expect(saved).toEqual(retitled);
+    const back = apply(saved, { id: "undo", actorId, kind: "replace_document", document: { ...document, title: "A peer's title" } });
+    expect(back.threads).toEqual(state.threads);
+    const again = apply(back, { id: "redo", actorId, kind: "replace_document",
+      document: without(back.document, first.id), removedRowThreadsV1: threads });
+    expect(statuses(again)).toEqual(["stale", "stale", "stale", "attached"]);
+    const twice = apply(again, { id: "undo-2", actorId, kind: "replace_document", document: back.document });
+    expect(twice.threads).toEqual(state.threads);
+    expect(second.id).toBe(twice.document.activeDraft.blocks[1]!.id);
+  });
+
+  it("never gives its comments to a row that only looks the same", () => {
+    const { document, first, gone } = deleted();
+    const copy = { ...structuredClone(first), id: id(900) };
+    const lookalike = apply(gone, { id: "copy", actorId, kind: "replace_document",
+      document: { ...document, activeDraft: { ...document.activeDraft, blocks: [copy, document.activeDraft.blocks[1]!] } } });
+    expect(statuses(lookalike)).toEqual(["stale", "stale", "stale", "attached"]);
+  });
+
+  it("keeps a comment detached when its words or card did not come back, even if they do later", () => {
+    const { document, first, gone } = deleted();
+    const changed = structuredClone(document), row = changed.activeDraft.blocks[0] as NarrationBlockV2;
+    row.text = "hello world";
+    row.tokens = [first.tokens[0]!, { ...first.tokens[2]!, startOffset: 6, endOffset: 11 }];
+    row.primaryVisualSequence!.slots[0]!.id = id(901);
+    const back = apply(gone, { id: "undo", actorId, kind: "replace_document", document: changed });
+    expect(statuses(back)).toEqual(["stale", "stale", "attached", "attached"]);
+    const later = apply(back, { id: "later", actorId, kind: "replace_document", document });
+    expect(statuses(later)).toEqual(["stale", "stale", "attached", "attached"]);
+  });
+
+  it("does not give a card comment to a different picture in the same slot", () => {
+    const { document, gone } = deleted();
+    const changed = structuredClone(document), row = changed.activeDraft.blocks[0] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing visual");
+    slot.payload.payloadId = id(902);
+    const back = apply(gone, { id: "restore", actorId, kind: "replace_document", document: changed });
+    expect(statuses(back)).toEqual(["attached", "stale", "attached", "attached"]);
+  });
+
+  it("leaves a comment that was detached before, or that no save vouched for, where it is", () => {
+    const { document, first, anchors } = fixture();
+    let state = apply(createCommentStateV2(document), create(anchors[0]!, 0));
+    state = apply(state, create({ kind: "block", blockId: first.id }, 1));
+    const reworded = structuredClone(document), row = reworded.activeDraft.blocks[0] as NarrationBlockV2;
+    row.text = "hello";
+    row.tokens = [first.tokens[0]!];
+    state = apply(state, { id: "reword", actorId, kind: "replace_document", document: reworded });
+    expect(statuses(state)).toEqual(["stale", "attached"]);
+    const claimed = apply(state, { id: "delete", actorId, kind: "replace_document",
+      document: without(reworded, first.id), removedRowThreadsV1: ["thread-0"] });
+    expect(statuses(apply(claimed, { id: "undo", actorId, kind: "replace_document", document }))).toEqual(["stale", "stale"]);
+  });
+
+  it("refuses a malformed list of the deleted row's comments", () => {
+    const { document, first } = fixture();
+    const state = createCommentStateV2(document);
+    for (const removedRowThreadsV1 of [[], [""], ["thread-1", "thread-1"], "thread-1", [1]]) {
+      expect(applyCommentOperationV2(state, state.revision, { id: "delete", actorId, kind: "replace_document",
+        document: without(document, first.id), removedRowThreadsV1 } as unknown as CommentOperationV2).ok).toBe(false);
+    }
+  });
+});
