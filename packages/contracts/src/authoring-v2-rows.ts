@@ -2589,7 +2589,10 @@ export function applyRowEditV2(
     const candidateValidation = validateScriptDocumentV2(working);
     const invalid = candidateValidation.diagnostics.filter(d => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "YOUTUBE_PRESENTATION_INVALID"].includes(d.code));
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
-    if (!disabling && !isDefaultYouTubeMoveV2(candidate) &&
+    // Default camera edits need verified range evidence, not invented word timing.
+    const defaultMove = isDefaultYouTubeMoveV2(candidate) &&
+      !(proof?.timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(proof.timing.reason));
+    if (!disabling && !defaultMove &&
         resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
       return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
     }
