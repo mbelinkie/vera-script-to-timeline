@@ -45,7 +45,8 @@ export function waitingEdits(projectId, actorId, documentId, storage = globalThi
       write(ids) { try { if (ids.length) storage.setItem(key, JSON.stringify(ids)); else storage.removeItem(key); } catch { /* Said again next time. */ } },
     };
   };
-  const left = note("leftEdits"), told = note("othersEdits");
+  // Older leftEdits markers also included uncopied words on navigation.
+  const copied = note("copiedEdits"), told = note("othersEdits");
   let wroteExit = false;
   const exitKey = `vera.authoring.exit.${projectId}.${actorId}`;
   const refusedKey = exitKey + "." + documentId;
@@ -86,7 +87,7 @@ export function waitingEdits(projectId, actorId, documentId, storage = globalThi
       })).then(() => marker);
     },
     remove,
-    /** This account's own, except what it has already chosen to leave behind. */
+    /** This account's own, except what it has already copied. */
     async load() {
       try {
         const raw = sessionStorage.getItem(refusedKey);
@@ -102,13 +103,13 @@ export function waitingEdits(projectId, actorId, documentId, storage = globalThi
           }
         }
       } catch { /* Keep reading durable edits if tab storage is unavailable. */ }
-      const gone = left.read();
-      if (gone.length) { await remove(gone); left.write([]); }
+      const gone = copied.read();
+      if (gone.length) { await remove(gone); copied.write([]); }
       const records = await next(() => inStore("readonly", store => store.getAll(startingWith([projectId, actorId]))));
       return records.filter(record => !record.documentId || record.documentId === documentId);
     },
-    /** The page is closing after its own warning. Nothing asynchronous would finish, so this is noted for `load`. */
-    leaveBehind(ids) { if (ids.length) left.write([...new Set([...left.read(), ...ids])]); },
+    /** A reload can interrupt the IndexedDB deletion after a full copy. */
+    markCopied(ids) { if (ids.length) copied.write([...new Set([...copied.read(), ...ids])]); },
     /** Whether another account's edits wait here that this one has not been told about; `seen` is for once it has. */
     async others() {
       const keys = await next(() => inStore("readonly", store => store.getAllKeys(startingWith([projectId]))));
@@ -142,7 +143,7 @@ export function keepRefusedInput(document, edits, kept, copyIds = new Set()) {
     setTimeout(() => {
       if (event.defaultPrevented || words !== edits.retainedText()) return;
       const copied = ids();
-      kept.leaveBehind(copied);
+      kept.markCopied(copied);
       void kept.remove(copied).catch(() => {});
       copyIds.clear();
       earlier.length = 0;

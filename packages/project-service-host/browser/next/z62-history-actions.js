@@ -326,8 +326,16 @@ export function createRestoreSession() {
         if (live && !sharedHead) {
           // Recovery pins the failed merge itself. Waiting for it to become a
           // saved revision would leave the Producer unable to restore.
-          const at = state().recoveryHead ?? await edits.settledHead();
+          const locked = state();
+          const at = locked.recoveryHead ?? await edits.settledHead();
           if (at?.revision !== attempt.basis.revision || at.digest !== attempt.basis.digest) throw Error("The script changed");
+          if (locked.recoveryHead) {
+            const savedHead = await get("/history/" + at.revision);
+            if (savedHead.revision !== at.revision || savedHead.digest !== at.digest ||
+                savedHead.document?.id !== attempt.basis.documentId) throw Error("The script changed");
+            // Commit the draft before dispatch, including when the response is lost.
+            await at.keepRecoveryWords(locked.document, savedHead.document, attempt.body.clientMutationId);
+          }
           sharedHead = { digest: at.digest, liveSequence: at.liveSequence };
         }
         sent = true;

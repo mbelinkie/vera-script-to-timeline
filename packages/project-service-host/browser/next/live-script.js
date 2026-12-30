@@ -555,7 +555,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     void kept.save({ id, items, counted, copyOnly: true }).then(() => ids.length && kept.remove(ids)).catch(() => {});
     return [id];
   }
-  /** Offer words in the line above the script, and keep them until the page is left after its warning. */
+  /** Offer words in the line above the script, and keep them until copied. */
   function offerToCopy(items, ids) {
     if (!items.length) { if (ids?.length) void kept.remove(ids).catch(() => {}); return; }
     for (const id of keepToCopy(items, ids)) copyIds.add(id);
@@ -793,6 +793,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     return { document: binding.readDocument(), revision: status.documentRevision, digest: status.documentDigest,
       liveSequence: status.liveSequence };
   }
+  // Use the document frozen by beginRestore, even if another edit has since
+  // arrived. The host checks that same live sequence before replacing it.
+  async function keepRecoveryWords(live, saved, id) {
+    const before = new Map(everyRow(saved).map(row => [row.id, wordsOf(row)]));
+    const items = everyRow(live).map(row => ({ rowId: row.id, text: wordsOf(row) }))
+      .filter(({ rowId, text }) => text && text !== before.get(rowId));
+    if (items.length) await kept.save({ id, items, counted: true, copyOnly: true, refused: true });
+  }
   function state() {
     const live = binding.readState(), at = savedHead();
     const status = { ...head, writable: writable(), lock: lockState(), save: "saved", message: "",
@@ -818,7 +826,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       // Only History can use the last good revision, pinned to this exact merge.
       if (status.writable && access.role === "producer" && live.acknowledged && !live.hasUnsyncedChanges &&
           typeof at.documentDigest === "string") {
-        status.recoveryHead = { revision: at.documentRevision, digest: at.documentDigest, liveSequence: at.liveSequence };
+        status.recoveryHead = { revision: at.documentRevision, digest: at.documentDigest, liveSequence: at.liveSequence, keepRecoveryWords };
       }
       return { ...status, save: "failed", message: unstorable };
     }
@@ -1448,12 +1456,6 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   listen(view, "blur", () => { pointer = false; });
   listen(view, "focus", () => { void checkAccount(); });
   listen(document, "visibilitychange", () => { if (!document.hidden) void checkAccount(); });
-  let touched = false;
-  for (const type of ["pointerdown", "keydown"]) listen(document, type, event => { touched ||= event.isTrusted; });
-  // The browser has asked about the words offered to copy, and this person left them. It asks nobody
-  // who has not touched the page; then they are offered again.
-  // Not tied to `signal`: the page ends this session first, on the same event.
-  view.addEventListener("pagehide", event => { if (!event.persisted && touched) kept.leaveBehind([...copyIds]); });
   listen(document, "compositionstart", () => { followPlace(); composing = true; });
   listen(document, "compositionend", () => { composing = false; if (connected) later(0); });
   listen(document, "selectionchange", () => {

@@ -446,7 +446,7 @@ it("keeps a failed deletion until dismissed even if another account notice was f
   });
 }, 90_000);
 
-it("does not say saved when one waiting edit had no place left, and offers those words once", async () => {
+it("does not say saved when one waiting edit had no place left, and keeps those words until copied", async () => {
   await people(["zero", "one two", "three four"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     leaves(b);
@@ -457,6 +457,13 @@ it("does not say saved when one waiting edit had no place left, and offers those
       await a.locator('[data-cmt-rm-item="delete"]').click();
     };
     const offered = "Input not applied; copy your pending text here: ";
+    await b.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const copyNotice = async (words: string) => {
+      await b.locator("#next-status").evaluate(strip => document.getSelection()!.selectAllChildren(strip));
+      await b.keyboard.press("Control+c");
+      await expect.poll(() => b.evaluate(() => navigator.clipboard.readText())).toBe(offered + words);
+      await expect.poll(() => heldWords(b)).toEqual([]);
+    };
     // On the page that stayed open.
     await cutOff(b);
     await typeAway(b, rows[0]!, 4, " kept");
@@ -469,6 +476,7 @@ it("does not say saved when one waiting edit had no place left, and offers those
     await expect.poll(() => savedTexts(h)).toEqual(["zero kept", "three four"]);
     await b.waitForTimeout(500);
     expect(await notice(b).count()).toBe(0);
+    await copyNotice("one two lost");
     // And on one opened again.
     await load(h, b);
     await cutOff(b);
@@ -481,11 +489,14 @@ it("does not say saved when one waiting edit had no place left, and offers those
     await expect.poll(() => status(b)).toBe(offered + "three four gone");
     expect(await notice(b).count()).toBe(0);
     expect(await savedTexts(h)).toEqual(["zero kept"]);
-    // Offered again until they have really been asked about leaving them.
+    // Neither a reload nor a keypress dismisses the words.
     await load(h, b);
     await expect.poll(() => status(b)).toBe(offered + "three four gone");
     await caret(b, rows[0]!, 9);
     await b.keyboard.press("ArrowLeft");
+    await load(h, b);
+    await expect.poll(() => status(b)).toBe(offered + "three four gone");
+    await copyNotice("three four gone");
     await load(h, b);
     await b.waitForTimeout(500);
     expect([await status(b), await notice(b).count()]).toEqual(["", 0]);
