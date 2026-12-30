@@ -207,10 +207,15 @@ it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once 
     disconnected = true;
     if (drop === "detected") await cutOff(page);
     await page.keyboard.type(" three!");
+    // Keep the old page offline through unload. Let the new page request
+    // its first collaboration ticket only after the connection is back.
+    await page.route("**/next/app.js", async route => {
+      disconnected = false;
+      if (drop === "detected") await reconnect(page);
+      await route.continue();
+    }, { times: 1 });
     await page.reload({ waitUntil: "commit" });
     expect(warned).toBe(true);
-    disconnected = false;
-    if (drop === "detected") await reconnect(page);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three!"]);
     await shows(page, ["one two three!"]);
