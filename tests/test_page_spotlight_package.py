@@ -742,9 +742,16 @@ def test_saved_quote_passage_uses_retained_png_and_spotlight_matte(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from vera_timeline_agent import quote_box_inputs
+    from vera_timeline_agent.prep_media_research_still import (
+        materialize_research_quote_picture,
+    )
     from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
 
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(
+        prep_media,
+        "materialize_research_quote_picture",
+        lambda pin, media: materialize_research_quote_picture(pin, media, home=tmp_path),
+    )
     monkeypatch.setattr(
         quote_box_inputs,
         "verify_installed_quote_box_setting",
