@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 
 import { spokenNarrationViewV2 } from "@vera/contracts/authoring-v2";
 import { buildPreviewPlanV2, type PreviewComputerVoiceV2, type PreviewPlanInputV2, type PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { presenterScript, type PresenterSentence } from "@vera/contracts/presenter-sentences";
 import type { CompilerDependenciesV2, NarrationBlockV2 } from "@vera/contracts/v2";
 
 import { PREVIEW_VOICE_SAMPLE_RATE, type PreviewVoice } from "./preview-voice.js";
@@ -32,9 +33,17 @@ export interface PreviewSpeech {
   plan: PreviewPlanV2;
   /** Rows whose computer voice is still being made. Ask again until this is 0. */
   preparing: number;
+  cachedSentences?: Record<string, CachedSentence[]>;
 }
 
-interface Job { projectId: string; key: string; text: string }
+interface CachedSentence { startTokenId: string; endTokenId: string; audioId: string; startSample: number; endSample: number }
+interface SentenceTiming { wording: string; startSample: number; endSample: number }
+interface VoiceTiming { audioId: string; sentences: SentenceTiming[] }
+interface Job { projectId: string; key: string; text: string; row: NarrationBlockV2 }
+
+function wording(sentence: PresenterSentence): string {
+  return sha256(sentence.words.map(word => word.text + (word.joinsNext ? "" : " ")).join("").replace(/\s+/gu, " ").trim());
+}
 interface Prepared { dependencies: CompilerDependenciesV2; paths: Record<string, unknown> }
 
 const HEADER_BYTES = 44;
@@ -101,8 +110,8 @@ export class PreviewNarration {
     this.voice = buildRoots.some((path) => holds(path, this.root) || holds(this.root, path)) ? null : options.voice ?? null;
   }
 
-  /** Missing speech starts only in playback mode. Cached reads select one row, or the entire program clock for cue editing. */
-  async plan(base: PreviewPlanBase, fromRowId?: string, cachedOnly = false, wholeDocument = false): Promise<PreviewSpeech> {
+  /** Missing speech starts only in playback mode. A cached read covers one row, or the whole script when no row is named. */
+  async plan(base: PreviewPlanBase, fromRowId?: string, cachedOnly = false): Promise<PreviewSpeech> {
     const { document } = base; const { projectId } = document;
     const input: PreviewPlanInputV2 = { ...base, ...await this.generated(document) };
     const plan = buildPreviewPlanV2(input);
@@ -110,25 +119,32 @@ export class PreviewNarration {
 
     // The plan decides which rows have usable narration, so there is one rule for "still matches the words".
     const blocks = new Map(document.activeDraft.blocks.map((block) => [block.id, block]));
-    const ready: PreviewComputerVoiceV2[] = []; const missing: (Job & { row: number })[] = []; const inUse = new Set<string>();
-    for (const [row, { rowId, voice, words }] of plan.rows.entries()) {
-      if (cachedOnly && !wholeDocument && rowId !== fromRowId) continue;
+    const ready: PreviewComputerVoiceV2[] = []; const missing: (Job & { index: number })[] = []; const inUse = new Set<string>();
+    const cachedSentences: Record<string, CachedSentence[]> = {};
+    for (const [index, { rowId, voice, words }] of plan.rows.entries()) {
+      if (cachedOnly && fromRowId && rowId !== fromRowId) continue;
       if (voice !== "silent" || !words.length) continue;
       const block = blocks.get(rowId) as NarrationBlockV2;
       const text = this.spoken(block);
       if (!text) continue;
       const key = sha256(JSON.stringify(["preview-voice/v1", this.voice.id, text]));
       inUse.add(this.path(projectId, key));
+      inUse.add(this.timingPath(projectId, rowId));
       const durationSamples = await this.cachedSamples(projectId, key);
-      if (durationSamples) ready.push({ blockId: rowId, textHash: `sha256:${sha256(block.text)}`, audioId: key, durationSamples, sampleRate: PREVIEW_VOICE_SAMPLE_RATE });
-      else if ((this.failed.get(key) ?? 0) <= Date.now()) missing.push({ projectId, key, text, row });
+      if (durationSamples) {
+        ready.push({ blockId: rowId, textHash: `sha256:${sha256(block.text)}`, audioId: key, durationSamples, sampleRate: PREVIEW_VOICE_SAMPLE_RATE });
+        if (!cachedOnly) await this.rememberTiming(projectId, key, block, durationSamples);
+      } else if (cachedOnly) {
+        const spans = await this.cachedSentenceSpans(projectId, block);
+        if (spans.length) cachedSentences[rowId] = spans;
+      } else if ((this.failed.get(key) ?? 0) <= Date.now()) missing.push({ projectId, key, text, row: block, index });
     }
-    if (cachedOnly) return { plan: ready.length ? buildPreviewPlanV2({ ...input, computerVoice: ready }) : plan, preparing: 0 };
+    if (cachedOnly) return { plan: ready.length ? buildPreviewPlanV2({ ...input, computerVoice: ready }) : plan, preparing: 0, cachedSentences };
     this.inUse = inUse;
     // Playback runs forward: rows from the playhead on, then earlier ones, nearest first.
     const from = Math.max(0, plan.rows.findIndex((row) => row.rowId === fromRowId));
     const distance = (row: number): number => row >= from ? row - from : plan.rows.length + from - row;
-    missing.sort((a, b) => distance(a.row) - distance(b.row));
+    missing.sort((a, b) => distance(a.index) - distance(b.index));
     this.waiting = [...missing, ...this.waiting.filter((job) => job.projectId !== projectId)];
     if (this.waiting.length) this.speaking ??= this.speakWaiting();
     return { plan: ready.length ? buildPreviewPlanV2({ ...input, computerVoice: ready }) : plan, preparing: missing.length };
@@ -217,6 +233,48 @@ export class PreviewNarration {
 
   private path(projectId: string, key: string): string { return join(this.root, projectId, `${key}.wav`); }
 
+  private timingPath(projectId: string, rowId: string): string { return join(this.root, projectId, `${rowId}.json`); }
+
+  private async rememberTiming(projectId: string, audioId: string, row: NarrationBlockV2, samples: number): Promise<void> {
+    const path = this.timingPath(projectId, row.id);
+    const previous = await readFile(path, "utf8").catch(() => "");
+    const { sentences } = presenterScript([row]);
+    const words = sentences.at(-1)?.endWordExclusive ?? 1;
+    // Computer voice has no word marks. Use the same even word spacing as its preview.
+    const timing: VoiceTiming = { audioId, sentences: sentences.map(sentence => ({
+      wording: wording(sentence),
+      startSample: Math.round(samples * sentence.startWord / words),
+      endSample: Math.round(samples * sentence.endWordExclusive / words),
+    })) };
+    const next = JSON.stringify(timing);
+    if (next === previous) return;
+    const attempt = join(dirname(path), `.${randomUUID()}.json`);
+    try {
+      await writeFile(attempt, next, { flag: "wx", mode: 0o600 });
+      await rename(attempt, path);
+    } catch { /* The WAV is still playable without its sentence timing. */ }
+    finally { await rm(attempt, { force: true }).catch(() => {}); }
+  }
+
+  private async cachedSentenceSpans(projectId: string, row: NarrationBlockV2): Promise<CachedSentence[]> {
+    try {
+      const timing = JSON.parse(await readFile(this.timingPath(projectId, row.id), "utf8")) as VoiceTiming;
+      if (!/^[0-9a-f]{64}$/u.test(timing.audioId)) return [];
+      const samples = await this.cachedSamples(projectId, timing.audioId);
+      if (!samples) return [];
+      return presenterScript([row]).sentences.flatMap(sentence => {
+        if (!sentence.spoken.length) return [];
+        const signature = wording(sentence);
+        const matching = timing.sentences.filter(span => span.wording === signature);
+        const hit = matching.length === 1 ? matching[0] : undefined;
+        if (!hit || !Number.isSafeInteger(hit.startSample) || !Number.isSafeInteger(hit.endSample) ||
+          hit.startSample < 0 || hit.startSample >= hit.endSample || hit.endSample > samples) return [];
+        return [{ startTokenId: sentence.words[0]!.wordId, endTokenId: sentence.words.at(-1)!.wordId,
+          audioId: timing.audioId, startSample: hit.startSample, endSample: hit.endSample }];
+      });
+    } catch { return []; }
+  }
+
   private async cachedSamples(projectId: string, key: string): Promise<number | null> {
     const path = this.path(projectId, key);
     try {
@@ -241,8 +299,9 @@ export class PreviewNarration {
     this.speaking = null;
   }
 
-  private async speak({ projectId, key, text }: Job): Promise<void> {
-    if (await this.cachedSamples(projectId, key)) return;
+  private async speak({ projectId, key, text, row }: Job): Promise<void> {
+    const cached = await this.cachedSamples(projectId, key);
+    if (cached) { await this.rememberTiming(projectId, key, row, cached); return; }
     const path = this.path(projectId, key);
     const attempt = join(dirname(path), `.${randomUUID()}`);
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
@@ -254,6 +313,7 @@ export class PreviewNarration {
       if (!samples) throw new Error("The computer voice made no usable sound.");
       await writeFile(`${attempt}.ready`, voiceWav(samples), { flag: "wx", mode: 0o600 });
       await rename(`${attempt}.ready`, path);
+      await this.rememberTiming(projectId, key, row, samples.length / 2);
     } finally {
       await Promise.all([".wav", ".ready"].map((end) => rm(attempt + end, { force: true })));
     }
@@ -263,7 +323,7 @@ export class PreviewNarration {
   private async prune(keep: string): Promise<void> {
     const files: { path: string; size: number; mtimeMs: number }[] = [];
     for (const name of await readdir(this.root, { recursive: true })) {
-      if (!/^[0-9a-f-]{36}[\\/][0-9a-f]{64}\.wav$/u.test(name)) continue;
+      if (!/^[0-9a-f-]{36}[\\/](?:[0-9a-f]{64}\.wav|[0-9a-f-]{36}\.json)$/u.test(name)) continue;
       const path = join(this.root, name); const { size, mtimeMs } = await stat(path);
       files.push({ path, size, mtimeMs });
     }

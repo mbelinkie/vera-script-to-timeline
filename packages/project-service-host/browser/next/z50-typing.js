@@ -834,6 +834,7 @@ export function createEdits({ document, status, remount }) {
     stageStash: (...args) => writer?.stageStash(...args),
     stashProjection: current => writer?.stashProjection(current),
     stashClip: pin => writer?.stashClip(pin),
+    stashSourcePreview: (...args) => writer?.stashSourcePreview(...args),
     stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
     /** `beforeRedraw` runs once the edit is in the script. It names where focus goes instead of `after`,
@@ -1285,7 +1286,8 @@ export function mountUndoKeys(document, edits) {
     if (document.querySelector?.("#next-presenter-takes") && !edits.writable) return;
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
-    if (target?.closest?.(".yt-editor")) return;
+    if (target?.closest?.(".yt-editor, .yt-comment-card, [data-acct-settings]") ||
+        document.querySelector?.(".yt-personal-settings[open]")) return;
     // The shortlist checkbox saves to script history, just like a sentence button.
     const field = target?.closest?.("input:not(.takes-tick[type=checkbox]), textarea, select") ||
       (target?.isContentEditable && !editableProse(target));

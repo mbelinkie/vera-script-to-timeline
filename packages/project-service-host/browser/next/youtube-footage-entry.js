@@ -24,17 +24,22 @@ export function footageCardForNode(doc, node, index) {
   if (!node) return null;
   return (index ?? footageCardIndex(doc)).get(JSON.stringify(["data-z31-row", "data-z31-placement", "data-z31-payload"].map(name => node.getAttribute(name)))) ?? null;
 }
-// Additional wordless visuals are inspectable, but their range is not editable
-// through the primary-row/narrated trim commands.
-export function footageTrimSelector(card) {
+function footageOwnerSelector(card) {
   if (card?.kind === "visual_only" && card.placementId === card.rowId) return { clipRowId: card.rowId };
   if (["primary", "unattached"].includes(card?.kind)) return { payloadId: card.payloadId };
   return null;
 }
+
+export function footageTrimSelector(card) {
+  return card?.transcriptEvidence === "none" ? null : footageOwnerSelector(card);
+}
+
 export function footageSelector(card) {
-  if (card?.kind === "visual_only" && card.clipId && card.transcriptEvidence !== "none" && card.placementId !== card.rowId &&
+  if (card?.transcriptEvidence === "none" && !card.plain?.hasLocalPreview) return null;
+  // Additional wordless visuals can play media through their own payload.
+  if (card?.kind === "visual_only" && card.clipId && card.placementId !== card.rowId &&
       card.placementId === card.payloadId) return { additionalPayloadId: card.payloadId };
-  return footageTrimSelector(card);
+  return footageOwnerSelector(card);
 }
 export function summaryText(projection) {
   const summary = placementSummary(projection.saved, projection.resolution, projection.durationSeconds);
