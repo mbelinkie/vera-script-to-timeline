@@ -18,6 +18,7 @@ const ALL_USERS_PER_DAY = 50;
 const MAX_DESCRIPTION = 5_000;
 const MAX_TITLE = 80;
 const GITHUB_TIMEOUT_MS = 10_000;
+const CREATE_SETTLING_MS = 10_000;
 
 export interface ProblemReportConfig {
   /** Fine-grained GitHub token that can only write issues in the intake repository. */
@@ -139,9 +140,8 @@ export function createProblemReportHandler(
   config: ProblemReportConfig = {},
 ): (request: Request) => Promise<Response> {
   // Held in memory: restarting this single-process host resets the allowance.
-  let recent: { actorId: string; at: number; marker: string | undefined; sent: boolean }[] = [];
+  let recent: { actorId: string; at: number; marker: string | undefined; sent: boolean; retryAfter: number }[] = [];
   const inFlight = new Map<string, Promise<boolean>>();
-  const unresolved = new Set<string>();
 
   return async (request) => {
     if (request.method !== "POST") return refuse(404, "not_found", "Not found.");
@@ -165,7 +165,8 @@ export function createProblemReportHandler(
         refuse(502, "problem_report_not_sent", "Your report couldn't be sent. Try again.");
       const pending = marker ? inFlight.get(marker) : undefined;
       if (pending) return result(await pending);
-      const at = (config.now ?? Date.now)();
+      const now = config.now ?? Date.now;
+      const at = now();
       recent = recent.filter((entry) => at - entry.at < DAY_MS);
       const prior = marker ? recent.find((entry) => entry.marker === marker) : undefined;
       if (prior?.sent) return result(true);
@@ -177,7 +178,7 @@ export function createProblemReportHandler(
         return refuse(429, "too_many_reports", "Today's limit for problem reports has been reached. Try again tomorrow.");
       }
       // Take the slot before the slow call so parallel requests cannot overshoot.
-      const slot = prior ?? { actorId: principal.principalId, at, marker, sent: false };
+      const slot = prior ?? { actorId: principal.principalId, at, marker, sent: false, retryAfter: at };
       if (!prior) recent.push(slot);
       const releaseSlot = () => { recent = recent.filter((entry) => entry !== slot); };
 
@@ -204,33 +205,27 @@ export function createProblemReportHandler(
       const delivery = (async () => {
         if (marker) {
           const found = await alreadyFiled(github, marker).catch(() => undefined);
-          if (found === true) {
-            unresolved.delete(marker);
-            return slot.sent = true;
-          }
+          if (found === true) return slot.sent = true;
           // An empty list cannot tell us whether a disconnected create is still running.
-          if (found === undefined || unresolved.has(marker)) {
+          if (found === undefined || at < slot.retryAfter) {
             if (!prior) releaseSlot();
             return false;
           }
-          unresolved.add(marker);
         }
         try {
           const answer = await github("", { method: "POST", body: JSON.stringify({
             title: title(report.description), body, labels: ["source:in-app-report", `mode:${report.mode}`],
           }) });
-          if (answer.status === 201) {
-            if (marker) unresolved.delete(marker);
-            return slot.sent = true;
-          }
+          if (answer.status === 201) return slot.sent = true;
           // GitHub refused the create before filing. A timeout or server error is ambiguous.
           if (!marker || [400, 401, 403, 404, 410, 422, 429].includes(answer.status)) {
-            if (marker) unresolved.delete(marker);
             releaseSlot();
+            return false;
           }
         } catch {
           // No answer may mean GitHub filed it. The next try will reconcile it.
         }
+        if (marker) slot.retryAfter = now() + CREATE_SETTLING_MS;
         return false;
       })();
       if (marker) inFlight.set(marker, delivery);

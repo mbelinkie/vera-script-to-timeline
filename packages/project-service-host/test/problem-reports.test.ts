@@ -109,17 +109,44 @@ it("only looks up a disconnected create while GitHub can still file it", async (
     expect(github.delayed).toHaveLength(1);
     github.status = 201;
     expect((await send("owner", fields)).status).toBe(502);
-    github.clock += 25 * HOUR_MS;
+    github.clock += 9_999;
     expect((await send("owner", fields)).status).toBe(502);
     expect(github.listings).toHaveLength(3);
     expect(github.requests).toHaveLength(1);
     expect(github.issues).toHaveLength(0);
     github.issues.push(...github.delayed);
+    github.clock += 1;
     expect((await send("owner", fields)).status).toBe(201);
     expect(github.requests).toHaveLength(1);
     expect(github.issues).toHaveLength(1);
   } finally { await h.stop(); }
 }, 90_000);
+
+it.each([500, 502, 503, "unreachable"] as const)(
+  "files once when an ambiguous create (%s) never filed an issue",
+  async (failure) => {
+    const { h, github, send } = await reportFixture();
+    try {
+      const fields = { submissionId: randomUUID() };
+      github.status = failure;
+      expect((await send("owner", fields)).status).toBe(502);
+      expect(github.issues).toHaveLength(0);
+
+      github.clock += 10_000;
+      github.status = 201;
+      github.listingStatus = 503;
+      expect((await send("owner", fields)).status).toBe(502);
+      expect(github.requests).toHaveLength(1);
+
+      github.listingStatus = 200;
+      const retries = await Promise.all([send("owner", fields), send("owner", fields)]);
+      expect(retries.map(response => response.status)).toEqual([201, 201]);
+      expect(github.requests).toHaveLength(2);
+      expect(github.issues).toHaveLength(1);
+    } finally { await h.stop(); }
+  },
+  90_000,
+);
 
 it("files once after GitHub refuses the first create and retries overlap", async () => {
   const { h, github, send } = await reportFixture();
