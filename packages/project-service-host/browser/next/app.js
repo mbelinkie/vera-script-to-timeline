@@ -661,7 +661,7 @@ async function start() {
     if (context?.role && actorId && !musicWarningLifetime.signal.aborted) {
       const state = edits.state();
       warningSaved = warningBasis(state ? (state.settled ? state : null) : project.head);
-      warningLocalReceipt = JSON.stringify([state?.revision ?? project.head.revision, state?.digest ?? project.head.digest]);
+      warningLocalReceipt = state && !state.settled ? undefined : JSON.stringify([state?.revision ?? project.head.revision, state?.digest ?? project.head.digest]);
       musicWarnings = mountMusicWarnings(document, {
         projectId: project.project.projectId,
         headers: () => requestHeaders,

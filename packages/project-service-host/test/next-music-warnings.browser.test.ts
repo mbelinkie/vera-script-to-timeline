@@ -77,6 +77,25 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
       if (new URL(request.url()).pathname.startsWith("/authoring/") &&
           request.method() !== "GET" && !isPresenceTicket(request, h, "editor")) writes.push(request.url());
     });
+    // Install before app.js captures fetch; hold only an explicitly armed read.
+    await page.addInitScript(path => {
+      const original = window.fetch;
+      let heldReport: unknown;
+      window.addEventListener("test-hold-warning", event => { heldReport = (event as CustomEvent).detail; });
+      window.fetch = (input, init) => {
+        if (heldReport && input === path) {
+          const report = heldReport;
+          heldReport = undefined;
+          document.documentElement.dataset.testWarningHeld = "yes";
+          return new Promise<Response>(resolve => window.addEventListener("test-release-warning", () => {
+            const response = new Response();
+            response.json = async () => ({ report });
+            resolve(response);
+          }, { once: true }));
+        }
+        return original(input, init);
+      };
+    }, "/authoring" + path);
     const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
     const panel = page.getByRole("region", { name: "Latest build" });
     const status = panel.getByRole("status");
@@ -135,23 +154,9 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
 
     // Hold the first fetch in the browser itself so abort cannot prevent its
     // late success. A newer denied result must remain authoritative.
-    await page.evaluate(({ path, report }) => {
-      const original = window.fetch;
-      let held = false;
-      window.fetch = (input, init) => {
-        if (!held && input === path) {
-          held = true;
-          document.documentElement.dataset.testWarningHeld = "yes";
-          return new Promise<Response>(resolve => window.addEventListener("test-release-warning", () => {
-            const response = new Response();
-            response.json = async () => ({ report });
-            resolve(response);
-          }, { once: true }));
-        }
-        return original(input, init);
-      };
-    }, { path: "/authoring" + path, report: { ...newer, buildId: randomUUID(),
-      musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "obsolete private warning" }] } });
+    await page.evaluate(report => window.dispatchEvent(new CustomEvent("test-hold-warning", { detail: report })),
+      { ...newer, buildId: randomUUID(),
+        musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "obsolete private warning" }] });
     await refresh();
     await page.locator('html[data-test-warning-held="yes"]').waitFor();
     mode = "denied";
