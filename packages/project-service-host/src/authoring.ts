@@ -1279,6 +1279,9 @@ export function createAuthoringHandler(
     const musicRoute = RESEARCH_MUSIC.exec(path);
     const audioRoute = RESEARCH_AUDIO.exec(path);
     const quotePictureRoute = RESEARCH_QUOTE_PICTURE.exec(path);
+    const quotePictureRevision = url.searchParams.get("revision");
+    const quotePictureQuery = quotePictureRoute && (!url.search ||
+      url.searchParams.size === 1 && uuid(quotePictureRevision));
     const clipPictureRoute = RESEARCH_CLIP_PICTURE.exec(path);
     const libraryCountsRoute = LIBRARY_COUNTS.exec(path);
     const researchRoute = clipPictureRoute ?? stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? libraryCountsRoute ?? RESEARCH.exec(path);
@@ -1339,7 +1342,7 @@ export function createAuthoringHandler(
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null :
-          url.search && !historyRoute && !presenterMedia && !isSettingsBrowserRead(path, request.method) && !presenterTakes)) {
+          quotePictureRoute ? !quotePictureQuery : url.search && !historyRoute && !presenterMedia && !isSettingsBrowserRead(path, request.method) && !presenterTakes)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -1923,7 +1926,7 @@ export function createAuthoringHandler(
               return slot.payload.researchQuotePicture ? [slot.payload.researchQuotePicture] : [];
             });
           })[0];
-          if (!picture || url.searchParams.has("revision") && url.searchParams.get("revision") !== picture.revisionId) {
+          if (!picture || quotePictureRevision && quotePictureRevision !== picture.revisionId) {
             return researchResponse(404, { error: "research_quote_picture_unavailable" });
           }
           if (!visible.some(({ id }) => id.toLowerCase() === picture.researchProjectId.toLowerCase())) {
