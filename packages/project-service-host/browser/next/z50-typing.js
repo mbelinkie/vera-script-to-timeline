@@ -460,7 +460,7 @@ export function createEdits({ document, status, remount }) {
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
-    retrySave(kind = "write") {
+    async retrySave(kind = "write") {
       const owner = writer;
       const state = owner?.read();
       if (kind === "draft-read") {
@@ -468,7 +468,8 @@ export function createEdits({ document, status, remount }) {
         return owner.retryRestoreDraftLoad();
       }
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
-      return owner.retry();
+      const result = await owner.retry();
+      if (owner === writer && result?.redraw) await redraw();
     },
     resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
     cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
