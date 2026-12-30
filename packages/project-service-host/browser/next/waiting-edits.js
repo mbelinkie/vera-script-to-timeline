@@ -126,7 +126,7 @@ export function keepRefusedInput(document, edits, kept, copyIds = new Set()) {
   let current;
   edits.onRefused?.(text => {
     current = { id: current?.id ?? crypto.randomUUID(), refused: true, copyOnly: true, counted: true,
-      items: [{ text: (current?.items[0].text ?? "") + text }] };
+      items: [{ text }] };
     void kept.saveRefused(current).catch(() => {});
   });
   const ids = () => [...copyIds, ...earlier, ...(current ? [current.id] : [])];

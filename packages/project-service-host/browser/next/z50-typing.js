@@ -6,7 +6,7 @@ import { textRanges } from "../spellcheck-controller.js";
 // Undo outside the mounted text snapshot, redraw from the writer’s document.
 import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { row2Markers } from "./sidebar-navigation.js";
-import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
+import { pasteBlocks, textEditAt, undoTitle } from "./z50-script-writer.js";
 import { wallControl, wallFocus } from "./z32-wall-of-text.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -193,12 +193,38 @@ export function createEdits({ document, status, remount }) {
   // Acquire before the first await; the old prose can receive input until
   // the authoritative focus is mounted. Region disposal does not own it.
   let writing = null;
-  const preserve = (inputs, stored = false) => {
-    if (!inputs.length) return;
-    const text = inputs.map(input => input.text ?? (input.kind === "paragraph" ? "\n" : "[" + input.kind + "]")).join("");
-    retainedInput += text;
-    if (!stored && text) keepRefused?.(text);
+  const retained = [], drafts = new Map();
+  const refreshRetained = stored => {
+    const words = entries => entries.map(entry => entry.text).filter(Boolean).join("\n");
+    retainedInput = words(retained);
+    // Loaded words already have their own records. Replace only this visit's copy.
+    if (!stored) keepRefused?.(words(retained.filter(entry => !entry.stored)));
     notify();
+  };
+  const preserve = inputs => {
+    const text = inputs.map(input => input.text ?? (input.kind === "paragraph" ? "\n" : "[" + input.kind + "]")).join("");
+    if (!text) return;
+    const tail = retained.at(-1);
+    if (tail?.fragment) tail.text += text;
+    else retained.push({ text, fragment: true });
+    refreshRetained(false);
+  };
+  const preserveRow = (rowId, before, edit) => {
+    // Redraw puts the original row back after each refusal. Keep insertions at
+    // those original UTF-16 offsets, even when the writer moves between rows.
+    let draft = drafts.get(rowId);
+    if (draft?.before !== before) {
+      draft = { before, letters: [...before.split(""), ""], insertions: new Map() };
+      drafts.set(rowId, draft);
+      retained.push(draft);
+    }
+    const { startOffset, endOffset, insertedText } = edit;
+    draft.letters.fill("", startOffset, endOffset);
+    const { insertions } = draft;
+    insertions.set(startOffset, (insertions.get(startOffset) ?? "") + insertedText);
+    draft.text = draft.letters.map((letter, i) => (insertions.get(i) ?? "") + letter).join("");
+    refreshRetained(false);
+    return startOffset;
   };
   const validTarget = (handoff, focus) => {
     const prose = editableProse(document.activeElement);
@@ -395,7 +421,7 @@ export function createEdits({ document, status, remount }) {
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
     /** A whole row's words, on a line of their own. */
-    retain(text, stored = false) { preserve([{ kind: "text", text: (retainedInput && "\n") + text }], stored); },
+    retain(text, stored = false) { retained.push({ text, stored }); refreshRetained(stored); },
     onRefused(keep) { keepRefused = keep; },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
@@ -429,7 +455,7 @@ export function createEdits({ document, status, remount }) {
     setNotice(text) { notice = text; notify(); },
     /** The words held to copy, and letting go of them once they are kept elsewhere. */
     retainedText: () => retainedInput,
-    dropRetained() { retainedInput = ""; notify(); },
+    dropRetained() { drafts.clear(); retained.length = 0; retainedInput = ""; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -708,13 +734,16 @@ export function createEdits({ document, status, remount }) {
       const stale = result.ok && prose?.textContent === after && resultText !== after;
       // Refusal is not a saved edit. Keep the attempted text available to copy
       // before restoring the authoritative row, including a model timing refusal.
-      if (!result.ok) preserve([{ kind: "text", text: result.unsaved ?? after }]);
+      const refused = !result.ok && result.unsaved == null && textEditAt(before, after, caret);
+      const refusedOffset = refused ? preserveRow(rowId, before, refused) : undefined;
+      if (!result.ok && !refused) preserve([{ kind: "text", text: result.unsaved ?? after }]);
+      if (result.ok) drafts.delete(rowId);
       if (!result.ok || stale) {
         await owner.settled();
         if (writer !== owner) return result;
         const stillFocused = prose && document.activeElement === prose;
         const offset = stillFocused ? caretOffset(prose, document.getSelection()) : null;
-        await redraw(stillFocused ? { rowId, offset: stale ? result.caret : offset ?? 0 } : null);
+        await redraw(stillFocused ? { rowId, offset: stale ? result.caret : refusedOffset ?? offset ?? 0 } : null);
       }
       return result;
     },
