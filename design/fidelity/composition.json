@@ -505,15 +505,6 @@
       ]
     },
     {
-      "id": "script.card.graphic.open",
-      "area": "cards-clips",
-      "control": "Open a placed Quote Box or other graphic card",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2461",
-      "sites": [
-        "z33-graphics.js#createGraphicCard"
-      ]
-    },
-    {
       "id": "settings.delivery.connect-drive",
       "area": "header-settings",
       "control": "Connect Google Drive",

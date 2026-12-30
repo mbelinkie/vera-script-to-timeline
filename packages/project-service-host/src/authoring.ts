@@ -271,10 +271,14 @@ function editQuoteBoxRequest(value: unknown) {
       !revision(value.expectedOverlayVersion) || !record(value.edit) ||
       !validateScriptDocumentV2(value.document).valid) return null;
   const { edit } = value;
-  let change: { displayText: string } | { citationText: string } | { delete: true } |
+  let change: { displayText: string } | { speakerName: string } | { speakerTitle: string } | { citationText: string } | { delete: true } |
     { range: { startTokenId: string; endTokenId: string } };
   if (exact(edit, ["displayText"]) && quoteText(edit.displayText) && edit.displayText.trim()) {
     change = { displayText: edit.displayText };
+  } else if (exact(edit, ["speakerName"]) && quoteText(edit.speakerName)) {
+    change = { speakerName: edit.speakerName };
+  } else if (exact(edit, ["speakerTitle"]) && quoteText(edit.speakerTitle)) {
+    change = { speakerTitle: edit.speakerTitle };
   } else if (exact(edit, ["citationText"]) && quoteText(edit.citationText)) {
     change = { citationText: edit.citationText };
   } else if (exact(edit, ["delete"]) && edit.delete === true) {
@@ -2318,8 +2322,8 @@ export function createAuthoringHandler(
       const overlayEvents = "delete" in edit ? row.overlayEvents.filter((event) => event !== overlay)
         : row.overlayEvents.map((event) => {
           if (event !== overlay || !event.quoteBox) return event;
-          const quoteBox = "displayText" in edit
-            ? { ...event.quoteBox, displayText: edit.displayText }
+          const quoteBox = "displayText" in edit || "speakerName" in edit || "speakerTitle" in edit
+            ? { ...event.quoteBox, ...edit }
             : "citationText" in edit
               ? { ...event.quoteBox, ...editCitationText(event.quoteBox, edit.citationText), citationOverridden: true as const }
               : event.quoteBox;
