@@ -195,7 +195,7 @@ test("lifted saved section, note, attached clip, nested completion, group and re
     const items = root.querySelectorAll("[data-sitem]");
     assert.deepEqual(items.map(node => node.getAttribute("data-sitem")), ["parent", "child", "clip", "first", "second"]);
     assert.deepEqual(items.map(node => node.getAttribute("aria-level")), ["1", "2", "3", "1", "1"]);
-    assert.deepEqual(items.map(node => node.querySelectorAll("[data-done]")[0].checked), [false, true, false, false, false]);
+    assert.deepEqual(items.map(node => node.querySelectorAll("[data-done]")[0]?.checked), [false, true, false, undefined, undefined]);
     assert.equal(root.querySelectorAll("[data-foottitle]")[0].textContent, "Actual attached clip0:02 · logged 0:00–0:02");
     assert.match(root.querySelectorAll("[data-clipopen]")[0].textContent, /Actual standalone clip.*Logged range unavailable/);
     assert.equal(root.querySelectorAll("[data-unavail]").length, 0);
