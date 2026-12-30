@@ -108,9 +108,9 @@ export async function heavyUseFixture(mode: Mode) {
   const comments = pg?.comments ?? new ProjectCommentService(memory!.pool, memory!.auth);
   const saved = () => service.getDocument(projectId, principal("owner"));
   const readComments = () => comments.getComments(projectId, principal("owner"));
-  const browsers = new Map<Person, Browser>();
+  let memoryBrowser: Browser | undefined;
   const stop = async () => {
-    try { await Promise.all([...browsers.values()].map(browser => browser.close())); }
+    try { await memoryBrowser?.close(); }
     finally { await (pg?.stop() ?? memory!.stop()); }
   };
   try {
@@ -131,11 +131,11 @@ export async function heavyUseFixture(mode: Mode) {
         commentRevision = receipt.commentRevision;
       }
     }
+    if (memory) memoryBrowser = await chromium.launch();
     const open = async (who: Person, query: string, prepare: (page: Page) => Promise<void>) => {
       if (pg) return await pg.open(who, query, undefined, async page => { await prepare(page); await watchSockets(page); });
-      const browser = browsers.get(who) ?? await chromium.launch();
-      browsers.set(who, browser);
-      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      // Match the catalog fixture: one Chromium process, isolated sign-ins.
+      const context = await memoryBrowser!.newContext({ viewport: { width: 1280, height: 800 } });
       await context.addCookies([{ name: "qa_account", value: memory!.cookies[who]!.slice("qa_account=".length),
         url: memory!.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();

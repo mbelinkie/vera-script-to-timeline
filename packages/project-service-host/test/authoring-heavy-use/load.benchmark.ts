@@ -376,7 +376,7 @@ it("measures two signed-in authors working on the same long script", async () =>
     const open = async (who: Person, query: string) => {
       const action = current[who] = report.action("open", who);
       let prepared = false;
-      const opened = await openings.attempt(action, query, async () => {
+      const opened = await openings.attempt(action, query || "/next/", async () => {
         await host!.open(who, query, async page => {
           page.setDefaultTimeout(15_000);
           const requests = await watch(page, who, report, () => run?.current[who] ?? current[who], () => run?.disconnected.has(who) ?? false, acks[who]);
@@ -392,9 +392,9 @@ it("measures two signed-in authors working on the same long script", async () =>
     const opened = await Promise.all(people.map(who => open(who, openingViews[who])));
     for (const [index, who] of people.entries()) {
       if (opened[index]) continue;
-      // Retry after the other author has finished opening. If Notes still
-      // blocks opening the script, try the From the script view on its own.
-      for (const query of new Set([openingViews[who], scriptView])) {
+      // Keep the simultaneous attempt in the report. Retry after its peer
+      // finishes, then try the Draft without a sidebar if Stash still stalls.
+      for (const query of [openingViews[who], ""]) {
         await within(openings.pages[who]!.page.context().close(), editWait);
         delete openings.pages[who];
         opened[index] = await open(who, query);

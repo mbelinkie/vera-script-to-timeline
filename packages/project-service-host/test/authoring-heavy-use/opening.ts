@@ -7,7 +7,11 @@ import { people, type Person } from "./model.js";
 import type { Action, HeavyUseReport } from "./report.js";
 
 type WatchedPage = { page: Page; requests: Awaited<ReturnType<typeof watch>>; cdp: CDPSession; scripts: Map<string, string> };
-type BrowserState = { dataState: string | null; visibilityState: string; focused: boolean; readyState: string; mounted: boolean; status: string | null };
+type BrowserState = {
+  dataState: string | null; visibilityState: string; focused: boolean; readyState: string; mounted: boolean; status: string | null;
+  draftPresent: boolean; stashPresent: boolean; adoptedStylesheets: number;
+  recentResources: { url: string; endMs: number; bytes: number; status: number }[];
+};
 type Screenshot = { screenshot: string } | { screenshotError: string };
 const readState = `({
   dataState: document.querySelector("#next-frame")?.getAttribute("data-state") ?? null,
@@ -15,14 +19,22 @@ const readState = `({
   focused: document.hasFocus(),
   readyState: document.readyState,
   mounted: document.querySelector("#next-frame")?.hasAttribute("data-project-id") ?? false,
-  status: document.querySelector("#next-status")?.textContent?.slice(0, 500) ?? null
+  status: document.querySelector("#next-status")?.textContent?.slice(0, 500) ?? null,
+  draftPresent: Boolean(document.querySelector("#z20-script [data-prose]")),
+  stashPresent: Boolean(document.querySelector("[data-stashctl]")),
+  adoptedStylesheets: document.adoptedStyleSheets.length,
+  recentResources: performance.getEntriesByType("resource").slice(-20).map(entry => ({
+    url: entry.name, endMs: Math.round(entry.responseEnd), bytes: entry.encodedBodySize, status: entry.responseStatus
+  }))
 })`;
 const diagnosticWait = 2000;
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 async function pausedState({ cdp, scripts }: WatchedPage, screenshot: () => Promise<Screenshot>) {
   type Paused = Parameters<Parameters<typeof cdp.once<"Debugger.paused">>[1]>[0];
-  const paused = new Promise<Paused>(resolve => cdp.once("Debugger.paused", resolve));
+  let onPaused: (event: Paused) => void = () => {};
+  const paused = new Promise<Paused>(resolve => { onPaused = resolve; });
+  cdp.on("Debugger.paused", onPaused);
   try {
     const [{ callFrames }] = await within(Promise.all([paused, cdp.send("Debugger.pause")]), diagnosticWait);
     const stack = callFrames.map(frame => ({
@@ -32,15 +44,16 @@ async function pausedState({ cdp, scripts }: WatchedPage, screenshot: () => Prom
       column: (frame.location.columnNumber ?? 0) + 1,
     }));
     const frame = callFrames[0];
-    const state = frame ? within(cdp.send("Debugger.evaluateOnCallFrame", {
+    const state = frame ? await within(cdp.send("Debugger.evaluateOnCallFrame", {
       callFrameId: frame.callFrameId, expression: readState, returnByValue: true, silent: true,
     }), diagnosticWait).then(evaluation => ({
       state: evaluation.result.value as BrowserState | undefined,
       ...(evaluation.exceptionDetails && { pausedStateError: evaluation.exceptionDetails.text }),
     })).catch((error: unknown) => ({ pausedStateError: describe(error) })) : {};
-    // Chromium can capture the last painted frame while JavaScript is paused.
-    return { stack, ...await state, ...await screenshot() };
+    // A busy renderer may only serve the screenshot once JS is interrupted.
+    return { stack, ...state, ...await screenshot() };
   } finally {
+    cdp.off("Debugger.paused", onPaused);
     await within(cdp.send("Debugger.resume"), diagnosticWait).catch(() => undefined);
   }
 }
@@ -54,16 +67,18 @@ async function capturePage(watched: WatchedPage, output: string, file: string) {
       await writeFile(join(output, file), Buffer.from(data, "base64"));
       return { screenshot: file };
     }).catch((error: unknown) => ({ screenshotError: describe(error) }));
+  const frameAtFailure = screenshot();
   try {
     const state = await within(page.evaluate<BrowserState>(readState), diagnosticWait);
     const animationFrame = await within(page.evaluate(() => new Promise<boolean>(resolve => {
       const frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(true); });
       const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(false); }, 250);
     })), diagnosticWait).catch(() => null);
-    return { ...atFailure, state, responsive: true, animationFrame, ...await screenshot() };
+    return { ...atFailure, state, responsive: true, animationFrame, ...await frameAtFailure };
   } catch (error) {
-    const paused = await pausedState(watched, screenshot)
-      .catch(async (problem: unknown) => ({ debuggerError: describe(problem), ...await screenshot() }));
+    const frame = await frameAtFailure;
+    const paused = await pausedState(watched, () => "screenshot" in frame ? Promise.resolve(frame) : screenshot())
+      .catch((problem: unknown) => ({ debuggerError: describe(problem), ...frame }));
     return { ...atFailure, ...paused, responsive: false, evaluationError: describe(error) };
   }
 }
