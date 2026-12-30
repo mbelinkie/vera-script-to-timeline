@@ -1563,6 +1563,9 @@ it("#2432 invites by email with a stable retry key, displays pending and changes
     const owner = body.getByLabel("Role for Synthetic owner");
     await expect.poll(() => send.isEnabled()).toBe(true);
     expect(await role.inputValue()).toBe("researcher");
+    // The catalog sends nobody an email when it stores an invitation; Research says the same.
+    await body.getByText("They show here as pending until they accept.", { exact: true }).waitFor();
+    expect(await body.innerText()).not.toContain("They get an email");
     for (const control of [email, role, send, editor, owner]) expect(await control.getAttribute("data-ps-na")).toBeNull();
     expect(await owner.isDisabled()).toBe(true);
     await email.fill("missing@example.org"); await send.click();

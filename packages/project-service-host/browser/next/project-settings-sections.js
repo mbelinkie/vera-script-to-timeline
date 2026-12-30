@@ -711,7 +711,7 @@ function members({ h, add, settings, actorId, readOnly }) {
     retry.addEventListener("click", () => void catalog.refresh());
     add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
       h("div", "ps-actions", null, inviteEmail, inviteRole, inviteButton),
-      note(h, "They get an email and show here as pending until they accept."), feedback, retry));
+      note(h, "They show here as pending until they accept."), feedback, retry));
   } else if (!readOnly && settings.sharedCatalog) {
     summary.textContent = "Verified Producer access is required to manage shared members.";
   }
