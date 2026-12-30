@@ -124,7 +124,7 @@ def check_page_spotlights(
                 raise SpotlightPackageError(str(error)) from error
             given = inputs.get(payload_id)
             if given is None:
-                raise SpotlightPackageError(f"{label} has no prepared passage highlight")
+                raise SpotlightPackageError(f"{label} has no prepared matte")
             require(
                 is_spotlight_event(event) and given["revision"] == revision,
                 f"{label} does not show its saved passage highlight",

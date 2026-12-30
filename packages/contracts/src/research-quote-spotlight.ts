@@ -18,7 +18,7 @@ export function quotePassageRevision(box: QuoteBoxV2) {
   const groupId = box.researchQuoteUseId;
   const revision = {
     capture: { rasterDigest: `sha256:${sha256}`, width, height },
-    groups: [{ id: groupId, regions: rectangles.map(rect => ({ box: rect })) }],
+    groups: [{ id: groupId, regions: rectangles.map(rect => ({ shape: "box", box: rect })) }],
   };
   return { ...revision, revisionHash: sha256CanonicalJson(revision) };
 }

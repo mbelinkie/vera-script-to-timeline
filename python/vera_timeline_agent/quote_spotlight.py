@@ -67,7 +67,7 @@ def quote_passage_revision(box: Json) -> Json:
         "groups": [
             {
                 "id": box["researchQuoteUseId"],
-                "regions": [{"box": rect} for rect in rectangles],
+                "regions": [{"shape": "box", "box": rect} for rect in rectangles],
             }
         ],
     }
