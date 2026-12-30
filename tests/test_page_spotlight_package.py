@@ -740,10 +740,15 @@ def test_each_fade_continues_from_whatever_already_shows() -> None:
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("image_format", "mime_type"), [("PNG", "image/png"), ("JPEG", "image/jpeg")]
+    ("image_format", "mime_type", "orientation"),
+    [("PNG", "image/png", 1), ("JPEG", "image/jpeg", 1), ("JPEG", "image/jpeg", 3)],
 )
 def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, image_format: str, mime_type: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    image_format: str,
+    mime_type: str,
+    orientation: int,
 ) -> None:
     from vera_timeline_agent import quote_box_inputs
     from vera_timeline_agent.prep_media_research_still import (
@@ -763,7 +768,13 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
     )
     case = _Case(tmp_path)
     passage = BytesIO()
-    Image.new("RGB", (80, 50), "white").save(passage, image_format)
+    picture_bytes = Image.new("RGB", (80, 50), "white")
+    if orientation == 1:
+        picture_bytes.save(passage, image_format)
+    else:
+        exif = picture_bytes.getexif()
+        exif[274] = orientation
+        picture_bytes.save(passage, image_format, exif=exif)
     data = passage.getvalue()
     digest = hashlib.sha256(data).hexdigest()
     project, quote_id, revision, use = (_id(i) for i in range(901, 905))
@@ -849,11 +860,18 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
         case.prepare()
     retained.parent.mkdir(parents=True)
     retained.write_bytes(data)
+    if orientation != 1:
+        with pytest.raises(NeedsAction, match="rotated pixel coordinates"):
+            case.prepare()
+        return
     package, _ = case.package()
     (event,) = [
         item for item in case.manifest["events"] if item["kind"] == "primary_visual"
     ]
-    assert event["provenance"]["deliveredSourceHash"] == f"sha256:{digest}"
+    assert event["provenance"]["originalSourceHash"] == f"sha256:{digest}"
+    assert (event["provenance"]["deliveredSourceHash"] == f"sha256:{digest}") == (
+        mime_type == "image/png"
+    )
     assert event["pageSpotlight"]["cues"] == [
         {"cueId": use, "frame": 0, "groupIds": [use]}
     ]

@@ -840,8 +840,12 @@ function attachPageSpotlights(document: ScriptDocumentV2, dependencies: Compiler
       const revisionHash = sha256CanonicalJson(revision);
       const pictures = events.filter(event => event.provenance.payloadId === payloadId && event.kind === "primary_visual");
       const event = pictures[0];
+      // Still preparation normalizes JPEG captures to RGB PNG without moving
+      // the marked pixels. The retained JPEG remains the original source.
+      const rasterHash = original.mimeType === "image/jpeg"
+        ? event?.provenance.originalSourceHash : event?.provenance.deliveredSourceHash;
       if (!sameJson({ ...revision, revisionHash }, input.revision) || !event ||
-          pictures.length !== 1 || event.provenance.deliveredSourceHash !== capture.rasterDigest ||
+          pictures.length !== 1 || rasterHash !== capture.rasterDigest ||
           !event.pictureTreatment || "background" in event.pictureTreatment) {
         refuse(payloadId, "The quote’s saved passage picture and highlight rectangles could not be prepared for this background.");
         continue;

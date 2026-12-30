@@ -397,6 +397,7 @@ def prepare_still_media(
     tools: MediaTools | None = None,
     verify_only: bool = False,
     still_background: PreparedStillBackgroundV1 | None = None,
+    preserve_coordinates: bool = False,
 ) -> PreparedMedia:
     """Prepare one imported still while keeping the delivered asset strict RGB PNG."""
     tools = tools or MediaTools()
@@ -519,6 +520,8 @@ def prepare_still_media(
         )
     probe_hash = identity_hash(source_probe)
     orientation = _image_orientation(raw, facts, source_probe)
+    if preserve_coordinates and orientation != 1:
+        raise NeedsAction("The saved spotlight picture has rotated pixel coordinates.")
     dimensions_from_probe = (facts.width, facts.height)
     displayed_size = (
         dimensions_from_probe[::-1] if orientation >= 5 else dimensions_from_probe
@@ -993,6 +996,9 @@ def prepare_still_inputs(
         sources[payload_id] = source
 
     backgrounds = planned_still_backgrounds(needs, dependencies, rows)
+    spotlight_ids = {
+        item["payloadId"] for item in dependencies.get("pageSpotlights", [])
+    }
     for need, descriptor in rows:
         payload_id = need["payloadId"]
         source = sources[payload_id]
@@ -1012,6 +1018,7 @@ def prepare_still_inputs(
             authorization=authorization,
             tools=tools,
             still_background=backgrounds.get(payload_id),
+            preserve_coordinates=payload_id in spotlight_ids,
         )
         binding = result.binding
         if binding != read_json_object(result.receipt_path)["binding"]:

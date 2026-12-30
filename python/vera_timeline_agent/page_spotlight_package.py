@@ -130,6 +130,11 @@ def check_page_spotlights(
                 f"{label} does not show its saved passage highlight",
             )
             group_id = box["researchQuoteUseId"]
+            raster_hash = event["provenance"][
+                "originalSourceHash"
+                if box["passage"]["picture"]["original"]["mimeType"] == "image/jpeg"
+                else "deliveredSourceHash"
+            ]
             require(
                 event["pageSpotlight"]
                 == {
@@ -141,8 +146,7 @@ def check_page_spotlights(
                     ),
                     "cues": [{"cueId": group_id, "frame": 0, "groupIds": [group_id]}],
                 }
-                and event["provenance"]["deliveredSourceHash"]
-                == revision["capture"]["rasterDigest"]
+                and raster_hash == revision["capture"]["rasterDigest"]
                 and "background" not in event["pictureTreatment"],
                 f"{label} shows different highlights from the saved passage",
             )
@@ -237,7 +241,7 @@ def _letters(index: int) -> str:
     return chr(ord("a") + index // 26) + chr(ord("a") + index % 26)
 
 
-def spotlight_files(event: Json, given: Json, raster: bytes) -> dict[str, bytes]:
+def spotlight_files(event: Json, given: Json, page_png: bytes) -> dict[str, bytes]:
     """Package paths and exact bytes: one picture per highlight state, one recipe."""
     spotlight = event["pageSpotlight"]
     states: list[list[str]] = []
@@ -247,7 +251,7 @@ def spotlight_files(event: Json, given: Json, raster: bytes) -> dict[str, bytes]
     if len(states) > 26 * 26:
         raise SpotlightPackageError("a page has too many different highlights")
     stem = native_still_stem(event["eventId"])
-    with Image.open(BytesIO(raster), formats=["PNG", "JPEG"]) as image:
+    with Image.open(BytesIO(page_png), formats=["PNG"]) as image:
         page = image.convert("RGB")
     capture = given["revision"]["capture"]
     if page.size != (capture["width"], capture["height"]):
