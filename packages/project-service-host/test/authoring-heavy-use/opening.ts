@@ -35,8 +35,10 @@ async function pausedState({ cdp, scripts }: WatchedPage, screenshot: () => Prom
   let onPaused: (event: Paused) => void = () => {};
   const paused = new Promise<Paused>(resolve => { onPaused = resolve; });
   cdp.on("Debugger.paused", onPaused);
+  let interrupted = false;
   try {
     const [{ callFrames }] = await within(Promise.all([paused, cdp.send("Debugger.pause")]), diagnosticWait);
+    interrupted = true;
     const stack = callFrames.map(frame => ({
       function: frame.functionName,
       url: scripts.get(frame.location.scriptId) || frame.url,
@@ -54,7 +56,11 @@ async function pausedState({ cdp, scripts }: WatchedPage, screenshot: () => Prom
     return { stack, ...state, ...await screenshot() };
   } finally {
     cdp.off("Debugger.paused", onPaused);
-    await within(cdp.send("Debugger.resume"), diagnosticWait).catch(() => undefined);
+    // If the interrupt never arrived, disable the debugger to cancel it.
+    // A resume command alone can leave a late pause armed on this page.
+    const cleanup = interrupted ? cdp.send("Debugger.resume") :
+      cdp.send("Debugger.disable").then(() => cdp.send("Debugger.enable"));
+    await within(cleanup, diagnosticWait).catch(() => undefined);
   }
 }
 
