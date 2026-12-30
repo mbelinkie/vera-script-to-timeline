@@ -3,7 +3,9 @@ import { decodeMessage } from "@vera/project-collaboration";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
+import { caret, narration, opened, place, prose, savedTexts, shows, status, shareStudio, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
+
+const sharedStudio = shareStudio();
 
 it("shows typing in another row, and in the same row keeps both people's words and carets", async () => {
   await studio(["one two three", "four five six"], async ({ h, rows, open }) => {
@@ -519,7 +521,7 @@ it("ends with one script after the host itself restarts while both people type",
 }, 90_000);
 
 it("lets a Viewer watch edits arrive and send none", async () => {
-  await studio(["one two", "three four"], async ({ h, rows, open }) => {
+  await sharedStudio(["one two", "three four"], async ({ h, rows, open }) => {
     const [a, viewer] = await Promise.all([open("owner"), open("viewer")]);
     expect(await viewer.locator("#z20-script [contenteditable]").count()).toBe(0);
     await caret(a, rows[0]!, 7);
@@ -535,7 +537,7 @@ it("lets a Viewer watch edits arrive and send none", async () => {
 }, 90_000);
 
 it("shows a divider's new row and a visual change without a reload", async () => {
-  await studio(["one two", "three four"], async ({ h, rows, open }) => {
+  await sharedStudio(["one two", "three four"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     // Add row from the divider.
     const gap = a.locator(`[data-z20-gap-from="${rows[0]!}"][data-z20-gap-to="${rows[1]!}"]`);
@@ -632,7 +634,7 @@ it("keeps the words someone was typing in a row the other person removes", async
 }, 90_000);
 
 it("leaves an open menu alone, then catches up when it closes", async () => {
-  await studio(["one two", "three four"], async ({ rows, open }) => {
+  await sharedStudio(["one two", "three four"], async ({ rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     await prose(b, rows[1]!).hover();
     await b.locator(`[data-rowmenu="${rows[1]!}"]`).click();
@@ -1067,7 +1069,7 @@ it("leaves someone where they went to write while another change was still being
 // #2251: a minimal browser red/green oracle, independent of the visual and
 // comment fixture below. On unwired main the click leaves the row unchanged.
 it("#2251 trailing selection really splits into the following row", async () => {
-  await studio(["one two three", "after row"], async ({ h, rows, open }) => {
+  await sharedStudio(["one two three", "after row"], async ({ h, rows, open }) => {
     const a = await open("owner");
     await caret(a, rows[0]!, 8, 13);
     await prose(a, rows[0]!).dispatchEvent("mouseup");
@@ -1082,7 +1084,7 @@ it("#2251 trailing selection really splits into the following row", async () => 
 // original token IDs and visuals. Moved comments retain their thread and quote;
 // automatic relocation of their highlight is deferred to #2391.
 it("#2251 splits selected words and joins either edge with stable anchors, Undo/Redo and reload", async () => {
-  await studio(["before row", "one two three four", "after row"], async ({ h, rows, open }) => {
+  await sharedStudio(["before row", "one two three four", "after row"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     const source = rows[1]!;
     const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks;
