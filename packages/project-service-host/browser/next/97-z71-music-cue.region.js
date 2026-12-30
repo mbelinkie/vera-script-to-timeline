@@ -265,6 +265,7 @@ function composeLive(ctx, root, basis, saved, model) {
   };
   stopPlayback = () => {
     const old = playing; playing = null;
+    delete root.dataset.youtubePlaying;
     if (!old) return;
     old.abort.abort();
     view.clearInterval(old.timer); view.clearTimeout(old.wait);
@@ -283,6 +284,7 @@ function composeLive(ctx, root, basis, saved, model) {
     if (range) session.playhead = play.in;
     else if (session.playhead >= sourceFrames - 2) session.playhead = 0;
     const run = playing = { scope, abort: new AbortController() }, live = () => playing === run && current();
+    root.dataset.youtubePlaying = "true";
     label(range ? "prange" : "play", range ? "■ Stop" : "❚❚ Pause", true);
     session.silent = "Loading…"; panel.drawHead();
     try {

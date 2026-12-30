@@ -1283,7 +1283,8 @@ export function mountUndoKeys(document, edits) {
     if (document.querySelector?.("#next-presenter-takes") && !edits.writable) return;
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
-    if (target?.closest?.(".yt-editor")) return;
+    if (target?.closest?.(".yt-editor, .yt-comment-card, [data-acct-settings]") ||
+        document.querySelector?.(".yt-personal-settings[open]")) return;
     // The shortlist checkbox saves to script history, just like a sentence button.
     const field = target?.closest?.("input:not(.takes-tick[type=checkbox]), textarea, select") ||
       (target?.isContentEditable && !editableProse(target));
