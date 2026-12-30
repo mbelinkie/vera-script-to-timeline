@@ -61,11 +61,11 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
         ...(imported ? { importProvenance: imported } : {}) })) : [];
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: (_project: string, id: string) => Promise.resolve(structuredClone(quotes.find(item => item.itemId === id) ?? quotes[0]!)), quotePicture: () => Promise.resolve(null),
-      ...(reviewState ? { quoteForReview: async (projectId: string, id: string) => {
+      ...(reviewState ? { quoteForReview: (projectId: string, id: string) => {
         const item = quotes.find(candidate => candidate.itemId === id && candidate.researchProjectId === projectId);
-        if (!item) throw new ResearchReadError(403, "Unknown fixture quote.");
-        return reviewState.removed ? null : { ...structuredClone(item), itemVersion: reviewState.version,
-          text: reviewState.text, displayText: reviewState.text };
+        if (!item) return Promise.reject(new ResearchReadError(403, "Unknown fixture quote."));
+        return Promise.resolve(reviewState.removed ? null : { ...structuredClone(item), itemVersion: reviewState.version,
+          text: reviewState.text, displayText: reviewState.text });
       } } : {}),
       ...(imported ? { audioSelections: () => Promise.resolve({ audio: [undefined, imported].map((importProvenance, index) => ({
         status: "candidate" as const, ...(importProvenance ? { importProvenance } : {}),
@@ -92,10 +92,10 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
     }
     configure?.(seed.document);
     await opened(await accountFixture(false, undefined,
-      rangeState ? { readCurrentClip: async (_principal, projectId, clipId) => {
+      rangeState ? { readCurrentClip: (_principal, projectId, clipId) => {
         if (projectId !== rangeState.current.projectId || clipId !== rangeState.current.id)
-          throw new Error("Unexpected fixture clip.");
-        return structuredClone(rangeState.current);
+          return Promise.reject(new Error("Unexpected fixture clip."));
+        return Promise.resolve(structuredClone(rangeState.current));
       } } : undefined, undefined, undefined, undefined, undefined, undefined, false,
       undefined, undefined, { ...infrastructure, ...(quoteTemplates ? { quoteTemplates } : {}), accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -1031,10 +1031,10 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       await restore.click();
       await notice.waitFor();
       const placeRequest = a.waitForRequest(request => request.url().endsWith("/authoring/research-stash") &&
-        request.method() === "POST" && request.postDataJSON()?.action === "place");
+        request.method() === "POST" && (request.postDataJSON() as { action?: string } | null)?.action === "place");
       void placeRequest.catch(() => undefined);
       await notice.getByRole("button", { name: "Use current text", exact: true }).click();
-      const validBody = (await placeRequest).postDataJSON();
+      const validBody = (await placeRequest).postDataJSON() as Record<string, unknown> & { placement: Record<string, unknown> };
       await assertPlaced(review.text, review.version);
       await capture("04-current");
       await undo();
@@ -1133,7 +1133,7 @@ it("#2240 Sorting requires a reviewed quote choice, keeps preview private, and r
     review.version++;
     review.text = "Changed again during preview.";
     const denied = a.waitForResponse(response => response.url().endsWith("/sorting-trial") &&
-      response.request().postDataJSON()?.action === "accept");
+      (response.request().postDataJSON() as { action?: string } | null)?.action === "accept");
     void denied.catch(() => undefined);
     await a.locator("[data-oaccept]").click();
     expect((await denied).status()).toBe(409);
