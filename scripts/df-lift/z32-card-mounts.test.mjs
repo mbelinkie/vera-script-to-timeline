@@ -56,6 +56,7 @@ class Element {
 }
 const listeners = new Map();
 const document = { baseURI: "http://localhost/next/",
+  createElement: tag => new Element(document, tag),
   createElementNS: (_, tag) => new Element(document, tag), createTextNode: text => ({ text }),
   addEventListener: (type, listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
   removeEventListener: (type, listener) => listeners.set(type, (listeners.get(type) ?? []).filter(l => l !== listener)) };
