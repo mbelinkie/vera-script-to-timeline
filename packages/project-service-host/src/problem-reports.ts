@@ -102,7 +102,7 @@ export function createProblemReportHandler(
   config: ProblemReportConfig = {},
 ): (request: Request) => Promise<Response> {
   // Held in memory: restarting this single-process host resets the allowance.
-  let recent: { actorId: string; at: number; marker?: string; sent?: boolean }[] = [];
+  let recent: { actorId: string; at: number; marker: string | undefined; sent: boolean }[] = [];
   const inFlight = new Map<string, Promise<boolean>>();
 
   return async (request) => {
