@@ -136,6 +136,8 @@ const openings = new Map<number, Step[]>([
     "Bob adds a sentence",
     { kind: "stash", by: 1, row: 1, at: 0, id: 2 },
     "Alice undoes split",
+    // Both must still be able to write and save after the Undo.
+    { kind: "different", by: 0, row: 0, at: 1, id: 4 },
   ]],
   [250103, [...offlineSplit, "Alice reconnects"]],
   [2501031, [...offlineSplit, "Alice reloads and reconnects"]],
@@ -450,6 +452,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
       }
       await sync();
       if (offline) checkWords(documentOf(client), draft, kind, parked);
+      else if (i < opening.length) verify(kind, (await saved()).document);
       else verify(kind);
     }
 
@@ -460,7 +463,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
     // a missing word before we check what comes back from storage.
     await restart(true);
     await sync();
-    verify("reload", head.document);
+    verify("reload", (await saved()).document);
   } finally {
     for (const client of clients) client.destroy();
     await running.hub.close();
@@ -542,8 +545,8 @@ it("preserves both writers' words through seeded live editing", async () => {
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
     if ((seed - first + 1) % 100 === 0 && seed + 1 < first + runs) {
-      console.log(`Seeds ${first}..${seed} passed. Resume at VERA_EDIT_SEED=${seed + 1}`);
+      process.stdout.write(`Seeds ${first}..${seed} passed. Resume at VERA_EDIT_SEED=${seed + 1}\n`);
     }
   }
-  console.log(`Seeds ${first}..${first + runs - 1}`, Object.fromEntries(counts));
+  process.stdout.write(`Seeds ${first}..${first + runs - 1} ${JSON.stringify(Object.fromEntries(counts))}\n`);
 }, process.env.VERA_EDIT_RUNS || process.env.VERA_EDIT_SEED ? 2_000_000_000 : 55_000);
