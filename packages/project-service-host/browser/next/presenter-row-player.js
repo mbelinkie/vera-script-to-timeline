@@ -64,7 +64,6 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
 
   let closed = false, config, command, loading, player, audio, active, playing, stripCells = [], built;
   const waveforms = new Map();
-  const committedFraming = new Map(row.sentences.map(sentence => [sentence.sentence, sentence.pictures[0]?.framing]));
   const request = (url, init = {}) => view.fetch(url, { ...init, credentials: "same-origin", redirect: "error", cache: "no-store",
     headers: { ...headers, ...init.headers } });
   async function read(url, signal) {
@@ -119,7 +118,9 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       const { take } = config;
       for (const [symbol, action, delta, control] of group) {
         const next = range[field] + delta;
-        control.disabled = delta === outward ? !take.reads.includes(next) : range[field] === range[other];
+        const atLimit = delta === outward ? !take.reads.includes(next) : range[field] === range[other];
+        if (atLimit && document.activeElement === control) root.focus({ preventScroll: true });
+        control.disabled = atLimit;
         control.title = control.disabled && delta === outward ? nameOfTake(take.number) + " doesn’t read sentence " + next : action + " " + edge;
         control.textContent = symbol;
       }
@@ -176,10 +177,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       stage.style.setProperty("--takes-zoom", String(moment.zoom));
       const take = readingName(moment);
       const framing = frameName(moment.framing);
-      const saved = frameName(committedFraming.get(moment.sentence));
-      const proposed = config.range && moment.sentence >= config.range.from && moment.sentence <= config.range.to;
-      setText(caption, moment.waveform ? "Audio only" : proposed && framing && saved && framing !== saved
-        ? "Plays " + framing + " · script has " + saved + " for " + moment.sentence
+      setText(caption, moment.waveform ? "Audio only"
         : moment.kind === "take" ? [take, framing].filter(Boolean).join(" · ") : framing);
       caption.hidden = !caption.textContent;
       setText(now, "Sentence " + moment.sentence + " of " + row.sentences.length + " · " +

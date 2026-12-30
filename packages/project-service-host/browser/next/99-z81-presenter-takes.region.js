@@ -352,7 +352,6 @@ export default {
               player = null;
               position(null);
               selection?.audition(null);
-              highlight();
               playRow.removeAttribute("data-stopping");
               playRow.textContent = "▶ " + playLabel;
               playRow.setAttribute("aria-label", playLabel);
@@ -362,7 +361,7 @@ export default {
             },
           });
         }
-        if (!change.range) { selection?.audition(null); highlight(); }
+        if (!change.range) selection?.audition(null);
         playRow.toggleAttribute("data-stopping", change.kind === "current");
         playRow.textContent = change.kind === "current" ? "■ Stop" : "▶ " + playLabel;
         playRow.setAttribute("aria-label", change.kind === "current" ? "Stop row " + number : playLabel);
