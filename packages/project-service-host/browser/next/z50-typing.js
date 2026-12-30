@@ -724,10 +724,13 @@ export function createEdits({ document, status, remount }) {
     holdBlurRefresh() {
       const token = {};
       blurHolds.add(token);
-      return (focus) => {
+      return async (focus) => {
         if (!blurHolds.delete(token)) return;
         if (pendingBlur && focus) pendingBlur.focus = focus;
-        return drainBlur();
+        await drainBlur();
+        // leave() may have claimed this same blur first; its redraw is still
+        // running then, and would destroy whatever the caller opens next.
+        await remounting;
       };
     },
     /** Retry an existing blur when the History dialog loses focus or closes. */
@@ -1236,6 +1239,10 @@ export function mountHistoryBlur(document, edits) {
   const pointerdown = event => {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
+    // The Stash preview controller holds this exact native gesture itself and
+    // awaits the blur redraw before opening its player on the new mount. A
+    // second page hold would defer that redraw until after the player opens.
+    if (edits.writable && event.target?.closest?.('[data-cmt-stash] button:is([data-clipopen], [data-footthumb], [data-foottitle])[data-z44-preview-row][data-z44-preview-identity]:not(:disabled):not([data-z44-unwired]):not([data-z44-readonly-content])')) return;
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
         !wallControl(event.target) && !wallControl(document.activeElement) &&
         !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&
