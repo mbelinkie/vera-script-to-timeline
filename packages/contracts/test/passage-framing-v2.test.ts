@@ -211,6 +211,9 @@ describe("TL#1963 Wide, Tight, Wide in one passage", () => {
     expect(storedWords(merged)).toBe("wwWWww");
     expect(slotsIn(merged)).toHaveLength(3);
     expect(cards(merged)).toEqual(["wide 0-6"]);
+    const reframed = apply(merged, { kind: "set_on_camera_framing", blockId: ROW, slotId: slotsIn(merged)[0]!.id, framing: "tight" });
+    expect(storedWords(reframed)).toBe("TTTTTT");
+    expect(cards(reframed)).toEqual(["tight 0-6"]);
     const legacy = documentOf("wwWW..");
     expect(cards(legacy)).toEqual(["wide 0-6"]);
     expect(normalizeCoverageV2(rowIn(legacy))).toBeNull();
