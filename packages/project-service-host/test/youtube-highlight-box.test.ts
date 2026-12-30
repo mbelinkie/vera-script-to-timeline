@@ -147,3 +147,14 @@ describe("resize highlight boxes", () => {
     expect(sibling).toEqual({ x: 185, y: 200, width: 15, height: 15 });
   });
 });
+
+it("draws and edits highlights below the YouTube canvas on tall articles", () => {
+  const page = { pageWidth: 1280, pageHeight: 4800 };
+  const articleBox = { x: 100, y: 4200, width: 80, height: 120 };
+  expect(drawBox({ ...draw(80, 120, 1), ...page, start: point(100, 4200), point: point(180, 4320) }))
+    .toEqual(articleBox);
+  expect(moveBox({ ...move(0, 1000, articleBox), ...page })).toEqual({ ...articleBox, y: 4680 });
+  expect(resizeBox({ ...resize("se", 10, 1000, 1, articleBox), ...page }))
+    .toEqual({ ...articleBox, width: 90, height: 600 });
+  expect(moveBox(move(0, 1000, articleBox))).toBeNull();
+});

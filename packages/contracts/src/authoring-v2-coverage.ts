@@ -108,6 +108,12 @@ export function isCoverageRefusalV2(value: unknown): value is CoverageRefusalV2 
   return typeof value === "object" && value !== null && !Array.isArray(value) && "code" in value && "message" in value;
 }
 
+/** The occurrence resolves to a nonempty interval of spoken words. */
+export function hasVisualWordRangeV2(row: NarrationBlockV2, slotId: string): boolean {
+  const layout = readLayout(row);
+  return !isCoverageRefusalV2(layout) && layout.visuals.some(visual => visual.slot.id === slotId);
+}
+
 /**
  * Give one placed visual the whole selection (D113, D145, D192). The visual
  * before it ends where the selection begins, one that starts inside it starts

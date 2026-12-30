@@ -3180,6 +3180,16 @@ describe("protected Research quote placement", () => {
         edit,
       } });
     };
+    // #2461: the speaker belongs to this use too, and either line can be empty. One field at a time.
+    const named = await (await editOverlay(editResult, { speakerName: "S. Producer" })).json() as CommandResult;
+    const untitled = await (await editOverlay(named, { speakerTitle: "" })).json() as CommandResult;
+    expect(untitled.ok, JSON.stringify(untitled.diagnostics)).toBe(true);
+    const speaker = (untitled.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
+    expect(speaker).toEqual({ ...editedRow.overlayEvents[0]!, version: editedRow.overlayEvents[0]!.version + 2,
+      quoteBox: { ...editedRow.overlayEvents[0]!.quoteBox, speakerName: "S. Producer", speakerTitle: "" } });
+    for (const edit of [{ speakerName: 7 }, { speakerTitle: "\u0000" }, { speakerName: "A", speakerTitle: "B" }]) {
+      expect((await editOverlay(editResult, edit)).status).toBe(400);
+    }
     const first = row.tokens[0]!.id;
     const last = row.tokens.at(-1)!.id;
     expect((await editOverlay(editResult, { range: { startTokenId: last, endTokenId: first } })).status).toBe(409);
