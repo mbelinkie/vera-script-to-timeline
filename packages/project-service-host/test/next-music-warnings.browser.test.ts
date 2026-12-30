@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
-import { chromium, type Response } from "playwright";
+import { chromium, type Response as PlaywrightResponse } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture, isPresenceTicket } from "./account-fixture.js";
 import { caret } from "./next-live-studio.js";
@@ -29,7 +29,7 @@ it.each(viewports)("#2520 shows the real latest completed build's sound warnings
       httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage();
     page.setDefaultTimeout(10_000);
-    let receipt: Response | undefined;
+    let receipt: PlaywrightResponse | undefined;
     page.on("response", response => {
       if (response.url() === h.origin + "/authoring" + path && response.request().method() === "GET") receipt = response;
     });
