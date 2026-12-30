@@ -327,7 +327,7 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
             assert.ok(splitRow && parked[0]?.id === splitRow && alice.undoManager.canUndo(), "invalid split Undo");
             // Use the same guarded replay as /next/. Only the history adapter
             // is headless: the action and Undo stack belong to the real client.
-            const writer = "../../project-service-host/browser/next/live-script.js";
+            const writer = new URL("../../project-service-host/browser/next/live-script.js", import.meta.url).href;
             const { replayWriterStep } = await import(writer) as {
               replayWriterStep(this: void, binding: { readDocument(): ScriptDocumentV2; undo(): unknown;
                 dropHistory(direction: string, action: unknown): void }, direction: "undo",
