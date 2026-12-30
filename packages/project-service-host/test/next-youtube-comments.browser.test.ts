@@ -236,7 +236,13 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       const { document: savedDocument } = await h.documents.getDocument(h.projectId, h.as("owner"));
       const row = savedDocument.activeDraft.blocks.find(block => block.type === "narration");
       if (!row || row.type !== "narration") throw new Error("Missing synthetic narration");
+      let startingPage: Page | undefined;
       const page = await h.open("editor", "", h.projectId, async page => {
+        startingPage = page;
+        // Match the 30s startup allowance used by live footage/saved tests.
+        // The shared host's default 10s is too short to distinguish slow
+        // startup from a notification failure under managed runner load.
+        page.setDefaultTimeout(30_000);
         await page.setViewportSize(viewport);
         await page.emulateMedia({ reducedMotion: "reduce" });
         await page.route(origin + "/api/session", route => route.fulfill({ json: {
@@ -245,7 +251,14 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         } }));
         await page.route(url => url.origin === origin && (url.pathname === endpoint || url.pathname.startsWith(endpoint + "/")),
           route => liveFake.handle(route, actor));
+      }).catch(async (cause: unknown) => {
+        const startup = await startingPage?.evaluate(() => ({
+          state: document.getElementById("next-frame")?.dataset.state,
+          status: document.getElementById("next-status")?.textContent,
+        })).catch(() => undefined);
+        throw new Error(`Shared Authoring startup at ${viewport.width}x${viewport.height}: ${JSON.stringify(startup)}; ${h.errors.join("; ")}`, { cause });
       });
+      page.setDefaultTimeout(10_000);
       const evidence = async () => Promise.all([
         h.admin.query<Record<string, unknown>>("SELECT * FROM stt_authoring.stt_document_revisions WHERE project_id=$1 ORDER BY revision", [h.projectId]),
         h.admin.query<Record<string, unknown>>("SELECT * FROM stt_authoring.stt_document_checkpoints WHERE project_id=$1", [h.projectId]),
