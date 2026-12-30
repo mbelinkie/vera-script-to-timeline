@@ -23,7 +23,19 @@ export default {
     const mounted = mountConnectors(root, ctx.savedProject.head.document,
       ctx.viewport(), scriptPageRole(ctx.savedProject));
     ctx.defer(mounted.dispose);
-    const refresh = () => { geometry(); mounted.resize(ctx.viewport()); };
+    // r36 hoverSlot: a hovered card, or else the focused one, lights its own connector.
+    const light = () => {
+      const slot = "[data-next-card-slot]", focused = ctx.document.activeElement;
+      const card = root.querySelector(slot + ":hover") ??
+        (focused?.matches?.(slot) && root.contains(focused) ? focused : null);
+      mounted.light(card?.getAttribute("data-next-card-slot") ?? null);
+    };
+    const lightEvents = ["pointerover", "pointerleave", "focusin", "focusout"];
+    for (const name of lightEvents) ctx.frame?.addEventListener(name, light);
+    ctx.defer(() => {
+      for (const name of lightEvents) ctx.frame?.removeEventListener(name, light);
+    });
+    const refresh = () => { geometry(); mounted.resize(ctx.viewport()); light(); };
     ctx.onResize(refresh);
     // All sibling mounts and loaded fonts must settle before measuring.
     const view = ctx.document.defaultView;

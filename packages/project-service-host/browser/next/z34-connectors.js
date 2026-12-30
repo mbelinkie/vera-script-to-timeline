@@ -185,11 +185,12 @@ function makeLane(document, range, viewport) {
   node.setAttribute("aria-hidden", "true");
   return node;
 }
+const stemOpacity = (drawn, lit) => drawn ? lit ? "0.9" : "0.45" : "0";
 function paint(node, g) {
   const [stem, pin, rail, drop, port, dot] = node.children;
   px(node, { top: g.pinTop, width: g.width });
   px(stem, { top: g.stem, height: g.stemHeight });
-  stem.style.opacity = g.stemHeight > 1 ? "0.45" : "0";
+  stem.style.opacity = stemOpacity(g.stemHeight > 1, node.hasAttribute("data-z34-lit"));
   px(pin, { top: g.nudge });
   px(rail, { top: g.nudge + 8, width: Math.max(0, g.track - 16) });
   px(drop, { left: g.track, top: g.nudge + 8, height: g.elbow });
@@ -324,6 +325,16 @@ export function mountConnectors(root, saved, viewport, role, { inspectionRowId }
   return {
     resize(size) {
       try { render(size); } catch (error) { dispose(); throw error; }
+    },
+    // Light the lane of one saved occurrence, or none. The stem's opacity is set inline by paint().
+    light(occurrenceId) {
+      for (const { nodes } of rowsById.values()) for (const [id, node] of nodes) {
+        const lit = id === occurrenceId;
+        if (lit === node.hasAttribute("data-z34-lit")) continue;
+        if (lit) node.setAttribute("data-z34-lit", ""); else node.removeAttribute("data-z34-lit");
+        const stem = node.children[0];
+        stem.style.opacity = stemOpacity(stem.style.opacity !== "0", lit);
+      }
     },
     dispose,
   };
