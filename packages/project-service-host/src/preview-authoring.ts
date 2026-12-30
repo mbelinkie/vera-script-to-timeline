@@ -9,6 +9,7 @@ import { previewSoundResponse, type PreviewNarration, type PreviewPlanBase } fro
 
 const ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const PLAN = new RegExp(`^/projects/(${ID})/preview-plan(?:/from/(${ID}))?$`, "u");
+const CACHED = new RegExp(`^/projects/(${ID})/preview-plan/cached/from/(${ID})$`, "u");
 const SOUND = new RegExp(`^/projects/(${ID})/preview-narration/(generated|computer)/([0-9a-f-]{36,64})$`, "u");
 
 /**
@@ -16,7 +17,7 @@ const SOUND = new RegExp(`^/projects/(${ID})/preview-narration/(generated|comput
  * artwork whose frames `GET projects/:id/countdown/assets/:assetId/frames/:ordinal` returns.
  * `GET projects/:id/preview-narration/:voice/:audioId` answers the WAV named by a narration sound's `voice` and `audioId`.
  */
-export const isPreviewRoute = (path: string, method: string): boolean => method === "GET" && (PLAN.test(path) || SOUND.test(path));
+export const isPreviewRoute = (path: string, method: string): boolean => method === "GET" && (PLAN.test(path) || CACHED.test(path) || SOUND.test(path));
 
 let lowerThirdText: ReturnType<typeof readEv24AutomaticText> | undefined;
 
@@ -36,15 +37,18 @@ export async function handlePreview(request: Request, path: string, narration: P
       return file ? await previewSoundResponse(file, request.headers.get("range"))
         : Response.json({ error: "preview_sound_not_found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
     }
-    const [, projectId, fromRowId] = PLAN.exec(path)!;
+    const cached = CACHED.exec(path);
+    const [, projectId, fromRowId] = cached ?? PLAN.exec(path)!;
     const [saved, stored] = await Promise.all([readSaved(`/v1/projects/${projectId}/document`), readSaved(`/v1/projects/${projectId}/settings`)]);
     if (!saved.ok) return saved;
     if (!stored.ok) return stored;
     const { document, revision, digest } = await saved.json() as DocumentView;
     const { settings, effective } = await stored.json() as { settings: { visualOnlyStillDurationMs?: number } | null; effective: EffectiveProjectSettings };
     const countdown = effective.wallOfTextCountdown;
-    const speech = await narration.plan(previewBase(document, settings, effective), fromRowId);
-    return Response.json({ revision, digest, ...speech, ...(countdown ? { countdownAssetId: countdown.assetId } : {}) }, { headers: { "Cache-Control": "no-store" } });
+    const timeline = videoFormatTimeline(effective.videoFormat);
+    const speech = await narration.plan(previewBase(document, settings, effective), fromRowId, cached !== null);
+    return Response.json({ revision, digest, ...speech, ...(cached ? { timeline } : {}),
+      ...(countdown ? { countdownAssetId: countdown.assetId } : {}) }, { headers: { "Cache-Control": "no-store" } });
   } catch { return unavailable(); }
 }
 
@@ -65,5 +69,5 @@ export async function presentationPreviewPlan(document: ScriptDocumentV2,
   settings: { visualOnlyStillDurationMs?: number } | null, effective: EffectiveProjectSettings,
   narration?: PreviewNarration) {
   const base = previewBase(document, settings, effective);
-  return narration ? (await narration.plan(base, undefined, true)).plan : buildPreviewPlanV2(base);
+  return narration ? (await narration.plan(base, undefined, true, true)).plan : buildPreviewPlanV2(base);
 }

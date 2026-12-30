@@ -361,3 +361,30 @@ it("serves the plan and its sound to project members, in byte ranges, without sa
     expect(await (await h.request(`${url}/document`, "viewer")).text()).toBe(saved);
   } finally { await h.stop(); }
 }, 30_000);
+
+it("reads already made speech in the cached plan without starting the voice", async () => {
+  const voice = fakeVoice();
+  const { document, rows } = script("The first sentence.", "The second sentence.");
+  const preview = new PreviewNarration({ voiceRoot: directory, voice });
+  try {
+    const unheard = await preview.plan(base(document), rows[0]!.id, true);
+    expect(unheard.preparing).toBe(0);
+    expect(unheard.plan.sounds).toEqual([]);
+    await preview.settled();
+    expect(voice.spoken).toEqual([]);
+    await preview.plan(base(document));
+    await preview.settled();
+    const after = await preview.plan(base(document), rows[0]!.id, true);
+    expect(after.preparing).toBe(0);
+    expect(after.plan.sounds).toMatchObject([{ rowId: rows[0]!.id, kind: "narration", voice: "computer" }]);
+    const whole = await preview.plan(base(document), undefined, true, true);
+    expect(whole.preparing).toBe(0);
+    expect(whole.plan.sounds).toMatchObject(rows.map(row => ({ rowId: row.id, kind: "narration", voice: "computer" })));
+    expect(whole.plan.rows[1]!.startFrame).toBe(whole.plan.rows[0]!.endFrame);
+    const edited = retyped(document, rows[1]!, "A new second sentence.");
+    const readOnly = await preview.plan(base(edited), undefined, true, true);
+    expect(readOnly.plan.rows.map(row => row.voice)).toEqual(["computer", "silent"]);
+    await preview.settled();
+    expect(voice.spoken).toHaveLength(2);
+  } finally { await preview.close(); }
+});
