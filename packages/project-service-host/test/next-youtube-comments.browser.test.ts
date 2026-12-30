@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { chromium, type Page, type Route } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, place } from "./next-live-studio.js";
+import { caret, narration, place } from "./next-live-studio.js";
 import { sharedNextHost } from "./shared-next-host.js";
 
 const endpoint = "/api/session/youtube-comments";
-type PersonState = { enabled: boolean; reserved: boolean; presented: boolean };
+type PersonState = { enabled: boolean; reserved: boolean; presented: boolean; guided?: boolean };
 type Call = { actor: string; method: string; path: string; body: unknown };
 function syntheticBackend() {
   const states = new Map<string, PersonState>();
@@ -49,6 +50,12 @@ function syntheticBackend() {
       if (!person.enabled || !person.reserved || person.presented) return route.fulfill({ json: { card: null } });
       person.presented = true;
       return route.fulfill({ json: { card } });
+    }
+    if (path === endpoint + "/guidance" && method === "POST") {
+      expect(body).toEqual({});
+      const show = person.presented && !person.guided;
+      person.guided = true;
+      return route.fulfill({ json: { show } });
     }
     throw new Error("Unexpected account request: " + method + " " + path);
   }
@@ -206,10 +213,14 @@ it("shares account preference and admission across modes, preserves focus and re
     expect(await card.locator(".yt-comment-more").textContent()).toContain("+8 more");
     expect(await card.evaluate(element => element.getBoundingClientRect().bottom <= document.getElementById("next-footer")!.getBoundingClientRect().top)).toBe(true);
     expect(await card.evaluate(element => getComputedStyle(element).animationName)).toBe("none");
+    // Closed from the keyboard, focus goes back to where it was just before the card, not to where it was when the card appeared.
+    const elsewhere = eligible.page.getByRole("button", { name: "History", exact: true });
+    await elsewhere.focus();
     await card.getByRole("link").focus();
-    await eligible.page.keyboard.press("Escape");
+    await card.getByRole("button", { name: "Close YouTube notification" }).focus();
+    await eligible.page.keyboard.press("Enter");
     await expect.poll(() => card.count()).toBe(0);
-    expect(await eligibleTrigger.evaluate(element => element === document.activeElement)).toBe(true);
+    expect(await elsewhere.evaluate(element => element === document.activeElement)).toBe(true);
     expect(fake.state(other).presented).toBe(true);
     await eligible.context.close();
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
@@ -231,9 +242,13 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     try {
       const liveFake = syntheticBackend();
       liveFake.enableDelivery();
+      liveFake.card.showGuidance = true;
       const actor = h.ids.editor;
       const origin = "http://127.0.0.1:" + h.port;
-      const { document: savedDocument } = await h.documents.getDocument(h.projectId, h.as("owner"));
+      const { document: savedDocument, revision } = await h.documents.getDocument(h.projectId, h.as("owner"));
+      const other = narration("Another row");
+      savedDocument.activeDraft.blocks.push(other);
+      await h.documents.putDocument(h.projectId, h.as("owner"), { expectedRevision: revision, clientMutationId: randomUUID(), document: savedDocument });
       const row = savedDocument.activeDraft.blocks.find(block => block.type === "narration");
       if (!row || row.type !== "narration") throw new Error("Missing synthetic narration");
       let startingPage: Page | undefined;
@@ -292,10 +307,39 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.top >= 0 &&
           rect.right <= innerWidth && rect.bottom <= footer.top && getComputedStyle(element).animationName === "none";
       })).toBe(true);
-      await smallCard.getByRole("button", { name: "Close YouTube notification" }).click();
-      await expect.poll(() => smallCard.count()).toBe(0);
+      if (process.env.VERA_DESIGN_EVIDENCE_DIR) await page.screenshot({
+        path: join(process.env.VERA_DESIGN_EVIDENCE_DIR, `2000-card-${viewport.width}x${viewport.height}.png`) });
       expect(await h.documents.getDocument(h.projectId, h.as("owner"))).toEqual(liveBefore);
       expect(await evidence()).toEqual(liveEvidence);
+      // The person goes on in another row while the card is up. Closing it with the mouse leaves the cursor there.
+      const close = page.getByRole("button", { name: "Close YouTube notification" });
+      await caret(page, other.id, other.text.length);
+      await page.keyboard.type(" too");
+      await page.keyboard.press("ArrowLeft");
+      const at = other.text.length + 3;
+      await expect.poll(() => place(page)).toEqual([other.id, at, at]);
+      await close.click();
+      await expect.poll(() => smallCard.count()).toBe(0);
+      expect(await place(page)).toEqual([other.id, at, at]);
+
+      // The same for the note that follows it, which appears while the cursor is in that row.
+      await smallCard.getByText("You can turn these off in Your settings").waitFor({ timeout: 40_000 });
+      expect(await place(page)).toEqual([other.id, at, at]);
+      if (process.env.VERA_DESIGN_EVIDENCE_DIR) await page.screenshot({
+        path: join(process.env.VERA_DESIGN_EVIDENCE_DIR, `2000-note-${viewport.width}x${viewport.height}.png`) });
+      await caret(page, row.id, 3);
+      if (viewport.width === 1280) {
+        await close.click();
+        await expect.poll(() => smallCard.count()).toBe(0);
+        expect(await place(page)).toEqual([row.id, 3, 3]);
+      } else {
+        // From the text, Escape closes it and goes on to the row's visual, as Escape always does.
+        await page.keyboard.press("Escape");
+        await expect.poll(() => smallCard.count()).toBe(0);
+        await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-z20-block]")?.getAttribute("data-z20-block"))).toBe(row.id);
+      }
+      await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.as("owner"))).document.activeDraft.blocks
+        .flatMap(block => block.type === "narration" ? [block.text] : [])).toEqual([expected, other.text + " too"]);
       expect(liveFake.state(actor).presented).toBe(true);
       expect(h.errors).toEqual([]);
       await page.context().close();

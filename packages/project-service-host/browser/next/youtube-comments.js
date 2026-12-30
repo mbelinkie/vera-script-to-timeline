@@ -1,5 +1,6 @@
 import { createYouTubeCommentsClient } from "./youtube-comments-client.js";
 import { CLAIM_EVERY, FIRST_CLAIM_AFTER, validCard, commentIsFresh, canShowComment, moreCommentsLabel, watchHref } from "./youtube-comments-model.js";
+import { focusNow } from "./z20-section-controls.js";
 
 // Page-owned state. The backend owns admission; a claim is never a display receipt.
 export function createYouTubeCommentsController({ makeClient, current, idle, now = Date.now, elapsed = () => performance.now(), reduced = () => false, show }) {
@@ -93,10 +94,20 @@ export function occupied(document) {
     [...document.querySelectorAll("video, audio")].some(media => !media.paused && !media.ended);
 }
 
+/** Where the person is outside the card, in terms that still find it after the script is redrawn. */
+const placeOf = (document, element) => element && element !== document.body
+  ? { element, selector: focusNow(document, element)?.selector } : null;
+function returnTo(document, place) {
+  const found = place?.element.isConnected ? place.element : place?.selector && document.querySelector(place.selector);
+  // With nowhere to go back to, the account button: Your settings, with this card's switch, is behind it.
+  (found || document.querySelector("[data-acct-btn]"))?.focus({ preventScroll: true });
+}
+
 function renderCard(document, card, actions) {
   const view = document.defaultView;
   const el = (tag, name, text) => { const node = document.createElement(tag); node.className = name; if (text !== undefined) node.textContent = text; return node; };
-  const root = el("aside", "yt-comment-card"), prior = document.activeElement;
+  const root = el("aside", "yt-comment-card");
+  let place = placeOf(document, document.activeElement);
   root.setAttribute("aria-label", card ? "New YouTube comment" : "YouTube comments settings");
   const close = el("button", card ? "yt-comment-close" : "", card ? "×" : "Close");
   close.type = "button"; close.setAttribute("aria-label", "Close YouTube notification");
@@ -147,7 +158,14 @@ function renderCard(document, card, actions) {
   const pause = () => actions.pause(pointer || focus);
   root.addEventListener("pointerenter", () => { pointer = true; pause(); });
   root.addEventListener("pointerleave", () => { pointer = false; pause(); });
-  root.addEventListener("focusin", () => { focus = true; pause(); });
+  // The card never takes the cursor: a press on it leaves focus where the person is working.
+  root.addEventListener("mousedown", event => event.preventDefault());
+  root.addEventListener("focusin", event => {
+    if (event.relatedTarget && !root.contains(event.relatedTarget)) place = placeOf(document, event.relatedTarget);
+    focus = true; pause();
+  });
+  const follow = event => { if (!root.contains(event.target)) place = placeOf(document, event.target); };
+  document.addEventListener("focusin", follow);
   root.addEventListener("focusout", event => { focus = root.contains(event.relatedTarget); pause(); });
   root.addEventListener("transitionend", event => { if (event.target === root && event.propertyName === "opacity" && root.classList.contains("yt-comment-fading")) actions.close(); });
   close.addEventListener("click", actions.close);
@@ -156,8 +174,8 @@ function renderCard(document, card, actions) {
   document.body.append(root); position();
   return { fade(on) { root.classList.toggle("yt-comment-fading", on); }, remove(normal = true) {
     const restore = normal && root.contains(document.activeElement);
-    root.cleanup?.(); resize.disconnect(); mutations.disconnect(); view.removeEventListener("resize", position); document.removeEventListener("keydown", escape); root.remove();
-    if (restore && prior?.isConnected && prior !== document.body && !occupied(document)) prior.focus?.({ preventScroll: true });
+    root.cleanup?.(); resize.disconnect(); mutations.disconnect(); view.removeEventListener("resize", position); document.removeEventListener("keydown", escape); document.removeEventListener("focusin", follow); root.remove();
+    if (restore && !occupied(document)) returnTo(document, place);
   } };
 }
 
