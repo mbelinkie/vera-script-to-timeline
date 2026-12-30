@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { chromium, type Response } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -17,7 +18,7 @@ it("#2520 shows the real latest completed build's sound warnings in rebuilt Auth
     const published = await fetch(h.origin + "/v1" + path, {
       method: "POST", headers: { authorization: h.bearers.owner!, "content-type": "application/json" },
       body: JSON.stringify({ projectId: h.projectId, documentId: saved.document.id,
-        documentDigest: saved.digest, buildId, builtAt: "2025-01-01T00:00:00.000Z", musicWarnings: warnings }),
+        documentDigest: sha256CanonicalJson(saved.document), buildId, builtAt: "2025-01-01T00:00:00.000Z", musicWarnings: warnings }),
     });
     expect(published.status).toBe(201);
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
