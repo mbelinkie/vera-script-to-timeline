@@ -28,11 +28,12 @@ const seconds = value => value.toFixed(1) + "s";
 // narrated card reads its title, the time its words need and its sound.
 function footageText(card) {
   const standalone = card.kind === "visual_only";
-  const headline = standalone ? card.displayName || quoted(card.transcript) : card.title;
-  const duration = standalone || card.needSeconds === null
+  const headline = standalone && !card.plain ? card.displayName || quoted(card.transcript) : card.title;
+  const duration = card.plain ? [card.plain.range, card.plain.words].filter(Boolean).join(" · ") :
+    standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";
-  const note = card.localVideoId
+  const note = card.plain ? duration : card.localVideoId
     ? "Local video in a visual-only row." + (card.audioPolicy === "mute" ? " No sound." : "")
     : standalone
     ? "Visual-only footage row timed by its media. Program sound plays at full level; there are no narration anchors."
@@ -82,7 +83,7 @@ export function createFootageCard(document, card, viewport, role) {
     "0:aria-label": text.label,
     "0.0.0.0.0:text": standalone ? "Footage" : card.ordinal === null ? "—" : String(card.ordinal),
     "0.1.0:aria-label": text.headline,
-    "0.1.1.0.0.0:text": standalone && card.displayName && card.sourceTitle ? quoted(card.transcript) : text.headline,
+    "0.1.1.0.0.0:text": standalone && !card.plain && card.displayName && card.sourceTitle ? quoted(card.transcript) : text.headline,
     "0.1.1.1.0.0:text": text.duration,
   };
   if (!standalone) {

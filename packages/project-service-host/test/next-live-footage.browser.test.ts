@@ -57,6 +57,7 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
     const metadataClips = metadata ? (await researchCatalog!.clips(project!.id))
       .map(clip => ({ ...clip, englishText: longTranscript, notes: "Original notes", tags: ["Harbor", "Fog"],
         ...(imported ? { importProvenance: imported } : {}) })) : [];
+    const readMetadataClips = (projectId: string) => structuredClone(metadataClips.filter(clip => clip.projectId === projectId));
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: (_project: string, id: string) => Promise.resolve(structuredClone(quotes.find(item => item.itemId === id) ?? quotes[0]!)), quotePicture: () => Promise.resolve(null),
       ...(imported ? { audioSelections: () => Promise.resolve({ audio: [undefined, imported].map((importProvenance, index) => ({
@@ -65,7 +66,8 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
           playbackHash: "a".repeat(64), role: "music" as const, title: index ? "Ferry horn" : "Harbor bell", startMs: 0, endMs: 60_000 },
       })), nextOffset: null }) } : {}),
       ...(metadata ? {
-        clips: (projectId: string) => Promise.resolve(structuredClone(metadataClips.filter(clip => clip.projectId === projectId))),
+        clips: (projectId: string) => Promise.resolve(readMetadataClips(projectId)),
+        placementCatalog: (projectId: string) => Promise.resolve({ clips: readMetadataClips(projectId), plainClips: [] }),
         setClipLabel: async (projectId: string, clipId: string, version: number, action: ResearchLabelAction,
           label: string, beforeWrite?: () => Promise<void>) => {
           await beforeWrite?.();
