@@ -3,7 +3,7 @@ import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
-import { isPresenterMediaRoute } from "./presenter-media.js";
+import { isNativePresenterVideo, isPresenterMediaRoute } from "./presenter-media.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -265,11 +265,12 @@ export function createAccountAuthoringHandler(
     const history = isHistoryBrowserRoute(authoringPath, request.method);
     const settingsRead = isSettingsBrowserRead(authoringPath, request.method);
     const presenterMedia = isPresenterMediaRoute(authoringPath, request.method);
+    const presenterVideo = isNativePresenterVideo(request, authoringPath, origin);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
     const presenterTakes = isPresenterTakesRead(authoringPath, request.method);
     if ((url.search && !buildMessages && !comments && !contributions && !history && !researchRead && !settingsRead && !presenterTakes && !presenterMedia) ||
-        !sameOriginBrowser(request)) {
+        (!presenterVideo && !sameOriginBrowser(request))) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -288,7 +289,7 @@ export function createAccountAuthoringHandler(
         ...(mode.scriptPresence === false && { scriptPresence: false }),
         ...(mode.contributions === true && { contributions: true }),
         ...(auth.sharedCatalog && { membershipManagedByCatalog: true }) });
-      if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
+      if (!presenterVideo && !matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
       if (signOut) {
