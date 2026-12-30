@@ -48,6 +48,7 @@ import type { PdfObservation, PdfObservationQualification } from "../src/pdf-obs
 import type { CaptureObservationProvenance } from "../src/observation-provenance.js";
 import type { YouTubeWatchMeasurements } from "../src/youtube-watch.js";
 import { retryPublicPagePicture } from "../src/page-pictures.js";
+import { pinRevision } from "./support/watch-service.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const WORKER_ID = "18181818-1818-4818-8818-181818181818";
@@ -508,6 +509,12 @@ describe("atomic capture commit", () => {
     const committed = await service.commitAttempt(staged.request);
     expect(committed.revision.artifact.digest).toBe(sha256(png));
     expect((await db.query("SELECT count(*)::int AS count FROM capture_revisions")).rows).toEqual([{ count: 1 }]);
+    const { revisionId } = committed.revision;
+    const saved = await service.readRestrictedProvenance(PROJECT_ID, revisionId, await pinRevision(service, revisionId), PRINCIPAL);
+    const readBack = JSON.parse(saved.bytes.toString("utf8")) as CaptureObservationProvenance;
+    validateCaptureObservationProvenance(readBack);
+    expect(readBack).toMatchObject({ runtime: { sandbox: "process", browser: "chromium" }, network: {
+      evidenceClass: "live", actualConnectionCount: 1, peerConnections: record.network.peerConnections } });
     await queue(service, captureId, 2);
     const bad = await stageForCommit(service, png, [], true, undefined, value => {
       live(value);
