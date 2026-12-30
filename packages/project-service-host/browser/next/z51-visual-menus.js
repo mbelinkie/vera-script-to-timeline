@@ -536,7 +536,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "true");
     const at = trigger.rect ?? trigger.button.getBoundingClientRect();
     open = { trigger, node, at: { left: at.left, top: at.top } };
-    if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
+    if (keyboard) node.querySelector("[data-z51-action]")?.focus({ preventScroll: true });
     // A mouse-picked "Change type…" removed the focused item; keep focus inside so arrows still work.
     else if (trigger.snapshot || !trigger.button?.contains(document.activeElement)) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
   };
@@ -668,7 +668,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     } else if (trigger) {
       close(false);
     } else {
-      const choice = open && event.target.closest?.("[data-menu-pop] [role=menuitem]");
+      const choice = open && event.target.closest?.("[data-menu-pop] [data-z51-action]");
       if (choice && inside(choice)) void pick(choice, keyboard);
     }
     endPointer();
