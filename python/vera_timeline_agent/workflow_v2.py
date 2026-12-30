@@ -574,6 +574,10 @@ def load_verified_package_v2(
         raise WorkflowV2Error(PAGE_REFUSAL)
     if any("pageSpotlight" in event for event in manifest["events"]):
         raise WorkflowV2Error(SPOTLIGHT_REFUSAL)
+    if any("articleFrameComposite" in event for event in manifest["events"]):
+        raise WorkflowV2Error(
+            "Article frame sequences await exact-clock native qualification"
+        )
     if any(
         isinstance(event.get("music"), Mapping) and "levelPoints" in event["music"]
         for event in manifest["events"]
@@ -820,6 +824,15 @@ def _validate_view(
     manifest_events_value = manifest.get("events")
     manifest_sources_value = manifest.get("sources")
     tracks_value = view.get("tracks")
+    # An attested source must not silently become a bare still or an ordinary
+    # PDF sequence. No article image-sequence native route is qualified yet.
+    if isinstance(manifest_events_value, list) and any(
+        isinstance(event, Mapping) and "articleFrameComposite" in event
+        for event in manifest_events_value
+    ):
+        raise WorkflowV2Error(
+            "Article frame sequences await exact-clock native qualification"
+        )
     if not all(
         isinstance(value, list)
         for value in (
