@@ -8,6 +8,7 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { stillCreditFor } from "./z32-still-credit.js";
 import { footageCatalogCards } from "./z41-library-data.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
@@ -2803,7 +2804,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
-      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent"].includes(command?.kind)
+      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent", "still_credit_intent"].includes(command?.kind)
         ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
@@ -2828,6 +2829,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
         if (command.kind === "replace_research_clip") return refuse("Open Change type to review this shot replacement.");
+        if (command.kind === "set_research_still_credit") return refuse("Choose the current Research still credit control.");
         if (cardIntent) {
           if (!await acknowledged() || !read().writable || blocked())
             return refuse("Finish saving the script before editing this card.");
@@ -2844,6 +2846,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             edit = cameraFramingFor(before, cardIntent.basis, cardIntent.framing);
           else if (cardIntent.kind === "camera_type_intent" && cardIntent.basis?.rowId === rowId)
             edit = cameraTypeFor(before, cardIntent.basis, cardIntent.visualType, newId);
+          else if (cardIntent.kind === "still_credit_intent" && cardIntent.basis?.rowId === rowId)
+            edit = stillCreditFor(before, cardIntent.basis, cardIntent.show);
           if (!edit) return refuse("This card or destination changed. Choose it again.");
           let next;
           try {
@@ -2854,6 +2858,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (blocked() || !read().writable) return refuse("The script is no longer writable.");
           if (cardIntent.kind === "graphic_delete_intent" && (next.id !== before.id || same(next, before)))
             return refuse("This graphic was not deleted.");
+          if (cardIntent.kind === "still_credit_intent" && (next.id !== before.id || same(next, before)))
+            return refuse("The still credit choice did not change.");
           commit({ document: before, label, focus }, next);
           if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
           return { ok: true, focus, undoToken: undoEpoch };
