@@ -1236,6 +1236,7 @@ def test_reworded_region_requires_independent_choices(
     assert report["rows"][0]["state"] == "take"
     assert report["rows"][2 if move_neighbor else 3]["state"] == "needs_pickup"
     assert any("orphaned approval" in reason for reason in approval_blockers(report))
+
     assert not set(affected) & project_decisions(current, initial).reapprove_keys.keys()
     chosen = initial
     for row_id in affected:
@@ -1396,6 +1397,62 @@ def test_projection_repeat_count_includes_undecided_occurrences(
         assert all("occurrence count changed" in r["reason"] for r in repeated)
         assert report["orphanedDecisions"][0]["scriptChange"]["kind"] == "ambiguous"
         assert not project_decisions(current, approvals).keys
+
+
+def test_mixed_reorder_delete_and_repeat_retire_orphan_after_explicit_reapproval(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video = fake_media
+    original = _performance_fixture()
+    a, _deleted, repeated, d, e, f = original["rows"]
+    _, _, _, initial_approvals = _approved_fixture(fake_media)
+    approvals = initial_approvals
+    current = _reanalyzed(original, [d, e, f, a, repeated, repeated])
+    path.write_text(json.dumps(current), encoding="utf-8")
+
+    report = approved_performance(current, approvals, SHA)
+    assert [row["state"] for row in report["rows"][-2:]] == [
+        "needs_another_look",
+        "needs_another_look",
+    ]
+    assert any("orphaned approval" in reason for reason in approval_blockers(report))
+    for row in current["rows"]:
+        approvals = choose_approval(
+            path, video, row["id"], "temp_voice", hash_video=lambda _: SHA
+        )
+    saved = load_approvals(path.with_name("approvals.json"))
+    report = approved_performance(load_takes(path), saved, SHA)
+    assert not approval_blockers(report)
+    assert (
+        saved["history"][: len(initial_approvals["history"])]
+        == initial_approvals["history"]
+    )
+    assert report["rows"][-2:][0]["state"] == "temp_voice"
+    assert report["rows"][-1]["state"] == "temp_voice"
+    assert report["orphanedDecisions"]
+    assert all(
+        orphan["scriptChange"]["kind"] == "superseded"
+        for orphan in report["orphanedDecisions"]
+    )
+    assert not any(
+        row.get("active", {}).get("startFrame") == 130 for row in report["rows"][-2:]
+    )
+
+    undone = undo_approval(
+        path, video, current["rows"][-1]["id"], hash_video=lambda _: SHA
+    )
+    undone_report = approved_performance(current, undone, SHA)
+    assert any(
+        "orphaned approval" in reason for reason in approval_blockers(undone_report)
+    )
+
+    reappeared = _reanalyzed(current, [d, e, f, a, _deleted, repeated, repeated])
+    reappeared_report = approved_performance(reappeared, initial_approvals, SHA)
+    restored = next(
+        row for row in reappeared_report["rows"] if row["script"] == _deleted["script"]
+    )
+    assert restored["state"] == "take"
+    assert restored["active"]["startFrame"] == 130
 
 
 def test_projection_conflicting_saved_contexts_never_selects_newest(

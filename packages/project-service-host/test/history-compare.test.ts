@@ -117,8 +117,10 @@ describe("saved text comparison", () => {
         return f.compareRevisions(project, from, to);
       });
       await page.route("http://localhost/**", async route => {
-        if (new URL(route.request().url()).pathname === "/history-compare.js") {
-          await route.fulfill({ contentType: "text/javascript", body: await readFile(new URL("../browser/history-compare.js", import.meta.url), "utf8") });
+        // Serve the module and the model it imports, as the host does. An HTML reply to either stops the page.
+        const { pathname } = new URL(route.request().url());
+        if (pathname === "/history-compare.js" || pathname === "/history-comparison-model.js") {
+          await route.fulfill({ contentType: "text/javascript", body: await readFile(new URL("../browser" + pathname, import.meta.url), "utf8") });
         } else {
           await route.fulfill({ contentType: "text/html", body: `<main></main><script type="module">
             import { mountHistoryCompare } from '/history-compare.js';

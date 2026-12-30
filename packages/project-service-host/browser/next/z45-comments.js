@@ -1,5 +1,8 @@
-import { instantiate as header } from "./z45-comments-header.generated.js";
+import { condition, markUnavailable } from "./unavailable-control.js";
+import * as header from "./z45-comments-header.generated.js";
+import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { instantiate as list } from "./z45-comments-list.generated.js";
+import { typePill } from "./comment-types.js";
 
 // r36's list (S03 Integrated Authoring r36, `cmVList`). The lift captured the
 // Comments-open state, whose first item holds keyboard focus, so every thread
@@ -7,12 +10,9 @@ import { instantiate as list } from "./z45-comments-list.generated.js";
 const ITEM = "0.0.2";
 const EMPTY = "No active discussions. Select words in a row, open a visual, or hover a row or the gap between rows to start one.";
 
-// Closing the sidebar, and opening a discussion that DF-58 (Z58) cannot show
+// Opening a discussion that DF-58 (Z58) cannot show
 // yet, are not built: those controls look as designed and say "Not available
 // yet" on hover or focus.
-function unwired(button) {
-  button.setAttribute("data-z45-unwired", "");
-}
 
 function note(document, text, marker) {
   const element = document.createElement("span");
@@ -29,6 +29,10 @@ function item(document, viewport, thread) {
     [ITEM + ".1.0.0:text"]: thread.snippet,
     [ITEM + ".2.0.0:text"]: thread.meta,
   }, {path: ITEM});
+  if (thread.type) {
+    button.setAttribute("data-cmt-type", thread.type);
+    button.children[0].prepend(typePill(document, thread.type));
+  }
   // r36 draws an orphaned or resolved thread's reason after its target (`it.status`).
   if (thread.status) button.children[0].append(note(document, thread.status, "data-z45-status"));
   return button;
@@ -37,10 +41,7 @@ function item(document, viewport, thread) {
 /** `expanded` holds the keys of the collapsible groups the reader has opened;
  * `openable` the threads whose discussion Z58 opens. */
 export function renderComments(document, viewport, view, expanded = new Set(), openable = new Set()) {
-  const title = header(document, viewport, {
-    "0.0.0.0:text": "Comments", "0.1:data-cmt-side-close": "1",
-    "0.1:aria-label": "Close the sidebar. Drafts are kept.", "0.1.0:text": "✕",
-  });
+  const title = renderSidePanelHeader(document, viewport, header, "Comments");
   const content = list(document, viewport, {"0:data-cmt-list": "1"}, {shallow: true});
   if (!view) {
     const status = note(document, "Comments unavailable in this session.", "data-z45-note");
@@ -74,7 +75,10 @@ export function renderComments(document, viewport, view, expanded = new Set(), o
   }
   for (const el of [title, content]) {
     for (const button of el.querySelectorAll("button")) {
-      if (!button.hasAttribute("data-cmt-grp") && !openable.has(button.getAttribute("data-cmt-item"))) unwired(button);
+      const thread = button.getAttribute("data-cmt-item");
+      if (thread === null) continue;
+      button.setAttribute("data-audit-controller", String(openable.has(thread)));
+      if (!openable.has(thread)) markUnavailable(button, "data-z45-unwired", condition("comments.thread.no-controller"));
     }
   }
   return [title, content];

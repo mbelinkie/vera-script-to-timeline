@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { harness, initialProject } from "../../project-documents/test/helpers.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { createProjectApiWiring } from "../src/serve.js";
+import { accountFixture } from "./account-fixture.js";
 
 const origin = "http://127.0.0.1:38429";
 const authorization = "Bearer synthetic-local";
@@ -136,4 +137,40 @@ it("uses the authorized append-only restore, rejects CAS and durable room/pendin
     subject = "viewer";
     expect((await send(path, body))?.status).toBe(403);
   } finally { await collaboration.close(); await h.db.close(); }
+}, 90_000);
+
+it("Researcher and Viewer read actual saved History and compare, but cannot checkpoint, approve, restore or lease", async () => {
+  const h = await accountFixture();
+  try {
+    await h.addResearcher();
+    const checkpointId = randomUUID();
+    await h.documents.createCheckpoint(h.projectId, h.actors.owner!, {
+      checkpointId, clientMutationId: randomUUID(), sourceRevision: 0, name: "Original",
+    });
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...h.document, title: "Updated synthetic script" } });
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const path = "/authoring/projects/" + h.projectId;
+    const checkpoint = "/checkpoints/" + checkpointId;
+    for (const role of ["researcher", "viewer"] as const) {
+      for (const suffix of ["/history?limit=1", "/history/0", "/history/compare?fromRevision=0&toRevision=1",
+        "/checkpoints", checkpoint]) {
+        const response = await h.request(path + suffix, role);
+        expect(response.status, role + suffix).toBe(200);
+        expect(await response.json()).toEqual(await (await h.request(path + suffix)).json());
+      }
+      const submit = (suffix: string, body: object) => h.request(path + suffix, role, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      expect((await submit("/checkpoints", { checkpointId: randomUUID(), clientMutationId: randomUUID(),
+        sourceRevision: 1, name: "Forbidden" })).status).toBe(403);
+      expect((await submit(checkpoint + "/approve", { clientMutationId: randomUUID() })).status).toBe(403);
+      expect((await submit(checkpoint + "/restore", { expectedRevision: 1, clientMutationId: randomUUID() })).status).toBe(403);
+      expect((await submit("/write-session", {})).status).toBe(403);
+      expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+    }
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.researcher!.principalId, null);
+    expect((await h.request(path + "/history", "researcher")).status).toBe(403);
+    expect((await h.db.query("SELECT id FROM vera_project_write_sessions WHERE project_id=$1", [h.projectId])).rows).toEqual([]);
+  } finally { await h.stop(); }
 }, 90_000);

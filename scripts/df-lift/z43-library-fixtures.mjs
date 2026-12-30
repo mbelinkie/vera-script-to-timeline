@@ -15,6 +15,7 @@ export const variants = {
   partial: { clips: json({ clips: [] }), quotes: json({ quotes: [], nextOffset: 50 }) },
   quoteFailed: { clips: json({ clips: [] }), quotes: failed(503) },
   clipsFailed: { clips: failed(503), quotes: json({ quotes: [], nextOffset: null }) },
+  noClips: { clips: json({ clips: [] }) },
   noQuotes: { quotes: json({ quotes: [], nextOffset: null }) },
 };
 

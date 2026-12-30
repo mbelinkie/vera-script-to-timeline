@@ -3,7 +3,7 @@
 /* global structuredClone, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discussionView, openableThreads, replyRequest, discussionPictureRequest, initialDiscussionFocus } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
+import { commentDestination, discussionView, openableThreads, replyRequest, discussionPictureRequest, initialDiscussionFocus, beginReattach, reattachRequest, reattachCards } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import { commentPanelView } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
 import { renderDiscussion, paintDiscussionPicture } from "../../packages/project-service-host/browser/next/z58-discussion.js";
 import { stateHook } from "./z58-discussion.measure-state.mjs";
@@ -21,6 +21,7 @@ const blocks = [
 const head = {projectId, revision: 4, digest: "sha256:" + "a".repeat(64),
   document: {projectId, schemaVersion: "script-document/v2", activeDraft: {blocks, supportingItems: []}}};
 const msg = (id, body) => ({id, actorId: "actor-" + id, body, mentionActorIds: []});
+const unattributed = (body, system = false) => ({system, body, authorLabel: "Unknown author"});
 function thread(id, anchor, {resolved = false, status = "attached", tokens = [], quotedText = null, messages, history} = {}) {
   messages ??= [msg(id + "-m0", "Saved message " + id)];
   history ??= messages.map((_, index) => ({kind: index ? "reply" : "create", actorId: "actor"}));
@@ -133,7 +134,7 @@ test("Z58 uses exact saved card and gap targets and never substitutes a current 
   const card = discussionView(raw, head, "card");
   assert.equal(card.kindLabel, "Visual · Harbor");
   assert.equal(card.context, "Visual · Harbor");
-  assert.deepEqual(card.entries, [{system: false, body: "Saved message card"}]);
+  assert.deepEqual(card.entries, [unattributed("Saved message card")]);
   assert.equal(card.location, undefined);
   const gap = discussionView(raw, head, "gap");
   assert.equal(gap.contextLines[0].text, "End of “Saved words here”");
@@ -149,7 +150,7 @@ test("Z58 uses exact saved card and gap targets and never substitutes a current 
   assert.equal(deleted.statusLabel, "Resolved");
   assert.equal(deleted.location.reason, "Row deleted");
   assert.equal(deleted.context, "");
-  assert.deepEqual(deleted.entries, [{system: false, body: "Saved message deleted"}]);
+  assert.deepEqual(deleted.entries, [unattributed("Saved message deleted")]);
   assert.equal(discussionView(raw, head, "stale").location.rowState, "active");
   const extra = [
     thread("missing-card", {kind: "card", blockId: "r1", cardId: "absent"}),
@@ -165,12 +166,52 @@ test("Z58 uses exact saved card and gap targets and never substitutes a current 
   assert.equal(discussionView(next, nextHead, "stale-card").context, "", "a stale card is not the current visual");
 });
 
+test("original navigation uses stable exact identities and the current authorized projection without writing", () => {
+  const stale = thread("parked", {kind: "block", blockId: "saved-stash"}, {status: "stale", resolved: true});
+  const saved = structuredClone(head);
+  saved.document.activeDraft.blocks.push({...blocks[0], id: "same-text"});
+  saved.document.stash = [{id: "bundle", rows: [{id: "saved-stash", text: blocks[0].text},
+    {id: "other-stash", text: blocks[0].text}]}];
+  const view = {...raw, threads: [...threads, stale]};
+  const before = structuredClone({saved, view});
+  const destination = (id, role = "editor", v = view, h = saved) => commentDestination(v, h, id, role);
+  for (const role of ["editor", "producer", "viewer", "researcher"]) {
+    assert.deepEqual(destination("edited", role), {kind: "row", rowId: "r1", projectId, documentRevision: 4, threadId: "edited"});
+  }
+  for (const role of ["editor", "producer"]) {
+    assert.deepEqual(destination("parked", role), {kind: "stash", rowId: "saved-stash", projectId, documentRevision: 4, threadId: "parked"});
+  }
+  for (const role of ["viewer", "researcher", "unknown"]) assert.equal(destination("parked", role), null);
+  assert.equal(destination("edited", "unknown"), null);
+  for (const id of ["missing", "deleted", "text"]) assert.equal(destination(id), null);
+  for (const bad of [{...view, waiting: true}, {...view, documentRevision: 3}, {...view, projectId: "elsewhere"},
+    {...view, threads: [...view.threads, stale]}]) assert.equal(destination("parked", "editor", bad), null);
+  assert.deepEqual({saved, view}, before);
+  for (const bad of [
+    h => h.document.stash[0].rows.push(h.document.stash[0].rows[0]),
+    h => h.document.activeDraft.blocks.push({id: "saved-stash", type: "narration", text: "same", tokens: []}),
+    h => h.document.stash[0].rows = h.document.stash[0].rows.filter(row => row.id !== "saved-stash"),
+    h => h.document.stashOutline = [],
+  ]) {
+    const copy = structuredClone(saved); bad(copy);
+    assert.equal(destination("parked", "editor", view, copy), null);
+  }
+  const duplicate = structuredClone(saved);
+  duplicate.document.activeDraft.blocks.push(duplicate.document.activeDraft.blocks[0]);
+  assert.equal(destination("edited", "viewer", view, duplicate), null);
+  const parked = discussionView(view, saved, "parked");
+  for (const viewport of ["1280x800", "1024x768"]) {
+    assert.deepEqual(find(renderDiscussion(doc, viewport, parked), "data-cmt-act").map(n => n.getAttribute("data-cmt-act")), ["show-stash"]);
+    assert.equal(find(renderDiscussion(doc, viewport, parked, "", {stashNavigation: false}), "data-cmt-act").length, 0);
+  }
+});
+
 test("Z58 shows a discussion in r36's words from the saved thread only", () => {
   const original = structuredClone(raw);
   assert.deepEqual(discussionView(raw, head, "text"), {
     id: "text", aria: "Discussion · Words in “Saved words here”", kindLabel: "Words in “Saved words here”",
     resolved: false, statusLabel: "", context: "“Saved”",
-    entries: [{system: false, body: "First"}, {system: false, body: "Second @someone"}],
+    entries: [unattributed("First"), unattributed("Second @someone")],
     placeholder: "Reply…", resolveLabel: "Resolve",
   });
   // A whole row quotes its first fourteen words (r36 cmPanel); stage directions are not words.
@@ -181,44 +222,50 @@ test("Z58 shows a discussion in r36's words from the saved thread only", () => {
   assert.equal(resolved.aria, "Discussion · " + listed.target);
   assert.equal(resolved.context, "“When the harbor bell sounded at dusk the keeper climbed the long stair again…”");
   assert.equal(resolved.resolved, true);
-  assert.equal(resolved.statusLabel, "Resolved", "saved threads carry no resolver name or time");
+  assert.equal(resolved.statusLabel, "Resolved by Unknown author");
   assert.equal(resolved.resolveLabel, "Reopen");
   // Resolve and reopen are system lines in the order they happened (r36 cmResolve).
-  assert.deepEqual(resolved.entries, [{system: false, body: "Settled"}, {system: true, body: "Resolved."},
-    {system: true, body: "Reopened."}, {system: false, body: "Later"}, {system: true, body: "Resolved."}]);
+  assert.deepEqual(resolved.entries, [unattributed("Settled"), unattributed("Resolved.", true),
+    unattributed("Reopened.", true), unattributed("Later"), unattributed("Resolved.", true)]);
   assert.equal(discussionView(raw, head, "empty-row").context, "Empty row");
   // History that does not account for every message falls back to the messages alone.
   const odd = {...raw, threads: [{...text, history: [{kind: "create", actorId: "x"}]}]};
-  assert.deepEqual(discussionView(odd, head, "text").entries, [{system: false, body: "First"}, {system: false, body: "Second @someone"}]);
+  assert.deepEqual(discussionView(odd, head, "text").entries, [unattributed("First"), unattributed("Second @someone")]);
   assert.deepEqual(raw, original);
   assert.doesNotMatch(JSON.stringify(discussionView(raw, head, "text")), /actor/);
 });
 
 function attributedThread() {
+  const at = minute => new Date(2026, 11, 15, 9, minute).toISOString();
   return {...done, messages: [
-    {...msg("a1", "Same"), actorId: "opaque", authorLabel: "  @one  ", timeLabel: "Tue 09:02"},
-    {...msg("a2", "Same"), actorId: "opaque", authorLabel: "@two", timeLabel: null},
+    {...msg("a1", "Same"), actorId: "opaque", authorLabel: "  dana  ", timeLabel: "Tue 09:02"},
+    {...msg("a2", "Same"), actorId: "opaque", authorLabel: "Jonah", timeLabel: null},
     {...msg("a3", "Same"), authorLabel: 17, timeLabel: " Thu 09:10 "},
-    {...msg("a4", "Same"), authorLabel: " \t ", timeLabel: {}},
+    {...msg("a4", "Same"), authorLabel: "actor-a4", timeLabel: {}},
   ], history: [
-    {kind: "create", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label", authorLabel: "Not a message", timeLabel: "Never"},
-    {kind: "reopen", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"},
-    {kind: "reply", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label"},
+    {kind: "create", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label", authorLabel: "dana", actedAt: at(10)},
+    {kind: "reopen", actorId: "not-a-label", actedAt: at(15)}, {kind: "reply", actorId: "not-a-label"},
+    {kind: "reply", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"},
+    {kind: "resolve", actorId: "not-a-label", authorLabel: "mira", actedAt: at(20)},
   ]};
 }
 
-test("Z58 keeps optional attribution on the exact message, including history fallback", () => {
+test("Z58 keeps optional attribution on the exact message, including history fallback", t => {
+  t.mock.timers.enable({apis: ["Date"], now: new Date(2026, 11, 15, 9, 20)});
   const thread = attributedThread();
   const view = {...raw, threads: [thread, text]};
   const before = structuredClone(view);
   const people = [
-    {system: false, body: "Same", authorLabel: "@one", timeLabel: "Tue 09:02"},
-    {system: false, body: "Same", authorLabel: "@two"},
-    {system: false, body: "Same", timeLabel: "Thu 09:10"},
-    {system: false, body: "Same"},
+    {system: false, body: "Same", authorLabel: "@dana", timeLabel: "Tue 09:02"},
+    {system: false, body: "Same", authorLabel: "@Jonah"},
+    {...unattributed("Same"), timeLabel: "Thu 09:10"},
+    unattributed("Same"),
   ];
-  assert.deepEqual(discussionView(view, head, "done").entries, [people[0], {system: true, body: "Resolved."},
-    {system: true, body: "Reopened."}, ...people.slice(1), {system: true, body: "Resolved."}]);
+  assert.deepEqual(discussionView(view, head, "done").entries, [
+    people[0], {system: true, body: "Resolved.", authorLabel: "@dana", timeLabel: "Tue 09:10"},
+    {...unattributed("Reopened.", true), timeLabel: "Tue 09:15"}, ...people.slice(1),
+    {system: true, body: "Resolved.", authorLabel: "@mira", timeLabel: "Just now"},
+  ]);
   assert.deepEqual(discussionView(view, head, "text").entries, discussionView(raw, head, "text").entries);
   for (const history of [undefined, thread.history.slice(0, 3), [...thread.history, {kind: "reply", actorId: "extra"}]]) {
     assert.deepEqual(discussionView({...view, threads: [{...thread, history}]}, head, "done").entries, people);
@@ -263,13 +310,19 @@ test("Z58 recognizes a committed reply by message ID after a 409 without sending
 });
 
 test("Z58 leaves a failed reply in place when the readback cannot safely refresh its discussion", async () => {
-  for (const view of [raw, null, {...raw, commentRevision: 10, documentRevision: 5},
+  for (const view of [raw, null, {...raw, commentRevision: 10, documentRevision: 3},
     {...raw, commentRevision: 10, threads: [done]}]) {
     const {posts, result} = await conflictingReply(view);
     assert.equal(posts.length, 1);
     assert.equal(result.posted, false);
     assert.equal(result.view, undefined, "keep the original composer available");
   }
+});
+
+test("Z58 sends a reply once more after a newer script save, which a reply does not depend on (#1075)", async () => {
+  const {posts} = await conflictingReply({...raw, commentRevision: 10, documentRevision: 5});
+  assert.deepEqual(posts.map(post => post.expectedCommentRevision), [9, 10]);
+  assert.equal(new Set(posts.map(post => post.clientMutationId)).size, 1);
 });
 
 for (const [reason, readback] of [
@@ -336,6 +389,22 @@ const doc = {createTextNode: text => ({textContent: text}), createElementNS: (_n
 const words = root => walk(root).filter(n => !n.tag).map(n => n.textContent);
 const find = (root, attr) => walk(root).filter(n => n.attrs && attr in n.attrs);
 
+test("Z58 renders the saved reattachment events in order with optional metadata and truthful legacy wording", () => {
+  const history = [
+    {kind: "create"}, {kind: "reattach", actorId: "opaque-user"},
+    {kind: "reply"}, {kind: "reattach", targetLabel: "“Removed card”", authorLabel: "Dana"},
+    {kind: "reattach_history"}, {kind: "reattach_history"},
+  ];
+  const view = discussionView({...raw, threads: [{...text, history}]}, head, "text");
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const panel = renderDiscussion(doc, viewport, view, "");
+    const timeline = find(panel, "data-cmt-msgs")[0];
+    assert.deepEqual(timeline.children.map(words), [
+      ["Unknown author", "First"], ["Reattached."], ["Unknown author", "Second @someone"], ["@Dana", "Reattached to “Removed card”."],
+    ]);
+  }
+});
+
 test("Z58 renders the lifted parts with real data at both sizes", () => {
   for (const viewport of ["1280x800", "1024x768"]) {
     const open = renderDiscussion(doc, viewport, discussionView(raw, head, "text"), "");
@@ -343,7 +412,8 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
     assert.equal(open.attrs["data-df-variant"], viewport);
     assert.equal(open.attrs["aria-label"], "Discussion · Words in “Saved words here”");
     assert.equal(open.attrs["data-cmt-panel"], "text");
-    assert.deepEqual(words(open), ["‹ All comments", "Words in “Saved words here”", "“Saved”", "First", "Second @someone",
+    assert.deepEqual(words(open), ["‹ All comments", "Words in “Saved words here”", "“Saved”",
+      "Unknown author", "First", "Unknown author", "Second @someone",
       "Post", "Resolve", "⌘↵ posts · Esc closes and keeps your draft"]);
     assert.equal(find(open, "data-cmt-discard").length, 0);
     assert.equal(find(open, "data-cmt-post")[0].attrs["aria-disabled"], "true");
@@ -359,9 +429,12 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
 
     const resolved = renderDiscussion(doc, viewport, discussionView(raw, head, "done"), "");
     assert.equal(resolved.attrs["data-df-lift"], "z58-panel-resolved");
-    assert.deepEqual(find(resolved, "data-cmt-status").map(n => [n.attrs["data-cmt-status"], words(n)[0]]), [["res", "Resolved"]]);
+    assert.deepEqual(find(resolved, "data-cmt-status").map(n => [n.attrs["data-cmt-status"], words(n)[0]]),
+      [["res", "Resolved by Unknown author"]]);
     const system = walk(resolved).filter(n => n.attrs?.["data-df-lift"] === "z58-message-system");
-    assert.deepEqual(system.map(n => words(n)), [["Resolved."], ["Reopened."], ["Resolved."]]);
+    assert.deepEqual(system.map(n => words(n)), [
+      ["Unknown author", "Resolved."], ["Unknown author", "Reopened."], ["Unknown author", "Resolved."],
+    ]);
     assert.deepEqual(find(resolved, "data-cmt-resolve").map(n => words(n)[0]), ["Reopen"]);
     // Resolving and reopening are not wired yet: as designed, with the note on hover or focus.
     assert.ok(find(resolved, "data-cmt-resolve").every(n => "data-z58-unwired" in n.attrs));
@@ -374,9 +447,10 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
   }
 });
 
-test("Z58 renders only supplied person metadata in the lifted slots at both sizes", () => {
+test("Z58 renders saved attribution, status times and the last resolver in the lifted slots at both sizes", t => {
+  t.mock.timers.enable({apis: ["Date"], now: new Date(2026, 11, 15, 9, 20)});
   const thread = attributedThread();
-  thread.messages[0].authorLabel = "<img src=x onerror=alert(1)>";
+  thread.messages[1].authorLabel = "<img src=x onerror=alert(1)>";
   for (const viewport of ["1280x800", "1024x768"]) {
     for (const [resolved, draft] of [[false, ""], [false, "A reply"], [true, ""]]) {
       const saved = {...thread, resolved, history: resolved ? thread.history : thread.history.slice(0, -1)};
@@ -385,15 +459,17 @@ test("Z58 renders only supplied person metadata in the lifted slots at both size
       view.entries.push({system: false, body: "Same"});
       const root = renderDiscussion(doc, viewport, view, draft);
       const people = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-person");
-      assert.deepEqual(people.map(words), [["<img src=x onerror=alert(1)>", "Tue 09:02", "Same"],
-        ["@two", "Same"], ["Thu 09:10", "Same"], ["Same"], ["Same"]]);
+      assert.deepEqual(people.map(words), [["@dana", "Tue 09:02", "Same"],
+        ["@<img src=x onerror=alert(1)>", "Same"], ["Unknown author", "Thu 09:10", "Same"], ["Unknown author", "Same"], ["Same"]]);
       assert.deepEqual(people.map(n => n.children.map(child => child.attrs["data-df-node"])),
-        [["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.1"], ["0.1"]]);
+        [["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.1"]]);
       assert.deepEqual(people.slice(0, 3).map(n => n.children[0].children.map(child => child.attrs["data-df-node"])),
-        [["0.0.0", "0.0.1"], ["0.0.0"], ["0.0.1"]]);
+        [["0.0.0", "0.0.1"], ["0.0.0"], ["0.0.0", "0.0.1"]]);
       assert.ok(!walk(root).some(n => n.tag === "img" || Object.keys(n.attrs ?? {}).some(key => /^on/u.test(key))));
       const system = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-system");
-      assert.deepEqual(system.map(words), resolved ? [["Resolved."], ["Reopened."], ["Resolved."]] : [["Resolved."], ["Reopened."]]);
+      const before = [["@dana", "Tue 09:10", "Resolved."], ["Unknown author", "Tue 09:15", "Reopened."]];
+      assert.deepEqual(system.map(words), resolved ? [...before, ["@mira", "Just now", "Resolved."]] : before);
+      assert.deepEqual(find(root, "data-cmt-status").map(words), resolved ? [["Resolved by @mira · Just now"]] : []);
     }
   }
 });
@@ -405,13 +481,13 @@ test("Z58 renders card, gap and orphan context without inventing saved content",
     const gap = renderDiscussion(doc, viewport, discussionView(raw, head, "gap"));
     assert.ok(words(gap).includes("End of “Saved words here”"));
     assert.ok(words(gap).includes("Start of “When the harbor bell sounded…”"));
-    const orphan = renderDiscussion(doc, viewport, discussionView(raw, head, "edited"), "Draft");
+    const orphan = renderDiscussion(doc, viewport, discussionView(raw, head, "edited"), "Draft", {canReattach:true});
     assert.deepEqual(find(orphan, "data-cmt-status").map(n => words(n)[0]), ["Orphaned"]);
     assert.ok(words(orphan).includes("Saved context"));
     assert.ok(words(orphan).includes("“Gone”"));
     assert.ok(words(orphan).includes("Not attached to the script"));
     assert.ok(words(orphan).includes("The selected words were edited, so the discussion isn’t attached to anything."));
-    assert.ok(find(orphan, "data-cmt-act").every(n => n.hasAttribute("data-z58-unwired")));
+    assert.deepEqual(find(orphan, "data-cmt-act").map(n => n.hasAttribute("data-z58-unwired")), [false, false]);
     assert.deepEqual(find(orphan, "data-cmt-act").map(n => n.getAttribute("data-cmt-act")), ["show-row", "reattach"]);
     assert.equal(find(orphan, "data-cmt-composer")[0].value, "Draft");
     const deleted = renderDiscussion(doc, viewport, discussionView(raw, head, "deleted"));
@@ -471,5 +547,38 @@ test("Z58 paints only a validated image data URL in attached card context", () =
     for (const id of ["text", "gap", "edited", "deleted"]) {
       assert.equal(paintDiscussionPicture(doc, renderDiscussion(doc, viewport, discussionView(raw, head, id)), image), false);
     }
+  }
+});
+
+test("reattach freezes the old CAS and selected evidence, refuses waiting, changed and cancelled intents", () => {
+  const intent = beginReattach(raw, head, "edited");
+  assert.ok(intent);
+  const anchor = {kind:"text",blockId:"r1",startTokenId:"w1",endTokenId:"w1"};
+  const capture = {projectId,documentRevision:4,liveSequence:7,anchor,
+    liveText:{quote:"Saved",startRelative:"abc",endRelative:"def",characterDigest:"a".repeat(64)}};
+  const request = reattachRequest(intent, raw, head, capture, () => "repair");
+  assert.deepEqual(request.operation.anchorCapture, capture);
+  assert.equal(request.expectedCommentRevision, 9);
+  capture.liveText.quote = "modified";
+  assert.equal(request.operation.anchorCapture.liveText.quote, "Saved");
+  assert.equal(reattachRequest(null, raw, head, capture), null);
+  assert.equal(reattachRequest(intent, {...raw,waiting:true}, head, capture), null);
+  assert.equal(reattachRequest(intent, {...raw,commentRevision:10}, head, capture), null);
+  assert.equal(beginReattach(raw, head, "deleted"), null);
+  assert.equal(beginReattach(raw, head, "text"), null);
+  const card = reattachCards(head)[0];
+  assert.deepEqual(card.anchor, {kind:"card",blockId:"r1",cardId:"card1"});
+  const cardIntent = {...intent, mode:"card"};
+  const cardCapture = {projectId,documentRevision:4,liveSequence:7,anchor:card.anchor};
+  assert.deepEqual(reattachRequest(cardIntent, raw, head, cardCapture, () => "repair").operation.anchor, card.anchor);
+  assert.equal(reattachRequest(cardIntent, raw, head, {...cardCapture,anchor:{...card.anchor,cardId:"p1"}}), null);
+  for (const viewport of ["1280x800","1024x768"]) {
+    const root = renderDiscussion(doc, viewport, discussionView(raw,head,"edited"), "kept",
+      {canReattach:true,reattach:{...cardIntent,capture:cardCapture,preview:card.label},cards:[card]});
+    assert.equal(find(root,"data-cmt-reat").length,1);
+    assert.equal(find(root,"data-cmt-reat-opt").length,1);
+    assert.ok(words(root).includes("Selected: " + card.label));
+    assert.equal(find(root,"data-cmt-act").find(n=>n.getAttribute("data-cmt-act")==="attach").getAttribute("aria-disabled"),"false");
+    assert.equal(find(renderDiscussion(doc,viewport,discussionView(raw,head,"edited"),"",{canReattach:false}),"data-cmt-reat").length,0);
   }
 });

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -29,7 +30,8 @@ from .generated.contracts.script_document_v2_schema import NarrationBlockV2
 from .narration.cache import CacheError
 from .narration.compiler_dependencies_v2 import narration_v2_dependency_from_asset
 from .narration.models import NarrationAudioAsset, sha256_bytes
-from .narration.service import NarrationService
+from .narration.provider import SpeechProviderError
+from .narration.service import BlockPlan, NarrationService
 from .narration.speech_gaps import detect_speech_gaps
 from .narration.stage_directions import is_direction_only
 
@@ -44,21 +46,93 @@ class NarrationAuthorization:
     max_estimated_usd: float = 0.0
 
 
+@dataclass(frozen=True)
+class NarrationEstimate:
+    profile_id: str
+    uncached_block_ids: tuple[str, ...]
+    reused_rows: int
+    estimated_cost_usd: float
+
+
 class NarrationStagePort:
     def __init__(
         self,
         service: NarrationService,
         authorization: NarrationAuthorization | None = None,
+        *,
+        additional_voices: tuple[NarrationService, ...] = (),
     ) -> None:
         self.service = service
         self.authorization = authorization or NarrationAuthorization()
+        self.additional_voices = additional_voices
+
+    def _service_for(self, settings: Mapping[str, Any]) -> NarrationService:
+        # Older settings and snapshots use the host's existing service (Arthur
+        # by default). Only the host may supply services for saved profile IDs.
+        if "narratorVoice" not in settings:
+            return self.service
+        voice = settings["narratorVoice"]
+        if not isinstance(voice, dict) or not isinstance(voice.get("profileId"), str):
+            raise BuildJobError("invalid frozen narrator voice")
+        for service in (self.service, *self.additional_voices):
+            if service.config.profile.profile_id == voice["profileId"]:
+                # The pipeline pins one adapter version and packages audio
+                # from the primary service's cache.
+                if (
+                    service.provider.adapter_version
+                    != self.service.provider.adapter_version
+                    or service.cache.root != self.service.cache.root
+                ):
+                    break
+                return service
+        raise NeedsAction("project narrator voice is unavailable on this build host")
+
+    def _frozen_service(self, snapshot: FrozenBuildSnapshot) -> NarrationService:
+        if "settings" not in snapshot.inputs:
+            return self.service
+        try:
+            settings = json.loads(snapshot.file("settings").read_bytes())
+        except (OSError, ValueError) as error:
+            raise BuildJobError("could not read frozen narration settings") from error
+        if not isinstance(settings, dict):
+            raise BuildJobError("invalid frozen narration settings")
+        return self._service_for(settings)
+
+    @staticmethod
+    def _estimate_plans(
+        service: NarrationService, plans: list[BlockPlan]
+    ) -> NarrationEstimate:
+        missing = [plan for plan in plans if not plan.cached]
+        return NarrationEstimate(
+            profile_id=service.config.profile.profile_id,
+            uncached_block_ids=tuple(plan.block_id for plan in missing),
+            reused_rows=len(plans) - len(missing),
+            estimated_cost_usd=sum((plan.estimated_cost_usd for plan in missing), 0.0),
+        )
+
+    def estimate(
+        self, document: Mapping[str, Any], settings: Mapping[str, Any]
+    ) -> NarrationEstimate:
+        """Price a candidate build on this host without starting it or voicing it."""
+        service = self._service_for(settings)
+        plans = [service.plan_block(block) for block in self._spoken_rows(document)]
+        return self._estimate_plans(service, plans)
 
     @staticmethod
     def _block_rows(snapshot: FrozenBuildSnapshot) -> list[dict[str, Any]]:
         try:
             document = json.loads(snapshot.file("document").read_bytes())
+        except (OSError, ValueError) as error:
+            raise BuildJobError("could not read frozen narration script") from error
+        if not isinstance(document, dict):
+            raise BuildJobError("frozen script lacks v2 narration blocks")
+        return NarrationStagePort._spoken_rows(document)
+
+    @staticmethod
+    def _spoken_rows(document: Mapping[str, Any]) -> list[dict[str, Any]]:
+        try:
             blocks = document["activeDraft"]["blocks"]
-        except (ValueError, KeyError, TypeError) as error:
+        except (KeyError, TypeError) as error:
             raise BuildJobError("frozen script lacks v2 narration blocks") from error
         if not isinstance(blocks, list):
             raise BuildJobError("invalid frozen narration block list")
@@ -88,7 +162,11 @@ class NarrationStagePort:
         )
 
     def _check_assets(
-        self, context: StageContext, snapshot: FrozenBuildSnapshot, raw: bytes
+        self,
+        context: StageContext,
+        snapshot: FrozenBuildSnapshot,
+        raw: bytes,
+        service: NarrationService,
     ) -> list[NarrationTokenTimingMapV2]:
         try:
             data = json.loads(raw)
@@ -116,10 +194,10 @@ class NarrationStagePort:
                     raise ValueError("unexpected narration asset pin")
                 if row["blockId"] != block["id"]:
                     raise ValueError("frozen narration block differs")
-                plan = self.service.plan_block(block)
+                plan = service.plan_block(block)
                 if plan.request_hash != row["requestHash"]:
                     raise ValueError("voice/text request changed")
-                cached = self.service.cache.read(
+                cached = service.cache.read(
                     "assets", f"{row['blockId']}/{row['assetId']}", "asset.json"
                 )
                 if (
@@ -162,11 +240,14 @@ class NarrationStagePort:
             and compiler.get("version") == "compiler/v2-speech-cuts"
         )
 
-    def _speech_gaps(self, raw: bytes, maps: list[NarrationTokenTimingMapV2]) -> bytes:
+    @staticmethod
+    def _speech_gaps(
+        raw: bytes, maps: list[NarrationTokenTimingMapV2], service: NarrationService
+    ) -> bytes:
         assets = json.loads(raw)["assets"]
         result = []
         for row, timing in zip(assets, maps, strict=True):
-            cached = self.service.cache.read(
+            cached = service.cache.read(
                 "assets", f"{row['blockId']}/{row['assetId']}", "asset.json"
             )
             if cached is None or "narration.wav" not in cached.files:
@@ -177,7 +258,10 @@ class NarrationStagePort:
         return canonical_json(result)
 
     def _recover_ready_cache(
-        self, context: StageContext, snapshot: FrozenBuildSnapshot
+        self,
+        context: StageContext,
+        snapshot: FrozenBuildSnapshot,
+        service: NarrationService,
     ) -> tuple[bytes, bytes] | None:
         """Rebuild only lost *local* proofs from independently ready cache assets.
 
@@ -187,8 +271,8 @@ class NarrationStagePort:
         rows: list[dict[str, Any]] = []
         maps: list[NarrationTokenTimingMapV2] = []
         for block in self._block_rows(snapshot):
-            plan = self.service.plan_block(block)
-            directory = self.service.cache.root / "assets" / block["id"]
+            plan = service.plan_block(block)
+            directory = service.cache.root / "assets" / block["id"]
             if not directory.exists():
                 return None
             if directory.is_symlink() or not directory.is_dir():
@@ -203,7 +287,7 @@ class NarrationStagePort:
                 ):
                     raise UncertainResult("untrusted narration cache entry")
                 try:
-                    cached = self.service.cache.read(
+                    cached = service.cache.read(
                         "assets", f"{block['id']}/{candidate.name}", "asset.json"
                     )
                     if cached is None:
@@ -216,11 +300,9 @@ class NarrationStagePort:
                         asset.request_hash != plan.request_hash
                         or asset.block_id != block["id"]
                         or asset.block_revision
-                        != self.service._request(block).block_revision
-                        or asset.normalization_profile
-                        != self.service.normalizer.profile_id
-                        or asset.tool_fingerprint
-                        != self.service.normalizer.tool_fingerprint
+                        != service._request(block).block_revision
+                        or asset.normalization_profile != service.normalizer.profile_id
+                        or asset.tool_fingerprint != service.normalizer.tool_fingerprint
                     ):
                         continue
                     if (
@@ -271,6 +353,7 @@ class NarrationStagePort:
     ) -> Inspection:
         if context.stage != "generating_speech":
             raise BuildJobError("wrong narration stage")
+        service = self._frozen_service(snapshot)
         intent, record, maps_file = self._paths(context, snapshot)
         if intent.exists():
             expected_intent = canonical_json(
@@ -279,7 +362,7 @@ class NarrationStagePort:
                     "stageKey": context.stage_key,
                     "snapshotSha256": snapshot.sha256,
                     "requests": [
-                        self.service.plan_block(block).request_hash
+                        service.plan_block(block).request_hash
                         for block in self._block_rows(snapshot)
                     ],
                 }
@@ -289,7 +372,7 @@ class NarrationStagePort:
             if not record.exists() or not maps_file.exists():
                 # This may be a lost response after the provider completed and
                 # cached its ready output. Never initiate provider work here.
-                recovered = self._recover_ready_cache(context, snapshot)
+                recovered = self._recover_ready_cache(context, snapshot, service)
                 if recovered is not None:
                     context.renew_lease()
                     published_record, published_maps = recovered
@@ -308,7 +391,7 @@ class NarrationStagePort:
                 return Inspection(
                     EffectState.UNCERTAIN, reason="partial narration artifact"
                 )
-            rows = self._check_assets(context, snapshot, record.read_bytes())
+            rows = self._check_assets(context, snapshot, record.read_bytes(), service)
             if maps_file.read_bytes() != canonical_json(rows):
                 return Inspection(
                     EffectState.UNCERTAIN,
@@ -317,7 +400,7 @@ class NarrationStagePort:
             outputs = {"assets": record, "timingMaps": maps_file}
             if self._speech_cuts_enabled(snapshot):
                 gaps_file = maps_file.parent / "speech-gaps.json"
-                expected = self._speech_gaps(record.read_bytes(), rows)
+                expected = self._speech_gaps(record.read_bytes(), rows, service)
                 if gaps_file.is_symlink():
                     raise UncertainResult("quiet-gap evidence is not a regular file")
                 if not gaps_file.exists():
@@ -332,7 +415,7 @@ class NarrationStagePort:
                 EffectState.VERIFIED,
                 StageEvidence(
                     adapter_id="narration-v2",
-                    adapter_version=self.service.provider.adapter_version,
+                    adapter_version=service.provider.adapter_version,
                     inputs={"document": snapshot.file("document")},
                     outputs=outputs,
                 ),
@@ -347,16 +430,18 @@ class NarrationStagePort:
     def execute(self, context: StageContext, snapshot: FrozenBuildSnapshot) -> None:
         intent, record, maps_file = self._paths(context, snapshot)
         blocks = self._block_rows(snapshot)
-        plans = [self.service.plan_block(block) for block in blocks]
-        cost = sum(plan.estimated_cost_usd for plan in plans if not plan.cached)
+        service = self._frozen_service(snapshot)
+        plans = [service.plan_block(block) for block in blocks]
         if any(not plan.cached for plan in plans):
+            estimate = self._estimate_plans(service, plans)
             permit = self.authorization
             if (
-                not permit.allow_uncached_provider
+                service is not self.service
+                or not permit.allow_uncached_provider
                 or permit.authorized_project != snapshot.project_id
                 or permit.authorized_snapshot != snapshot.snapshot_id
-                or not self.service.config.data_policy_attestation
-                or cost > permit.max_estimated_usd
+                or not service.config.data_policy_attestation
+                or estimate.estimated_cost_usd > permit.max_estimated_usd
             ):
                 raise NeedsAction(
                     "uncached narration needs explicit project/snapshot provider, "
@@ -378,13 +463,18 @@ class NarrationStagePort:
         maps: list[NarrationTokenTimingMapV2] = []
         for block, plan in zip(blocks, plans, strict=True):
             context.renew_lease()
-            asset = self.service.process_block(block)
+            no_provider = (
+                SpeechProviderError("planned narration cache entry is missing")
+                if plan.cached
+                else None
+            )
+            asset = service.process_block(block, _provider_error=no_provider)
             if asset.status != "ready" or asset.request_hash != plan.request_hash:
                 raise NeedsAction(
                     f"narration {block['id']} failed; "
                     "placeholder cannot satisfy a real build"
                 )
-            cached = self.service.cache.read(
+            cached = service.cache.read(
                 "assets", f"{asset.block_id}/{asset.asset_id}", "asset.json"
             )
             if cached is None or "timing.json" not in cached.files:

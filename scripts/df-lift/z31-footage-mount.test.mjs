@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { URL } from "node:url";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
-import { createFootageCard, footageTemplate, mountFootage } from "../../packages/project-service-host/browser/next/z31-footage.js";
+import { createFootageCard, footageTemplate, mountFootage, jumpToFootageUse } from "../../packages/project-service-host/browser/next/z31-footage.js";
 import region from "../../packages/project-service-host/browser/next/81-z31-footage.region.js";
 import { cardCommentCount } from "../../packages/project-service-host/browser/comments-panel.js";
 
@@ -17,6 +19,7 @@ class Node {
     this.children.splice(this.children.indexOf(reference), 0, node);
   }
   remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = undefined; } }
+  closest(selector) { return this.hasAttribute(selector.slice(1,-1)) ? this : this.parent?.closest(selector) ?? null; }
   querySelectorAll(selector) {
     return this.children.flatMap(child => [
       ...(selector.startsWith("[") ? child.hasAttribute(selector.slice(1,-1)) : child.tag === selector ? true : false) ? [child] : [],
@@ -26,7 +29,8 @@ class Node {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
 }
-const dom = { createElementNS: (_, tag) => new Node(tag),
+const listeners = new Map();
+const dom = { addEventListener(name, fn) { listeners.set(name, fn); }, removeEventListener(name) { listeners.delete(name); }, createElementNS: (_, tag) => new Node(tag),
   createTextNode: text => Object.assign(new Node("#text"), { text }) };
 const p = id => ({ kind: "visual", pictureKind: "clip", payloadId: id, displayName: "<saved> & literal",
   source: { kind: "media_reference", mediaReferenceId: "m" }, audioPolicy: "mute",
@@ -68,7 +72,7 @@ function assertChrome(node, placement, kind, count, role) {
   const more = node.querySelector("[data-vmore]");
   if (hasMarker) {
     assert.equal(marker.tag, "button");
-    assert.equal(marker.getAttribute("data-cmt-marker"), placement);
+    assert.equal(marker.getAttribute("data-cmt-marker"), standalone ? node.getAttribute("data-z31-payload") : placement);
     assert.equal(marker.textContent, "❝ " + count);
     assert.equal(marker.getAttribute("aria-label"), "Visual · <saved> & literal. " + count +
       (count === 1 ? " comment." : " comments.") + " Opens in the Comments sidebar.");
@@ -80,9 +84,9 @@ function assertChrome(node, placement, kind, count, role) {
     "0.0.0", ...(!standalone ? ["0.0.1"] : []),
     ...(hasMarker ? ["marker"] : []),
     standalone && !hasMarker ? "0.0.1" : "0.0.2",
-    ...(role === "viewer" ? [] : [standalone && !hasMarker ? "0.0.2" : "0.0.3"]),
+    ...(!["producer", "editor"].includes(role) ? [] : [standalone && !hasMarker ? "0.0.2" : "0.0.3"]),
   ]);
-  if (role === "viewer") assert.equal(more, null);
+  if (!["producer", "editor"].includes(role)) assert.equal(more, null);
   else {
     assert.equal(header.children.at(-1), more);
     assert.equal(more.getAttribute("data-vmore"), placement);
@@ -91,7 +95,7 @@ function assertChrome(node, placement, kind, count, role) {
     assert.equal(more.textContent, "⋯");
   }
   const buttons = node.querySelectorAll("button");
-  assert.equal(buttons.length, Number(role !== "viewer") + Number(hasMarker));
+  assert.equal(buttons.length, Number(["producer", "editor"].includes(role)) + Number(hasMarker));
   assert.ok(buttons.every(b => b.hasAttribute("data-z31-unwired") &&
     !b.hasAttribute("aria-disabled") && b.getAttribute("type") === "button"));
 }
@@ -100,7 +104,7 @@ test("all six lifted templates bind real text and inert chrome at both sizes", (
   const cards = footageOccurrences(fixture(true).saved);
   assert.deepEqual(cards.map(card => card.kind), ["primary", "overlay", "unattached", "visual_only"]);
   for (const size of ["1280x800", "1024x768"]) {
-    for (const role of ["producer", "viewer"]) {
+    for (const role of ["producer", "editor", "viewer", "researcher", "unknown", undefined]) {
       for (const original of cards) {
         for (const commentCount of [0, 1, 2, 3]) {
           const card = { ...original, commentCount };
@@ -181,7 +185,6 @@ test("region reads only authorized exact-head card thread counts and loads the m
   assert.equal(reads, 1);
   assert.deepEqual(region.styleStates(context).map(t => t.name), ["z31-footage-narrated", "z31-footage-wordless-comment"]);
   const disposals = [];
-  Object.assign(dom, { addEventListener() {}, removeEventListener() {} });
   region.mount({ ...context, requireSlot: () => root, viewport: () => "1280x800", defer: f => disposals.push(f), onResize() {} });
   const marker = mounts[1].right.querySelector("[data-cmt-marker]");
   assert.equal(marker.textContent, "❝ 2");
@@ -214,9 +217,8 @@ test("region reads only authorized exact-head card thread counts and loads the m
 });
 
 test("authorized receipt mounts exact primary, waiting and standalone markers at both sizes", async () => {
-  Object.assign(dom, { addEventListener() {}, removeEventListener() {} });
   for (const count of [0, 1, 2, 3]) {
-    for (const role of ["producer", "viewer"]) {
+    for (const role of ["producer", "editor", "viewer", "researcher", "unknown", undefined]) {
       for (const size of ["1280x800", "1024x768"]) {
         const { root, saved, mounts } = fixture(true);
         const head = { projectId: "project", revision: 4, document: saved };
@@ -240,7 +242,7 @@ test("authorized receipt mounts exact primary, waiting and standalone markers at
           assert.equal(path, "/authoring/projects/project/comments");
           return { ok: true, json: async () => reply };
         }, new Map());
-        const prefix = role === "viewer" ? "z31-footage-viewer-" : "z31-footage-";
+        const prefix = !["producer", "editor"].includes(role) ? "z31-footage-viewer-" : "z31-footage-";
         const mountAndCheck = (primary, waiting, standalone) => {
           assert.deepEqual(region.styleStates(ctx).map(t => t.name), [
             prefix + "narrated", prefix + (standalone ? "wordless-comment" : "wordless"),
@@ -385,4 +387,63 @@ test("exact saved receipt projects supported anchors independently of repeated R
   await region.read(ctx, () => { localReads++; }, new Map());
   assert.equal(localReads, 0);
   assert.equal(ctx.savedProject.footageCommentCounts, null);
+});
+
+
+test("unresolved primary Research footage has the shared hover/focus control, waiting and Viewer do not", () => {
+  const saved = JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")).document;
+  const row = saved.activeDraft.blocks[0], [parent] = row.primaryVisualSequence.slots;
+  parent.payload = { ...parent.payload, pictureKind: "unresolved_visual", source: { kind: "unresolved_visual" },
+    researchClip: { researchProjectId: "research", clipId: "clip" } };
+  saved.activeDraft.blocks = [row];
+  const root = Object.assign(new Node("div"), { id: "z20-script" });
+  const block = new Node("div", { "data-z20-block": row.id, "data-z20-kind": "row", "data-z20-row-kind": "narration", "data-rowband": row.id });
+  const left = new Node("div", { "data-z20-mount": "left", "data-leftcell": row.id });
+  const right = new Node("div", { "data-z20-mount": "right", "data-rowid": row.id });
+  right.append(new Node("div", { "data-rowstrip": row.id })); block.append(left, right); root.append(block);
+  const mounted = mountFootage(root, saved, "1280x800", "producer");
+  const card = root.querySelectorAll("[data-z31-footage]").find(node => node.getAttribute("data-z31-placement") === parent.id);
+  const header = card.children[0], menu = header.querySelector("[data-vmore]");
+  listeners.get("pointerover")({ target: header, type: "pointerover" });
+  const button = card.querySelector("[data-reselect]");
+  assert.equal(button.getAttribute("data-reselect"), parent.id);
+  assert.equal(button.getAttribute("aria-label"), "Reselect the words this footage covers in “alpha beta gamma”");
+  assert.equal(card.children[0], header);
+  assert.equal(header.querySelector("[data-vmore]"), menu);
+  assert.equal(card.children[1], button);
+  mounted.resize("1024x768");
+  assert.equal(button.getAttribute("data-df-variant"), "1024x768");
+  mounted.dispose();
+  assert.equal(listeners.size, 0);
+  const viewer = mountFootage(root, saved, "1280x800", "viewer");
+  assert.equal(root.querySelector("[data-reselect]"), null);
+  assert.equal(listeners.size, 0);
+  viewer.dispose();
+});
+
+test("Library jump resolves exact saved occurrence and falls back to the actual audio row", () => {
+  const projectId = "aaaaaaaa-bbbb-4ccc-8ddd-000000000001", clipId = "aaaaaaaa-bbbb-4ccc-8ddd-000000000002";
+  const pin = { researchProjectId: projectId, clipId, clipVersion: 3 };
+  const { root, saved, mounts } = fixture();
+  saved.activeDraft.blocks[1].researchClip = pin;
+  saved.rowAudioSpans = [{ id: "audio", startRowId: "a", source: { researchClipAudio: { snapshot: pin } } }];
+  const scroller = new Node("div", { "data-scroller": "" });
+  scroller.scrollTop = 0;
+  scroller.getBoundingClientRect = () => ({ top: 10 });
+  scroller.append(root);
+  const card = new Node("div", { "data-z31-footage": "", "data-z31-placement": "b", "data-z31-clip": clipId, "data-z31-clip-version": "3" });
+  mounts[1].right.append(card);
+  const flashed = [];
+  for (const node of [card, ...mounts.map(m => m.block)]) {
+    node.getBoundingClientRect = () => ({ top: 160 });
+    node.animate = () => flashed.push(node);
+  }
+  const timers = { setTimeout: callback => callback() };
+  const base = { projectId, clipId, version: 3, surface: "script" };
+  assert.equal(jumpToFootageUse(root, saved, { ...base, rowId: "b", placementId: "b" }, timers), card);
+  assert.equal(scroller.scrollTop, 60);
+  assert.equal(jumpToFootageUse(root, saved, { ...base, rowId: "a", placementId: "audio" }, timers), mounts[0].block);
+  assert.equal(jumpToFootageUse(root, saved, { ...base, rowId: "b", placementId: "audio" }, timers), null);
+  assert.equal(jumpToFootageUse(root, saved, { ...base, rowId: "b", placementId: "b", version: 2 }, timers), null);
+  assert.deepEqual(flashed, [card, mounts[0].block]);
 });

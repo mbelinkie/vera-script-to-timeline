@@ -1,16 +1,15 @@
+import { sameCommentAnchor } from "./comment-model.js";
+export { sameCommentAnchor } from "./comment-model.js";
+
 // Standalone action controller. The selection and directory ports are supplied
 // by the host; neither quoted text nor a displayed name is an identity.
 export function commentSelectionActions({ canComment, canEdit }, editorActions = []) {
   return [...(canComment ? ["Add comment"] : []), ...(canEdit ? editorActions : [])];
 }
 
-export function sameCommentAnchor(a, b) {
-  return !!a && !!b && Object.keys(a).length === Object.keys(b).length &&
-    Object.keys(a).every(key => a[key] === b[key]);
-}
-
+// Ordinary discussions only; citations and production notes are separate (#1278).
 export function activeDiscussionFor(view, anchor) {
-  return view?.threads.find(thread => !thread.resolved && thread.attachment.status === "attached" &&
+  return view?.threads.find(thread => (thread.type ?? "ordinary") === "ordinary" && !thread.resolved && thread.attachment.status === "attached" &&
     sameCommentAnchor(thread.attachment.anchor, anchor)) ?? null;
 }
 

@@ -1,10 +1,11 @@
+import { createMemberControls, memberCodeNote, roleName } from "./member-controls.js";
+
 const node = (tag, text, props = {}) => Object.assign(document.createElement(tag), { textContent: text, ...props });
-const roles = ["producer", "editor", "viewer"];
-const roleName = (role) => role[0].toUpperCase() + role.slice(1);
 
 /** No identity credential is stored here. Capabilities are display hints only. */
 export function mountAccountPanel({ root, request, onAccess, onSessionEnded, beforeSignOut }) {
-  let mode = "local", csrfToken = "", actorId, projectId, role, membershipVersion, refreshPending;
+  let catalogManaged = false;
+  let mode = "local", csrfToken = "", actorId, projectId, role, membershipVersion, admissionGeneration, refreshPending;
   root.className = "account-panel";
   const status = node("span", "", { role: "status" });
   const member = node("span", "");
@@ -15,21 +16,19 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
   const heading = node("h2", "Manage access");
   heading.id = "account-access-heading";
   dialog.setAttribute("aria-labelledby", heading.id);
-  const note = node("p", "Add an existing member code. A script link grants no access. Research permissions are separate.");
+  const note = node("p", memberCodeNote);
   const feedback = node("p", "", { role: "status" });
   const roster = node("ul", "");
-  const form = node("form", "");
-  const label = node("label", "Member code");
-  const code = node("input", "", { required: true, autocomplete: "off" });
-  code.id = "account-member-code"; label.htmlFor = code.id;
-  code.pattern = "[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
-  const choose = () => {
-    const select = node("select", "");
-    for (const value of roles) select.append(node("option", roleName(value), { value }));
-    return select;
-  };
-  const selected = choose(); selected.value = "viewer"; selected.setAttribute("aria-label", "New member role");
-  form.append(label, code, selected, node("button", "Add member", { type: "submit" }));
+  const { form, code, roleControls } = createMemberControls({ feedback,
+    changeMember: async (id, nextRole) => {
+      if (catalogManaged) throw new Error("Catalog manages members");
+      await request(`/${projectId}/members/${id}`, "PATCH", { role: nextRole });
+    },
+    refresh: async action => {
+      if (action === "change") await refresh();
+      if (action === "add" || role === "producer") await loadMembers();
+    },
+  });
   const close = node("button", "Close", { type: "button" });
   close.onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
@@ -56,6 +55,11 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
         return;
       }
       csrfToken = result.csrfToken; actorId = result.actorId;
+      catalogManaged = result.membershipManagedByCatalog === true;
+      if (catalogManaged) {
+        form.hidden = true;
+        note.textContent = "Project membership is managed in the VERA catalog.";
+      }
       status.textContent = "Signed in";
       member.textContent = `Member code: ${actorId}`;
       logout.hidden = false;
@@ -87,41 +91,20 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
     roster.replaceChildren();
     for (const entry of result.members) {
       const row = node("li", "");
-      const select = choose(); select.value = entry.role;
-      select.setAttribute("aria-label", `Role for ${entry.actorId}`);
-      const save = node("button", "Change role", { type: "button" });
-      const remove = node("button", "Remove", { type: "button" });
-      const change = async (nextRole) => {
-        save.disabled = remove.disabled = true;
-        try {
-          await request(`/${projectId}/members/${entry.actorId}`, "PATCH", { role: nextRole });
-          feedback.textContent = "Access updated.";
-          await refresh();
-          if (role === "producer") await loadMembers();
-        } catch { feedback.textContent = "Access could not be changed. Keep at least one Producer; use a known member code."; }
-        finally { save.disabled = remove.disabled = false; }
-      };
-      save.onclick = () => { void change(select.value); };
-      remove.onclick = () => {
-        if (window.confirm("Remove this member’s access immediately?")) void change(null);
-      };
-      row.append(node("code", entry.actorId), select, save, remove); roster.append(row);
+      if (catalogManaged) {
+        row.append(entry.displayName ? node("span", entry.displayName) : node("code", entry.actorId), node("span", roleName(entry.role)));
+        roster.append(row);
+        continue;
+      }
+      if (entry.displayName) row.append(node("span", entry.displayName));
+      row.append(node("code", entry.actorId), ...roleControls(entry)); roster.append(row);
     }
   }
   manage.onclick = async () => {
     feedback.textContent = "Loading members…";
     dialog.showModal();
-    try { await loadMembers(); feedback.textContent = ""; code.focus(); }
+    try { await loadMembers(); feedback.textContent = ""; if (catalogManaged) close.focus(); else code.focus(); }
     catch { roster.replaceChildren(); feedback.textContent = "Members are unavailable or you no longer have permission."; }
-  };
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    const button = form.querySelector("button"); button.disabled = true;
-    try {
-      await request(`/${projectId}/members/${code.value.trim()}`, "PATCH", { role: selected.value });
-      code.value = ""; feedback.textContent = "Member added."; await loadMembers();
-    } catch { feedback.textContent = "Couldn’t add this member. Ask them for their signed-in member code."; }
-    finally { button.disabled = false; }
   };
   function refresh() {
     if (mode !== "account" || !projectId) return;
@@ -138,12 +121,14 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       // Never let a changed login adopt the previous actor's pending edits.
       if (access.actorId !== actorId) { onSessionEnded(); return; }
       role = access.role;
-      status.textContent = `${roleName(role)}${role === "viewer" ? " · read only" : ""}`;
+      status.textContent = `${roleName(role)}${["viewer", "researcher"].includes(role) ? " · read only" : ""}`;
       manage.hidden = role !== "producer";
       if (manage.hidden && dialog.open) dialog.close();
-      const changed = membershipVersion !== undefined && membershipVersion !== access.membershipVersion;
+      const changed = membershipVersion !== undefined && (membershipVersion !== access.membershipVersion ||
+        admissionGeneration !== access.admissionGeneration);
       membershipVersion = access.membershipVersion;
-      onAccess({ role, actorId, membershipVersion, changed });
+      admissionGeneration = access.admissionGeneration;
+      onAccess({ role, actorId, membershipVersion, ...(admissionGeneration !== undefined && { admissionGeneration }), changed });
       return access;
     } catch (error) {
       if (refreshPending !== pending) return;
@@ -169,10 +154,12 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       return refresh();
     },
     setProject: async (id) => {
-      if (projectId !== id) { membershipVersion = undefined; refreshPending = undefined; }
+      if (projectId !== id) { membershipVersion = undefined; admissionGeneration = undefined; refreshPending = undefined; }
       projectId = id;
       await refresh();
     },
     headers: () => mode === "account" ? { "X-VERA-CSRF": csrfToken } : {},
-    accountMode: () => mode === "account" };
+    accountMode: () => mode === "account",
+    // The VERA catalog owns members and the project's name; Authoring can only show them.
+    catalogManaged: () => catalogManaged };
 }

@@ -4,9 +4,10 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
-import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { assertReceipt, holdCommentRefresh, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { stateHook } from "./z11-row2.measure-state.mjs";
+import { assertFocusRoute } from "./z81-focus-order.mjs";
 
 const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
 const row2Selector = "#next-z11-row2 > [data-topline2]";
@@ -61,11 +62,11 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     counts.comments === null ? "—" : String(counts.comments));
   const commentsLabel = counts.comments === null ? "Comments, count unavailable." : "Comments, " + counts.comments + " active.";
   assert.ok((await row.locator("[data-cmt-view-btn]").getAttribute("aria-label")).startsWith(commentsLabel + " "));
-  // The enrolled Viewer can open Comments; its other tabs stay inert.
+  // The enrolled Viewer can open Comments and read-only Stash.
   for (const [marker, tab] of Object.entries(tabs)) {
     const button = row.locator("[" + marker + "]");
     assert.equal(await button.getAttribute("aria-pressed"), String(tab === openTab(state)));
-    const wired = state === "role-viewer" ? tab === "comments" : tab !== openTab(state);
+    const wired = state === "role-viewer" ? ["comments", "stash"].includes(tab) : tab !== openTab(state);
     assert.equal(await button.getAttribute("data-z11-tab"), wired ? tab : null);
   }
   assert.equal(await row.locator("[data-undo]").count(), state === "role-viewer" ? 0 : 1);
@@ -75,7 +76,8 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     type: button.type, tabIndex: button.tabIndex, tab: button.hasAttribute("data-z11-tab"),
     unwired: button.hasAttribute("data-z11-unwired"),
     disabled: button.getAttribute("aria-disabled"), undo: button.hasAttribute("data-undo"),
-    menu: button.hasAttribute("data-undomenu"), history: button.hasAttribute("data-r32hist-btn"), sort: button.hasAttribute("data-z56-sort"),
+    menu: button.hasAttribute("data-undomenu"), history: button.hasAttribute("data-r32hist-btn"),
+    prompter: button.hasAttribute("data-prompter-btn"), takes: button.hasAttribute("data-takesbtn"), sort: button.hasAttribute("data-z56-sort"),
   })));
   assert.ok(controls.length > 0);
   for (const control of controls) {
@@ -83,8 +85,8 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     assert.equal(control.tabIndex, 0);
     // DF-50: a writable session's Undo and its ▾ menu are wired (neither a tab nor unwired); z50-typing checks them.
     // DF-56: Sort rows is wired too; z56-sorting checks it.
-    assert.notEqual(control.tab, control.unwired || control.undo || control.menu || control.sort || control.history);
-    if (control.history) assert.equal(control.unwired, false);
+    assert.notEqual(control.tab, control.unwired || control.undo || control.menu || control.sort || control.history || control.prompter || control.takes);
+    if (control.history || control.prompter || control.takes) assert.equal(control.unwired, false);
     assert.equal(control.disabled, control.undo ? "true" : null);
   }
   const history = row.locator("button[data-r32hist-btn]");
@@ -138,6 +140,49 @@ async function assertTabs(page, url, frame) {
     assert.equal(new URL(page.url()).searchParams.get("project"), new URL(url).searchParams.get("project"));
     assert.equal(await page.locator(row2Selector + " [" + marker + "]").getAttribute("aria-pressed"), "true");
   }
+  // From the keyboard, focus stays on the tab that was opened, as on r36's single page.
+  for (const [marker, tab] of [["data-stash-btn", "stash"], ["data-foot-btn", "library"]]) {
+    const button = page.locator(row2Selector + " [" + marker + "]");
+    await button.focus();
+    await Promise.all([page.waitForURL((next) => tab === "library" ? !next.searchParams.has("panel") :
+      next.searchParams.get("panel") === tab), page.keyboard.press("Enter")]);
+    await page.locator(frame + '[data-state="ready"]').waitFor();
+    assert.equal(await button.evaluate((element) => element === document.activeElement &&
+      getComputedStyle(element).outlineStyle), "solid", tab + " keeps keyboard focus and its ring");
+  }
+}
+
+// #1982: opening another view never loads the page, and the script stays where the writer left it.
+async function assertInPlace(page, url, frame) {
+  await page.goto(url);
+  await page.locator(frame + '[data-state="ready"]').waitFor();
+  const navigations = [];
+  const onRequest = request => { if (request.isNavigationRequest()) navigations.push(request.url()); };
+  const scroller = page.locator("#next-page-scroller");
+  const top = () => scroller.evaluate(node => node.scrollTop);
+  await scroller.evaluate(node => { node.scrollTop = 3000; });
+  const at = await top();
+  assert.equal(at, 3000, "the seeded script is long enough to scroll");
+  page.on("request", onRequest);
+  try {
+    for (const key of [null, "Enter"]) {
+      const press = async (marker, arrived) => {
+        const button = page.locator(row2Selector + " [" + marker + "]");
+        await (key === null ? button.click() : button.press(key));
+        await page.locator(row2Selector + " " + arrived).waitFor();
+        await page.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+        assert.deepEqual(navigations, [], marker + " made no navigation request");
+      };
+      for (const marker of ["data-stash-btn", "data-cmt-view-btn", "data-foot-btn"]) {
+        await press(marker, "[" + marker + '][aria-pressed="true"]');
+        assert.equal(await top(), at, marker + " keeps the place in the script");
+      }
+      await press("data-otosort", "[data-oback]");
+      await press("data-oback", "[data-otosort]");
+      assert.equal(await top(), at, "Back to script returns to the same place");
+      assert.equal(page.url(), url);
+    }
+  } finally { page.off("request", onRequest); }
 }
 
 async function assertViewerReceipt(page, { projectId, saved }) {
@@ -165,6 +210,7 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
   assert.ok(region && ["pending", "locked"].includes(region.status));
   await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
     const page = await session.context.newPage();
+    await holdCommentRefresh(page);
     const traffic = recordNextRequests(page, session.origin);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -221,15 +267,44 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
         assert.deepEqual(await readSaved(), saved);
         await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
         console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
-        // Forged editing-role/panel addresses cannot mount a different Viewer sidebar.
-        // (panel=comments is the Viewer's real Comments address on main, so it is not forged.)
-        for (const query of ["panel=stash", "role=producer&panel=stash"]) {
-          await page.goto(address.href + "&" + query);
-          await assertViewerReceipt(page, { projectId, saved });
-          await traffic.settled();
-          assert.deepEqual(await viewerCounts(page), counts);
+        // Active account Viewers may navigate Comments, then return to Library.
+        const row = page.locator(row2Selector);
+        const comments = row.locator("[data-cmt-view-btn]");
+        const library = row.locator("[data-foot-btn]");
+        const commentsUrl = new URL(address);
+        commentsUrl.searchParams.set("panel", "comments");
+        for (const key of [null, "Enter", "Space"]) {
+          await Promise.all([page.waitForURL(commentsUrl.href), key === null ? comments.click() : comments.press(key)]);
+          const receipt = await assertReceipt(page, projectId, saved);
+          assert.equal(receipt.headerContext?.mode, "account");
+          assert.equal(receipt.headerContext?.role, "viewer");
+          assert.equal(await row.getAttribute("data-df-variant"), viewport);
+          assert.equal(await row.getAttribute("data-z11-viewer-comments"), "");
+          assert.equal(await comments.getAttribute("aria-pressed"), "true");
+          assert.equal(await library.getAttribute("aria-pressed"), "false");
+          assert.equal(await library.getAttribute("data-z11-tab"), "library");
+          assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), "stash");
+          assert.equal(await row.locator("[data-undo], [data-undomenu], [data-otosort], [data-z56-sort]").count(), 0);
+          assert.ok(await page.locator("#next-side-panel[data-z45-comments-panel]").isVisible());
+          await Promise.all([page.waitForURL(address.href), key === null ? library.click() : library.press(key)]);
           await verify(viewport, counts);
+          assert.deepEqual(await readSaved(), saved);
         }
+        // Stash is readable; a forged editing role must never restore write controls.
+        for (const query of ["panel=stash", "role=producer&panel=stash", "panel=stash&stash-view=script"]) {
+          await page.goto(address.href + "&" + query);
+          const receipt = await assertReceipt(page, projectId, saved);
+          assert.equal(receipt.headerContext?.role, "viewer");
+          assert.equal(receipt.headerContext?.mode, "account");
+          assert.equal(await page.locator("#next-side-panel > [data-fpanel]").count(), 0);
+          assert.equal(await page.locator("#next-side-panel [data-more], #next-side-panel [data-xrestore], #next-side-panel [data-addsec], [data-undo], [data-otosort]").count(), 0);
+          assert.equal(await row.getAttribute("data-z11-viewer-stash"), "");
+          assert.ok(await page.locator(query.includes("stash-view") ? '[data-df-family="z68-extras"]' : '[data-cmt-stash]').isVisible());
+          await traffic.settled();
+          assert.deepEqual(await readSaved(), saved);
+        }
+        await page.goto(address.href);
+        await verify(viewport, counts);
       }
     } finally { await page.close(); }
   });
@@ -238,8 +313,26 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
 
 export default {
   id: "z11-row2",
-  async afterLoad({ next, viewport, url }) {
+  async afterLoad({ next, viewport, url, reload }) {
     await assertRow2(next, "default", viewport);
+    await next.mouse.move(1, 1);
+    const stop = (marker, name, disabled) => ({
+      locator: next.locator(row2Selector + " [" + marker + "]"), role: "button", name, disabled, outline: true,
+    });
+    // The seeded Producer's counts are independently checked in assertRow2.
+    // Build's hover/focus-only unavailable hint is exercised there as well.
+    await assertFocusRoute(next, [
+      stop("data-undo", "Nothing to undo in this session", true),
+      stop("data-undomenu", "Show recent actions", false),
+      stop("data-otosort", "Sort rows", false),
+      stop("data-r32hist-btn", "History", false),
+      stop("data-cxbtn", "Show contributions, count unavailable. Shows the contributions bar."),
+      stop("data-takesbtn", "Presenter takes", false),
+      stop("data-foot-btn", "Library, 4 quotes and 10 clips. Closes the library panel."),
+      stop("data-stash-btn", "Stash, 8 items. Opens Stash in the sidebar."),
+      stop("data-cmt-view-btn", "Comments, count unavailable. Opens the sidebar."),
+    ], "Z11 Producer Library toolbar " + viewport + (reload ? " reload" : " initial"));
+    await next.locator(row2Selector + " [data-undo]").evaluate(element => element.blur());
     await assertKeyboardNote(next);
     assert.equal(next.url(), url);
   },
@@ -307,6 +400,7 @@ export default {
     }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await assertTabs(next, url, frame);
+    await assertInPlace(next, url, frame);
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await checkViewer({ browser, viewer, origin, projectId, saved, readSaved, inputs, server, staged, evidence });
   },

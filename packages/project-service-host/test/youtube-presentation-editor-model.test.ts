@@ -10,15 +10,15 @@ import type { ResearchWordEvidence } from "@vera/contracts/research-clip-client"
 import type { YouTubePresentationV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
-import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport,
-  viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
-  matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
+import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
+  viewportSelection, selectionFromTimeline, reconcileSelection, remeasured, presentationReadBody,
+  matchesPresentationProjection, timingPending, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
   highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
 import { addCameraFrame, cameraLayout, changeCameraCrop, changeCameraEdge, changeCameraTransition, deleteCameraFrame } from "../browser/next/youtube-camera-editor-model.js";
 import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
-import { layoutLane, validateTimeline } from "../browser/next/youtube-timeline-model.js";
+import { layoutLane, validateTimeline, wordAction, wordSeek } from "../browser/next/youtube-timeline-model.js";
 import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
 import type { AuthoringResearchAccess } from "../src/authoring.js";
@@ -59,12 +59,12 @@ function state(): YouTubePresentationV2 {
         { id: researchId(990007), x: 100, y: 200, width: 80, height: 90 }] }],
   };
 }
-function fixture() {
+function fixture(selectedRange = { startFrame: 24, endFrame: 60 }) {
   const doc = researchStashFixture().doc;
   const row = createResearchClipOccurrenceV2({
     rowId: researchId(990100), payloadId: researchId(990101), orderKey: "clip-990100", candidate: researchCandidate(),
     frameBinding: { clipId: researchId(710001), clipVersion: 3, mediaReferenceId: researchId(710008),
-      loggedStartFrame: 0, loggedEndFrame: 96 }, selectedRange: { startFrame: 24, endFrame: 60 },
+      loggedStartFrame: 0, loggedEndFrame: 96 }, selectedRange,
   });
   row.payload.audioPolicy = "full";
   doc.activeDraft.blocks = [row];
@@ -102,6 +102,36 @@ describe("YouTube presentation editor placement projection", () => {
     expect(review.timeline).toBeNull();
     expect(placementSummary(review.saved, review.resolution, review.durationSeconds)).toMatchObject({ state: "review", total: 3 });
     expect(review.canDisable).toBe(true);
+  });
+
+  it("offers, previews and trims the default camera before the words are timed, and nothing else", () => {
+    const { head, row, card } = fixture();
+    const untimed: PresentationEvidence = { timing: { status: "unavailable", reason: "missing_clock" }, footage: null, durationSeconds: 1.5 };
+    const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, untimed, pins())!;
+    const range = { min: 0, max: 96, start: 24, end: 60, mediaReferenceId: researchId(710008) };
+    expect(project()).toMatchObject({ canEnable: true, timeline: null, cameraSamples: {}, trimRange: range,
+      staticPreview: { crop: { x: 0, y: 0, width: 1280 }, groups: [] } });
+    expect(timingPending(project())).toBe(true);
+    expect(projectYouTubePresentation(head, card.rowId, card.payloadId, untimed)).toMatchObject({ canEnable: false, staticPreview: null });
+    row.payload.youtubePresentation = { ...pins(), enabled: true, frames: [], groups: [] };
+    const on = project();
+    expect(on).toMatchObject({ canEnable: false, canDisable: true, timing: untimed.timing });
+    expect(placementSummary(on.saved, on.resolution, on.durationSeconds)).toEqual({ state: "empty", duration: "1.5 s",
+      frames: { active: 0, total: 0 }, groups: { active: 0, total: 0 } });
+    expect(previewTrim(on, on.trimRange!, { edge: "range", startFrame: 30, endFrame: 50 }))
+      .toEqual({ preview: { status: "unchanged", warning: false }, notice: null });
+    expect(compareTrimProjections(on, project())?.notice).toBeNull();
+    // Nothing to exclude is not permission to skip the saved range and its footage.
+    expect(previewTrim(on, { ...on.trimRange!, start: 25 }, { edge: "range", startFrame: 30, endFrame: 50 })).toBeNull();
+    for (const changed of [{ mediaReferenceId: "other" }, { max: 95 }]) {
+      expect(compareTrimProjections(on, { ...project(), trimRange: { ...range, ...changed } })).toBeNull();
+    }
+    // Saved camera moves are anchored to words, so they still wait for them.
+    row.payload.youtubePresentation = { ...state(), enabled: false };
+    expect(project()).toMatchObject({ canEnable: false, staticPreview: null, trimRange: null });
+    // Waiting only helps a cut that has no word clock at all.
+    expect(timingPending({ timing: { status: "cue_only" } })).toBe(false);
+    expect(timingPending({ timing })).toBe(false);
   });
 
   it("uses full logged source with leading silence, clipped words and original versioned token IDs", () => {
@@ -178,7 +208,7 @@ describe("YouTube presentation editor placement projection", () => {
     expect(cameraLayout(saved, full).pairs).toEqual([{ from: a.id, to: b.id, gap: 1, canMove: true, effective: "ease" }]);
     const moved = changeCameraCrop(saved, a.id, { hit: { kind: "frame", id: a.id, role: "body" },
       start: { x: 0, y: 0 }, point: { x: 9999, y: 9999 } })!;
-    expect(moved[0]!.crop).toEqual({ x: 640, y: 2520, width: 640 });
+    expect(moved[0]!.crop).toEqual({ x: 1240, y: 2840, width: 640 });
     expect(changeCameraCrop(saved, a.id, { hit: { kind: "frame", id: a.id, role: "body" },
       start: { x: 0, y: 0 }, point: { x: 0, y: 0 } })).toBeNull();
     const touching = { ...saved, frames: changeCameraEdge(saved, full, a.id, "end", 999)! };
@@ -210,6 +240,17 @@ describe("YouTube presentation editor placement projection", () => {
       selectedFrameId: saved.frames[0]!.id, selectedHighlightId: null,
     });
   });
+  it("accepts new measurements from turning a page on, and nothing else that differs", () => {
+    const revisionId = pins().capture.revisionId, rect = { revisionId, x: 0, y: 112, width: 1280, height: 720 };
+    const topComment = { revisionId, x: 32, y: 1510, width: 1200, height: 270 };
+    const moved = { ...rect, y: 200 };
+    for (const prior of [state(), { ...state(), player: { correction: moved } }, { ...state(), player: { measured: rect, correction: moved }, topComment }]) {
+      const next = { ...prior, player: { ...prior.player, measured: { ...rect, height: 960 } }, topComment: { ...topComment, textRight: 460 } };
+      expect(remeasured(prior, next)).toEqual(prior);
+      expect(remeasured(prior, { ...next, player: { ...next.player, correction: { ...moved, y: 300 } } })).not.toEqual(prior);
+      expect(remeasured(prior, { ...next, frames: [] })).not.toEqual(prior);
+    }
+  });
   it("clamps applied width without changing preferred width", () => {
     expect(preferredInspectorWidth(undefined)).toBe(360);
     expect(preferredInspectorWidth(1000)).toBe(560);
@@ -217,6 +258,21 @@ describe("YouTube presentation editor placement projection", () => {
     expect(appliedInspectorWidth(520, 800, 300, 8)).toBe(492);
     expect(appliedInspectorWidth(520, 1000, 300, 8)).toBe(520);
     expect(appliedInspectorWidth(520, 500, 300, 8)).toBeNull();
+  });
+  it("compares the selected page crop with the real output raster", () => {
+    const capture = { width: 1920, height: 4320 };
+    const crop160 = cropResolution({ width: 160, height: 90 }, 1280, 2880, capture, { width: 1920, height: 1080 });
+    expect(crop160).toEqual({ sourceWidth: 240, sourceHeight: 135, outputWidth: 1920, outputHeight: 1080,
+      sourcePixelsPerOutputPixel: 0.125, warning: true });
+
+    const fullPage = cropResolution({ width: 1280, height: 720 }, 1280, 2880, capture, { width: 1920, height: 1080 });
+    expect(fullPage).toEqual({ sourceWidth: 1920, sourceHeight: 1080, outputWidth: 1920, outputHeight: 1080,
+      sourcePixelsPerOutputPixel: 1, warning: false });
+
+    const fullPage4k = cropResolution({ width: 1280, height: 720 }, 1280, 2880, capture, { width: 3840, height: 2160 });
+    expect(fullPage4k).toEqual({ sourceWidth: 1920, sourceHeight: 1080, outputWidth: 3840, outputHeight: 2160,
+      sourcePixelsPerOutputPixel: 0.5, warning: true });
+    expect(cropResolution({ width: 160, height: 90 }, 1280, 2880, capture, undefined)).toBeNull();
   });
 });
 
@@ -364,7 +420,9 @@ describe("guarded presentation read and immutable capture", () => {
     };
     const authorizeTimelineProject = vi.fn<AuthoringResearchAccess["authorizeTimelineProject"]>(() => Promise.resolve());
     const research = { catalog, authorizeTimelineProject };
-    const projects = vi.fn<(request: Request) => Promise<Response>>(() => Promise.resolve(Response.json(head)));
+    let latest = head;
+    const projects = vi.fn<(request: Request) => Promise<Response>>((request) => Promise.resolve(
+      new URL(request.url).pathname.endsWith("/settings") ? new Response(null, { status: 503 }) : Response.json(latest)));
     const config = { projectId: doc.projectId, cwd: "/not-used", mediaRoot: "/not-used", python: "/not-used" };
     const body = { timelineProjectId: doc.projectId, expectedRevision: 4, expectedDigest: hash,
       expectedRowEditRevision: 0, rowId: row.id, payloadId: row.payload.payloadId, action: "presentation" };
@@ -388,8 +446,12 @@ describe("guarded presentation read and immutable capture", () => {
     expect(ready.status).toBe(200);
     expect(await ready.json()).toMatchObject({ captureStatus: "ready", capture: { pin: raster.pin } });
     expect(readCapture).toHaveBeenCalledWith(expect.objectContaining({ id: doc.id }), row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
-    projects.mockResolvedValueOnce(Response.json(head)).mockResolvedValueOnce(Response.json({ ...head, revision: 5 }));
-    expect((await post(body, { readCapture })).status).toBe(409);
+    const changeHead = () => {
+      latest = { ...head, revision: 5 };
+      return Promise.resolve(raster);
+    };
+    expect((await post(body, { readCapture: changeHead })).status).toBe(409);
+    latest = head;
     // Revocation while the provider was reading cannot release bytes.
     const revoke = vi.fn(() => {
       authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
@@ -521,7 +583,8 @@ describe("mounted presentation parent controller", () => {
     expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "geometry",
       selection: { kind: "camera", id: frame.id }, sample });
     controller.cancel();
-    expect(intent.mock.lastCall?.[0]).toMatchObject({ type: "geometry", sample: { phase: "cancel" } });
+    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "geometry",
+      selection: { kind: "camera", id: frame.id }, sample: { ...sample, phase: "cancel" } });
     stale();
     const publications = publish.mock.calls.length, intents = intent.mock.calls.length;
     controller.capture("blob:late");
@@ -550,18 +613,18 @@ describe("mounted presentation parent controller", () => {
     expect(controller.resize(717)).toBe(360);
   });
 
-  function editableSetup() {
-    const { head, row, card } = fixture();
+  function editableSetup(sourceEvidence = evidence, initial = state(), selectedRange?: { startFrame: number; endFrame: number }) {
+    const { head, row, card } = fixture(selectedRange);
     const raster = captureFixture(pins().capture);
-    row.payload.youtubePresentation = { ...state(), capture: raster.pin };
-    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+    row.payload.youtubePresentation = { ...initial, capture: raster.pin };
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, sourceEvidence, undefined, raster)!;
     let fresh = projection, live = true, id = 991000;
     const commit = vi.fn((before: typeof projection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], label: string): Promise<{ ok: true; projection: typeof projection } | { ok: false; message: string }> => {
       expect(before).toBe(fresh);
       expect(label).toBeTruthy();
       row.payload.youtubePresentation = { ...before.saved!, frames, groups };
       row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
-      fresh = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+      fresh = projectYouTubePresentation(head, card.rowId, card.payloadId, sourceEvidence, undefined, raster)!;
       return Promise.resolve({ ok: true as const, projection: fresh });
     });
     const intent = vi.fn();
@@ -601,7 +664,7 @@ describe("mounted presentation parent controller", () => {
     expect(controller.snapshot().item).toEqual(before);
     edit(sample);
     edit({ ...sample, phase: "move", point: { x: 5000, y: 5000 } });
-    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 640, y: 2520, width: 640, height: 360 });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 1240, y: 2840, width: 640, height: 360 });
     edit({ ...sample, phase: "cancel" });
     expect(controller.snapshot().item).toEqual(before);
     expect(commit).not.toHaveBeenCalled();
@@ -626,6 +689,71 @@ describe("mounted presentation parent controller", () => {
     controller.deleteCamera();
     controller.dispose();
     expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the camera catch and live Command bypass from one saved crop, then writes only the terminal result", async () => {
+    const { controller, projection, commit } = editableSetup();
+    const frame = projection.saved!.frames[0]!;
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: frame.id });
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const sample = { phase: "start" as const, pointerId: 1, hit: { kind: "frame" as const, id: frame.id, role: "body" as const },
+      start: { x: 100, y: 100 }, point: { x: 100, y: 100 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 4 };
+    const near = { ...sample, phase: "move" as const, point: { x: 418, y: 100 }, screenPoint: { x: 1272, y: 0 } };
+    edit(sample); edit(near);
+    expect(controller.snapshot().viewport).toMatchObject({ cameraGuideX: 640, liveRect: { x: 320, y: 0, width: 640, height: 360 } });
+    edit({ ...near, metaKey: true, pointerId: 2 });
+    expect(controller.snapshot().viewport.cameraGuideX).toBe(640);
+    edit({ ...near, metaKey: true });
+    expect(controller.snapshot().viewport).toMatchObject({ cameraGuideX: null, liveRect: { x: 318, y: 0, width: 640, height: 360 } });
+    edit({ ...near, metaKey: false });
+    expect(controller.snapshot().viewport.cameraGuideX).toBe(640);
+    edit({ ...near, phase: "cancel" });
+    expect(controller.snapshot().viewport.cameraGuideX).toBeNull();
+    expect(controller.snapshot().item).toEqual(frame);
+    expect(commit).not.toHaveBeenCalled();
+    edit(sample); edit(near);
+    controller.capture(null);
+    expect(controller.snapshot().viewport.cameraGuideX).toBeNull();
+    controller.capture("blob:synthetic");
+    edit({ ...near, phase: "end" });
+    expect(commit).not.toHaveBeenCalled();
+    edit(sample); edit(near);
+    edit({ ...near, phase: "end" });
+    edit({ ...near, phase: "end" });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual([{ ...frame, crop: { x: 320, y: 0, width: 640 } }, projection.saved!.frames[1]]);
+    expect(commit.mock.lastCall?.[2]).toEqual(projection.saved!.groups);
+    expect(controller.snapshot().viewport.cameraGuideX).toBeNull();
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 320, y: 0, width: 640, height: 360 });
+    edit(sample);
+    edit({ ...sample, phase: "move", point: { x: 102, y: 100 } });
+    expect(controller.snapshot().viewport.cameraGuideX).toBe(640);
+    edit({ ...sample, phase: "end", point: { x: 102, y: 100 } });
+    expect(commit).toHaveBeenCalledTimes(1); // snapped to the already saved crop
+    expect(controller.snapshot().viewport.cameraGuideX).toBeNull();
+  });
+
+  it("switches Option-centered resize at the same point and commits the release modifier exactly once", async () => {
+    const { controller, projection, commit } = editableSetup();
+    const frame = projection.saved!.frames[0]!;
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: frame.id });
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const sample = { phase: "start" as const, pointerId: 4, hit: { kind: "frame" as const, id: frame.id, role: "se" as const },
+      start: { x: 640, y: 360 }, point: { x: 640, y: 360 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 4 };
+    const move = { ...sample, phase: "move" as const, point: { x: 560, y: 315 }, screenPoint: { x: -320, y: -180 } };
+    edit(sample); edit(move);
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 0, y: 0, width: 560, height: 315 });
+    edit({ ...move, altKey: true });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 80, y: 45, width: 480, height: 270 });
+    edit({ ...move, altKey: false });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 0, y: 0, width: 560, height: 315 });
+    expect(commit).not.toHaveBeenCalled();
+    edit({ ...move, phase: "end", altKey: true });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual([{ ...frame, crop: { x: 80, y: 45, width: 480 } }, projection.saved!.frames[1]]);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 80, y: 45, width: 480, height: 270 });
   });
 
   it("snaps a full-source edge from the saved anchor, previews, cancels and commits only once", async () => {
@@ -676,6 +804,98 @@ describe("mounted presentation parent controller", () => {
     expect(commit).toHaveBeenCalledTimes(3);
   });
 
+  it("selects the incoming pair for later frames and outgoing for the first without replacing camera selection", async () => {
+    const initial = state();
+    const a = { ...initial.frames[0]!, last: anchor(0) };
+    const b = { ...initial.frames[1]!, first: anchor(2), last: anchor(2) };
+    const c = { ...initial.frames[1]!, id: researchId(990099) };
+    const { controller, commit } = editableSetup(evidence, { ...initial, frames: [c, a, b] });
+    const select = (id: string) => controller.timelineCallbacks.onSelect({ kind: "camera", id });
+    select(a.id);
+    expect(controller.snapshot().transition).toMatchObject({ from: a.id, to: b.id, effective: "ease", gap: 1 });
+    expect(controller.snapshot().item).toEqual(a);
+    select(b.id);
+    expect(controller.snapshot().transition).toMatchObject({ from: a.id, to: b.id, effective: "ease" });
+    expect(controller.snapshot().viewport.selectedFrameId).toBe(b.id);
+    controller.setTransition("linear");
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual([c, { ...a, outgoing: "linear" }, b]);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().selection).toEqual({ kind: "camera", id: b.id });
+    expect(controller.snapshot().transition?.effective).toBe("linear");
+    controller.setTransition("linear");
+    select(c.id);
+    expect(controller.snapshot().transition).toMatchObject({ from: b.id, to: c.id, effective: "cut", canMove: false });
+    controller.setTransition("ease");
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps synthetic outer endpoints pinned and advances both saved anchors only on an explicit last-start edit", async () => {
+    const initial = state();
+    const a = initial.frames[0]!;
+    const b = { ...initial.frames[1]!, first: anchor(2), last: anchor(2) };
+    const { controller, projection, commit } = editableSetup(evidence, { ...initial, frames: [b, a] });
+    const select = (id: string) => controller.timelineCallbacks.onSelect({ kind: "camera", id });
+    const edge = controller.timelineCallbacks.onHoldEdge!.bind(controller.timelineCallbacks);
+    const sample = { phase: "start" as const, pointerId: 11, id: a.id, edge: "start" as const, position: 0 };
+    select(a.id);
+    expect(controller.snapshot().edgeControls.map(c => c.edge)).toEqual(["end"]);
+    edge(sample); edge({ ...sample, phase: "end", position: 1 });
+    controller.setEdge(a.id, "start", 1);
+    select(b.id);
+    expect(controller.snapshot().edgeControls).toMatchObject([{ id: b.id, edge: "start", min: 2, max: 3 }]);
+    const end = { ...sample, id: b.id, edge: "end" as const, position: 2 };
+    edge(end); edge({ ...end, phase: "end", position: 3 });
+    expect(commit).not.toHaveBeenCalled();
+    const start = { ...end, edge: "start" as const };
+    edge(start); edge({ ...start, phase: "move", position: 99 });
+    expect(controller.snapshot().item).toMatchObject({ first: anchor(3), last: anchor(3) });
+    expect(projection.saved!.frames[0]).toEqual(b);
+    edge({ ...start, phase: "cancel", position: 3 });
+    expect(controller.snapshot().item).toEqual(b);
+    edge(start); edge({ ...start, phase: "end", position: 99 });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual([{ ...b, first: anchor(3), last: anchor(3) }, a]);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().selection).toEqual({ kind: "camera", id: b.id });
+  });
+
+  it("gives a single camera no transition or editable outer edge", () => {
+    const initial = state(), a = initial.frames[0]!;
+    const { controller, commit } = editableSetup(evidence, { ...initial, frames: [a] });
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: a.id });
+    expect(controller.snapshot().transition).toBeNull();
+    expect(controller.snapshot().edgeControls).toEqual([]);
+    controller.setTransition("linear");
+    controller.setEdge(a.id, "end", 2);
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("reports the exact trim transition status without changing its authored duration or type", () => {
+    const initial = state();
+    const [a, b] = initial.frames;
+    const selection = { kind: "transition" as const, from: a!.id, to: b!.id };
+    const snapshots = [[60, 96, "inactive"], [0, 60, "inactive"], [0, 96, "active"]] as const;
+    let duration: number | undefined;
+    for (const [startFrame, endFrame, status] of snapshots) {
+      const sourceEvidence: PresentationEvidence = { ...evidence, timing: {
+        status: "word", sourceTrackRole: "english_only",
+        sourceBasis: presentationTimeBase(wordEvidence, offset, { startFrame, durationFrames: endFrame - startFrame }),
+      } };
+      const { controller, projection, commit } = editableSetup(sourceEvidence, initial, { startFrame, endFrame });
+      controller.timelineCallbacks.onSelect(selection);
+      const snapshot = controller.snapshot();
+      expect(snapshot.selection).toEqual(selection);
+      expect(snapshot.transition).toMatchObject({ status, effective: "ease", canMove: true });
+      expect(trimSnapshot(projection)?.find(item => item.kind === "transition")?.status).toBe(status);
+      expect(snapshot.transition!.duration).toBeGreaterThan(0);
+      duration ??= snapshot.transition!.duration;
+      expect(snapshot.transition!.duration).toBe(duration);
+      expect(projection.saved!.frames).toEqual(initial.frames);
+      expect(commit).not.toHaveBeenCalled();
+    }
+  });
+
   it("rejoins actual neighbors using the earlier outgoing and retains source ranks", async () => {
     const { controller, projection, commit } = editableSetup();
     const a = projection.saved!.frames[0]!, b = projection.saved!.frames[1]!;
@@ -723,6 +943,73 @@ describe("mounted presentation parent controller", () => {
     expect(controller.snapshot().selection).toBeNull();
   });
 
+  it("adds, swaps, adjusts and resets a framing past the page, one save each, and refuses one that is unavailable", async () => {
+    const { controller, projection, commit } = editableSetup();
+    const word = anchor(2).ref.tokenId, idle = () => vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    const whole = projection.framings.find(({ key }) => key === "whole_player")!.crop!;
+    expect(whole.x).toBeLessThan(0);
+    controller.timelineCallbacks.onAdd({ kind: "camera", wordId: word, preset: "whole_player" });
+    await idle();
+    const added = () => commit.mock.lastCall![1].at(-1)!;
+    expect(added()).toMatchObject({ crop: whole, preset: "whole_player", outgoing: "ease", first: anchor(2) });
+    expect(projection.saved!.frames).toHaveLength(2);
+    controller.setPreset("whole_player");
+    controller.setPreset("top_comment"); // not measured on this page
+    controller.setPreset("close_up");
+    expect(commit).toHaveBeenCalledTimes(1);
+    controller.setPreset("details");
+    controller.setPreset("video"); // still saving
+    await idle();
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(added()).toMatchObject({ crop: { x: 0, y: 650, width: 1280 }, preset: "details" });
+    expect(commit.mock.lastCall![3]).toBe("Change framing");
+    // The middle of the video catches up and down.
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const drag = { phase: "start" as const, pointerId: 1, hit: { kind: "frame" as const, id: added().id, role: "body" as const },
+      start: { x: 600, y: 700 }, point: { x: 600, y: 700 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 1 };
+    edit(drag);
+    edit({ ...drag, phase: "move", point: { x: 660, y: 700 - 533 } });
+    expect(controller.snapshot().viewport).toMatchObject({ cameraGuideX: null, cameraGuideY: 472 });
+    edit({ ...drag, phase: "end", point: { x: 660, y: 700 - 533 } });
+    await idle();
+    expect(added()).toMatchObject({ crop: { x: 60, y: 112, width: 1280 }, preset: "details" });
+    controller.setPreset("details");
+    await idle();
+    expect(added().crop).toEqual({ x: 0, y: 650, width: 1280 });
+    expect(commit).toHaveBeenCalledTimes(4);
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: projection.saved!.groups[0]!.id });
+    controller.setPreset("video");
+    expect(commit).toHaveBeenCalledTimes(4);
+  });
+
+  it("rejects a clipped first acoustic onset in both the projection and controller while saving the next word", async () => {
+    const clippedEvidence = { ...wordEvidence, words: wordEvidence.words.map((word, index) =>
+      index === 0 ? { ...word, startMs: 1900, endMs: 2100 } : word) };
+    const basis = presentationTimeBase(clippedEvidence, q(-2), { startFrame: 0, durationFrames: 96 });
+    const sourceEvidence: PresentationEvidence = { footage: { startSeconds: 0, endSeconds: 4 },
+      timing: { status: "word", sourceTrackRole: "english_only", sourceBasis: basis } };
+    const { controller, projection, commit, draw, start } = editableSetup(sourceEvidence,
+      { ...state(), frames: [], groups: [] }, { startFrame: 0, endFrame: 96 });
+    const first = anchor(0).ref.tokenId, next = anchor(1).ref.tokenId;
+    const model = validateTimeline(projection.timeline)!;
+    expect(model.words[0]).toMatchObject({ id: first, startSeconds: 0, onsetSeconds: -0.1 });
+    expect(wordSeek(model, first)).toBe(0);
+    expect(wordAction(model, first, "camera", true)).toBe(true);
+    expect(wordAction(model, first, "highlight", true)).toBe(false);
+    expect(wordAction(model, next, "highlight", true)).toBe(true);
+    const displayed = validateTimeline(controller.snapshot().timeline)!;
+    expect(wordAction(displayed, first, "highlight", true)).toBe(false);
+    expect(wordAction(displayed, next, "highlight", true)).toBe(true);
+    controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: first });
+    expect(controller.snapshot().pending).toBeNull();
+    expect(commit).not.toHaveBeenCalled();
+    start(); draw();
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[2]).toEqual([expect.objectContaining({ on: anchor(1) })]);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().timeline?.highlights).toEqual([expect.objectContaining({ startSeconds: 1 })]);
+    expect(controller.snapshot().locked).toBe(false);
+  });
   it("commits only the terminal draw, appends boxes to the acknowledged group, then removes one or all", async () => {
     const { controller, commit, projection, draw, start } = editableSetup();
     start();
@@ -791,13 +1078,47 @@ describe("mounted presentation parent controller", () => {
       x: 120, y: 230, width: 85, height: 100 });
     expect(controller.snapshot().viewport.selectedHighlightId).toBe(box.id);
   });
+  it("previews highlight support with fade and through-end, cancels, and writes one exact terminal proposal", async () => {
+    const { controller, projection, commit } = editableSetup();
+    const group = projection.saved!.groups[0]!;
+    const edge = controller.timelineCallbacks.onHighlightEdge!.bind(controller.timelineCallbacks);
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
+    const original = controller.snapshot().timeline!.highlights![0]!;
+    const sample = { id: group.id, edge: "end" as const, pointerId: 8, wordId: anchor(2).ref.tokenId };
+    const move = { ...sample, phase: "move" as const, wordId: anchor(3).ref.tokenId };
+    edge({ ...sample, phase: "start" });
+    edge({ ...move, pointerId: 9 });
+    expect(controller.snapshot().timeline!.highlights![0]).toEqual(original);
+    edge(move);
+    expect(controller.snapshot().timeline!.highlights![0]).toMatchObject({
+      endSeconds: 4.8, edges: { endWordId: anchor(3).ref.tokenId } });
+    expect(commit).not.toHaveBeenCalled();
+    edge({ ...sample, phase: "move" });
+    expect(controller.snapshot().timeline!.highlights![0]).toEqual(original);
+    edge({ ...move, wordId: null });
+    expect(controller.snapshot().timeline!.highlights![0]).toMatchObject({
+      endSeconds: controller.snapshot().timeline!.footage.endSeconds, edges: { endWordId: null } });
+    edge({ ...sample, phase: "cancel" });
+    expect(controller.snapshot().timeline!.highlights![0]).toEqual(original);
+    edge({ ...move, phase: "end" });
+    expect(commit).not.toHaveBeenCalled();
+    edge({ ...sample, phase: "start" });
+    edge(move);
+    const draft = controller.snapshot().timeline!.highlights![0];
+    edge({ ...move, phase: "end" });
+    edge({ ...move, phase: "end" });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[2]).toEqual([{ ...group, off: anchor(3) }]);
+    expect(controller.snapshot().timeline!.highlights![0]).toEqual(draft);
+  });
   it("commits exact selected word-edge and independent fade edits once, not no-ops or stale intents", async () => {
     const { controller, projection, commit, stale } = editableSetup();
     const group = projection.saved!.groups[0]!;
     const edge = controller.timelineCallbacks.onHighlightEdge!.bind(controller.timelineCallbacks);
     controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
     expect(controller.snapshot().timeline?.highlights?.[0]?.edges).toEqual({
-      startWordId: anchor(1).ref.tokenId, endWordId: anchor(2).ref.tokenId,
+      startWordId: anchor(1).ref.tokenId, endWordId: anchor(2).ref.tokenId, fadeOutSeconds: .3,
     });
     expect(controller.snapshot().timeline?.words[3]?.onsetSeconds).toBe(4.5);
     edge({ id: group.id, edge: "end", wordId: anchor(2).ref.tokenId });

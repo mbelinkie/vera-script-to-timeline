@@ -2,6 +2,27 @@ import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authorin
 
 // UI-only state. The host owns eligibility, timing and capture evidence.
 export const DEFAULT_INSPECTOR_WIDTH = 360;
+// Below one source pixel per output pixel the compositor must enlarge the
+// crop, so its text and raster details may look soft at the project output.
+const SOFT_CROP_WARNING_SOURCE_PIXELS_PER_OUTPUT_PIXEL = 1;
+
+/**
+ * Compare the pixels in a page crop with the project's actual output raster.
+ * This deliberately uses page and capture dimensions, never the editor's
+ * zoom, pan or CSS viewport size.
+ */
+export function cropResolution(crop, pageWidth, pageHeight, capture, outputRaster) {
+  if (![crop?.width, crop?.height, pageWidth, pageHeight, capture?.width, capture?.height,
+    outputRaster?.width, outputRaster?.height].every(value => Number.isFinite(value) && value > 0)) return null;
+  const sourceWidth = capture.width * crop.width / pageWidth;
+  const sourceHeight = capture.height * crop.height / pageHeight;
+  const sourcePixelsPerOutputPixel = Math.min(sourceWidth / outputRaster.width, sourceHeight / outputRaster.height);
+  if (![sourceWidth, sourceHeight, sourcePixelsPerOutputPixel].every(value => Number.isFinite(value) && value > 0)) return null;
+  return { sourceWidth, sourceHeight, outputWidth: outputRaster.width, outputHeight: outputRaster.height,
+    sourcePixelsPerOutputPixel,
+    warning: sourcePixelsPerOutputPixel < SOFT_CROP_WARNING_SOURCE_PIXELS_PER_OUTPUT_PIXEL };
+}
+
 export function preferredInspectorWidth(value) {
   return typeof value === "number" && Number.isFinite(value)
     ? Math.max(260, Math.min(560, Math.round(value)))
@@ -19,11 +40,18 @@ export function placementSummary(saved, resolution, durationSeconds) {
     ? durationSeconds.toFixed(1) + " s" : null;
   const total = saved ? saved.frames.length + saved.groups.length : 0;
   if (!saved?.enabled) return { state: total ? "kept" : "off", total, duration };
-  if (resolution?.status !== "ready") return { state: "review", total, duration };
-  const count = items => items.filter(p => p.status === "active" || p.status === "clipped").length;
+  // The default camera has no words to review, timed or not.
+  if (total && resolution?.status !== "ready") return { state: "review", total, duration };
+  const count = items => (items ?? []).filter(p => p.status === "active" || p.status === "clipped").length;
   return { state: total ? "active" : "empty", duration,
-    frames: { active: count(resolution.frames), total: saved.frames.length },
-    groups: { active: count(resolution.groups), total: saved.groups.length } };
+    frames: { active: count(resolution?.frames), total: saved.frames.length },
+    groups: { active: count(resolution?.groups), total: saved.groups.length } };
+}
+
+// Research times a logged clip's words overnight. A cut with no word clock was
+// made before that; any other gap in the evidence will not fix itself by waiting.
+export function timingPending(projection) {
+  return projection?.timing?.status === "unavailable" && projection.timing.reason === "missing_clock";
 }
 
 // A viewport box is not a timeline group; never identify either by its label.
@@ -118,4 +146,13 @@ export function setAuthoredBody(projectId, head, card, projection, frames, group
     command: { kind: "edit_youtube_presentation", rowId: i.rowId, payloadId: i.payloadId,
       expectedRowVersion: i.rowVersion, expectedSequenceVersion: i.sequenceVersion,
       expectedSlotVersion: i.slotVersion, edit: { kind: "set_authored", frames, groups } } };
+}
+
+// Turning a page on may measure it again: only its measurements may differ from what was saved.
+export function remeasured(prior, state) {
+  const { player, topComment: _comment, ...rest } = state;
+  const { measured: _measured, ...kept } = player ?? {};
+  const before = prior.player?.measured;
+  const restored = { ...kept, ...(before && { measured: before }) };
+  return { ...rest, ...(Object.keys(restored).length && { player: restored }), ...(prior.topComment && { topComment: prior.topComment }) };
 }

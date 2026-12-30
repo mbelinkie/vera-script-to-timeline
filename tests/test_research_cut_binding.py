@@ -418,10 +418,10 @@ def test_visual_resolve_prefers_revisioned_export_but_retains_legacy_cache(
     seen: list[Path] = []
 
     def binding(
-        row: Json, folder: Path, _tools: MediaTools
+        row: Json, folder: Path, _tools: MediaTools, *, require_revision: bool = False
     ) -> tuple[Path, object, Json]:
         seen.append(folder)
-        video, _digest = verify_cut(folder, pin)
+        video, _digest = verify_cut(folder, pin, require_revision=require_revision)
         row["frameBinding"] = {}
         return video, object(), {"sourceFrameMap": {}}
 
@@ -637,7 +637,9 @@ def test_bound_research_use_range_survives_rebinding_without_changing_source(
     probe = "sha256:" + "b" * 64
     video = tmp_path / f"{CLIP_ID}.mp4"
     video.write_bytes(b"synthetic inspected fixture")
-    monkeypatch.setattr(binder, "verify_cut", lambda _folder, _snap: (video, digest))
+    monkeypatch.setattr(
+        binder, "verify_cut", lambda _folder, _snap, **_kwargs: (video, digest)
+    )
     media = SimpleNamespace(
         content_hash=digest,
         probe_hash=probe,
@@ -724,7 +726,7 @@ def test_narrated_occurrence_uses_actual_slot_and_independent_ranges(
     digest = "sha256:" + "a" * 64
     probe = "sha256:" + "b" * 64
     video = tmp_path / "fixture.mp4"
-    monkeypatch.setattr(binder, "verify_cut", lambda *_: (video, digest))
+    monkeypatch.setattr(binder, "verify_cut", lambda *_, **_kwargs: (video, digest))
     monkeypatch.setattr(
         binder,
         "inspect_media",
@@ -795,6 +797,55 @@ def test_narrated_occurrence_uses_actual_slot_and_independent_ranges(
             tmp_path,
             MediaTools(),
         )
+
+
+def _narrated(payload: Json, **row: object) -> Json:
+    slot = {"id": "slot", "kind": "content", "payload": payload}
+    narration = {
+        "id": "row",
+        "type": "narration",
+        "state": "active",
+        "primaryVisualSequence": {"id": "sequence", "slots": [slot]},
+        **row,
+    }
+    return {"activeDraft": {"blocks": [narration]}}
+
+
+def test_only_a_wholly_unbound_narrated_use_waits_for_its_first_binding() -> None:
+    from vera_timeline_agent.prep_media import _check_narrated_research
+
+    snapshot = {**SNAPSHOT, "video": {**SNAPSHOT["video"], "title": "Updated clip"}}
+    unbound = {
+        "researchClip": snapshot,
+        "pictureKind": "unresolved_visual",
+        "sourceUsage": None,
+    }
+    clip = {"researchClip": snapshot, "visualOnlyTiming": {}}
+    # Rows without any Research clip are none of this check's business.
+    _check_narrated_research(_narrated({"kind": "on_camera"}))
+    _check_narrated_research(_narrated({"kind": "visual", "pictureKind": "image"}))
+    _check_narrated_research(_narrated(unbound))
+    _check_narrated_research(_narrated(unbound, attachedFootage={"clip": clip}))
+
+    trimmed = {"startFrame": 1, "durationFrames": 2}
+    other = {**snapshot, "clipVersion": 2}
+    for document in (
+        # Leftover claims about earlier media are never completed with new media.
+        _narrated({**unbound, "pictureKind": "clip"}),
+        _narrated({**unbound, "selectedSourceRange": trimmed}),
+        _narrated({**unbound, "sourceUsage": {"sourceInFrame": 1}}),
+        # The attached note and the slot that is built from it must agree.
+        _narrated(unbound, attachedFootage={"clip": {**clip, "researchClip": other}}),
+        _narrated(
+            unbound,
+            attachedFootage={
+                "clip": {**clip, "visualOnlyTiming": {"selectedSourceRange": trimmed}}
+            },
+        ),
+        _narrated({"kind": "on_camera"}, attachedFootage={"clip": clip}),
+    ):
+        with pytest.raises(ValueError, match="RESEARCH_MEDIA_UNRESOLVED"):
+            _check_narrated_research(document)
 
 
 @pytest.mark.slow

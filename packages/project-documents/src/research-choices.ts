@@ -1,6 +1,7 @@
 /** Independently authorized Research revision choices; no shared Research/Timeline grants. */
 import type { PrincipalRef } from "@vera/contracts";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import { transcriptResearchClipV2, type ResearchClipRecordV2 } from "@vera/contracts/research-plain-clip";
 import type {
   NarrationBlockV2, ResearchClipSnapshotV2, ScriptDocumentV2, VisualOnlyAdditionalV2, VisualOnlyBlockV2,
 } from "@vera/contracts/v2";
@@ -9,6 +10,7 @@ import {
   type ResearchRevisionAssessment,
   type ResearchRevisionChangedField,
 } from "@vera/contracts/research-revision-choice";
+import { takeUpTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { ProjectAuthError } from "@vera/project-authorization";
 
 import { fingerprint, ProjectDocumentError, ProjectDocumentInputError, requireRevision, requireUuid } from "./model.js";
@@ -43,7 +45,7 @@ export interface ResearchOccurrence {
 interface SavedVisualOwner {
   occurrenceId: string;
   location: ResearchOccurrenceLocation;
-  pinned?: ResearchClipSnapshotV2;
+  pinned?: ResearchClipRecordV2;
 }
 
 export interface ResearchChoiceSummary {
@@ -53,6 +55,8 @@ export interface ResearchChoiceSummary {
   state: ResearchRevisionAssessment["kind"];
   latestVersion?: number;
   changedFields?: ResearchRevisionChangedField[];
+  /** Only its words were timed, and this use can follow without a choice (#2465). */
+  timed?: true;
   reason?: "identity" | "older_version" | "same_version_changed";
 }
 
@@ -196,7 +200,7 @@ export function updateResearchOccurrence(
 function savedVisualOwners(document: ScriptDocumentV2): SavedVisualOwner[] {
   const owners: SavedVisualOwner[] = [];
   const identities = new Set<string>();
-  const add = (occurrenceId: string, pinned: ResearchClipSnapshotV2 | undefined,
+  const add = (occurrenceId: string, pinned: ResearchClipRecordV2 | undefined,
     location: ResearchOccurrenceLocation): void => {
     const id = requireUuid(occurrenceId);
     // Never accidentally merge unrelated uses of the same Research source.
@@ -260,8 +264,10 @@ function savedVisualOwners(document: ScriptDocumentV2): SavedVisualOwner[] {
 }
 
 export function enumerateResearchOccurrences(document: ScriptDocumentV2): ResearchOccurrence[] {
+  // Comparing, updating and subtitles need transcript evidence. One clip without
+  // it must not hide the updates of every other clip in the script.
   const occurrences = savedVisualOwners(document).filter(
-    (owner): owner is ResearchOccurrence => owner.pinned !== undefined);
+    (owner): owner is ResearchOccurrence => transcriptResearchClipV2(owner.pinned) !== undefined);
   if (occurrences.length > MAX_RESEARCH_OCCURRENCES) {
     throw new ProjectDocumentInputError("Too many Research occurrences to compare at once.");
   }
@@ -274,8 +280,7 @@ export function enumerateResearchOccurrences(document: ScriptDocumentV2): Resear
  * not a deletion. Only the separately authorized choice operation may update it.
  */
 export function assertFrozenResearchPinsOnPut(previous: ScriptDocumentV2, next: ScriptDocumentV2): void {
-  const prior = savedVisualOwners(previous).filter(
-    (owner): owner is ResearchOccurrence => owner.pinned !== undefined);
+  const prior = savedVisualOwners(previous).filter((owner) => owner.pinned !== undefined);
   const after = savedVisualOwners(next);
   const byId = new Map(after.map((owner) => [owner.occurrenceId, owner] as const));
   const locationKey = (owner: SavedVisualOwner): string => {
@@ -304,11 +309,13 @@ export function assertFrozenResearchPinsOnPut(previous: ScriptDocumentV2, next: 
 
 const unavailable = (): ProjectDocumentError => new ProjectDocumentError("service_unavailable", 503);
 
-function summary(occurrence: ResearchOccurrence, assessment: ResearchRevisionAssessment): ResearchChoiceSummary {
+function summary(document: ScriptDocumentV2, occurrence: ResearchOccurrence,
+  assessment: ResearchRevisionAssessment): ResearchChoiceSummary {
   const base = { occurrenceId: occurrence.occurrenceId, location: occurrence.location,
     pinnedVersion: occurrence.pinned.clipVersion, state: assessment.kind };
   if (assessment.kind === "update_available") {
-    return { ...base, latestVersion: assessment.latest.clipVersion, changedFields: assessment.changedFields };
+    return { ...base, latestVersion: assessment.latest.clipVersion, changedFields: assessment.changedFields,
+      ...(takeUpTimedVersionV2(document, occurrence.occurrenceId, assessment.latest) ? { timed: true as const } : {}) };
   }
   if (assessment.kind === "inconsistent") return { ...base, reason: assessment.reason };
   return base;
@@ -375,10 +382,17 @@ export class ResearchChoiceReadService {
         // Cached *candidate*, not an assessment against the first occurrence's pin.
         assessed.set(key, await this.readCandidate(principal, occurrence.pinned));
       }
-      result.push(summary(occurrence, this.assess(occurrence.pinned, assessed.get(key))));
+      result.push(summary(document.document, occurrence, this.assess(occurrence.pinned, assessed.get(key))));
     }
     await this.recheck(document, principal);
     return { projectId, revision: document.revision, digest: document.digest, occurrences: result };
+  }
+
+  /** Only current, independently authorized Research evidence can start a Stash trim. */
+  async verifyCurrentTrimPin(principal: PrincipalRef, pin: ResearchClipSnapshotV2): Promise<void> {
+    if (this.assess(pin, await this.readCandidate(principal, pin)).kind !== "current") {
+      throw new ProjectDocumentError("version_conflict", 409, { operationCode: "STASH_CLIP_VERSION_STALE" });
+    }
   }
 
   async compare(projectIdInput: string, principal: PrincipalRef, occurrenceIdInput: string): Promise<ResearchCompareView> {
@@ -413,18 +427,32 @@ export class ResearchChoiceReadService {
     // Check Timeline *edit* rights before even probing the independent Research service.
     const document = await this.documents.getEditableResearchChoiceDocument(projectId, principal,
       input.writeSessionId);
-    const occurrence = enumerateResearchOccurrences(document.document)
-      .find((item) => item.occurrenceId === occurrenceId);
+    const occurrences = enumerateResearchOccurrences(document.document);
+    const occurrence = occurrences.find((item) => item.occurrenceId === occurrenceId);
     if (!occurrence && input.choice === "keep") throw new ProjectDocumentError("not_found", 404);
     const sameSource = !!occurrence &&
       occurrence.pinned.researchProjectId.toLowerCase() === researchProjectId &&
       occurrence.pinned.clipId.toLowerCase() === clipId;
     if (!sameSource && input.choice === "keep") throw new ProjectDocumentError("version_conflict", 409);
+    const latest = await this.reviewedLatest(principal, sameSource ? occurrence : undefined,
+      { researchProjectId, clipId, expectedLatestVersion: input.expectedLatestVersion });
+    // The item's other changed clips are read and checked for this person in the same way.
+    const followUpLatest: ResearchClipSnapshotV2[] = [];
+    for (const choice of input.followUp?.choices ?? []) {
+      const other = occurrences.find((item) => item.occurrenceId === choice.occurrenceId &&
+        item.pinned.researchProjectId.toLowerCase() === choice.researchProjectId && item.pinned.clipId.toLowerCase() === choice.clipId);
+      followUpLatest.push(await this.reviewedLatest(principal, other, choice));
+    }
+    return await this.documents.applyResearchChoice(projectId, principal, input, latest, followUpLatest);
+  }
+
+  private async reviewedLatest(principal: PrincipalRef, occurrence: ResearchOccurrence | undefined,
+    source: { researchProjectId: string; clipId: string; expectedLatestVersion: number }): Promise<ResearchClipSnapshotV2> {
     // Read the *original* Research identity on a retry even if the occurrence was
     // subsequently removed or retargeted: a valid receipt must remain replayable.
-    const candidate = await this.readCandidate(principal, { researchProjectId, clipId });
+    const candidate = await this.readCandidate(principal, source);
     let latest: ResearchClipSnapshotV2;
-    if (sameSource) {
+    if (occurrence) {
       const assessment = this.assess(occurrence.pinned, candidate);
       if (assessment.kind === "inconsistent") throw new ProjectDocumentError("version_conflict", 409);
       latest = assessment.kind === "update_available" ? assessment.latest : assessment.pinned;
@@ -434,13 +462,13 @@ export class ResearchChoiceReadService {
       try {
         latest = snapshotResearchCandidateV2(candidate as Parameters<typeof snapshotResearchCandidateV2>[0]);
       } catch { throw unavailable(); }
-      if (latest.researchProjectId.toLowerCase() !== researchProjectId ||
-          latest.clipId.toLowerCase() !== clipId) throw unavailable();
+      if (latest.researchProjectId.toLowerCase() !== source.researchProjectId ||
+          latest.clipId.toLowerCase() !== source.clipId) throw unavailable();
     }
     // Explicitly reviewed version is essential even for stateless keep and replay.
-    if (latest.clipVersion !== input.expectedLatestVersion) {
+    if (latest.clipVersion !== source.expectedLatestVersion) {
       throw new ProjectDocumentError("version_conflict", 409);
     }
-    return await this.documents.applyResearchChoice(projectId, principal, input, latest);
+    return latest;
   }
 }

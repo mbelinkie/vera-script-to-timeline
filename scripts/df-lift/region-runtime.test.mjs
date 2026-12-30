@@ -6,6 +6,8 @@ import { loadRegions } from "./region-index.mjs";
 import { styleDocument, tick, installStyles } from "./region-style-fixture.mjs";
 import { createRegionRuntime, loadStyles, orderedStyles, assertAggregateSource } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
+import { startLibraryBadgeRead } from "../../packages/project-service-host/browser/next/library-badge-read.js";
+
 const regions = await loadRegions();
 
 test("current region styles preserve the original independent cascade", async () => {
@@ -42,7 +44,7 @@ test("registry rejects duplicate IDs, order and CSS, malformed CSS and missing m
   const a = descriptor("a", 10), b = descriptor("b", 20);
   for (const invalid of [[], [a, { ...b, id: "a" }], [a, { ...b, styleOrder: 10 }],
     [a, { ...b, styles: a.styles }], [{ ...a, styles: ["../escape.css"] }],
-    [{ ...a, mount: undefined }], [{ ...a, read: true }], [{ ...a, styles: [] }],
+    [{ ...a, mount: undefined }], [{ ...a, shouldLoadStyles: true }], [{ ...a, read: true }], [{ ...a, styles: [] }],
     [{ ...a, persistOnScriptRemount: "true" }]]) {
     assert.throws(() => orderedStyles(invalid));
   }
@@ -229,35 +231,42 @@ test("pre-reads settle in descriptor order before state styles and mount", async
   assert.equal(readScope.size, 0, "raw shared reads are discarded before mount");
 });
 
-test("page readiness waits for a held hidden Library count pre-read before mounting", async () => {
-  const env = fixture(), saved = {}, events = [];
+test("a held optional count allows mounts and script redraws while full readiness waits", async () => {
+  const env = fixture(), events = [];
   let release;
-  const countRegion = {
-    ...descriptor("count", 10, () => { events.push("mount"); }),
-    async read() {
-      events.push("count request");
-      await new Promise(resolve => { release = resolve; });
-      saved.libraryBadgeCounts = { quotes: 0, clips: 0 };
-      events.push("count ready");
-    },
-  };
+  const held = new Promise(resolve => { release = resolve; });
+  const task = startLibraryBadgeRead(() => {
+    events.push("count request");
+    return held;
+  }, "00000000-0000-4000-8000-000000000005", { activeDraft: { blocks: [], supportingItems: [] } });
+  const saved = { head: { revision: 1 }, libraryBadgeRead: task };
+  const countRegion = descriptor("count", 10, ctx => {
+    const receipt = ctx.savedProject;
+    events.push("mount " + receipt.head.revision);
+    ctx.defer(receipt.libraryBadgeRead.subscribe(() => events.push("badge " + receipt.head.revision)));
+  });
   const runtime = createRegionRuntime(env, [countRegion]);
   runtime.prepare();
   let ready = false;
   const startup = (async () => {
-    await runtime.readRegions(saved, async () => Response.json({ quotes: 0, clips: 0 }));
+    await runtime.readRegions(saved, () => assert.fail("no ordered count pre-read"));
     await runtime.loadStateStyles(saved);
-    await runtime.mount(saved);
+    const mounted = runtime.mount(saved);
+    await Promise.all([mounted, task.settled]);
     ready = true;
   })();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ready, false);
-  assert.deepEqual(events, ["count request"]);
-  release();
+  assert.deepEqual(events, ["count request", "mount 1"]);
+  await runtime.remount({ ...saved, head: { revision: 2 } });
+  assert.equal(ready, false);
+  assert.deepEqual(events, ["count request", "mount 1", "mount 2"]);
+  release(Response.json({ quotes: 0, clips: 0 }));
   await startup;
   assert.equal(ready, true);
-  assert.deepEqual(events, ["count request", "count ready", "mount"]);
-  assert.deepEqual(saved.libraryBadgeCounts, { quotes: 0, clips: 0 });
+  assert.deepEqual(events, ["count request", "mount 1", "mount 2", "badge 2"]);
+  assert.deepEqual(task.counts, { quotes: 0, clips: 0 });
+  runtime.close();
 });
 
 test("script redraw retains only opted-in owners through state styles and closes in reverse order", async () => {
@@ -269,11 +278,13 @@ test("script redraw retains only opted-in owners through state styles and closes
     ctx.onResize(() => events.push("header resized"));
   }), persistOnScriptRemount: true, release: () => events.push("header released") };
   let oldReceipt, liveContext;
+  const tokens = [];
   const b = { ...descriptor("b", 20, ctx => {
     liveContext = ctx;
     if (!oldReceipt) oldReceipt = ctx.savedProject;
     events.push("script mounted " + ctx.savedProject.head.revision);
-    ctx.defer(() => events.push("script cleaned"));
+    tokens.push(ctx.scriptRemountToken);
+    ctx.defer(() => { tokens.push(ctx.scriptRemountToken); events.push("script cleaned"); });
     ctx.onResize(() => events.push("script resized"));
   }), styleStates: ctx => [{ styleFiles: { base: "b.css", delta: ctx.savedProject.head.revision === 2 ? "held.css" : null } }] };
   const runtime = createRegionRuntime(env, [a, b]);
@@ -293,16 +304,56 @@ test("script redraw retains only opted-in owners through state styles and closes
   env.document.finish("held.css");
   await redraw;
   assert.equal(liveContext.savedProject, next);
+  assert.equal(tokens[0], null);
+  assert.ok(tokens[1]);
+  assert.equal(tokens[1], tokens[2], "old cleanup and replacement mount see exactly the same token");
+  assert.equal(liveContext.scriptRemountToken, null);
   assert.notEqual(liveContext.savedProject, oldReceipt);
   env.compact.dispatchEvent(new Event("change"));
-  for (const key of ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "pictures"]) {
+  for (const key of ["project", "headerContext", "requestHeaders", "actorId", "projectSettings", "pictures"]) {
     await assert.rejects(runtime.remount({ ...next, [key]: {} }), /receipt|project/i);
   }
   runtime.close();
   runtime.close();
+  assert.equal(tokens[3], null, "full teardown never carries a remount token");
   env.compact.dispatchEvent(new Event("change"));
   assert.deepEqual(events, ["header mounted", "script mounted 1", "script cleaned", "header resized",
     "script mounted 2", "header resized", "script resized", "script cleaned", "header cleaned", "header released"]);
+});
+
+for (const asked of [false, true]) test("#1982: opening a view replaces only its own kept owners, and readiness waits for its " + (asked ? "returned" : "announced") + " reads", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  let arrived;
+  const read = new Promise(resolve => { arrived = resolve; });
+  const owner = (id, order, extra) => ({ ...descriptor(id, order, ctx => {
+    events.push(id + " mounted" + (ctx.opensView("panel") ? " open" : ""));
+    ctx.defer(() => events.push(id + " cleaned"));
+    // Either way of handing over its reads holds back readiness only.
+    if (id === "panel") return asked && ctx.opensView("panel") ? read : ctx.readyAfter(read) ? undefined : Promise.resolve();
+  }), ...extra });
+  const seen = [];
+  const runtime = createRegionRuntime(env, [owner("header", 10, { persistOnScriptRemount: true }), owner("script", 20),
+    owner("panel", 30, { persistOnScriptRemount: true, view: "panel", read: ctx => { seen.push(ctx.params.get("panel")); } }),
+    owner("float", 40, { persistOnScriptRemount: true, view: "float" })]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { project: {}, headerContext: {}, requestHeaders: {}, head: {} };
+  await runtime.mount(saved);
+  events.length = 0;
+  // The next view is read with its own address, and the mounted one is not touched.
+  await runtime.prepareView({ ...saved }, new URLSearchParams("panel=stash"), () => {});
+  assert.deepEqual([seen, events, env.params.get("panel")], [["stash"], [], null]);
+  const { settled } = await runtime.remount({ ...saved }, new Set(["panel"]));
+  assert.deepEqual(events, ["panel cleaned", "script cleaned", "script mounted open", "panel mounted open"]);
+  let ready = false;
+  void settled.then(() => { ready = true; });
+  await tick();
+  assert.equal(ready, false);
+  arrived();
+  await settled;
+  events.length = 0;
+  await runtime.remount({ ...saved });
+  assert.deepEqual(events, ["script cleaned", "script mounted"], "an ordinary redraw keeps every kept owner");
 });
 
 test("failed or cancelled script redraw cleans and releases the retained header exactly once", async () => {
@@ -373,7 +424,183 @@ test("closing after remounted owners start reads invalidates the redraw and rele
   finishRead();
   await rejected;
   assert.equal(context.savedProject, undefined);
+  assert.equal(context.scriptRemountToken, null);
   await assert.rejects(runtime.remount(saved), /cannot remount/);
   assert.deepEqual(events, ["script mounted 1", "script cleaned 1", "script mounted 2",
     "script cleaned 2", "header cleaned", "header released"]);
+});
+
+test("eligible bases wait for a saved receipt, preserve cascade and load each source once", async () => {
+  const document = styleDocument(), env = {...fixture(), document};
+  let predicates = 0, deltas = 0, mounts = 0;
+  const a = {...descriptor("a", 10), styleStates: () => [{styleFiles:{base:"a.css", delta:"a-state.css"}}]};
+  const b = {...descriptor("b", 20, () => { mounts++; }), styles:["b.css","b-hand.css"],
+    shouldLoadStyles(ctx) { predicates++; return ctx.savedProject.showB; },
+    styleStates() { deltas++; return [{styleFiles:{base:"b.css",delta:"b-state.css"}}]; }};
+  const c = descriptor("c", 30);
+  const runtime = createRegionRuntime(env, [c,b,a]);
+  assert.deepEqual(runtime.prepare(), ["a.css","b.css","b-hand.css","c.css"]);
+  const initial = runtime.loadBaseStyles();
+  assert.equal(predicates, 0);
+  assert.deepEqual(document.requests.map(r => r.file), ["a.css","c.css"]);
+  document.finish("a.css"); document.finish("c.css"); await initial;
+  await runtime.loadBaseStyles({showB:false});
+  const hidden = runtime.loadStateStyles({showB:false});
+  await tick(); document.finish("a-state.css"); await hidden;
+  assert.equal(deltas, 0);
+  assert.equal(document.css, ".a-css {}\n.a-state-css {}\n.c-css {}");
+  await runtime.mount({showB:false}); assert.equal(mounts,1);
+  runtime.dispose();
+  const late = runtime.loadBaseStyles({showB:true});
+  await tick();
+  document.finish("b-hand.css"); await tick();
+  assert.equal(document.css, ".a-css {}\n.a-state-css {}\n.c-css {}", "no partial publication");
+  document.finish("b.css"); await late;
+  const visible = runtime.loadStateStyles({showB:true});
+  await tick(); document.finish("b-state.css"); await visible;
+  const expected = ".a-css {}\n.a-state-css {}\n.b-css {}\n.b-state-css {}\n.b-hand-css {}\n.c-css {}";
+  assert.equal(document.css, expected);
+  await runtime.loadBaseStyles({showB:true}); await runtime.loadStateStyles({showB:true});
+  assert.equal(document.css, expected);
+  assert.equal(document.requests.length,6);
+});
+
+test("late base failure preserves the installed sheet, permits retry and rejects hidden deltas", async () => {
+  const document = styleDocument(), files = ["a.css","b.css","c.css"];
+  const initial = loadStyles(document,files,["a.css"]);
+  document.finish("a.css"); await initial;
+  const original = document.adoptedStyleSheets[1];
+  const late = loadStyles(document,files,["b.css","c.css"]);
+  await tick(); document.finish("b.css"); document.finish("c.css",{ok:false});
+  await assert.rejects(late,/c.css/);
+  assert.equal(document.adoptedStyleSheets[1],original);
+  const retry = loadStyles(document,files,["b.css","c.css"]);
+  await tick(); document.finish("c.css"); document.finish("b.css"); await retry;
+  assert.equal(document.css,".a-css {}\n.b-css {}\n.c-css {}");
+  const hidden = styleDocument();
+  const installed = loadStyles(hidden,files,["a.css"]);
+  hidden.finish("a.css"); await installed;
+  const region = createRegionRuntime({...fixture(),document:hidden},[
+    {...descriptor("b",20),styleStates:()=>[{styleFiles:{base:"b.css",delta:"b-state.css"}}]}]);
+  await assert.rejects(region.loadStateStyles({}),/Base stylesheet is not loaded/);
+  assert.deepEqual(hidden.requests.map(r=>r.file),["a.css"]);
+});
+
+test("script redraw awaits a newly eligible base before mounting and does not re-fetch on later redraws", async () => {
+  const document = styleDocument(), env = {...fixture(), document};
+  const seen = [];
+  const a = descriptor("a",10);
+  const b = {...descriptor("b",20,ctx => {
+    if (ctx.savedProject.show) {
+      assert.ok(document.css.includes(".b-css {}"));
+      seen.push(ctx.savedProject.head.revision);
+    }
+  }), shouldLoadStyles:ctx=>ctx.savedProject.show};
+  const runtime = createRegionRuntime(env,[a,b]);
+  runtime.prepare();
+  const start = runtime.loadBaseStyles();
+  document.finish("a.css"); await start;
+  const saved = {head:{revision:1},show:false};
+  await runtime.mount(saved);
+  const redraw = runtime.remount({...saved,head:{revision:2},show:true});
+  await tick();
+  assert.deepEqual(seen,[]);
+  assert.equal(document.css,".a-css {}");
+  document.finish("b.css"); await redraw;
+  assert.deepEqual(seen,[2]);
+  await runtime.remount({...saved,head:{revision:3},show:true});
+  assert.deepEqual(seen,[2,3]);
+  assert.deepEqual(document.requests.map(r=>r.file),["a.css","b.css"]);
+});
+
+test("a script redraw updates the owners that stay in mount order, and hands a replaced owner's view on once", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  let view = "opened";
+  const kept = [];
+  const stays = { ...descriptor("stays", 10, ctx => {
+    ctx.defer(() => events.push("stays cleaned"));
+    ctx.onScriptRedraw(() => events.push("follows " + ctx.savedProject.head.revision));
+  }), persistOnScriptRemount: true };
+  const replaced = descriptor("replaced", 20, ctx => {
+    kept.push(ctx.carry(() => { events.push("asked"); return view; }));
+    events.push("mounted " + ctx.savedProject.head.revision);
+    ctx.defer(() => events.push("cleaned"));
+  });
+  const last = { ...descriptor("last", 30, ctx => { ctx.onScriptRedraw(() => events.push("last follows")); }), persistOnScriptRemount: true };
+  const runtime = createRegionRuntime(env, [stays, replaced, last]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { head: { revision: 1 } };
+  await runtime.mount(saved);
+  await runtime.remount({ ...saved, head: { revision: 2 } });
+  view = undefined;
+  await runtime.remount({ ...saved, head: { revision: 3 } });
+  assert.deepEqual(events, ["mounted 1", "asked", "cleaned", "follows 2", "mounted 2", "last follows",
+    "asked", "cleaned", "follows 3", "mounted 3", "last follows"]);
+  assert.deepEqual(kept, [undefined, "opened", undefined]);
+  // A full teardown is not a redraw: nothing is kept for the next mount, or asked for.
+  view = "stale";
+  runtime.dispose();
+  events.length = 0;
+  await runtime.mount(saved);
+  assert.deepEqual(events, ["mounted 1"]);
+  assert.equal(kept.at(-1), undefined);
+  runtime.close();
+});
+
+test("#1979: a script redraw measures again after every owner has mounted, before it reports done", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  const cards = descriptor("cards", 10, ctx => {
+    events.push("cards mounted");
+    ctx.onRedrawSettled(() => events.push("cards measured " + (ctx.scriptRemountToken ? "in the redraw" : "late")));
+  });
+  const zones = descriptor("zones", 20, () => { events.push("zones mounted"); });
+  const runtime = createRegionRuntime(env, [cards, zones]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { head: { revision: 1 } };
+  await runtime.mount(saved);
+  assert.deepEqual(events, ["cards mounted", "zones mounted"]);
+  for (const revision of [2, 3]) {
+    events.length = 0;
+    await runtime.remount({ ...saved, head: { revision } });
+    // Only the present mount measures; the replaced one's registration went with it.
+    assert.deepEqual(events, ["cards mounted", "zones mounted", "cards measured in the redraw"]);
+  }
+  runtime.close();
+});
+
+test("view preferences follow verified mount receipts and clear on teardown", async () => {
+  const env = fixture(), persisted = new Map(), observed = [];
+  env.document.defaultView = { localStorage: {
+    getItem: key => persisted.get(key),
+    setItem: (key, value) => persisted.set(key, value),
+  } };
+  let preferences;
+  const region = descriptor("personal-view", 10, ctx => {
+    preferences = ctx.viewPreferences;
+    observed.push(preferences.get().size);
+    ctx.defer(preferences.subscribe(values => observed.push(values.size)));
+  });
+  const runtime = createRegionRuntime(env, [region]);
+  runtime.prepare();
+  await runtime.mount({ actorId: "one" });
+  preferences.set("size", 145);
+  assert.deepEqual(observed, [100, 145]);
+  runtime.dispose();
+  assert.equal(preferences.get().size, 100);
+  assert.deepEqual(observed, [100, 145], "owner unsubscribes before actor clears");
+  await runtime.mount({ actorId: "two" });
+  assert.equal(preferences.get().size, 100);
+  preferences.set("size", 85);
+  runtime.dispose();
+  await runtime.mount({ actorId: "one" });
+  assert.equal(preferences.get().size, 145);
+  runtime.dispose();
+  await runtime.mount({ actorId: null });
+  assert.equal(preferences.get().size, 100);
+  preferences.set("size", 150);
+  runtime.close();
+  assert.equal(preferences.get().size, 100);
+  assert.equal(persisted.size, 2, "anonymous state never writes to storage");
 });

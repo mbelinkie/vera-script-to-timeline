@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 
+import { CROSS_DISSOLVE_MENU_ID } from "@vera/contracts/transition-menu-v2";
+import type { PresenterAnalysisSubmissionV1, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -8,14 +11,16 @@ import {
   type ProjectSettingKey,
 } from "../src/model.js";
 import { ProjectDocumentService, type PatchSettingInput } from "../src/service.js";
+import { applyProjectPresenterRecordingsMigration } from "../src/migration.js";
+import { PresenterRecordingsService } from "../src/presenter-recordings.js";
 import { harness, initialProject, settingsFor } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 const cleanups: Array<() => Promise<void>> = [];
-async function setup() {
+async function setup(document?: ScriptDocumentV2) {
   const h = await harness();
   cleanups.push(async () => { await h.db.close(); });
-  const project = initialProject();
+  const project = { ...initialProject(), ...(document && { projectId: document.projectId, document }) };
   await h.service.createProject(h.owner, project);
   return { ...h, projectId: project.projectId };
 }
@@ -34,14 +39,20 @@ function still() {
 
 describe("authorized per-setting storage", () => {
   it("persists and resets every setting, preserving immutable IDs, hashes and revision receipts", async () => {
-    const { service, db, projectId, owner } = await setup();
+    const { script, submissions } = JSON.parse(readFileSync(new URL(
+      "../../../tests/data/presenter_recordings/example.v1.json", import.meta.url), "utf8")) as {
+      script: ScriptDocumentV2; submissions: [PresenterAnalysisSubmissionV1];
+    };
+    const { service, db, auth, projectId, owner } = await setup(script);
+    await applyProjectPresenterRecordingsMigration(db);
+    const { analysis } = await new PresenterRecordingsService(auth).publish(projectId, owner, submissions[0]);
     expect(await service.getSettings(projectId, owner)).toEqual({
       projectId, settingsRevision: 0, digest: null, settings: null, effective: effectiveSettings(null),
     });
     const presenterStill = still();
     const values: Array<[ProjectSettingKey, unknown]> = [
       ["narrationPace", { source: "measured", manualWordsPerMinute: 150,
-        measured: { sampleMediaReferenceId: randomUUID(), spokenWords: 90, durationMs: 30000, wordsPerMinute: 180 } }],
+        measured: { sampleMediaReferenceId: analysis.takes[0]!.takeId, spokenWords: 13, durationMs: 6256, wordsPerMinute: 125 } }],
       ["narratorVoice", PROJECT_SETTINGS_DEFAULTS.narratorVoice],
       ["videoFormat", PROJECT_SETTINGS_DEFAULTS.videoFormat],
       ["imageBackground", { mode: "solid", color: "#123abc" }],
@@ -49,7 +60,7 @@ describe("authorized per-setting storage", () => {
         ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: presenterStill.contentHash,
       } }],
       ["visualOnlyStillDurationMs", 3000], ["imageMotionDefault", { mode: "none" }], ["hideEncodedBars", false],
-      ["highlightAppearance", { dimPercent: 0, featherPageUnits: 40 }],
+      ["highlightAppearance", { dimPercent: 0, featherPageUnits: 40 }], ["allowJumpCuts", true], ["rowAudioLowAttenuationDb", -7.5],
     ];
     let revision = 0;
     let settingsId: string | undefined;
@@ -72,6 +83,11 @@ describe("authorized per-setting storage", () => {
       expect(view.digest).toBe(sha256(JSON.stringify(doc)));
       expect(await service.patchSetting(projectId, owner, input)).toEqual({ ...receipt, duplicateDelivery: true });
     }
+    // The selected value was set at revision 9, before the head reached 11.
+    await expect(service.patchSetting(projectId, owner, patch(8, "highlightAppearance", null)))
+      .rejects.toMatchObject({ code: "setting_conflict", status: 409, metadata: {
+        currentValue: { dimPercent: 0, featherPageUnits: 40 }, currentSettingsRevision: 11,
+      } });
     for (const [setting] of values) {
       expect((await service.patchSetting(projectId, owner, patch(revision++, setting, null))).value).toBeNull();
       expect(settingValue((await service.getSettings(projectId, owner)).settings, setting)).toBeNull();
@@ -88,6 +104,36 @@ describe("authorized per-setting storage", () => {
       expect(row.content_digest).toBe(sha256(row.settings_json));
     }
     await expect(db.query("DELETE FROM stt_settings_revisions WHERE project_id=$1", [projectId])).rejects.toThrow();
+  });
+
+  it("lets a Producer change transition settings during an Editor write session and refuses removal of defaults", async () => {
+    const { service, auth, projectId, owner, editor } = await setup();
+    await auth.changeMembership(projectId, owner, editor.principalId, "editor");
+    const head = await service.getDocument(projectId, editor);
+    const writeSessionId = await auth.openWriteSession(projectId, editor);
+    const entries = [{ id: CROSS_DISSOLVE_MENU_ID, startingDurationFrames: 16 }];
+    const defaults = { presenterToBroll: CROSS_DISSOLVE_MENU_ID, brollToPresenter: null, brollToBroll: CROSS_DISSOLVE_MENU_ID };
+    const save = patch(0, "transitions", { entries, defaults });
+    await expect(service.patchSetting(projectId, editor, save)).rejects.toMatchObject({ status: 403 });
+    const saved = await service.patchSetting(projectId, owner, save);
+    expect(saved.value).toEqual({ entries, defaults });
+    expect(await service.getDocument(projectId, editor)).toEqual(head);
+    await expect(service.putDocument(projectId, editor, {
+      clientMutationId: randomUUID(), expectedRevision: head.revision, writeSessionId,
+      document: { ...head.document, title: "Still editing" },
+    })).resolves.toMatchObject({ revision: head.revision + 1 });
+    const noDefaults = { presenterToBroll: null, brollToPresenter: null, brollToBroll: null };
+    await expect(service.patchSetting(projectId, owner, patch(saved.settingsRevision, "transitions", {
+      entries: [], defaults: noDefaults,
+    }))).rejects.toMatchObject({ status: 409, metadata: {
+      operationCode: "TRANSITION_IS_DEFAULT", defaults: "Presenter to B-roll, B-roll to B-roll",
+    } });
+    const cleared = await service.patchSetting(projectId, owner, patch(saved.settingsRevision, "transitions", {
+      entries, defaults: noDefaults,
+    }));
+    await expect(service.patchSetting(projectId, owner, patch(cleared.settingsRevision, "transitions", {
+      entries: [], defaults: noDefaults,
+    }))).resolves.toMatchObject({ value: { entries: [], defaults: noDefaults } });
   });
 
   it("merges stale disjoint edits, rejects changed selected values, replays historical receipts and allows A-B-A", async () => {
@@ -207,7 +253,11 @@ describe("authorized per-setting storage", () => {
         .rejects.toMatchObject({ status: 403 });
       await expect(service.patchSetting(projectId, actor, patch(0, "highlightAppearance", { dimPercent: 70, featherPageUnits: 9 })))
         .rejects.toMatchObject({ status: 403 });
-      expect((await service.getSettings(projectId, actor)).settingsRevision).toBe(0);
+      await expect(service.patchSetting(projectId, actor, patch(0, "allowJumpCuts", true)))
+        .rejects.toMatchObject({ status: 403 });
+      const seen = await service.getSettings(projectId, actor);
+      expect(seen.settingsRevision).toBe(0);
+      expect(seen.effective.allowJumpCuts).toBe(false);
     }
     const presenterStill = still();
     const framingProfile = { ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: presenterStill.contentHash };
@@ -223,6 +273,8 @@ describe("authorized per-setting storage", () => {
       ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, stillContentHash: "sha256:" + "d".repeat(64) } }],
       ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, wide: { ...framingProfile.wide, zoomPercent: 301 } } }],
       ["hideEncodedBars", undefined],
+      ["allowJumpCuts", "yes"],
+      ["rowAudioLowAttenuationDb", -60.1], ["rowAudioLowAttenuationDb", 0.1], ["rowAudioLowAttenuationDb", "-15"],
       ["highlightAppearance", { dimPercent: 101, featherPageUnits: 5 }],
       ["highlightAppearance", { dimPercent: 55, featherPageUnits: 41 }],
       ["highlightAppearance", { dimPercent: 55 }],

@@ -6,7 +6,7 @@ against them. The plan behind it is DESIGN-FIDELITY-PLAN (sections 2, 4, 5 and 9
 
 | File | What it is |
 | --- | --- |
-| `references.json` | Every accepted design: who accepted it, the link, its role, and the SHA-256 of every file. |
+| `references.json` | Every accepted design: exact revision, approval link, scope and, for committed sources, file SHA-256 locks. |
 | `regions/*.json` | More regions, same shape, one file per draft ticket; read together with `regions.json`. |
 | `regions.json` | The region map: each region of the app, the one design that owns it, and how to find it on both sides. |
 | `exceptions.json` | Differences the Producer has accepted. Every entry links to the Producer's comment. |
@@ -30,8 +30,18 @@ real Authoring host on in-memory PGlite (`packages/project-service-host/test/fid
   design, or a feature's region against S03.
 - An `overview` region shows a whole window for the contact sheet. It spans
   several authorities, so it can never be locked. DF-02 splits it into regions.
-- A design is only measured at the sizes it was designed at. Table and Clip
-  Breaker exist only at 1280×800 (plan C10, Q7), so their regions are 1280 only.
+- A design is only measured at the sizes it was designed at. The original Table
+  (#1041) and Clip Breaker (#1000) references and their 1280×800 overviews remain
+  historical, unchanged. The Producer approved Table r3 and Clip Breaker r2
+  at **1280×800 and 1024×768** on 2026-12-09 (#1108); the revised references
+  govern their respective features at both sizes, including the approved
+  changes to the 1280 screens. Neither revision carries S03 authority.
+  Their state IDs are `table-card.r3.*` (nine) and `clip-breaker.r2.*` (five).
+  The review harness and before/compare frames are excluded: capture the
+  primary app frame, using the harness's own viewport control.
+  Table r3 stays design-only until #1177; its overviews are pending with
+  no app side. Clip Breaker overviews also stay pending; measurable live
+  feature regions are separate (#1830).
 
 `validateRegionMap` enforces all of this, and `scripts/visual-fidelity.test.mjs`
 proves it.
@@ -42,10 +52,13 @@ A locked file is never edited. A revision is a new entry with a new id.
 `npm run fidelity:verify` checks every file's size and SHA-256. Add
 `-- --archive <zip>` to also check the designs that live only in the archive.
 
-The sources are kept in three ways:
+The file-backed sources are kept in three ways:
 
 - **`repo-files`**: committed in this repository. Table (`docs/prototypes/issue-1041/export`),
-  Clip Breaker (`docs/prototypes/issue-1000/export`), S04-S05 prompter
+  Clip Breaker (`docs/prototypes/issue-1000/export`), their #1108 revisions
+  (`docs/prototypes/issue-1108/table-1024-r3/export` and
+  `docs/prototypes/issue-1108/clipbreaker-1024-r2/export`; every exported
+  file is locked against its package's `SOURCE.md`), S04-S05 prompter
   (`docs/prototypes/issue-58`), inbound clips (`docs/prototypes/issue-123`) and the
   inherited S01-S03 v3 (`docs/prototypes/issue-122/source`).
 - **`repo-zip`**: zips already committed (S03 r29, r30 and r36, F19, S15-S18,
@@ -56,10 +69,11 @@ The sources are kept in three ways:
   `~/.local/share/vera/design-archive/claude-design-export-2026-12-03.zip`.
   Research r14 is cited this way; it belongs in the Research repository.
 
-A zipped design can also carry **supplements**: committed files it loads at run
-time that its handoff zip left out. They are hash-locked like members and staged
+A design can also carry **supplements**: committed files it loads at run
+time that its own files leave out. They are hash-locked like members and staged
 beside the design at `stageAs`, so the design's own import finds them; they can
-never replace a locked member. r36 has one: `S03 Comment Discussion r32`, the
+never replace a locked member. S04-S05 has the shared stylesheet it links, from the locked #122
+files, so it draws as approved (#1181). r36 has one: `S03 Comment Discussion r32`, the
 comment discussion view (`docs/prototypes/issue-59/r36/supplement`, #1165).
 
 Some locked files are Markdown under `docs/`: the two export `README.md` files,
@@ -70,8 +84,64 @@ after every notes round. That instruction no longer applies: it is the r29
 snapshot. If a living S03 spec is needed, start it at `docs/s03-spec.md`, and
 note there which locked version it grew from.
 
-Two entries have no file to lock: `footage-jump-695` is covered by the S03
+The register also has **`metadata-only`** entries for approved revisions with
+no renderable Timeline reference. Record the exact revision, acceptance issue,
+scope and reason only; do not add private paths, private files, fake hashes,
+entries, supplements or viewport claims. These entries cannot govern a region
+or state, carry other designs or be staged. Verification reports them as
+skipped, not checked. Ask to build r1 is guidance for wording, layout and
+behavior, not pixel authority; the approved mockup is private. Released
+projects and YouTube comments r7 and Research PDF sources r3 have no renderable
+source in this Timeline checkout. Existing public files remain unchanged.
+
+On each new Producer approval, reconcile section 2.1/2.2 of Conductor's
+`docs/DESIGN-FIDELITY-PLAN.md` and the approval issue against the register.
+Append the revision, update the explicit approved-row regression in
+`scripts/visual-fidelity.test.mjs`, and verify the committed export against its
+published checksums when available. Do not replace earlier references or move
+their region locks just to register a successor. A registered design is not a
+state-book capture, a functional result or a visual PASS.
+
+Two older entries have no file to lock: `footage-jump-695` is covered by the S03
 designs, and `research-producer-controls` has not been found.
+
+## Making an approved improvement the locked look
+
+For a deliberate improvement from the fresh-eyes passes (#1933), when the app
+should now look better than the locked design (#1934). Ordinary work still
+matches the design. Use one entry per PR, not one per tweak.
+
+1. **Copy, then edit the copy.** Copy the design file that the region renders
+   (`reference`) under a new name and change only the improved part. Commit it
+   in `docs/prototypes/issue-<n>/` with every file it loads. Zip large ones.
+2. **Add it to `references.json`** as a new `feature` entry with a new id.
+   `authority` names only the improved part. `accepted.link` is the decision on
+   #1933. Anything on its "Ask Matthew first" list needs his own comment
+   instead. Never describe an improvement as seen by him if it wasn't.
+3. **Point the region at it:** set `authority` and `reference.design` to the new
+   id. Keep it `locked`, or lock it. If the region names a `state`, or its styles
+   are lifted, add a copy of that state for the new entry in `states.json`.
+   Do the same for every other region that shows the improved part.
+4. **Change the app.** For generated styles, point the recipe in
+   `scripts/df-lift/regions/` at the new entry and regenerate. Don't edit
+   generated files, because the next run overwrites them. Use the pinned
+   Chromium: a newer one adds properties that CI's drift check rejects.
+5. **Prove it both ways.** `fidelity:verify` and the region's gate pass at both
+   sizes. Put the old look back in the app, and the same gate must fail.
+6. **Record it** in `docs/prototypes/issue-<n>/README.md`: before and after
+   pictures, the rule it follows or the exception it adds
+   (`docs/design-rules.md`, #1952), and the decision link. The PR's independent
+   reviewer checks the record.
+
+Don't add or widen a mask, size or ignored property to make an improvement pass,
+and don't set a locked region back to `pending`. The old entry stays, because
+other regions still use it. A later improvement to the same part starts from the
+newest entry. Example: [the row menu](../../docs/prototypes/issue-1934/README.md).
+
+Research has its own version of these steps, written but not merged yet: branch
+`claude/1934-improved-look` of `vera-research-video-clips`, commit
+[`0cc77b87`](https://github.com/mbelinkie/vera-research-video-clips/blob/0cc77b87bf1a622a9654369648af03fc448beaec/design/fidelity/README.md#making-an-approved-improvement-the-locked-look).
+It has no reference entry or committed trial.
 
 ## Formats
 
@@ -113,8 +183,8 @@ A region (`regions.json`):
   "reference": { "design": "s03-r36", "entry": "default" },
   "viewports": ["1280x800", "1024x768"],
   "design": { "window": { "width": 1600, "height": 1000 }, "selector": "[data-frame]", "setup": [] },
-  "app": { "state": "new-project", "title": "Harbor Lights Explainer", "selector": null },
-  "routes": [{ "name": "focus History", "steps": [{ "action": "focus", "design": { "role": "button", "name": "History" }, "app": { "selector": "#open-history" } }] }]
+  "app": { "state": "next-project", "entryPath": "/", "title": "Harbor Lights Explainer", "selector": "#next-frame" },
+  "routes": [{ "name": "focus History", "steps": [{ "action": "focus", "design": { "role": "button", "name": "History" }, "app": { "selector": "button[data-r32hist-btn]" } }] }]
 }
 ```
 
@@ -124,7 +194,9 @@ render the region's reference design and entry at each of its viewports. S03
 region ids are `s03.<part>.<state>`.
 
 `app: null` means the screen is not in the app yet; the gate still checks the
-design against itself. Step actions are `click`, `hover`, `press` (with `key`),
+design against itself. A seeded `next-project` capture normally uses the compatibility
+`/next/` entry; `entryPath: "/"` explicitly exercises the production project root
+with the same saved receipt. The legacy `new-project` recipe uses `/classic` only. Step actions are `click`, `hover`, `press` (with `key`),
 `focus` and `select` (with `value`: picks a `<select>` option by value, for
 harnesses that choose states from a list). Targets are `{ "selector" }` or `{ "role", "name", "nth" }`.
 
@@ -161,7 +233,14 @@ pixel only one side has counts as changed by 255.
 For a single measured glyph width (#1463), `structure.exactWidth` requires a
 viewport, a `path` common to both elements and exact numeric `design` and `app`
 widths. Only that ordered pair of `box.width` values may differ. Text, other
-properties and pixels are checked separately.
+properties and pixels are checked separately. `appPath` names the app's element
+when its tag differs. With `whenSizeMatches`, the whole exception applies only
+to the exact `size` pair it records.
+
+For a single approved style value (#1675), `structure.exactStyle` requires a
+viewport, the element's `path` in the design and `appPath` in the app, one
+computed-style `property`, and the exact `design` and `app` values. Any other
+value, element or property still fails, and it masks no pixels.
 
 An `ignoreProperties` entry is region-wide (`"text"`) or names one element by
 its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);
@@ -260,8 +339,12 @@ Whoever locks a region ticks its polish items in the same PR.
 CI's **Validate** workflow produces different downloads depending on the event:
 
 - **Pull request:** when the PR takes the full route and selects the design
-  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run: each
-  viewport (1280x800 and 1024x768) is split three ways by render group.
+  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run only
+  if it changes a design, a recipe, a generated page file, the comparison
+  itself, shared config or an unknown path. Ordinary app changes are compared
+  by `main`'s next run. To compare one sooner, dispatch `remote-check.yml`
+  with task `fidelity-gate`.
+  Each viewport (1280x800 and 1024x768) is split three ways by render group.
   Open the PR's Validate run and its Artifacts list for
   `design-fidelity-<viewport>-<shard>` (shards 1–3, retained for 30 days).
   Each contains the contact sheets, images and `report.json` for that shard,
@@ -321,3 +404,82 @@ the book asks for is missing from the reports (for example, a lost shard).
 - Table's decision threads and the Claude Design version ids were not available.
 - Linux system fonts differ from the Mac. Only Inter is fixed, so text in another
   family can differ between a Mac run and CI.
+
+## Whole-window composition and review (#1856)
+
+Crop fidelity alone is not whole-window acceptance. The first-batch
+[composition inventory](composition.json) maps the actual Authoring areas and
+workflows to individual governing regions, their existing lock status and an
+outstanding issue. Pending references may later be locked through the normal
+approval path; the inventory grants no approvals, masks or new pixel locks.
+CI compares coverage to the commit the PR branched from, refuses disappearing entries and
+lock downgrades, and checks the merged region map in the ordinary root tests.
+
+The existing required Design seed jobs exercise the enrolled synthetic
+Harbor Lights project on the shipped /next/ renderer, including the default
+Script and Sorting screens at both design sizes. Composition checks cover
+header controls, row containment, overlap, body/footer and the adjacent
+Script panes. A temporary displaced Settings control is a negative control;
+it must fail and must be restored before further checks. Seed artifacts
+include actual full-window PNGs and matching JSON (tested SHA, PR head if
+applicable, viewport, role, geometry and visible unwired markers). Geometry
+PASS does not mean image inspection or functional PASS.
+
+For affected UI PRs, the existing PR finish lane must require a separate
+full-window inspection and coverage result on the exact candidate (or an
+explicitly identified tested merge candidate). A source-only reviewer cannot
+provide visual PASS. This requirement applies even when independent code
+review is temporarily waived; do not waive the required CI or mark an
+uninspected image accepted. In the PR comment, link actual PNGs and geometry
+receipts, identify the image-capable reviewer, governing design, renderer,
+role, viewport and result. Include both design sizes and applicable wide and
+narrow/large-text cases. For each affected control/workflow record actual
+action, expected and observed result, saved/reopened/downstream verification
+where relevant, evidence link and PASS, FAIL, BLOCKED or explicitly deferred.
+A missing image, unavailable reviewer, unsupported scenario or missing
+workflow evidence is not PASS; give the exact prerequisite and owning issue.
+A reproducible FAIL needs a deduplicated remediation owner and regression.
+Do not use unrelated UI gaps to hold non-UI PRs.
+
+`findings` in the same file lists each whole-screen defect the audit found: what
+the design asks for, what the app did, its status and the issue that owns it.
+Close one by changing its status. CI refuses a finding without an owner, and
+refuses one that disappears.
+
+The inventory is the starting queue, not a completed audit. In particular,
+#1857 owns Harbor Lights ranges and #1858 owns Build; do not duplicate their
+changes. Settings, other menu/dialog entries, Library/Viewer, card/clip
+workflows, responsive/role/classic cases and remaining destination families
+still require independent inspection and a per-control result. Split follow-up
+issues through the ordinary protected workflow and update the inventory with
+their actual issue links; no fabricated follow-up numbers or inferred PASS.
+
+## Screen closure: no unowned dead controls (#2225)
+
+A screen ticket closes only when its controls work, **or every genuinely
+unfinished control has a specific open implementation/bug issue**. A pixel
+match, an approved design, or a disabled-looking control is not functional
+acceptance. Temporary role, save, lock or capability restrictions are not
+feature debt; account for the exact condition without relaxing access guards.
+
+Maintain `unavailableControls` and the narrowly scoped conditional exceptions
+in [composition.json](composition.json), with stable control identities and
+exact source sites. File or verify the actual feature owner before adding a
+debt entry. The required root source tests reject unlisted markers, missing
+owners and stale sites. When a control is wired, remove its marker and its
+debt row together; do not relabel it as a condition to escape the check.
+The `unavailable-owners` job in `main-validate.yml` checks current GitHub issue
+state independently on schedule/manual dispatch, even if the main SHA has
+not changed. A closed, missing or unverifiable owner fails the check; reconcile
+the actual feature and owner via the protected issue workflow, not an umbrella
+ticket or a cached green. When GitHub does not answer, the job asks again for up
+to three minutes and then fails saying so, which is not a closed ticket. Owners
+are issues in this repository, so the job's own token can read them. Pull
+requests never ask GitHub. CI never changes an issue.
+
+The required seeded runtime walk records route/role witnesses, observed
+unavailable identities, a negative unknown-marker control and unobserved IDs
+at both design sizes. Its evidence is an inventory of exercised states, not
+proof that every control works well or that an unvisited route passed. Keep
+actual action and saved/reopened evidence and independent image review as
+required by #1856/#1183; registration and source checks grant neither.

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Producer: start</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+a{color:#1d3d66}a:hover{color:#16181c}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #1d3d66;outline-offset:2px}
+</style>
+</helmet>
+<section aria-label="Dana’s screen" style="position:relative;display:flex;flex-direction:column;width:700px;height:720px;box-sizing:border-box;border:1px solid #8b929e;border-radius:10px;overflow:hidden;background:#ffffff;color:#16181c;font-family:Inter,sans-serif">
+<div style="flex:none;height:48px;box-sizing:border-box;display:flex;align-items:center;gap:10px;padding:0 14px;background:#14171c;color:#e7e4dd"><span style="flex:1 1 auto;font:600 14px/1.3 Inter,sans-serif">Harbor Lights</span><span style="font:500 12.5px/1.3 Inter,sans-serif">Dana · Producer</span></div>
+<sc-if value="{{ banP }}" hint-placeholder-val="{{ false }}"><div role="status" style="flex:none;box-sizing:border-box;display:flex;align-items:center;gap:14px;padding:14px;background:#1f5a33;color:#ffffff;font-family:Inter,sans-serif"><span style="flex:1 1 auto;display:grid;gap:2px"><span style="font:700 17px/1.3 Inter,sans-serif">{{ banPHead }}</span><span style="font:500 13px/1.4 Inter,sans-serif">{{ banPBody }}</span></span><button type="button" onClick="{{ watch }}" style="min-height:40px;padding:0 18px;border:0;border-radius:6px;background:#ffffff;color:#1f5a33;font:700 14px/1.2 Inter,sans-serif;cursor:pointer;white-space:nowrap">Watch video</button></div></sc-if><div style="flex:none;height:44px;box-sizing:border-box;display:flex;align-items:center;padding:0 14px;border-bottom:1px solid #d8dbdf;background:#f3f4f6;font:500 12.5px/1.4 Inter,sans-serif"><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" checked="{{ lock }}" onChange="{{ setLock }}" style="margin:0">Lock script for Editors</label></div>
+<div style="display:grid;grid-template-columns:270px minmax(0,1fr);flex:1 1 0;min-height:0"><div style="padding:4px 14px;overflow:auto"><sc-for list="{{ pr }}" as="r" hint-placeholder-count="3"><div style="display:grid;grid-template-columns:28px minmax(0,1fr);gap:6px;padding:12px 0;border-bottom:1px solid #d8dbdf"><span style="font:600 12px/1.6 Inter,sans-serif;color:#5b626c">{{ r.n }}</span><div style="display:grid;gap:6px;justify-items:start"><span style="font:400 13.5px/1.55 Inter,sans-serif">{{ r.t }}</span><sc-if value="{{ r.ch }}" hint-placeholder-val="{{ false }}"><span style="padding:3px 6px;border-radius:4px;background:#e8f0fb;color:#1d3d66;font:600 11px/1.2 Inter,sans-serif">Changed</span></sc-if><sc-if value="{{ r.can }}" hint-placeholder-val="{{ true }}"><button type="button" onClick="{{ r.go }}" style="min-height:28px;padding:0 12px;border:1px solid #8b929e;border-radius:6px;background:#ffffff;color:#16181c;font:600 12.5px/1.2 Inter,sans-serif;cursor:pointer;white-space:nowrap">Edit</button></sc-if></div></div></sc-for><sc-if value="{{ canAddP }}" hint-placeholder-val="{{ true }}"><button type="button" onClick="{{ addP }}" style="min-height:32px;padding:0 12px;border:1px solid #8b929e;border-radius:6px;background:#ffffff;color:#16181c;font:600 12.5px/1.2 Inter,sans-serif;cursor:pointer;white-space:nowrap;margin:12px 0 0 28px">Add a row</button></sc-if></div>
+<div style="box-sizing:border-box;overflow:auto;display:grid;gap:12px;align-content:start;padding:14px;border-left:1px solid #8b929e;background:#f3f4f6"><h2 style="margin:0;font:600 14px/1.3 Inter,sans-serif">Build</h2><sc-if value="{{ compose }}" hint-placeholder-val="{{ false }}"><div style="display:grid;gap:10px;padding:10px;border:1px solid #d8dbdf;border-radius:7px;background:#ffffff;font:400 12.5px/1.5 Inter,sans-serif"><span style="font:600 13px/1.4 Inter,sans-serif">{{ formHead }}</span>
+<div role="radiogroup" aria-label="What you want back" style="display:grid;gap:8px"><label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="radio" name="kind" checked="{{ isRough }}" onChange="{{ pickRough }}" style="margin:3px 0 0"><span><span style="display:block;font-weight:600">Rough cut</span><span style="color:#3f4650">Built and exported quickly, with no polish.</span></span></label><label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="radio" name="kind" checked="{{ isFinal }}" onChange="{{ pickFinal }}" style="margin:3px 0 0"><span><span style="display:block;font-weight:600">Finished video</span><span style="color:#3f4650">Polished in Resolve first: sound, color, timing and graphics.</span></span></label></div>
+<label style="display:grid;gap:3px;font-weight:600">Who<select value="{{ who }}" onChange="{{ noop }}" style="box-sizing:border-box;width:100%;padding:7px 8px;border:1px solid #8b929e;border-radius:6px;background:#ffffff;color:#16181c;font:400 12.5px/1.4 Inter,sans-serif"><option value="Alex">Alex · Editor · has Resolve</option></select></label>
+<label style="display:grid;gap:3px;font-weight:600">Note<textarea rows="3" onChange="{{ setNote }}" value="{{ note }}" style="box-sizing:border-box;width:100%;padding:7px 8px;border:1px solid #8b929e;border-radius:6px;background:#ffffff;color:#16181c;font:400 12.5px/1.4 Inter,sans-serif;resize:vertical"></textarea></label>
+<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" checked="{{ lock }}" onChange="{{ setLock }}" style="margin:3px 0 0"><span>Lock the script for Editors while Alex works</span></label>
+<div style="display:flex;gap:8px"><button type="button" onClick="{{ send }}" style="min-height:32px;padding:0 12px;border:1px solid #b8933f;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1.2 Inter,sans-serif;cursor:pointer;white-space:nowrap">Send to Alex</button><button type="button" onClick="{{ cancel }}" style="min-height:32px;padding:0 12px;border:1px solid #8b929e;border-radius:6px;background:#ffffff;color:#16181c;font:600 12.5px/1.2 Inter,sans-serif;cursor:pointer;white-space:nowrap">Cancel</button></div></div></sc-if><sc-if value="{{ notCompose }}" hint-placeholder-val="{{ true }}"><sc-for list="{{ pb }}" as="b" hint-placeholder-count="2"><div style="{{ b.box }}">
+<span style="font:600 13px/1.4 Inter,sans-serif">{{ b.head }}</span>
+<sc-if value="{{ b.hasBody }}" hint-placeholder-val="{{ true }}"><span style="overflow-wrap:anywhere">{{ b.body }}</span></sc-if>
+<sc-if value="{{ b.hasRows }}" hint-placeholder-val="{{ false }}"><dl style="margin:0;display:grid;gap:3px"><sc-for list="{{ b.rows }}" as="r" hint-placeholder-count="2"><div style="display:grid;grid-template-columns:74px minmax(0,1fr);gap:8px"><dt style="font-weight:600">{{ r.k }}</dt><dd style="margin:0">{{ r.v }}</dd></div></sc-for></dl></sc-if>
+<sc-if value="{{ b.hasChecks }}" hint-placeholder-val="{{ false }}"><sc-for list="{{ b.checks }}" as="c" hint-placeholder-count="1"><label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" checked="{{ c.on }}" onChange="{{ c.go }}" style="margin:3px 0 0"><span>{{ c.t }}</span></label></sc-for></sc-if>
+<sc-if value="{{ b.hasSteps }}" hint-placeholder-val="{{ false }}"><ol style="margin:0;padding:0;list-style:none;display:grid;gap:4px"><sc-for list="{{ b.steps }}" as="s" hint-placeholder-count="4"><li style="display:grid;grid-template-columns:54px minmax(0,1fr);gap:8px;align-items:baseline"><span style="{{ s.bs }}">{{ s.b }}</span><span>{{ s.l }}</span></li></sc-for></ol></sc-if>
+<sc-if value="{{ b.link }}" hint-placeholder-val="{{ false }}"><label style="display:grid;gap:3px;font-weight:600">Link to the video<input type="text" value="{{ link }}" onChange="{{ setLink }}" style="box-sizing:border-box;width:100%;padding:7px 8px;border:1px solid #8b929e;border-radius:6px;background:#ffffff;color:#16181c;font:400 12.5px/1.4 Inter,sans-serif"></label></sc-if>
+<sc-if value="{{ b.hasBtns }}" hint-placeholder-val="{{ true }}"><div style="display:flex;gap:8px;flex-wrap:wrap"><sc-for list="{{ b.btns }}" as="x" hint-placeholder-count="1"><button type="button" onClick="{{ x.go }}" disabled="{{ x.dis }}" style="{{ x.st }}">{{ x.t }}</button></sc-for></div></sc-if>
+</div></sc-for></sc-if></div></div><sc-if value="{{ dlg }}" hint-placeholder-val="{{ false }}"><div style="position:absolute;inset:0;display:grid;place-items:center;background:rgb(0 0 0 / 45%)"><div role="dialog" aria-label="{{ dlgHead }}" style="box-sizing:border-box;width:400px;display:grid;gap:10px;padding:18px;border-radius:10px;background:#ffffff;box-shadow:0 18px 48px rgb(0 0 0 / 30%);font:400 13.5px/1.5 Inter,sans-serif"><span style="font:600 15px/1.35 Inter,sans-serif">{{ dlgHead }}</span><span>{{ dlgBody }}</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" onClick="{{ dlgNo }}" style="min-height:32px;padding:0 12px;border:1px solid #b8933f;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1.2 Inter,sans-serif;cursor:pointer;white-space:nowrap">Cancel</button><button type="button" onClick="{{ dlgGo }}" style="min-height:32px;padding:0 12px;border:1px solid #8b929e;border-radius:6px;background:#ffffff;color:#16181c;font:600 12.5px/1.2 Inter,sans-serif;cursor:pointer;white-space:nowrap">{{ dlgYes }}</button></div></div></div></sc-if></section>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":700,"height":720}}'>
+const PRESET = {};
+const ONLY = "p";
+const F = "Inter,sans-serif";
+const TN = { red: ["#fdf0f0", "#e3b4b4", "#5c1a1a"], amber: ["#fbf3e2", "#e2c98f", "#5a4113"], blue: ["#e8f0fb", "#b3c8e6", "#1d3d66"], green: ["#eaf5ed", "#b5d8c0", "#1f5a33"], plain: ["#ffffff", "#d8dbdf", "#16181c"] };
+const BG = { "Done": ["#eaf5ed", "#1f5a33"], "Now": ["#e8f0fb", "#1d3d66"], "Next": ["#eef0f3", "#3f4650"] };
+const TL = "Harbor Lights · Preview 7";
+const ROWS = [
+  { n: 5, a: "Down at the piling, the sensor housing sits directly on the waterline.", b: "Down at the piling, the sensor sits right on the waterline, where every tide can reach it." },
+  { n: 7, a: "From here, you can see how close the housing sits to the high-water mark.", b: "From here, you can see how close it sits to the high-water mark." },
+  { n: 8, a: "A ferry wake can push water past the housing for only a few seconds.", b: "A ferry wake can push water past it for a few seconds." }
+];
+const START = { phase: "none", kind: "final", ver: 0, lock: false, by: "", ed: {}, sent: {}, added: false, sentAdded: false, built: false, missing: false, step: 0, note: "Take your time on the sound. The storm section matters most.", link: "https://drive.google.com/harbor-lights", dlg: "", warn: false, hand: false, fail: false, copied: false, self: false, seenP: 0, seenA: 0, told: false, who: "Alex" };
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = Object.assign({}, START, PRESET); }
+  componentWillUnmount() { clearTimeout(this.t); }
+  set(o) { this.setState(o); }
+  run(to) { clearTimeout(this.t); const go = () => { this.t = setTimeout(() => { const n = this.state.step + 1; if (n >= 4) this.set(Object.assign({ step: 0 }, to)); else { this.set({ step: n }); go(); } }, 650); }; go(); }
+  changes() { const s = this.state; return ROWS.filter((r) => s.ed[r.n] && !s.sent[r.n]); }
+  edit(n) {
+    const s = this.state, busy = ["sent", "building", "polish", "update", "plan", "updating", "partial", "ready"].includes(s.phase);
+    if (busy && s.kind === "final" && s.lock) { this.set({ dlg: n }); return; }
+    this.apply(n);
+  }
+  apply(n) { const s = this.state; if (n === "add") this.set({ added: true, dlg: "" }); else this.set({ ed: Object.assign({}, s.ed, { [n]: true }), dlg: "" }); }
+  renderVals() {
+    const s = this.state, L = s.phase, fin = s.kind === "final", ch = this.changes(), newRow = s.added && !s.sentAdded, nch = ch.length + (newRow ? 1 : 0);
+    const box = (tone) => "display:grid;gap:8px;padding:10px;border:1px solid " + TN[tone][1] + ";border-radius:7px;background:" + TN[tone][0] + ";color:" + (tone === "plain" ? "#16181c" : TN[tone][2]) + ";font:400 12.5px/1.5 " + F + ";text-wrap:pretty";
+    const btn = (t, go, gold, dis) => ({ t, go, dis: !!dis, st: "min-height:32px;padding:0 12px;border-radius:6px;font:" + (gold ? 700 : 600) + " 12.5px/1.2 " + F + ";white-space:nowrap;" + (dis ? "border:1px solid #c7ccd2;background:#e6e8eb;color:#5b626c;cursor:not-allowed" : gold ? "border:1px solid #b8933f;background:#c49b50;color:#17120a;cursor:pointer" : "border:1px solid #8b929e;background:#ffffff;color:#16181c;cursor:pointer") });
+    const B = (tone, head, body, o) => { o = o || {}; const rows = o.rows || [], checks = o.checks || [], steps = o.steps || [], btns = o.btns || []; return { box: box(tone), head, body: body || "", hasBody: !!body, rows, hasRows: rows.length > 0, checks, hasChecks: checks.length > 0, steps, hasSteps: steps.length > 0, btns, hasBtns: btns.length > 0, link: !!o.link }; };
+    const stp = (names, now) => names.map((l, i) => { const b = i < now ? "Done" : i === now ? "Now" : "Next"; return { l, b, bs: "justify-self:start;padding:3px 6px;border-radius:4px;font:600 11px/1.2 " + F + ";background:" + BG[b][0] + ";color:" + BG[b][1] }; });
+    const kindName = fin ? "Finished video" : "Rough cut";
+    const send = () => { const next = !s.built ? "sent" : nch ? "update" : "polish"; this.set({ phase: next, ver: s.ver + 1, prev: { sent: s.sent, sentAdded: s.sentAdded }, sent: Object.assign({}, s.ed), sentAdded: s.added, pend: ch.map((r) => r.n), pendNew: newRow, upd: false, by: s.lock ? "Dana" : "", copied: false, warn: false, hand: false, self: false }); };
+    const takeBack = () => Object.assign({ phase: s.built ? "fix" : "none", ver: s.ver - 1, lock: false, by: "" }, s.prev || {});
+    const ask = (note) => this.set({ phase: "compose", lock: fin, self: false, note });
+    const startBuild = () => { this.set({ phase: "building", step: 0, warn: false }); this.run({ phase: "polish", built: true, upd: true }); };
+    const pend = s.pend || [], pendNew = !!s.pendNew;
+
+    // Producer
+    const P = [];
+    if (L === "none" || L === "done") {
+      if (L === "done") P.push(B("green", "You approved version " + s.ver, "The request is closed and the script is unlocked."));
+      P.push(B("plain", s.built ? "Send the next version" : "Get this script made into a video", "Ask the person who has Resolve. They get the script exactly as it is when you send it.", { btns: [btn("Ask someone to build", () => ask(s.note), true)] }));
+      P.push(B("plain", s.built ? "Or update it yourself" : "Or build it yourself", "This runs on Alex’s Mac, which has Resolve. You don’t need Resolve on yours. Nobody is asked to polish or export it.", { btns: s.built ? [btn("Update timeline", () => this.set({ self: true })), btn("Build new timeline", () => this.set({ self: true }))] : [btn("Build in Resolve", () => this.set({ self: true }))] }));
+      if (s.self) P.push(B("blue", "This would start on Alex’s Mac", "Alex’s Mac has to be on, with Resolve open. You’d watch the progress here. The mockup stops at this point."));
+    } else if (L === "fix") {
+      P.push(B("plain", "What should change?", "The script is unlocked. Edit it, or just write Alex a note about the video. Rows you don’t touch keep all of Alex’s work.", { rows: [{ k: "Changed", v: nch ? ch.map((r) => "Row " + r.n).concat(newRow ? ["1 new row after row 7"] : []).join(", ") : "No script changes yet." }], btns: [btn("Ask for version " + (s.ver + 1), () => ask("The music under the storm is a little loud."), true)] }));
+    } else if (L !== "compose") {
+      const names = fin ? ["Sent", s.built && s.ver > 1 ? "Updating" : "Building", "Polishing", "Ready to watch"] : ["Sent", s.built && s.ver > 1 ? "Updating" : "Building", "Exporting", "Ready to watch"];
+      const at = { sent: 0, update: 0, plan: 0, building: 1, updating: 1, partial: 1, polish: 2, ready: 3 }[L];
+      if (L === "ready") P.push(B("green", "Version " + s.ver + " is ready to watch", s.link, { btns: [btn("Looks good", () => this.set({ phase: "done", lock: false, by: "" }), s.seenP === s.ver), btn("Needs changes", () => this.set({ phase: "fix", lock: false, by: "" }))] }));
+      P.push(B("plain", kindName + " · version " + s.ver + " · with Alex", s.note, { steps: stp(names, at), btns: L === "sent" || L === "update" ? [btn(s.copied ? "Copied" : "Copy message", () => this.set({ copied: true })), btn("Take back the request", () => this.set(takeBack()))] : [] }));
+      if (L === "partial") P.push(B("amber", "Alex’s update stopped partway", "Alex has a backup copy and can carry on from it. There’s nothing for you to do."));
+      if (nch) P.push(B("blue", "You changed the script after sending it", "Alex is still working from version " + s.ver + ". These changes go to Alex when you ask for the next version.", { rows: [{ k: "Changed", v: ch.map((r) => "Row " + r.n).concat(newRow ? ["1 new row after row 7"] : []).join(", ") }] }));
+    }
+
+    // Editor with Resolve
+    const A = [];
+    const req = (o) => B("blue", "Dana asked for a " + (fin ? "finished video" : "rough cut") + " · version " + s.ver, "“" + s.note + "”", Object.assign({ rows: [{ k: "Do", v: fin ? (s.built ? "Polish it in Resolve, then export." : "Build it, polish it in Resolve, then export.") : s.built ? "Export it. Don’t polish." : "Build and export. Don’t polish." }] }, o));
+    if (["none", "compose", "done", "fix"].includes(L)) {
+      A.push(B("plain", "Nothing to build", L === "fix" ? "Dana is making changes to the script. You’ll get the next version here." : L === "done" ? "Dana approved version " + s.ver + "." : "A Producer needs to ask for a build first.", { btns: [btn(s.built ? "Update timeline" : "Build in Resolve", () => {}, false, true)] }));
+    } else if (L === "sent") {
+      A.push(req());
+      if (s.missing) A.push(B("red", "1 file isn’t on this Mac", "“C-0112.mov” is used in row 7. Get it from Dana, or point VERA to your copy.", { btns: [btn("Find file…", () => this.set({ missing: false }), true)] }));
+      A.push(B("plain", s.missing ? "Build when the file is here" : "Ready to build", s.missing ? "Everything else is on this Mac." : "Every file is on this Mac. VERA makes a new timeline called “" + TL + "”.", { btns: [btn("Build in Resolve", startBuild, true, s.missing)] }));
+    } else if (L === "building" || L === "updating") {
+      A.push(req());
+      A.push(B("plain", L === "building" ? "Building “" + TL + "”" : "Updating “" + TL + "”", "", { steps: stp(L === "building" ? ["Freeze source", "Compile timeline", "Build timeline in Resolve", "Verify timeline"] : ["Save a backup copy", "Update the changed rows", "Move later rows", "Verify timeline"], s.step) }));
+    } else if (L === "update") {
+      A.push(req());
+      A.push(B("plain", "Update your timeline", "Changes only the rows Dana rewrote in “" + TL + "”. Everything else keeps your cuts, volume, effects and color. VERA saves a backup copy first.", { rows: [{ k: "Changed", v: pend.map((n) => "Row " + n).concat(pendNew ? ["1 new row after row 7"] : []).join(", ") }], btns: s.warn ? [] : [btn("Update timeline", () => this.set({ phase: "plan", warn: false }), true), btn("Build new timeline", () => this.set({ warn: true }))] }));
+      if (s.warn) A.push(B("amber", "A new timeline won’t have your work", "Cuts, volume, effects and color you did by hand stay in “" + TL + "”. They aren’t copied. The old timeline isn’t deleted.", { btns: [btn("Go back", () => this.set({ warn: false }), true), btn("Build new timeline anyway", startBuild)] }));
+    } else if (L === "plan") {
+      const rows = []; if (pend.length) rows.push({ k: "Updates", v: pend.map((n) => "Row " + n).join(", ") + ": new wording" });
+      if (pend.includes(5)) rows.push({ k: "Moves", v: "Rows 6 to 8 start later. Your work on them moves too." });
+      rows.push({ k: "Can’t do", v: pendNew ? "The new row after row 7. You ran one clip across rows 7 and 8, and the new row would cut it in two." : "Nothing." });
+      A.push(B("plain", "Check the update", "Nothing in Resolve has changed yet. The same rows are marked in the script, in the approved review screen.", { rows, btns: [btn(pend.length ? "Update " + pend.length + (pend.length === 1 ? " row" : " rows") : "Continue", () => { if (!pend.length) { this.set({ phase: "polish", upd: true }); return; } this.set({ phase: "updating", step: 0 }); this.run(s.fail ? { phase: "partial", fail: false } : { phase: "polish", upd: true }); }, true), btn("Cancel", () => this.set({ phase: "update" }))] }));
+    } else if (L === "partial") {
+      A.push(B("red", "The update stopped partway", "Resolve closed while VERA was changing the timeline.", { rows: [{ k: "In Resolve", v: "“" + TL + "” is partly updated. Don’t keep working in it." }, { k: "Your work", v: "Safe in “" + TL + " backup 2:40 pm”, saved just before the update." }, { k: "Next", v: "Go back to the backup, then update again." }], btns: [btn("Use the backup", () => this.set({ phase: "update" }), true)] }));
+    } else if (L === "polish") {
+      A.push(req());
+      if (s.ver > 1 && s.upd && (pend.length || pendNew)) {
+        A.push(B("green", pend.length ? "Timeline updated" : "No rows needed updating", pend.length ? "Backup saved as “" + TL + " backup 2:40 pm”." : "", {}));
+        if (pendNew) A.push(B("amber", "1 change to make by hand", "", { checks: [{ t: "Add the new row after row 7: “By morning, the readings settle.” Your clip runs across rows 7 and 8, so you choose where to split or trim it.", on: s.hand, go: () => this.set({ hand: !s.hand }) }] }));
+      }
+      const wait = pendNew && s.ver > 1 && s.upd && !s.hand;
+      A.push(B("plain", fin ? "Polish it in Resolve" : "Export the rough cut", s.ver > 1 && !s.upd ? "The script hasn’t changed, so there’s nothing to update. Keep working in “" + TL + "”, then send Dana the link." : fin ? "Take the time you need. When you’ve exported the video, send Dana the link." : "No polish needed. Export the video, then send Dana the link.", { link: true, btns: [btn("Send to Dana", () => this.set({ phase: "ready", told: false }), true, wait)] }));
+      if (wait) A[A.length - 1].body += " First, tick off the change above.";
+    } else if (L === "ready") {
+      A.push(B("plain", "Sent to Dana", "Dana sees a message at the top of VERA. You’ll see the answer here.", { btns: [btn(s.told ? "Copied" : "Copy message", () => this.set({ told: true }))] }));
+    }
+
+    const mk = (who) => ROWS.flatMap((r) => r.n === 8 && s.added ? [{ n: "New", nr: true }, r] : [r]).map((r) => r.nr ? { n: "New", t: "By morning, the readings settle.", ch: !s.sentAdded, can: false, go: () => {} } : ({ n: r.n, t: s.ed[r.n] ? r.b : r.a, ch: !!s.ed[r.n] && !s.sent[r.n], can: !s.ed[r.n] && (who === "p" || !s.lock), go: () => who === "p" ? this.edit(r.n) : this.apply(r.n) }));
+    const started = !["sent", "update"].includes(L);
+    return {
+      showP: ONLY !== "a", showA: ONLY !== "p", bar: !ONLY,
+      banP: L === "ready" && s.seenP !== s.ver, banPHead: (fin ? "Your video" : "Your rough cut") + " is ready to watch", banPBody: "Version " + s.ver + " from Alex", watch: () => this.set({ seenP: s.ver }),
+      banA: ["sent", "update", "polish"].includes(L) && s.ver > 0 && s.seenA !== s.ver && !(L === "polish" && s.upd), banAHead: "Dana asked you for a " + (fin ? "finished video" : "rough cut"), banABody: "Version " + s.ver, openA: () => this.set({ seenA: s.ver }),
+      pb: P, ab: A, compose: L === "compose", formHead: s.ver ? "Ask for version " + (s.ver + 1) : "Ask someone to build", notCompose: L !== "compose",
+      isFinal: fin, isRough: !fin, pickFinal: () => this.set({ kind: "final", lock: true, note: s.ver ? s.note : START.note }), pickRough: () => this.set({ kind: "rough", lock: false, note: s.ver ? s.note : "Don’t bother polishing. Just export it quickly so we can see a rough cut." }),
+      note: s.note, setNote: (e) => this.set({ note: e.target.value }), who: s.who, noop: () => {},
+      send, cancel: () => this.set({ phase: s.built ? "fix" : "none", lock: false }),
+      lock: s.lock, setLock: () => this.set({ lock: !s.lock, by: s.lock ? "" : "Dana" }), lockedA: s.lock && L !== "compose", unlockedA: !s.lock || L === "compose",
+      link: s.link, setLink: (e) => this.set({ link: e.target.value }),
+      pr: mk("p"), ar: L === "compose" ? mk("a").map((r) => Object.assign(r, { can: r.n !== "New" })) : mk("a"), canAddP: !s.added, addP: () => this.edit("add"),
+      dlg: !!s.dlg, dlgHead: started ? "Alex is working on this version" : "This script is with Alex to build", dlgBody: started ? "You can still edit. The script unlocks, and Alex keeps working from the version you sent. Your changes go to Alex with the next version." : "Alex hasn’t started. Editing takes back your request and unlocks the script. Send it again when you’re ready.", dlgYes: started ? "Edit anyway" : "Take it back and edit",
+      dlgGo: () => { const n = s.dlg; this.set(started ? { lock: false, by: "" } : takeBack()); this.apply(n); }, dlgNo: () => this.set({ dlg: "" }),
+      reset: () => { clearTimeout(this.t); this.set(Object.assign({}, START, { pend: [], pendNew: false, upd: false })); },
+      skip: () => { clearTimeout(this.t); this.set(Object.assign({}, START, { phase: "ready", ver: 1, built: true, lock: true, by: "Dana", upd: false })); },
+      fail: s.fail, setFail: () => this.set({ fail: !s.fail }), miss: s.missing, setMiss: () => this.set({ missing: !s.missing })
+    };
+  }
+}
+
+</script>
+</body>
+</html>

@@ -84,19 +84,22 @@ function clipRequest(seed, entry) {
     video: {
       youtubeVideoId: entry.videoId,
       canonicalUrl: `https://www.youtube.com/watch?v=${entry.videoId}`,
-      title: entry.sourceFile,
+      // r36 draws the wordless rows' clips under their own titles, with no renamed card (#2226). Each is its file's only clip.
+      title: ["k1", "k2"].includes(entry.key) ? entry.title : entry.sourceFile,
       channel: "VERA design fixtures",
     },
     selection: {
       trackId, transcriptVersion: 1,
       firstSegmentId: seedId("research-segment", entry.key, "first"), lastSegmentId: seedId("research-segment", entry.key, "last"),
+      // The design's clips have exact times, so none carries the approximate-times mark (#1984).
+      firstTokenId: seedId("research-token", entry.key, "first"), lastTokenId: seedId("research-token", entry.key, "last"),
       transcriptStartMs: ms(entry.start), transcriptEndMs: ms(entry.end),
-      exportStartMs: ms(entry.start), exportEndMs: ms(entry.end), text, timingPrecision: "cue",
+      exportStartMs: ms(entry.start), exportEndMs: ms(entry.end), text, timingPrecision: "word",
     },
     languageEvidence: {
       schemaVersion: 2,
-      native: { role: "native", language: "en", text, trackId, trackVersion: 1, timingPrecision: "cue" },
-      english: { role: "english", language: "en", text, trackId, trackVersion: 1, sourceTrackId: trackId, timingPrecision: "cue" },
+      native: { role: "native", language: "en", text, trackId, trackVersion: 1, timingPrecision: "word" },
+      english: { role: "english", language: "en", text, trackId, trackVersion: 1, sourceTrackId: trackId, timingPrecision: "word" },
     },
     notes: entry.title,
     tags: topics,

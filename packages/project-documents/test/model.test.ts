@@ -354,7 +354,7 @@ describe("per-setting project settings model", () => {
     expect(() => checkedSettings(valid, doc.projectId, randomUUID())).toThrow();
   });
 
-  it("merges and resets each of exactly ten keys, preserving unrelated settings", () => {
+  it("merges and resets every registered setting, preserving unrelated settings", () => {
     const old = legacySettings();
     const values = {
       narrationPace: { source: "manual", manualWordsPerMinute: 180 },
@@ -372,6 +372,17 @@ describe("per-setting project settings model", () => {
       wallOfTextCountdown: {
         assetId: randomUUID(), contentHash: old.settingsHash, folderName: "countdown",
         projectRelativeLocator: "countdowns/sequence", frameCount: 120, width: 3840, height: 2160,
+      },
+      allowJumpCuts: true,
+      transitions: {
+        entries: [{ id: "resolve/native/simple/cross-dissolve", startingDurationFrames: 12 }],
+        defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
+      },
+      rowAudioLowAttenuationDb: -7.5,
+      quoteTemplateProjectRevisionId: "revision_" + "b".repeat(24),
+      renderPresets: {
+        entries: [{ id: "resolve/render-preset/my-review", name: "My Review", fingerprint: old.settingsHash }],
+        defaultId: "resolve/render-preset/my-review",
       },
     };
     expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));
@@ -404,6 +415,22 @@ describe("per-setting project settings model", () => {
     const first = mergedSettings(null, old.projectId, old.id, 1, "hideEncodedBars", false);
     expect(first.settings).toMatchObject({ id: old.id, projectId: old.projectId, version: 1, hideEncodedBars: false });
     expect(sameSettingValue(null, first.settings, "hideEncodedBars")).toBe(false);
+  });
+
+  it("reads settings saved before Allow jump cuts as not allowed, without changing a byte", () => {
+    const v1 = legacySettings();
+    const v2 = mergedSettings(null, v1.projectId, v1.id, 1, "hideEncodedBars", true).settings;
+    for (const old of [v1, v2]) {
+      const checked = checkedStoredSettings(old, old.projectId, old.id);
+      expect(checked.settingsJson).toBe(JSON.stringify(old));
+      expect(checked.settings).not.toHaveProperty("allowJumpCuts");
+      expect(settingValue(old, "allowJumpCuts")).toBeNull();
+      expect(effectiveSettings(old).allowJumpCuts).toBe(false);
+      const allowed = mergedSettings(old, old.projectId, old.id, 8, "allowJumpCuts", true).settings;
+      expect(effectiveSettings(allowed).allowJumpCuts).toBe(true);
+      expect(allowed.hideEncodedBars).toBe(old.hideEncodedBars);
+    }
+    expect(effectiveSettings(null).allowJumpCuts).toBe(false);
   });
 
   it("keeps legacy countdown unset and validates thumbnail bounds and exact project shape on read and write", () => {
@@ -502,5 +529,19 @@ describe("per-setting project settings model", () => {
     expect(() => mergedSettings(old, old.projectId, old.id, 8, "videoFormat", { ...PROJECT_SETTINGS_DEFAULTS.videoFormat, frameRate: "30" })).toThrow();
     expect(() => mergedSettings(old, old.projectId, old.id, -1, "hideEncodedBars", false)).toThrow();
     expect(() => mergedSettings(old, old.projectId, randomUUID(), 8, "hideEncodedBars", false)).toThrow();
+  });
+
+  it("rejects transition entry arrays that cannot round-trip as JSON", () => {
+    const old = legacySettings();
+    const entry = { id: "resolve/native/simple/cross-dissolve", startingDurationFrames: 12 };
+    const getter = Object.defineProperty([entry], "0", { get: () => entry });
+    const extra = Object.assign([entry], { extra: true });
+    const cycle: unknown[] = [];
+    cycle.push(cycle);
+    for (const entries of [Array(1), getter, extra, cycle, [undefined]]) {
+      expect(() => mergedSettings(old, old.projectId, old.id, 8, "transitions", {
+        entries, defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
+      })).toThrow(/Invalid settings JSON/);
+    }
   });
 });

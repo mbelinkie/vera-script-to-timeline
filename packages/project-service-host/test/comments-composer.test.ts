@@ -86,9 +86,11 @@ it.each(["create", "reply"])("removes an unavailable selected mention from a ret
   try {
     const page = await browser.newPage();
     const source = readFileSync(new URL("../browser/comments-composer.js", import.meta.url), "utf8");
+    const model = readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8");
     await page.route("https://composer.test/**", async route => {
-      if (new URL(route.request().url()).pathname === "/comments-composer.js") {
-        await route.fulfill({ contentType: "text/javascript", body: source });
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/comments-composer.js" || path === "/comment-model.js") {
+        await route.fulfill({ contentType: "text/javascript", body: path === "/comment-model.js" ? model : source });
         return;
       }
       await route.fulfill({ contentType: "text/html", body: `<main id="root"></main><script type="module">
@@ -196,9 +198,11 @@ it("#786 round 3: the 26th mention is refused and its checkbox does not stay che
   try {
     const page = await browser.newPage();
     const source = readFileSync(new URL("../browser/comments-composer.js", import.meta.url), "utf8");
+    const model = readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8");
     await page.route("https://composer.test/**", async route => {
-      if (new URL(route.request().url()).pathname === "/comments-composer.js") {
-        await route.fulfill({ contentType: "text/javascript", body: source });
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/comments-composer.js" || path === "/comment-model.js") {
+        await route.fulfill({ contentType: "text/javascript", body: path === "/comment-model.js" ? model : source });
         return;
       }
       await route.fulfill({ contentType: "text/html", body: `<main id="root"></main><script type="module">
@@ -223,3 +227,15 @@ it("#786 round 3: the 26th mention is refused and its checkbox does not stay che
     await browser.close();
   }
 }, 60_000);
+
+it("#1278 a new comment on words with a citation or note is its own discussion, never a reply to it", async () => {
+  const { activeDiscussionFor } = await import(new URL("../browser/comments-composer.js", import.meta.url).href) as {
+    activeDiscussionFor: (view: unknown, anchor: unknown) => { id: string } | null };
+  const anchor = { kind: "text", blockId: "row", startTokenId: "a", endTokenId: "b" };
+  const thread = (id: string, type?: string) => ({ id, resolved: false, attachment: { status: "attached", anchor }, ...(type && { type }) });
+  const typed = [thread("citation", "citation"), thread("note", "productionNote")];
+  expect(activeDiscussionFor({ threads: typed }, anchor)).toBeNull();
+  expect(activeDiscussionFor({ threads: [...typed, thread("comment", "ordinary")] }, anchor)?.id).toBe("comment");
+  // Saved before types existed.
+  expect(activeDiscussionFor({ threads: [...typed, thread("old")] }, anchor)?.id).toBe("old");
+});

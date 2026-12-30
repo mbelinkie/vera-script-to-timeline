@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { claimOverlay, releaseOverlay } from "../../packages/project-service-host/browser/next/z64-overlays.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
-import { menuPlacement, rowMenuItems, stashCommand, stashReturnLabel } from "../../packages/project-service-host/browser/next/z57-stash-actions.js";
+import { menuPlacement, rowMenuItems, stashCommand, stashReturnLabel, mountRowMenu } from "../../packages/project-service-host/browser/next/z57-stash-actions.js";
 
 const projectId = "11111111-2222-4333-8444-555555555555";
 const onCamera = { id: "seq", version: 1, slots: [{ id: "slot", kind: "content", payload: { kind: "on_camera" } }] };
@@ -17,8 +18,6 @@ test("r36 cmRMVals: an ordinary row offers Stash, audio, Delete row and Select r
     ["delete", "Delete row", "Asks first."],
     ["range", "Select range", "This row starts the range; the next row you choose in this section ends it."],
   ]);
-  // Only Stash is wired in this ticket; the rest say "Not available yet".
-  assert.deepEqual(items.map(item => item.wired), [true, false, false, false]);
 });
 
 test("a row with no words names audio from the row's start, and an empty row deletes without asking", () => {
@@ -102,7 +101,7 @@ test("a refused row action changes nothing and says why", async () => {
   assert.equal(w.read().message, "Review the audio first.");
 });
 
-import { createPlacementChooser, filterChoices, placementIntent, placementFocus, sourceSection, stashMenuItems } from "../../packages/project-service-host/browser/next/z57-placement-model.js";
+import { captureStashInsert, stashInsertFor, createPlacementChooser, filterChoices, placementIntent, placementFocus, sourceSection, stashMenuItems } from "../../packages/project-service-host/browser/next/z57-placement-model.js";
 import * as placementModel from "../../packages/project-service-host/browser/next/z57-placement-model.js";
 import { projectZ44 } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import { savedPlacementCommand } from "../../packages/project-service-host/browser/stash-actions.js";
@@ -128,23 +127,42 @@ function savedFixture() {
   };
 }
 
-test("saved source actions match r36 variants and never wire a group member or an unrelated action", () => {
+test("saved source actions match r36 variants; group operations are whole-group only", () => {
   const model = savedFixture();
   const items = (id, writable) => stashMenuItems(model, id, writable);
   const pairs = id => items(id).map(item => [item.key, item.wired]);
-  assert.deepEqual(pairs("saved"), [["delete", false], ["place", true], ["edit", false], ["copy", true], ["move", false]]);
-  assert.deepEqual(pairs("note"), [["delete", false], ["place", true], ["replace", false], ["detach", false], ["move", false]]);
-  assert.deepEqual(pairs("done"), [["delete", false], ["place", true], ["footage", false], ["move", false]]);
-  assert.deepEqual(pairs("clip"), [["delete", false], ["place", true], ["open", false], ["move", false]]);
+  assert.deepEqual(pairs("saved"), [["delete", true], ["place", true], ["edit", true], ["copy", true], ["move", true]]);
+  assert.deepEqual(pairs("note"), [["delete", true], ["place", true], ["replace", true], ["detach", true], ["move", true]]);
+  assert.deepEqual(pairs("done"), [["delete", true], ["place", true], ["footage", true], ["move", true]]);
+  assert.deepEqual(pairs("clip"), [["delete", true], ["place", true], ["open", false], ["move", true]]);
   assert.equal(items("checked")[1].label, "Place in script… · every item here is completed");
   assert.equal(items("checked")[1].wired, false);
-  assert.ok(items("g1").every(item => !item.wired));
+  assert.deepEqual(items("g1").filter(item => item.wired).map(item => item.key), ["delete", "edit", "move"]);
   assert.ok(items("saved", false).every(item => !item.wired && item.key !== "copy"));
   assert.deepEqual(items("missing"), []);
   for (const copy of [true, false]) assert.equal(createPlacementChooser(model, "g1", copy), null);
   assert.equal(createPlacementChooser(model, "checked"), null);
   assert.equal(createPlacementChooser(model, "note", true), null);
   assert.equal(createPlacementChooser(model, "missing"), null);
+});
+
+test("#2343 a stashed Research still is named by its title and only goes back onto a row with words", () => {
+  const model = savedFixture();
+  const slots = [{ id: "s", kind: "content", payload: { kind: "visual", payloadId: "p", pictureKind: "image",
+    researchStill: { itemId: "item", itemVersion: 3, title: "Harbor at dawn", credit: "Archive" } } }];
+  model.stash[0].rows[0] = row("saved", "", { plainDirection: true, tokens: [], primaryVisualSequence: { id: "q", version: 1, slots } });
+  Object.assign(model.activeDraft.blocks[0], { version: 1, tokens: [{ id: "t", value: "First" }] });
+  const entry = projectZ44(model).sections.flatMap(section => section.entries).find(item => item.rowId === "saved");
+  assert.equal(entry.label, "Harbor at dawn");
+  const chooser = createPlacementChooser(model, "saved");
+  assert.ok(chooser.choices.length > 0);
+  assert.ok(chooser.choices.every(choice => choice.intent.kind === "stash_insert_intent"));
+  assert.equal(stashMenuItems(model, "saved").find(item => item.key === "copy").wired, false);
+  assert.equal(createPlacementChooser(model, "saved", true), null);
+  assert.equal(stashInsertFor(model, chooser.choices[0].intent, () => "new-slot")?.kind, "insert_stash_visual");
+  // An ordinary empty direction, with no still in it, keeps its row destinations.
+  slots[0].payload = { kind: "on_camera" };
+  assert.ok(createPlacementChooser(model, "saved").choices.some(choice => choice.intent.kind !== "stash_insert_intent"));
 });
 
 test("exact gaps include the boundaries of every section and empty headings; filtering never confirms a hidden gap", () => {
@@ -259,11 +277,11 @@ test("plain direction and visual-only row still use the ordinary action order an
     const items = rowMenuItems(value);
     assert.deepEqual(items.map(item => item.key), ["stash", "music", "delete", "range"]);
     assert.equal(items[1].label, "Add audio starting at this row’s start");
-    assert.equal(items[2].sub, value.type === "visual_only" ? "Asks first." : "Empty row. Undo stays available.");
+    assert.equal(items[2].sub, "Asks first.");
   }
 });
 
-import { renderPlacementDialog, renderStashMenu, mountStashPlacement } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
+import { renderPlacementDialog, renderStashMenu, mountStashPlacement, restoreExtra } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
 
 // Lightweight DOM double: these tests exercise the real generated template
 // binders and event handlers without a browser or pixel comparison.
@@ -345,7 +363,7 @@ test("both viewport lifts bind real menu, source, section headings and exact gap
     assert.equal(menu.getAttribute("data-df-variant"), viewport);
     assert.equal(menu.style.marginLeft, "36px");
     assert.deepEqual(menu.querySelectorAll("[data-sact]").map(el => el.getAttribute("data-sact")), ["delete", "place", "replace", "detach", "move"]);
-    assert.equal(menu.querySelector('[data-sact="delete"]').hasAttribute("data-z57-unwired"), true);
+    assert.equal(menu.querySelector('[data-sact="delete"]').hasAttribute("data-z57-unwired"), false);
     const chooser = createPlacementChooser(model, "note");
     const ui = renderPlacementDialog(document, viewport, chooser);
     const dialog = ui.dialog, q = dialog.querySelector("[data-placeq]"), incl = dialog.querySelector("[data-incl]");
@@ -403,13 +421,23 @@ test("inline menu, Escape and modal cancel restore the trigger; only a confirmed
   const menu = stash.querySelector("[data-smenu]");
   assert.equal(menu.parent, stash);
   assert.equal(document.activeElement.getAttribute("data-sact"), "delete");
-  click(menu.querySelector('[data-sact="delete"]'));
-  assert.equal(stash.querySelector("[data-smenu]"), menu);
   document.defaultView.fire("keydown", { key: "ArrowDown", target: document.activeElement });
   assert.equal(document.activeElement.getAttribute("data-sact"), "place");
   document.defaultView.fire("keydown", { key: "Escape", target: document.activeElement });
   assert.equal(document.activeElement, trigger);
   assert.equal(stash.querySelector("[data-smenu]"), null);
+  click(trigger); click(stash.querySelector('[data-sact="delete"]'));
+  assert.ok(frame.querySelector("dialog"));
+  const deleteDialog = frame.querySelector("dialog");
+  assert.equal(deleteDialog.children[0].className, "z57-dialog-heading");
+  const deleteFooter = deleteDialog.children.at(-1);
+  assert.equal(deleteFooter.className, "z57-dialog-footer");
+  assert.equal(deleteFooter.children[1].className, "z57-dialog-primary");
+  assert.equal(deleteFooter.children[0].textContent, "Cancel");
+  frame.querySelector("dialog").fire("cancel");
+  assert.equal(frame.querySelector("dialog"), null);
+  assert.equal(document.activeElement, trigger);
+  assert.equal(calls.length, 0);
   click(trigger); click(stash.querySelector('[data-sact="place"]'));
   let modal = frame.querySelector("[data-place]");
   assert.equal(stash.inert, true);
@@ -562,4 +590,389 @@ test("cancelled, outside, resized, nonwritable and different-controller presses 
   f.press(); f.mount({ ...f.edits });
   assert.equal(f.menu(), null);
   f.dispose();
+});
+
+function draftMenuFixture() {
+  const document = fakeDOM(), host = node(document, "main"), root = node(document, "div");
+  host.append(root);
+  host.getBoundingClientRect = () => ({ top: 0, left: 0 });
+  host.clientWidth = 900; host.scrollTop = 0;
+  const spoken = { ...row("b", "Two"), tokens: [{ id: "word-b", value: "Two", startOffset: 0, endOffset: 3 }] };
+  const model = { ...doc(row("a", "[pause]"), spoken, row("c", "Three"),
+    { id: "section", type: "section", title: "Other" }, row("d", "Four")), id: "draft" };
+  const buttons = {}, bands = {};
+  for (const id of ["a", "b", "c", "d"]) {
+    const band = bands[id] = node(document, "div", { "data-rowband": id });
+    const button = buttons[id] = node(document, "button", { "data-rowmenu": id, "aria-label": "Actions " + id, "aria-haspopup": "menu" });
+    button.getBoundingClientRect = () => ({ bottom: 100, right: 800 });
+    band.append(button); root.append(band);
+  }
+  const calls = [], prompts = [], audioChoices = [], subscribers = new Set();
+  let accept = true, resolve, resize;
+  document.defaultView.confirm = message => { prompts.push(message); return accept; };
+  const edits = { writable: true, state: () => ({ document: model }),
+    subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
+    action(...args) { calls.push(args); return new Promise(done => { resolve = done; }); } };
+  const mount = () => mountRowMenu({ root, scroller: () => host, edits,
+    viewport: () => "1280x800", onResize: fn => { resize = fn; },
+    openAudio: options => { audioChoices.push(options); } });
+  let dispose = mount();
+  const menu = () => host.querySelector("[data-cmt-rm]");
+  const toolbar = () => root.querySelector("[data-z57-range]");
+  const click = target => root.fire("click", { target });
+  const open = id => click(buttons[id]);
+  const pick = key => { const m = menu(); m.fire("click", { target: m.querySelector('[data-cmt-rm-item="' + key + '"]') }); };
+  return { document, root, host, model, edits, buttons, bands, calls, prompts, audioChoices, menu, toolbar, click, open, pick,
+    answer: value => { accept = value; },
+    finish: async ok => { resolve({ ok }); await new Promise(done => setImmediate(done)); },
+    start: id => { open(id); pick("range"); },
+    key: (key, target = document.activeElement, extra = {}) => document.fire("keydown", { key, target, ...extra }),
+    action: key => toolbar().querySelector('[data-z57-range-action="' + key + '"]'),
+    selected: () => root.querySelectorAll("[data-z57-range-selected]").map(el => el.getAttribute("data-rowband")),
+    changed: () => { for (const fn of subscribers) fn(); },
+    resize: () => resize(), dispose: () => dispose(),
+    remount: () => { dispose(); dispose = mount(); } };
+}
+
+test("Draft menu opens the audio chooser for that row, guards blank Delete, and keeps the Stash command", async () => {
+  const f = draftMenuFixture();
+  f.open("b"); f.pick("music");
+  assert.equal(f.menu(), null);
+  assert.equal(f.audioChoices[0].row.id, "b");
+  assert.equal(f.calls.length, 0);
+  f.open("a"); f.pick("delete");
+  assert.equal(f.prompts.length, 0);
+  assert.deepEqual(f.calls[0][0], { kind: "delete_rows", rowIds: ["a"] });
+  assert.deepEqual(f.calls[0][2].rowIntent.rowIds, ["a"]);
+  assert.deepEqual(f.calls[0][2].undoFocus, { selector: "#rm-a" });
+  assert.deepEqual(f.calls[0][2].after, { selector: "#next-z11-row2 [data-undo]" });
+  f.open("b"); assert.equal(f.menu(), null, "in-flight action prevents another dispatch");
+  await f.finish(false);
+  assert.equal(f.document.activeElement, f.buttons.a);
+  f.open("b"); f.pick("stash");
+  assert.equal(f.calls[1][0].kind, "stash_rows");
+  assert.deepEqual(f.calls[1][0].rowIds, ["b"]);
+  assert.equal(f.calls[1][2].rowIntent, undefined);
+  await f.finish(true);
+  f.dispose();
+});
+
+test("populated Delete asks first, cancellation makes no write, and permission or identity loss refuses", async () => {
+  const f = draftMenuFixture();
+  f.answer(false); f.open("b"); f.pick("delete");
+  assert.deepEqual(f.prompts, ["Delete this row?"]);
+  assert.equal(f.calls.length, 0); assert.equal(f.document.activeElement, f.buttons.b);
+  f.answer(true); f.open("b");
+  f.edits.writable = false; f.pick("delete"); assert.equal(f.calls.length, 0);
+  f.dispose();
+  const g = draftMenuFixture();
+  g.open("b"); g.model.id = "different"; g.pick("delete");
+  assert.equal(g.calls.length, 0); g.dispose();
+  const staleStash = draftMenuFixture();
+  staleStash.open("b"); staleStash.model.id = "different"; staleStash.pick("stash");
+  assert.equal(staleStash.calls.length, 0, "stale menu cannot invoke even the legacy unguarded Stash route");
+  staleStash.dispose();
+  const h = draftMenuFixture();
+  h.open("b"); h.document.defaultView.confirm = () => { h.model.activeDraft.blocks[1].text = "changed"; return true; };
+  h.pick("delete"); assert.equal(h.calls.length, 0); h.dispose();
+  const i = draftMenuFixture();
+  i.open("b"); i.pick("delete");
+  assert.deepEqual(i.calls[0][0], { kind: "delete_rows", rowIds: ["b"] });
+  assert.deepEqual(i.prompts, ["Delete this row?"]);
+  await i.finish(true); i.dispose();
+});
+
+test("range refuses crossing, confirms inclusive backwards order, and dispatches one exact Delete group", async () => {
+  const f = draftMenuFixture();
+  f.start("c");
+  assert.deepEqual(f.selected(), ["c"]);
+  assert.equal(f.action("delete").disabled, true);
+  f.action("delete").fire("click"); assert.equal(f.calls.length, 0);
+  // Even if a stale DOM control becomes enabled, an unconfirmed intent must
+  // not dispatch. UI disabled state is not the command guard.
+  f.action("delete").disabled = false;
+  f.action("delete").fire("click"); assert.equal(f.calls.length, 0);
+  f.click(f.bands.d);
+  assert.match(f.toolbar().textContent, /one section/);
+  assert.equal(f.action("stash-group").disabled, true);
+  assert.deepEqual(f.selected(), ["c"]); assert.equal(f.calls.length, 0);
+  f.click(f.bands.a);
+  assert.deepEqual(f.selected(), ["a", "b", "c"]);
+  assert.match(f.toolbar().textContent, /3 rows selected/);
+  assert.equal(f.document.activeElement, f.action("delete"));
+  f.answer(false); f.action("delete").fire("click");
+  assert.equal(f.calls.length, 0); assert.equal(f.document.activeElement, f.buttons.c);
+  f.answer(true); f.start("c"); f.click(f.bands.a);
+  const old = f.action("delete");
+  old.fire("click"); old.fire("click");
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0][0], { kind: "delete_rows", rowIds: ["a", "b", "c"] });
+  assert.deepEqual(f.calls[0][2].rowIntent.rowIds, ["a", "b", "c"]);
+  assert.deepEqual(f.prompts, ["Delete 3 selected rows?", "Delete 3 selected rows?"]);
+  await f.finish(false); assert.equal(f.document.activeElement, f.buttons.c);
+  f.dispose();
+});
+
+test("keyboard previews without writing; Enter confirms; Stash group uses its own command", async () => {
+  const f = draftMenuFixture();
+  f.start("a");
+  assert.equal(f.document.activeElement, f.buttons.a);
+  assert.equal(f.key("ArrowDown").prevented, true);
+  assert.deepEqual(f.selected(), ["a", "b"]);
+  assert.equal(f.action("stash-group").disabled, true);
+  assert.equal(f.key("Enter").prevented, true);
+  assert.equal(f.action("stash-group").disabled, false);
+  f.action("stash-group").fire("click");
+  const [command, label, options] = f.calls[0];
+  assert.equal(command.kind, "stash_group_rows");
+  assert.deepEqual(command.rowIds, ["a", "b"]);
+  assert.ok(command.bundleId && command.groupId && command.bundleId !== command.groupId);
+  assert.deepEqual([command.sectionId, command.parentRowId, command.afterRowId], [null, null, null]);
+  assert.equal(label, "Stash group");
+  assert.deepEqual(options.rowIntent.rowIds, ["a", "b"]);
+  assert.equal(f.prompts.length, 0);
+  await f.finish(true); f.dispose();
+});
+
+test("range cancels with Escape, outside, resize, overlay replacement, disposal, and stale basis", () => {
+  const f = draftMenuFixture();
+  f.start("a"); f.click(f.bands.b);
+  const old = f.action("delete");
+  assert.equal(old.disabled, false);
+  assert.equal(f.key("Escape").prevented, true);
+  assert.equal(f.toolbar(), null);
+  assert.equal(f.document.activeElement, f.buttons.a);
+  assert.equal(f.buttons.a.getAttribute("aria-label"), "Actions a");
+  assert.equal(f.buttons.a.getAttribute("aria-haspopup"), "menu");
+  f.start("b"); f.click(f.bands.c);
+  old.fire("click"); assert.equal(f.calls.length, 0, "detached controls cannot dispatch a new range");
+  f.document.fire("pointerdown", { target: f.host });
+  assert.equal(f.toolbar(), null);
+  f.start("a"); f.resize(); assert.equal(f.toolbar(), null);
+  f.start("a");
+  assert.equal(f.buttons.a.hasAttribute("aria-haspopup"), false);
+  const other = () => {};
+  claimOverlay(f.document, other); assert.equal(f.toolbar(), null);
+  releaseOverlay(f.document, other);
+  f.start("a"); f.click(f.bands.b);
+  f.model.activeDraft.blocks[1].text = "changed"; f.changed();
+  assert.match(f.toolbar().textContent, /changed/);
+  assert.equal(f.action("delete").disabled, true);
+  f.action("delete").fire("click"); assert.equal(f.calls.length, 0);
+  f.action("cancel").fire("click");
+  f.start("a"); f.edits.writable = false; f.changed(); assert.equal(f.toolbar(), null);
+  f.edits.writable = true; f.start("a"); f.remount();
+  assert.equal(f.toolbar(), null); assert.deepEqual(f.selected(), []);
+  f.start("a"); f.dispose(); assert.equal(f.toolbar(), null);
+  assert.equal(f.key("ArrowDown", f.buttons.a).prevented, undefined);
+});
+
+test("a single blank range confirms endpoint, offers only Delete row, and does not prompt", async () => {
+  const f = draftMenuFixture();
+  f.start("a"); f.key("Enter");
+  assert.equal(f.action("delete").textContent, "Delete row");
+  assert.equal(f.action("stash-group").disabled, true);
+  f.action("delete").fire("click");
+  assert.equal(f.prompts.length, 0);
+  assert.deepEqual(f.calls[0][0], { kind: "delete_rows", rowIds: ["a"] });
+  await f.finish(true); f.dispose();
+});
+
+test("Draft menu carries an open logical row across typing redraw but not across project identity", () => {
+  const f = draftMenuFixture();
+  let held = 0;
+  f.edits.holdBlurRefresh = () => { held++; return () => { held--; }; };
+  f.document.fire("pointerdown", { target: f.buttons.b, button: 0, pointerId: 1 });
+  assert.equal(held, 1);
+  f.document.fire("pointerup", { target: f.buttons.b, pointerId: 1 });
+  f.open("b");
+  assert.equal(held, 0); assert.ok(f.menu());
+  f.remount(); assert.ok(f.menu());
+  f.model.id = "new-project"; f.remount(); assert.equal(f.menu(), null);
+  f.dispose();
+});
+
+test("range does not intercept typing, IME or global Undo, and late refusal cannot focus a disposed mount", async () => {
+  const f = draftMenuFixture();
+  f.start("b");
+  assert.equal(f.key("z", f.buttons.b, { ctrlKey: true }).prevented, undefined);
+  assert.equal(f.key("ArrowDown", f.buttons.b, { isComposing: true }).prevented, undefined);
+  const prose = node(f.document, "div", { contenteditable: "true" });
+  f.bands.b.append(prose);
+  prose.focus();
+  assert.equal(f.toolbar(), null);
+  assert.equal(f.key("ArrowDown", prose).prevented, undefined);
+  f.open("a"); f.pick("delete");
+  f.remount();
+  f.buttons.c.focus();
+  await f.finish(false);
+  assert.equal(f.document.activeElement, f.buttons.c);
+  f.dispose();
+});
+
+
+test("direct Restore holds the physical click through typing blur and dispatches captured identity only while writable", async () => {
+  const f = remountFixture();
+  const extras = node(f.document, "div", { "data-z68-extras": "" });
+  const button = node(f.document, "button", { "data-xrestore": "saved" });
+  extras.append(button); f.frame.append(extras);
+  const intent = { rowIds: ["saved"], destination: { sectionId: null, afterRowId: null, beforeRowId: null } };
+  const item = { id: "saved", sum: "Row" };
+  let holds = 0; const calls = [];
+  f.edits.holdBlurRefresh = () => { holds++; return () => { holds--; }; };
+  f.edits.placement = async (...args) => { calls.push(args); return { ok: true }; };
+  f.document.fire("pointerdown", { target: button, button: 0, pointerId: 1 });
+  assert.equal(holds, 1);
+  f.document.fire("pointerup", { target: button, pointerId: 1 });
+  assert.equal(holds, 1);
+  assert.equal((await restoreExtra(f.edits, intent, item)).ok, true);
+  f.frame.fire("click", { target: button, detail: 1, pointerId: 1 });
+  assert.equal(holds, 0);
+  assert.equal(calls[0][0], intent);
+  assert.equal(calls[0][2].undoFocus.selector, '[data-xrestore="saved"]');
+  assert.deepEqual(calls[0][2].after, { selector: '[data-rowmenu="saved"]' });
+  f.edits.writable = false;
+  assert.equal((await restoreExtra(f.edits, intent, item)).ok, false);
+  assert.equal(calls.length, 1);
+  f.dispose();
+});
+
+test("Stash command chooser uses captured identity, exact section, and entire branches", async () => {
+  const { createStashActions } = await import("../../packages/project-service-host/browser/stash-actions.js");
+  const model = savedFixture();
+  const basis = placementModel.stashActionBasis(model, "note");
+  assert.deepEqual(basis.sections.map(section => section.id), [null]);
+  assert.deepEqual(basis.clips.map(clip => clip.rowId), ["clip", "checked"]);
+  let current = structuredClone(model), commands = [];
+  const actions = createStashActions(async resolve => {
+    commands.push(resolve(current)); return true;
+  }, () => basis.model, () => "new-bundle");
+  await actions.moveOutline("note", placementModel.stashSectionDestination(basis, null), basis.model);
+  const moved = commands[0].outline ?? commands[0].entries;
+  assert.deepEqual(moved.filter(item => item.sectionId === null).map(item => item.rowId), ["note", "done", "under", "clip"]);
+  assert.equal(moved.find(item => item.rowId === "under").parentRowId, "done");
+  await actions.attachFootage("note", "checked", true, basis.model);
+  assert.deepEqual(commands[1], { kind: "replace_stash_footage", noteRowId: "note", clipRowId: "checked", releasedBundleId: "new-bundle" });
+  await actions.detachFootage("note", undefined, basis.model);
+  assert.deepEqual(commands[2], { kind: "detach_stash_footage", noteRowId: "note", bundleId: "new-bundle" });
+  await actions.attachFootage("done", "checked", false, basis.model);
+  assert.deepEqual(commands[3], { kind: "attach_stash_footage", noteRowId: "done", clipRowId: "checked" });
+  await actions.deleteSaved("note", basis.model);
+  assert.deepEqual(commands[4], { kind: "delete_rows", rowIds: ["note", "done", "under", "clip"], stashBranch: { attachedClipIds: ["attached"] } });
+  await actions.deleteSaved("g2", basis.model);
+  assert.deepEqual(commands[5].rowIds, ["g1", "g2"]);
+  current.stash[0].rows[0].text = "Changed elsewhere";
+  await assert.rejects(actions.detachFootage("note", undefined, basis.model), /saved Stash changed/);
+  assert.equal(commands.length, 6);
+  assert.equal(placementModel.stashSectionDestination(basis, "missing"), null);
+  const pin = { researchProjectId: projectId, clipId: projectId, clipVersion: 1 };
+  assert.equal(placementModel.verifiedStashClip({ researchClip: pin }), true);
+  assert.equal(placementModel.verifiedStashClip({ researchClip: { ...pin, clipVersion: 0 } }), false);
+  model.stash[0].rows.find(row => row.id === "clip").researchClip = pin;
+  assert.equal(stashMenuItems(model, "clip").find(item => item.key === "open").wired, true);
+});
+
+test("classic staged editor captures exact ordered members without changing the saved branch", async () => {
+  const { createStashRowEditorDocument } = await import("../../packages/project-service-host/browser/stash-row-editor.js");
+  const model = savedFixture(), before = structuredClone(model);
+  const basis = placementModel.stashActionBasis(model, "g2");
+  assert.deepEqual(basis.members.map(row => row.id), ["g1", "g2"]);
+  const staged = createStashRowEditorDocument(basis.model, basis.members, basis.groupId);
+  assert.deepEqual(staged.activeDraft.blocks.slice(-2).map(row => row.id), ["g1", "g2"]);
+  assert.equal(staged.stash[0].rows.some(row => row.id === "g1"), false);
+  staged.activeDraft.blocks.at(-1).text = "Private edit";
+  assert.deepEqual(model, before);
+  assert.throws(() => createStashRowEditorDocument(model, basis.members.slice(0, 1), basis.groupId), /membership changed/);
+  assert.throws(() => createStashRowEditorDocument(model, [...basis.members].reverse(), basis.groupId), /membership changed/);
+  assert.throws(() => createStashRowEditorDocument(model, basis.members.slice(0, 1)), /as a group/);
+});
+
+test("a staged Stash edit saves over someone else's script change, never over a changed Stash", async () => {
+  const { createStashActions, documentStashSnapshot } = await import("../../packages/project-service-host/browser/stash-actions.js");
+  const model = savedFixture();
+  for (const id of ["note", "g2"]) {
+    const basis = placementModel.stashActionBasis(model, id);
+    const current = structuredClone(model), commands = [];
+    const actions = createStashActions(async resolve => { commands.push(resolve(current)); return true; }, () => basis.model, () => "id");
+    const save = () => actions.saveMembers(basis.members, { groupId: basis.groupId, expectedRevision: model.rowEditRevision ?? 0,
+      expectedRowIds: basis.members.map(row => row.id), stashSnapshot: documentStashSnapshot(basis.model) });
+    // A peer's words advance the row revision and leave the saved rows alone.
+    current.activeDraft.blocks.find(block => block.type !== "section").text += " peer";
+    current.rowEditRevision = (model.rowEditRevision ?? 0) + 3;
+    assert.equal(await save(), true);
+    if (basis.groupId) assert.equal(commands[0].expectedRevision, current.rowEditRevision, "the group save names the current revision");
+    else assert.deepEqual(commands[0], { kind: "edit_row", rowId: id, row: basis.members[0] });
+    current.stash[0].rows[0].text = "Changed elsewhere";
+    await assert.rejects(save(), /Stash group changed/);
+    assert.equal(commands.length, 1);
+  }
+});
+
+test("Stash section dialog cancels without writes and confirms only the selected destination", async () => {
+  const document = fakeDOM(), model = savedFixture(), frame = node(document, "main");
+  const stash = node(document, "div", { "data-cmt-stash": "1" });
+  const row = node(document, "div", { "data-sitem": "g2", "aria-level": "1" });
+  const trigger = node(document, "button", { "data-more": "g2", "aria-label": "Group actions", "aria-expanded": "false" });
+  row.append(trigger); stash.append(row); frame.append(stash);
+  const commands = [];
+  const edits = { writable: true, state: () => ({ document: model }), async stashCommand(resolve, label) {
+    commands.push([resolve(model), label]); return { ok: true };
+  } };
+  const dispose = mountStashPlacement({ host: frame, frame, edits, viewport: () => "1280x800", onResize() {} });
+  const open = () => {
+    frame.fire("click", { target: trigger });
+    frame.fire("click", { target: stash.querySelector('[data-sact="move"]') });
+    return frame.querySelector("dialog");
+  };
+  let dialog = open();
+  const confirm = d => d.querySelectorAll("button").find(button => button.textContent === "Move");
+  assert.equal(confirm(dialog).disabled, true);
+  dialog.fire("cancel");
+  assert.equal(commands.length, 0);
+  assert.equal(document.activeElement, trigger);
+  dialog = open();
+  const radio = dialog.querySelector("input");
+  radio.checked = true; radio.fire("change");
+  assert.equal(confirm(dialog).disabled, false);
+  confirm(dialog).fire("click"); confirm(dialog).fire("click");
+  await new Promise(resolve => globalThis.setImmediate(resolve));
+  assert.equal(commands.length, 1);
+  const moved = commands[0][0].outline ?? commands[0][0].entries;
+  assert.deepEqual(moved.filter(item => item.sectionId === null).map(item => item.rowId), ["g1", "g2"]);
+  assert.equal(frame.querySelector("dialog"), null);
+  assert.equal(document.activeElement, trigger);
+  dispose();
+});
+
+test("#2226 one compatible Stash visual can return to an exact narrated row, without guessing words", () => {
+  const model = savedFixture();
+  // Use the real ID-less ActiveDraft shape.
+  const target = model.activeDraft.blocks[0];
+  target.version = 2;
+  target.tokens = [{ id: "word", value: "First" }];
+  const clip = model.stash[0].rows.find(row => row.id === "clip");
+  clip.payload = { kind: "visual", pictureKind: "clip", payloadId: "placed", source: { kind: "media_reference" } };
+  clip.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 30 } };
+  const chooser = createPlacementChooser(model, "clip");
+  const choice = chooser.choices.find(choice => choice.intent.kind === "stash_insert_intent");
+  assert.match(choice.label, /attach to words later/);
+  const intent = placementIntent(chooser, "", choice.key);
+  assert.deepEqual(intent, captureStashInsert(model, "clip", target.id));
+  assert.deepEqual(stashInsertFor(model, intent, () => "new-slot"), {
+    kind: "insert_stash_visual", stashRowId: "clip", destinationRowId: target.id, destinationSlotId: "new-slot",
+  });
+  for (const mutate of [
+    d => d.activeDraft.id = "other",
+    d => d.activeDraft.blocks[0].version++,
+    d => d.activeDraft.blocks[0].primaryVisualSequence.version++,
+    d => d.activeDraft.blocks[0].tokens = [],
+    d => d.stash[0].rows.find(row => row.id === "clip").visualOnlyTiming.selectedSourceRange.durationFrames++,
+    d => d.stash[0].rows.find(row => row.id === "clip").visualOnlyTiming.durationOverrideMs = 8000,
+    d => d.stash[0].rows.find(row => row.id === "clip").stashChecklist = { completed: true },
+    d => d.stashGroups.push({ id: "new", rowIds: ["clip", "saved"] }),
+  ]) {
+    const changed = structuredClone(model);
+    mutate(changed);
+    assert.equal(stashInsertFor(changed, intent, () => assert.fail("stale placement allocated ID")), null);
+  }
 });

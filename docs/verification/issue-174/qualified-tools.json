@@ -12,6 +12,18 @@
       "profileHash": "sha256:d9a8852a44524e0f2343127d4014f0d40d06925ee556d1ac5453a958ee9cd131",
       "policyHash": "sha256:88c69abefa4002b2805803af008a3871759957bd6c8f0ad1714422b70c62411b",
       "qualificationRecordHash": "sha256:af96a93467660871182e3c0767673eb4fe24568f979ac6fe399eb6f26dc7976d"
+    },
+    {
+      "toolHash": "sha256:8345fa095ae45cfbd0dc9f246c9185bd319ca3f0948eccc60c5ab40db6814b34",
+      "profileHash": "sha256:d9a8852a44524e0f2343127d4014f0d40d06925ee556d1ac5453a958ee9cd131",
+      "policyHash": "sha256:88c69abefa4002b2805803af008a3871759957bd6c8f0ad1714422b70c62411b",
+      "qualificationRecordHash": "sha256:8624d104f982345d49433a2cb2b37c5e66cd4476616f5536e42bca6837d335d0"
+    },
+    {
+      "toolHash": "sha256:5ff6ae1d8631adf9baa4b1609917f0dc77ccb1819a17159a17a656d517964f04",
+      "profileHash": "sha256:d9a8852a44524e0f2343127d4014f0d40d06925ee556d1ac5453a958ee9cd131",
+      "policyHash": "sha256:88c69abefa4002b2805803af008a3871759957bd6c8f0ad1714422b70c62411b",
+      "qualificationRecordHash": "sha256:ab7ae534254f1c2a495cabf3a4c9618a397392f6b384c5e033fbb67c5c0f02c0"
     }
   ]
 }

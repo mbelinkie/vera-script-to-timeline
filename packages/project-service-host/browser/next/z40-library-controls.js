@@ -1,11 +1,7 @@
 import { initialFilters, SORTS } from "./z40-library-filter.js";
 
 export const COUNT_UNAVAILABLE = "Library count unavailable";
-// Bind the Library's filter chrome (S03 r30, carried in r36). Show, search,
-// Sort and Usage are wired by z40-library.js; Short transcripts, Logged by,
-// Label, Thumbnails and Close look as designed and are marked unwired: they
-// say "Not available yet" on hover or focus (z40-library.css) and do nothing.
-// The catalog has no loggers or labels yet, so those selects hold only "Any".
+// Bind the Library filter chrome from the approved lift. Dynamic options are authorized catalog values.
 const children = node => node.children?.filter(child => child.tag) ?? [];
 const walk = node => [node, ...children(node).flatMap(walk)];
 const marked = (root, marker) => walk(root).filter(node => Object.hasOwn(node.attrs ?? {}, marker));
@@ -44,13 +40,6 @@ function controlGroup(values, root, key, names, label, markerName) {
   });
 }
 
-// Not disabled: a disabled control renders differently from the design and
-// cannot take focus. As in Z11, nothing else about it changes (the gate
-// compares aria too); z40-library.js keeps its value from changing.
-function unwire(control) {
-  control.setAttribute("data-z40-unwired", "");
-}
-
 // The captured default control tree includes options from the design's sample
 // catalog. Instantiate the first (static Any...) option only for those selects;
 // the template's shape and styles still come from the locked design.
@@ -71,7 +60,8 @@ function buildControls(document, viewport, template, root, values, dynamic) {
   return build(root);
 }
 
-export function renderLibraryControls(document, viewport, template, filters = initialFilters()) {
+// `imports` adds TL1258 r3's From filter, and its Filters button at 1024.
+export function renderLibraryControls(document, viewport, template, filters = initialFilters(), { imports = false } = {}) {
   const root = template.variants[viewport].tree;
   const values = {};
   controlGroup(values, root, "data-q30kind", [["all", "All"], ["footage", "Footage"], ["quotes", "Quotes"]], "Show", "data-q30kinds");
@@ -130,13 +120,13 @@ export function renderLibraryControls(document, viewport, template, filters = in
   input.value = filters.query;
   const checkbox = element.querySelector("[data-fp-shortcb]");
   checkbox.type = "checkbox";
-  checkbox.checked = false;
+  checkbox.checked = filters.short === true;
   const range = element.querySelector("[data-fp-thumb]");
   range.type = "range";
   range.min = "0";
   range.max = "100";
   range.step = "5";
-  range.value = "40";
+  range.value = String(filters.thumb ?? 40);
   element.querySelector("[data-fp-logger]").value = "";
   element.querySelector("[data-fp-label]").value = "";
   element.querySelector("[data-fp-sort]").value = filters.sort;
@@ -150,26 +140,89 @@ export function renderLibraryControls(document, viewport, template, filters = in
   }
   // The lift disables every form control; the design's are enabled.
   for (const control of element.querySelectorAll("input, select")) control.removeAttribute("disabled");
-  for (const control of [checkbox, range, element.querySelector("[data-fp-logger]"), element.querySelector("[data-fp-label]")]) {
-    unwire(control);
-  }
-  // A select or input draws no ::after; its wrapper carries the note.
-  element.querySelector("[data-fp-short]").setAttribute("data-z40-note", "");
-  range.parentElement.setAttribute("data-z40-note", "");
-  element.querySelector("[data-fp-logger]").parentElement.setAttribute("data-z40-note-select", "");
+  if (imports) addImportControls(document, viewport, element, filters);
   return element;
 }
 
-export function renderLibraryHeader(document, viewport, template) {
+function addImportControls(document, viewport, element, filters) {
+  const logger = element.querySelector("[data-fp-logger]");
+  const label = element.querySelector("[data-fp-label]");
+  const sorter = element.querySelector("[data-fp-sort]");
+  const usage = element.querySelector("[data-fp-use]").parentElement;
+  const row = logger.parentElement;
+  logger.children[0].textContent = "Logged by: anyone";
+  const create = tag => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+  const from = create("select");
+  from.setAttribute("data-fp-from", "1");
+  from.setAttribute("aria-label", "From");
+  for (const [value, name] of [["", "From: any project"], ["this", "From: this project"]]) {
+    const option = create("option");
+    option.setAttribute("value", value);
+    option.append(document.createTextNode(name));
+    from.append(option);
+  }
+  from.value = filters.from ?? "";
+  row.insertBefore(from, sorter);
+  if (viewport !== "1024x768") return;
+  const disclosure = create("button");
+  disclosure.setAttribute("type", "button");
+  disclosure.setAttribute("data-fp-filters-btn", "1");
+  disclosure.setAttribute("aria-controls", "fp-filters");
+  disclosure.setAttribute("aria-expanded", "false");
+  disclosure.append(document.createTextNode("Filters"));
+  row.append(disclosure);
+  const group = create("div");
+  group.setAttribute("id", "fp-filters");
+  group.setAttribute("data-fp-filters", "1");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Filters");
+  row.parentElement.insertBefore(group, row.nextElementSibling ?? null);
+  const thumbnails = usage.parentElement;
+  group.append(logger, label, from, usage);
+  thumbnails.setAttribute("data-fp-thumbs", "1");
+  row.parentElement.insertBefore(thumbnails, row);
+  group.setAttribute("data-z40-hidden", "");
+}
+
+// Keep the same select node while the catalog settles. Rebuild only when
+// the authorized option inventory changes (including roster name changes).
+export function updateLibraryOptions(element, options, filters, document) {
+  for (const [key, marker, fixed] of [["logger", "data-fp-logger", 1], ["label", "data-fp-label", 1], ["from", "data-fp-from", 2]]) {
+    const select = element.querySelector("[" + marker + "]");
+    if (!select) continue;
+    const entries = options[key];
+    const signature = JSON.stringify(entries);
+    if (select.getAttribute("data-z40-options") !== signature) {
+      for (const option of [...select.children].slice(fixed)) option.remove();
+      for (const [value, name] of entries) {
+        const option = document.createElementNS("http://www.w3.org/1999/xhtml", "option");
+        option.setAttribute("value", value);
+        option.append(document.createTextNode(name));
+        select.append(option);
+      }
+      select.setAttribute("data-z40-options", signature);
+    }
+    select.value = entries.some(([value]) => value === filters[key]) || (key === "from" && filters.from === "this") ? filters[key] : "";
+  }
+}
+
+export function renderSidePanelHeader(document, viewport, template, title) {
   const root = template.variants[viewport].tree;
   const values = {};
   const close = marker(values, root, "data-cmt-side-close");
   attr(values, close, "aria-label", "Close the sidebar. Drafts are kept.");
   text(values, close, "✕");
-  text(values, one(children(root).filter(node => node.tag === "span"), "title"), "Library");
+  text(values, one(children(root).filter(node => node.tag === "span"), "title"), title);
   const element = template.instantiate(document, viewport, values);
-  unwire(element.querySelector("button"));
+  // Library and Stash share the Z40 header lift; Comments retains its own paint.
+  if (title === "Library" || title === "Stash") {
+    element.querySelectorAll("button")[0].setAttribute("data-z40-side-close", "1");
+  }
   return element;
+}
+
+export function renderLibraryHeader(document, viewport, template) {
+  return renderSidePanelHeader(document, viewport, template, "Library");
 }
 
 export function renderLibraryList(document, viewport, template, label) {

@@ -1,16 +1,12 @@
+import { commentCardOwner } from "./comment-model.js";
+
+export { cardCommentCount } from "./comment-model.js";
+
 /** r29 row label: preserve short rows and keep the selected quotation separate. */
 export function commentRowLabel(text) {
   const words = String(text ?? "").replace(/\[[^\]]*\]/g, " ").trim().split(/\s+/).filter(Boolean);
   if (words.length <= 8) return words.join(" ");
   return words.slice(0, 3).join(" ").replace(/[,;:.]+$/, "") + "… " + words.slice(-5).join(" ");
-}
-
-/** A single card marker counts distinct active, attached discussions, plus one available Research thread. */
-export function cardCommentCount(view, blockId, cardId, hasResearchThread = false) {
-  const ids = new Set((view?.threads ?? []).filter(({ attachment, resolved }) =>
-    !resolved && attachment.status === "attached" && attachment.anchor.kind === "card" &&
-    attachment.anchor.blockId === blockId && attachment.anchor.cardId === cardId).map(({ id }) => id));
-  return ids.size + (hasResearchThread ? 1 : 0);
 }
 
 /**
@@ -39,12 +35,8 @@ export function scriptCommentLabel(document, anchor, cardLabel = () => "Visual",
     }
   }
   if (anchor.kind === "card") {
-    const card = block.type === "narration"
-      ? block.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === anchor.cardId) ??
-        block.unattachedVisuals?.find(visual => visual.slotId === anchor.cardId)
-      : block.type === "visual_only"
-        ? (block.payload.payloadId === anchor.cardId ? block : block.additionalVisuals?.find(visual => visual.payload.payloadId === anchor.cardId))
-        : null;
+    const card = blocks.filter(row => row.id === block.id).length === 1
+      ? commentCardOwner(block, anchor.cardId) : undefined;
     return card ? cardLabel(card, block) : null;
   }
   return commentRowLabel(block.type === "section" ? block.title : block.text) ||
@@ -57,12 +49,16 @@ function targetTitle(anchor, label) {
   return (anchor.kind === "text" ? "Words in " : "Whole row · ") + "“" + label + "”";
 }
 
+// #1278: named as in the rebuilt editor (next/comment-types.js). Ordinary comments have no pill.
+const typeNames = { citation: "Citation", productionNote: "Production note" };
+
 const historyAction = {
   create: "Posted",
   reply: "Replied",
   resolve: "Resolved",
   reopen: "Reopened",
   reattach: "Reattached",
+  reattach_history: "Reattachment changed",
 };
 
 /**
@@ -158,6 +154,12 @@ export function mountCommentsPanel({ root, ...initial }) {
   };
   const statusFor = thread => target(thread) ? (thread.resolved ? "Resolved" : "Open") :
     (thread.resolved ? "Resolved · " : "") + "Orphaned · target unavailable";
+  const typePill = thread => {
+    if (!Object.hasOwn(typeNames, thread.type ?? "")) return [];
+    const pill = node("span", typeNames[thread.type], "comments-panel__type");
+    pill.dataset.commentType = thread.type;
+    return [pill];
+  };
   const canCompose = () => !!props.view && !props.error && props.canComment;
   function dispatch(intent) { props.onAction?.(intent); }
 
@@ -260,13 +262,13 @@ export function mountCommentsPanel({ root, ...initial }) {
       if (open) {
         if (!list.length) group.append(node("p", "No open discussions."));
         for (const thread of list) {
-          const last = thread.messages.at(-1);
+          const last = thread.messages.at(-1), count = thread.messages.filter(message => !message.deleted).length;
           const item = button(summaryTitle(thread), () => openThread(thread.id));
           item.className = "comments-panel__thread";
           item.dataset.commentThread = thread.id;
-          item.append(node("span", statusFor(thread), "comments-panel__status"),
+          item.append(...typePill(thread), node("span", statusFor(thread), "comments-panel__status"),
             node("span", thread.attachment.quotedText || last?.body || "No comments yet"),
-            node("span", thread.messages.length + (thread.messages.length === 1 ? " comment" : " comments") +
+            node("span", count + (count === 1 ? " comment" : " comments") +
               (last ? " · last " + labelForActor(last.actorId) : "") +
               (drafts.get(threadKey(thread.id))?.trim() || props.hasReplyDraft?.(thread.id) ? " · Draft" : ""), "comments-panel__status"));
           group.append(item);
@@ -341,12 +343,14 @@ export function mountCommentsPanel({ root, ...initial }) {
     const status = node("p", statusFor(thread), "comments-panel__status");
     status.dataset.discussionTargetStatus = "";
     insert(heading);
+    typePill(thread).forEach(insert);
     insert(status);
     if (thread.attachment.quotedText !== null) insert(node("blockquote", thread.attachment.quotedText));
     if (target(thread)) insert(targetButton(thread.id));
     const messages = node("ol", undefined, "comments-panel__messages");
     for (const message of thread.messages) {
       const entry = node("li");
+      if (message.deleted) { entry.append(node("em", "Comment deleted")); messages.append(entry); continue; }
       entry.append(node("strong", labelForActor(message.actorId)), node("p", message.body));
       if (message.mentionActorIds.length) entry.append(node("span",
         "Mentions: " + message.mentionActorIds.map(labelForActor).join(", "), "comments-panel__status"));
@@ -365,7 +369,8 @@ export function mountCommentsPanel({ root, ...initial }) {
       history.append(summary, actions);
       insert(history);
     }
-    if (canCompose() && !retainedComposer) {
+    if (thread.type === "citation") insert(node("p", "Citations don’t take replies.", "comments-panel__status"));
+    else if (canCompose() && !retainedComposer) {
       const holder = node("div");
       composer(holder, threadKey(thread.id), { kind: "reply", threadId: thread.id }, true);
       if (holder.firstElementChild) root.insertBefore(holder.firstElementChild, retainedActionSlot);

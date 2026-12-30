@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from .article_frame_stage import has_article_intent, stage_article_frames
 from .build_compiler_bridge import invoke_bridge
 from .build_composition import (
     EffectState,
@@ -40,13 +41,15 @@ from .media_preparation import (
     _reuse,
     prepare_media,
 )
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from .prep_media_inputs import (
+    frozen_still_background,
     planned_still_backgrounds,
     prepare_still_media,
-    refuse_blurred_background,
 )
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .still_credit import freeze_still_credit_inputs
+from .wall_countdown import has_wall_of_text
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,9 @@ class MediaStagePort:
         ):
             raise BuildJobError("media output must be under frozen build write root")
         sources = [
-            path for name, path in snapshot.inputs.items() if name.startswith("source:")
+            path
+            for name, path in snapshot.inputs.items()
+            if name.startswith(("source:", "ordinary-pdf:"))
         ]
         for source in sources:
             if not any(
@@ -137,17 +142,24 @@ class MediaStagePort:
             or original.get("schemaVersion") != "compiler-dependencies/v2"
         ):
             raise BuildJobError("frozen compiler dependencies have unknown schema")
-        refuse_blurred_background(original)
+        if "articleFrameDelivery" in original:
+            raise BuildJobError("article delivery must be derived from staged frames")
         return original
 
     def _input_deps(
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> dict[str, Any]:
         result = copy.deepcopy(self._frozen_deps(snapshot))
-        document = json.loads(snapshot.file("document").read_bytes())
+        document = json.loads(snapshot.build_document.read_bytes())
         freeze_quote_box_inputs(document, result)
         freeze_lower_third_inputs(document, result)
         freeze_still_credit_inputs(document, result)
+        if "countdown:manifest.json" in snapshot.inputs:
+            settings = json.loads(snapshot.file("settings").read_bytes())
+            result["wallOfTextCountdown"] = {
+                key: settings["wallOfTextCountdown"][key]
+                for key in ("assetId", "contentHash", "frameCount")
+            }
         result["narrationTimingMaps"] = self._narration_maps(context, snapshot)
         if result.get("compiler", {}).get("version") == "compiler/v2-speech-cuts":
             path = (
@@ -173,7 +185,7 @@ class MediaStagePort:
     def _requirements(
         self, context: StageContext, snapshot: FrozenBuildSnapshot, *, needs_input: Path
     ) -> dict[str, Any]:
-        response = invoke_bridge("needs", snapshot.file("document"), needs_input)
+        response = invoke_bridge("needs", snapshot.build_document, needs_input)
         return response.needs
 
     @staticmethod
@@ -280,6 +292,14 @@ class MediaStagePort:
                 EffectState.UNCERTAIN, reason="incomplete media preparation record"
             )
         authorization = self._authorized(snapshot)
+        # Every inspection rehashes each picture and mask. The receipt already
+        # binds them: the dependencies list each digest, and the snapshot pins
+        # each file. Naming up to 1,200 per move would overflow the receipt.
+        verify_ordinary_pdf_artifacts(
+            self._frozen_deps(snapshot),
+            snapshot.inputs,
+            authorization.read_roots,
+        )
         expected_input = canonical_json(self._input_deps(context, snapshot))
         if paths["needsInput"].read_bytes() != expected_input:
             raise BuildJobError(
@@ -293,7 +313,8 @@ class MediaStagePort:
         descriptors = final["occurrenceResolutions"]
         still_rows = self._still_rows(needs, descriptors, snapshot)
         backgrounds = planned_still_backgrounds(needs, final, still_rows)
-        if still_rows:
+        has_wall = has_wall_of_text(json.loads(snapshot.file("document").read_bytes()))
+        if still_rows or has_wall:
             final["timeline"]["durationFrames"] = needs["durationFrames"]
         rows = self._video_rows(needs, descriptors, still_rows)
         try:
@@ -369,19 +390,35 @@ class MediaStagePort:
             final["timeline"]["durationFrames"] = frozen_duration
             if (
                 not still_rows
+                or has_wall
                 or has_normalized_still
                 or published_dependencies != canonical_json(final)
             ):
                 raise BuildJobError(
                     "compiled media bindings differ from qualified receipts"
                 )
+        # Article frame inventories are separate from CFR receipts. Do not
+        # advertise them as compiler deliveries until the downstream contract exists.
+        if (
+            has_article_intent(snapshot.build_document)
+            or (paths["dependencies"].parent / "article-frames").exists()
+        ):
+            inventory = stage_article_frames(
+                snapshot,
+                paths["dependencies"],
+                paths["dependencies"].parent / "article-frames",
+                renew=context.renew_lease,
+                verify_only=True,
+            )
+            if inventory is not None:
+                outputs["articleFrames"] = inventory
         return Inspection(
             EffectState.VERIFIED,
             StageEvidence(
                 adapter_id="prepare-media-v2",
                 adapter_version="authoring-media-preparation/v1",
                 inputs={
-                    "document": snapshot.file("document"),
+                    snapshot.build_document_key: snapshot.build_document,
                     "dependencies": snapshot.file("dependencies"),
                     "narrationTiming": snapshot.write_root
                     / context.job_id
@@ -396,15 +433,13 @@ class MediaStagePort:
         authorization = self._authorized(snapshot)
         paths = self.paths(context, snapshot)
         source = self._input_deps(context, snapshot)
+        verify_ordinary_pdf_artifacts(source, snapshot.inputs, authorization.read_roots)
         context.renew_lease()
-        # Preflight solid plans before publishing stage records, so a correctable
+        # Preflight background plans before publishing stage records, so a correctable
         # mixed-framing refusal does not leave a partially published stage.
         raw_input = canonical_json(source)
-        solid = (
-            source.get("authoringDefaults", {}).get("imageBackground", {}).get("mode")
-            == "solid"
-        )
-        if solid:
+        has_background = frozen_still_background(source) is not None
+        if has_background:
             with tempfile.TemporaryDirectory(
                 prefix=".media-needs-", dir=snapshot.write_root
             ) as attempt:
@@ -420,10 +455,12 @@ class MediaStagePort:
         output = copy.deepcopy(source)
         still_rows = self._still_rows(needs, output["occurrenceResolutions"], snapshot)
         backgrounds = planned_still_backgrounds(needs, output, still_rows)
-        if solid:
+        if has_background:
             publish_immutable_output(paths["needsInput"], raw_input)
             publish_immutable_output(paths["needs"], canonical_json(needs))
-        if still_rows:
+        if still_rows or has_wall_of_text(
+            json.loads(snapshot.file("document").read_bytes())
+        ):
             output["timeline"]["durationFrames"] = needs["durationFrames"]
         requirements = self._video_rows(
             needs, output["occurrenceResolutions"], still_rows
@@ -492,4 +529,13 @@ class MediaStagePort:
             bindings.append(result.binding)
         output["preparedMedia"] = bindings
         publish_immutable_output(paths["dependencies"], canonical_json(output))
+        if has_article_intent(snapshot.build_document):
+            stage_article_frames(
+                snapshot,
+                paths["dependencies"],
+                paths["dependencies"].parent / "article-frames",
+                renew=context.renew_lease,
+                verify_only=False,
+                minimum_free_bytes=authorization.minimum_free_bytes,
+            )
         publish_immutable_output(paths["preparations"], canonical_json(prepared))

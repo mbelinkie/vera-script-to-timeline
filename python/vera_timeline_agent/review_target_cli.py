@@ -46,8 +46,18 @@ def _summary_counts(text: str) -> dict[str, int]:
     return {word: int(n) for n, word in re.findall(r"(\d+) ([a-z]+)", text)}
 
 
+def _split_cards(want: Mapping[str, Any], cards: Sequence[Json]) -> list[str]:
+    """``cards`` in a design lists the rows that share one decision."""
+    made = [sorted(card["rows"]) for card in cards]
+    return [
+        f"{'+'.join(rows)}: design has one card; rules split it or add other rows"
+        for rows in want.get("cards", [])
+        if sorted(rows) not in made
+    ]
+
+
 def judge_inbound(want: Mapping[str, Any], cards: Sequence[Json]) -> list[str]:
-    notes: list[str] = []
+    notes = _split_cards(want, cards)
     got = _rows(cards)
     expected_rows = set(want["rows"])
     for row in sorted(set(got) - expected_rows):
@@ -78,6 +88,9 @@ def judge_inbound(want: Mapping[str, Any], cards: Sequence[Json]) -> list[str]:
             wanted = want.get("rowFlags", {}).get(row, {}).get(flag, want.get(flag))
             if bool(wanted) != bool(card.get(flag)):
                 notes.append(f"{row}: design {flag}={bool(wanted)}")
+    cut = " ".join(w["text"] for c in cards for w in c.get("cutWords", []))
+    if cut != want.get("cutWords", ""):
+        notes.append(f"design cuts {want.get('cutWords', '')!r}, rules {cut!r}")
     if "summary" in want:
         counts = _summary_counts(want["summary"])
         decide = sum(1 for c in cards if not c["blocked"])
@@ -93,7 +106,7 @@ def judge_inbound(want: Mapping[str, Any], cards: Sequence[Json]) -> list[str]:
 def judge_outbound(
     want: Mapping[str, Any], cards: Sequence[Json], extra: Mapping[str, Any]
 ) -> list[str]:
-    notes: list[str] = []
+    notes = _split_cards(want, cards)
     if want["disposition"] == "none":
         return [f"rules make {len(cards)} card(s); design none"] if cards else []
     got = _rows(cards)
@@ -120,6 +133,9 @@ def judge_outbound(
             notes.append(
                 f"{row}: design reason {reason!r}, rules {card['blockedReason']!r}"
             )
+        skipped = want.get("rowFlags", {}).get(row, {}).get("skippedLastUpdate")
+        if bool(skipped) != bool(card.get("skippedLastUpdate")):
+            notes.append(f"{row}: design skippedLastUpdate={bool(skipped)}")
         if bool(want.get("marker")) != bool(card.get("marker")):
             notes.append(f"{row}: design marker={bool(want.get('marker'))}")
     if bool(want.get("newerVersion")) != bool(extra.get("newerVersion")):

@@ -34,7 +34,7 @@ function rowWords(block) {
   return { kind: "words", words };
 }
 
-function beatName(payload, pin) {
+export function beatName(payload, pin) {
   if (payload?.kind === "on_camera") return "On camera";
   if (isFootage(payload, pin)) return text(payload.displayName) ?? text(pin?.video?.title) ?? "Footage";
   return z32CardData(payload, pin)?.detail ?? text(payload?.displayName) ?? "Visual";
@@ -75,6 +75,19 @@ export function distinctPhrase(words, others) {
   }
   if (shared < 0 || shared >= words.length) return "";
   return words.slice(shared, shared + 5).join(" ").replace(/[.,;:!?]+$/u, "");
+}
+
+// Full inspection comes from the same trial block as the summary, preserving
+// whitespace, camera coverage and all visual beats rather than an excerpt.
+export function rowSummaryDetail(block, row) {
+  if (!block || block.id !== row.id) return null;
+  if (row.kind === "clip") {
+    const transcript = text(block.researchClip?.englishText) ?? text(block.researchClip?.loggedSelection?.text);
+    return { runs: [{ kind: "narration", text: transcript ?? "" }], beats: row.beats };
+  }
+  const runs = typeof block.text === "string" && block.text.length
+    ? narrationRuns(block) : [];
+  return { runs, beats: row.beats };
 }
 
 // r36 srtShort: the name Sorting gives a row in labels.

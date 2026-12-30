@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "../src/research-plain-clip.js";
 import { describe, expect, it } from "vitest";
 
 import { insertResearchClipBrowserV2, type ResearchClipBrowserInsertV2 } from "../src/research-clip-browser-insert.js";
@@ -42,6 +43,42 @@ function words(row: ReturnType<typeof fixture>["first"]): Extract<ResearchClipBr
 }
 
 describe("Research clip browser insertion: one atomic script edit", () => {
+
+  it("#2267 inserts new top notes and clips first, but appends in the named section", () => {
+    const { doc, anchor, note } = researchStashFixture(false);
+    const sectionId = researchId(910000);
+    doc.stashSections = [{ id: sectionId, title: "Later", rowIds: [] }];
+    doc.stashOutline![1]!.sectionId = sectionId;
+    const before = structuredClone(doc);
+    const top = researchNote(910100), later = researchNote(910200);
+    const create = (row: typeof top, section: string | null, atStart = false) => ({
+      kind: "create_stash_note" as const, row, bundleId: researchId(section === null ? 910300 : 910400),
+      sectionId: section, parentRowId: null, afterRowId: null, ...(atStart ? { atStart: true as const } : {}),
+    });
+    const a = applyRowEditV2(doc, 0, create(top, null, true));
+    expect(a.ok, JSON.stringify(a.diagnostics)).toBe(true);
+    expect(a.document.stashOutline!.map(e => e.rowId)).toEqual([top.id, anchor.id, note.id]);
+    const b = applyRowEditV2(a.document, 1, create(later, sectionId));
+    expect(b.ok, JSON.stringify(b.diagnostics)).toBe(true);
+    expect(b.document.stashOutline!.map(e => e.rowId)).toEqual([top.id, anchor.id, note.id, later.id]);
+    const candidate = researchCandidate();
+    const c = insertResearchClipBrowserV2(b.document, candidate,
+      request({ kind: "stash", sectionId, noteRowId: null, replace: false }, 2), newIds(910500));
+    expect(c.ok, JSON.stringify(c.diagnostics)).toBe(true);
+    expect(c.document.stashOutline!.map(e => [e.rowId, e.sectionId])).toEqual([
+      [top.id, null], [anchor.id, null], [note.id, sectionId], [later.id, sectionId], [researchId(910500), sectionId],
+    ]);
+    const d = insertResearchClipBrowserV2(c.document, candidate,
+      request({ kind: "stash", sectionId: null, noteRowId: null, replace: false }, 3), newIds(910600));
+    expect(d.ok, JSON.stringify(d.diagnostics)).toBe(true);
+    expect(d.document.stashOutline![0]).toMatchObject({ rowId: researchId(910600), sectionId: null, kind: "clip" });
+    expect(d.document.activeDraft).toEqual(before.activeDraft);
+    expect(doc).toEqual(before);
+    const invalid = applyRowEditV2(doc, 0, { ...create(top, null, true), afterRowId: anchor.id });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.document).toEqual(before);
+  });
+
   it("creates an independent source-unresolved footage row in an exact section gap", () => {
     const { doc, first, second } = fixture();
     const before = structuredClone(doc);
@@ -74,7 +111,7 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     expect(doc).toEqual(before);
     expect(candidate).toEqual(savedCandidate);
     candidate.video.title = "updated upstream";
-    expect(row.researchClip?.video.title).toBe(savedCandidate.video.title);
+    expect(transcriptResearchClipV2(row.researchClip)?.video.title).toBe(savedCandidate.video.title);
   });
 
   it("creates an authorized Stash clip and replaces an attached clip without changing Draft", () => {
@@ -115,7 +152,7 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     const clipSlot = clipSlots[0]!;
     if (clipSlot.kind !== "content" || clipSlot.payload.kind !== "visual") return;
     expect(clipSlot.id).toBe(researchId(900203));
-    expect(clipSlot.payload.researchClip?.loggedSelection.text).toBe("Research transcript");
+    expect(transcriptResearchClipV2(clipSlot.payload.researchClip)?.loggedSelection.text).toBe("Research transcript");
     expect(clipSlot.payload.sourceUsage).toBeNull();
     expect(clipSlot.payload.selectedSourceRange).toBeUndefined();
     expect(clipSlot.payload.frameBinding).toBeUndefined();

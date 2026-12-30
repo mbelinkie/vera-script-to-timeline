@@ -4,6 +4,8 @@ import type { ProjectedBracketV2 } from "@vera/contracts/authoring-v2";
 export type TextThread = {
   id: string;
   resolved: boolean;
+  type?: "ordinary" | "citation" | "productionNote";
+  count?: number;
   attachment: {
     status: "attached" | "stale";
     anchor: { kind: "text"; blockId: string; startTokenId: string; endTokenId: string };

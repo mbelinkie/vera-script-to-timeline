@@ -1,4 +1,6 @@
 import { spokenBoundary } from "./narration-data.js";
+import { isFootage } from "./z20-card-order.js";
+import { TYPE_ORDER } from "./comment-types.js";
 
 const isId = value => typeof value === "string" && value.trim().length > 0;
 const entityId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
@@ -65,7 +67,10 @@ export function matchingCommentView(view, head) {
     ids.add(thread.id);
     if (attachment.anchor.kind !== "text") continue;
     const { blockId, startTokenId, endTokenId } = attachment.anchor;
-    threads.push({ id: thread.id, resolved: thread.resolved, attachment: {
+    threads.push({ id: thread.id, resolved: thread.resolved,
+      ...(TYPE_ORDER.includes(thread.type) && { type: thread.type }),
+      // How many messages, never their words.
+      ...(Array.isArray(thread.messages) && { count: thread.messages.filter(message => !message?.deleted).length }), attachment: {
       status: attachment.status, anchor: { kind: "text", blockId, startTokenId, endTokenId },
       tokens: attachment.tokens.map(({ id, value }) => ({ id, value })),
     } });
@@ -119,6 +124,16 @@ function sameSavedJson(left, right) {
     keys.every(key => Object.hasOwn(right, key) && sameSavedJson(left[key], right[key]));
 }
 
+// Research insertion saves unresolved media until a verified frame binding
+// exists. Exact structural word anchors do not depend on media resolution.
+function researchPlacementMatches(payload) {
+  if (!payload.researchClip) return true;
+  if (payload.pictureKind === "clip") return !!payload.frameBinding;
+  return payload.pictureKind === "unresolved_visual" &&
+    payload.source?.kind === "unresolved_visual" && isFootage(payload) &&
+    payload.frameBinding === undefined && payload.selectedSourceRange === undefined;
+}
+
 function attachedFootageMatches(row, slots) {
   if (!row.attachedFootage) return true;
   const clip = row.attachedFootage.clip;
@@ -132,7 +147,7 @@ function attachedFootageMatches(row, slots) {
     sameSavedJson(payload.frameBinding, clip.frameBinding) &&
     sameSavedJson(payload.selectedSourceRange, selected) &&
     sameSavedJson(payload.sourceUsage, selected ? { sourceInFrame: selected.startFrame } : null) &&
-    (!clip.researchClip || (clip.payload.pictureKind === "clip" && !!clip.frameBinding));
+    researchPlacementMatches(payload);
 }
 
 /** Saved structural interval subset of projectPrimarySequenceV2.
@@ -169,7 +184,7 @@ function primaryBrackets(row) {
     if (slot.kind === "return") continue;
     if (slot.kind !== "content" || !["on_camera", "visual", "undefined"].includes(slot.payload?.kind) ||
         (slot.payload.kind !== "on_camera" && !add(slot.payload.payloadId)) ||
-        (slot.payload.researchClip && (slot.payload.pictureKind !== "clip" || !slot.payload.frameBinding)) ||
+        !researchPlacementMatches(slot.payload) ||
         slot.playoutPolicy !== "match_structural_interval") return none;
   }
   for (const item of row.unattachedVisuals ?? []) {
@@ -218,7 +233,7 @@ function primaryBrackets(row) {
   // merely because a slot exists. Never merge separate slots by media source.
   const result = new Map();
   const joined = new Set();
-  const type = slot => slot.payload.kind === "visual" ? slot.payload.pictureKind : slot.payload.kind;
+  const type = slot => isFootage(slot.payload) ? "clip" : slot.payload.kind === "visual" ? slot.payload.pictureKind : slot.payload.kind;
   let previous = null;
   const appearance = (slot, start, end, returned = false) => {
     if (start >= end) return;

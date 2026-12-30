@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { deriveResearchClipOverlapUsageV2 } from "@vera/contracts/authoring-v2";
 import type { MutationReceipt } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
+import { failRestoreDraftReadsOnReload, restoreDraftReadAttempts, storedRestoreDrafts } from "./restore-draft-read-fixture.js";
 import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
@@ -32,10 +33,39 @@ async function actor(browser: Browser, h: Fixture, who: string, width = 1280,
     };
   });
   const page = await context.newPage();
-  await page.goto(h.origin + "/?project=" + h.projectId);
+  await page.goto(h.origin + "/classic?project=" + h.projectId);
   await ready(page);
   return page;
 }
+// #1412: the Producer-approved wording, exactly.
+const restoreNotice = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
+const notice = (page: Page) => page.locator(".collaboration-panel__restore-notice");
+const announced = (page: Page) => page.locator(".collaboration-panel__live").evaluate(
+  (el, text) => (el.textContent ?? "").split(text).length - 1, restoreNotice);
+async function goOffline(page: Page) {
+  await page.context().setOffline(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
+  await expect.poll(() => page.locator("#save-status").innerText(), wait).toBe("offline");
+}
+/** The wrapped line is whole, inside the bar, and neither covers nor is covered by anything. */
+const noticeLayout = (page: Page) => notice(page).evaluate(el => {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const lines = [...range.getClientRects()];
+  const box = el.getBoundingClientRect(), bar = el.closest(".app-bar")!.getBoundingClientRect();
+  const overlaps = [...document.querySelectorAll<HTMLElement>(
+    "#script-title, .project-heading-actions, .collaboration-panel__sync, .collaboration-panel__presence, .toolbar-controls > *")]
+    .filter(other => {
+      const b = other.getBoundingClientRect();
+      return b.width > 0 && b.height > 0 && b.left < box.right - 1 && b.right > box.left + 1 &&
+        b.top < box.bottom - 1 && b.bottom > box.top + 1;
+    }).map(other => other.id || other.className);
+  return { overlaps, clipped: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
+    inBar: box.left >= 0 && box.right <= innerWidth && box.top >= bar.top && box.bottom <= bar.bottom,
+    onTop: lines.length > 0 && lines.every(line =>
+      el.contains(document.elementFromPoint(line.left + line.width / 2, line.top + line.height / 2))),
+    rowsBelow: document.querySelector("#script-rows [data-row-id]")!.getBoundingClientRect().top >= bar.bottom };
+});
 async function checkpoint(h: Fixture) {
   const source = await h.documents.getDocument(h.projectId, h.actors.owner!);
   const checkpointId = randomUUID();
@@ -144,21 +174,20 @@ it("#792 refuses a concurrent saved peer edit at the guarded account route", asy
   } finally { await browser?.close(); await h.stop(); }
 }, 120_000);
 
-it("#792 keeps a returning peer's pre-restore offline draft out of the restored head until explicit reconciliation", async () => {
+it.each([1024, 1280])("#792 keeps a returning peer's pre-restore offline draft out of the restored head until explicit reconciliation (%i)", async width => {
   const h = await accountFixture();
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
-    const editor = await actor(browser, h, "editor");
+    const editor = await actor(browser, h, "editor", width);
     const owner = await actor(browser, h, "owner");
     const { source, checkpointId } = await checkpoint(h);
     const original = await first(owner).innerText();
     await edit(owner, original + " Intervening saved edit.");
     await expect.poll(() => first(editor).innerText(), wait).toContain("Intervening saved edit.");
     await ready(editor);
-    await editor.context().setOffline(true);
-    await editor.evaluate(() => window.dispatchEvent(new Event("test-network-disconnect")));
-    await expect.poll(() => editor.locator("#save-status").innerText(), wait).toBe("offline");
+    await goOffline(editor);
+    expect(await notice(editor).isVisible()).toBe(false);
     await first(editor).fill(original + " Intervening saved edit. Retain my offline draft.");
     await first(editor).blur();
     await expect.poll(() => first(editor).innerText(), wait).toContain("Retain my offline draft.");
@@ -188,6 +217,72 @@ it("#792 keeps a returning peer's pre-restore offline draft out of the restored 
     expect(await first(owner).innerText()).toBe(original);
     const revisions = await h.documents.listDocumentRevisions(h.projectId, h.actors.owner!);
     expect(revisions.revisions[0]!.revision).toBe(receipt.revision);
+
+    // #1412: only the returning peer is told, once, and the line hides nothing.
+    await expect.poll(() => notice(editor).isVisible(), wait).toBe(true);
+    expect(await notice(editor).innerText()).toBe(restoreNotice);
+    expect(await announced(editor)).toBe(1);
+    expect(await notice(owner).isVisible()).toBe(false);
+    expect(await announced(owner)).toBe(0);
+    expect(await noticeLayout(editor)).toEqual({ overlaps: [], clipped: false, inBar: true, onTop: true, rowsBelow: true });
+    if (process.env.VERA_NOTICE_SHOTS) {
+      await editor.screenshot({ path: `${process.env.VERA_NOTICE_SHOTS}/notice-${width}.png` });
+    }
+    // #1193: the same real retained draft cannot be read on reload. This
+    // must not affect the acknowledged live head or start a write retry.
+    const records = await storedRestoreDrafts(editor);
+    expect(records).toHaveLength(1);
+    await failRestoreDraftReadsOnReload(editor);
+    let tickets = 0;
+    editor.on("request", request => { if (request.url().endsWith("/collaboration-ticket")) tickets++; });
+    await editor.reload();
+    await ready(editor);
+    const warning = editor.locator(".collaboration-panel__draft-read-notice");
+    const tryAgain = editor.locator(".collaboration-panel__retry");
+    await expect.poll(() => warning.innerText(), wait).toBe("Saved Restore drafts could not be loaded.");
+    expect(await warning.isVisible()).toBe(true);
+    expect(await editor.locator(".collaboration-panel__sync").innerText()).toBe("Synced");
+    expect(await head(editor)).toMatchObject({ revision: receipt.revision, digest: source.digest });
+    expect(await drafts()).toEqual([]);
+    expect(await restoreDraftReadAttempts(editor)).toBe(1);
+    const connectedTickets = tickets;
+    await tryAgain.click();
+    await expect.poll(() => restoreDraftReadAttempts(editor), wait).toBe(2);
+    await expect.poll(() => tryAgain.isEnabled(), wait).toBe(true);
+    expect(await warning.isVisible()).toBe(true);
+    await tryAgain.click();
+    await expect.poll(() => warning.isVisible(), wait).toBe(false);
+    expect(await restoreDraftReadAttempts(editor)).toBe(3);
+    expect(tickets).toBe(connectedTickets);
+    expect(await storedRestoreDrafts(editor)).toEqual(records);
+    expect(await head(editor)).toMatchObject({ revision: receipt.revision, digest: source.digest });
+    // The saved draft is loaded, but it is no longer news.
+    await expect.poll(async () => (await drafts()).length, wait).toBe(1);
+    expect((await drafts())[0]).toContain("Retain my offline draft.");
+    expect(await first(editor).innerText()).toBe(original);
+    expect(await notice(editor).isVisible()).toBe(false);
+    expect(await announced(editor)).toBe(0);
+  } finally { await browser?.close(); await h.stop(); }
+}, 120_000);
+
+it("#1412 shows no draft notice when offline edits return without a Restore", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.launch();
+    const editor = await actor(browser, h, "editor");
+    const owner = await actor(browser, h, "owner");
+    const later = await first(editor).innerText() + " Ordinary offline edit.";
+    await goOffline(editor);
+    await first(editor).fill(later);
+    await first(editor).blur();
+    await editor.context().setOffline(false);
+    await expect.poll(() => first(owner).innerText(), wait).toBe(later);
+    await ready(editor);
+    await expect.poll(() => editor.locator(".collaboration-panel__sync").innerText(), wait).toBe("Synced");
+    expect(await first(editor).innerText()).toBe(later);
+    expect(await notice(editor).isVisible()).toBe(false);
+    expect(await announced(editor)).toBe(0);
   } finally { await browser?.close(); await h.stop(); }
 }, 120_000);
 

@@ -15,8 +15,13 @@ _ROOT = Path(__file__).resolve().parents[2]
 _SCRIPTS = {
     "needs": _ROOT / "packages/contracts/src/build-media-needs-cli.ts",
     "compile": _ROOT / "packages/contracts/src/issue-190-compile-cli.ts",
+    "article-plan": _ROOT / "packages/contracts/src/article-shot-plan-cli.ts",
 }
-_SCHEMAS = {"needs": "vera-build-media-needs/v1", "compile": "issue-190-v2-compile/v1"}
+_SCHEMAS = {
+    "needs": "vera-build-media-needs/v1",
+    "compile": "issue-190-v2-compile/v1",
+    "article-plan": "vera-article-shot-plan/v1",
+}
 
 
 class BlockedBuildReport(BuildJobError):
@@ -36,6 +41,20 @@ class BlockedBuildReport(BuildJobError):
         ]
         detail = " ".join(messages[:3])
         super().__init__(f"compiler report is not ready: {detail}")
+
+
+class BlockedMediaNeeds(BuildJobError):
+    """The compiler's own reasons why a script's media needs cannot be met."""
+
+    def __init__(self, message: str, response: str) -> None:
+        super().__init__(message)
+        self.diagnostics: list[dict[str, Any]] = []
+        try:
+            found = json.loads(response)["needs"]["diagnostics"]
+        except (KeyError, TypeError, ValueError):
+            return
+        if isinstance(found, list):
+            self.diagnostics = [item for item in found if isinstance(item, dict)]
 
 
 @dataclass(frozen=True)
@@ -61,15 +80,26 @@ class BridgeOutput:
 
 
 def invoke_bridge(
-    kind: Literal["needs", "compile"],
+    kind: Literal["needs", "compile", "article-plan"],
     document: Path,
     dependencies: Path,
     *,
     timeout: float = 60.0,
+    article_sample: tuple[str, int, int] | None = None,
+    article_base_dependencies: Path | None = None,
 ) -> BridgeOutput:
     if kind not in _SCRIPTS:
         raise BuildJobError("unrecognized local compiler operation")
+    if article_sample is not None and kind != "article-plan":
+        raise BuildJobError("frame sampling requires the article planner")
+    if article_base_dependencies is not None and kind != "compile":
+        raise BuildJobError("article base dependencies require compilation")
+    extra = [str(value) for value in article_sample] if article_sample else []
     raw_doc, raw_deps = hash_file(document), hash_file(dependencies)
+    input_pins = [f"sha256:{raw_doc}", f"sha256:{raw_deps}"]
+    if article_base_dependencies is not None:
+        extra.append(str(article_base_dependencies))
+        input_pins.append("sha256:" + hash_file(article_base_dependencies))
     script = _SCRIPTS[kind]
     hash_file(script)
     try:
@@ -86,7 +116,7 @@ def invoke_bridge(
         raise NeedsAction("local compiler requires pinned Node v24.19.0")
     try:
         result = subprocess.run(
-            ["node", str(script), str(document), str(dependencies)],
+            ["node", str(script), str(document), str(dependencies), *extra],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -97,9 +127,10 @@ def invoke_bridge(
             "v2 compiler invocation failed or timed out; inspect before retry"
         ) from error
     if result.returncode != 0:
-        raise BuildJobError(
-            f"v2 {kind} refused: {(result.stderr or result.stdout)[:2000]}"
-        )
+        message = f"v2 {kind} refused: {(result.stderr or result.stdout)[:2000]}"
+        if kind == "needs":
+            raise BlockedMediaNeeds(message, result.stdout)
+        raise BuildJobError(message)
     if len(result.stdout) > 16_000_000:
         raise BuildJobError("compiler response exceeds maximum")
     try:
@@ -112,10 +143,45 @@ def invoke_bridge(
         or data.get("runtime") != "v24.19.0"
     ):
         raise BuildJobError("wrong compiler bridge schema/runtime")
-    if data.get("inputs") != [f"sha256:{raw_doc}", f"sha256:{raw_deps}"]:
+    if data.get("inputs") != input_pins:
         raise BuildJobError("compiler bridge input digest differs from frozen bytes")
-    if hash_file(document) != raw_doc or hash_file(dependencies) != raw_deps:
+    if (
+        hash_file(document) != raw_doc
+        or hash_file(dependencies) != raw_deps
+        or (
+            article_base_dependencies is not None
+            and "sha256:" + hash_file(article_base_dependencies) != input_pins[2]
+        )
+    ):
         raise BuildJobError("compiler input changed during compilation")
+    if kind == "article-plan":
+        plan = data.get("result")
+        if not isinstance(plan, dict) or plan.get("ok") is not True:
+            raise BuildJobError("article shot plan is blocked")
+        if article_sample is None:
+            if not isinstance(plan.get("entries"), list) or "request" in data:
+                raise BuildJobError("unexpected article plan response")
+        else:
+            payload_id, start, end = article_sample
+            samples = plan.get("samples")
+            entry = plan.get("entry")
+            if (
+                data.get("request")
+                != {"payloadId": payload_id, "startFrame": start, "endFrame": end}
+                or not isinstance(entry, dict)
+                or entry.get("payloadId") != payload_id
+                or not isinstance(samples, list)
+                or not 0 < end - start <= 1200
+                or len(samples) != end - start
+                or any(
+                    not isinstance(sample, dict) or sample.get("recordFrame") != frame
+                    for frame, sample in enumerate(samples, start)
+                )
+            ):
+                raise BuildJobError(
+                    "article frame batch differs from the requested occurrence or range"
+                )
+        return BridgeOutput(kind, raw_doc, raw_deps, data)
     needs = data.get("needs")
     if not isinstance(needs, dict) or needs.get("ok") is not True:
         raise BuildJobError("compiler media requirements are blocked")

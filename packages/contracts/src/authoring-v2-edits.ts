@@ -16,6 +16,7 @@ import { markStashOriginEditedV2 } from "./authoring-v2-stash-origin.js";
 import {
   isCoverageRefusalV2,
   normalizeCoverageV2,
+  setOnCameraFramingRangeV2,
   setOnCameraFramingV2,
   setVisualRangeV2,
   type CoverageEditOutcomeV2,
@@ -23,7 +24,9 @@ import {
 } from "./authoring-v2-coverage.js";
 import {
   addVisualOnSelectionV2,
+  addWaitingVisualV2,
   attachVisualToWordsV2,
+  replaceResearchClipV2,
   changeVisualTypeV2,
   deleteVisualV2,
   moveVisualToRowV2,
@@ -108,7 +111,7 @@ export function applyVisualSequenceEditV2(
     // return with nothing to return from. Unresolved rows are left as they
     // are. Only edits that remove or re-relate a slot can create either
     // problem; inserting a slot or moving one cut keeps the row as authored.
-    if (!["delete_slot", "flatten_cutaway_group", "move_payload", "swap_payloads", "swap_ranges", "set_visual_range", "set_on_camera_framing"].includes(command.kind)) continue;
+    if (!["delete_slot", "flatten_cutaway_group", "move_payload", "swap_payloads", "swap_ranges", "set_visual_range", "set_on_camera_framing", "set_on_camera_framing_range"].includes(command.kind)) continue;
     if (command.kind === "move_payload" && blockId !== command.sourceBlockId) continue;
     const edited = findRow(working, blockId);
     const normalized = edited ? normalizeCoverageV2(edited) : null;
@@ -196,6 +199,9 @@ function applyCommand(
     }
     case "set_on_camera_framing":
       return coverageEdit(document, command.blockId, command.slotId, (row) => setOnCameraFramingV2(row, command.slotId, command.framing));
+    case "set_on_camera_framing_range":
+      return coverageEdit(document, command.blockId, command.blockId, (row) =>
+        setOnCameraFramingRangeV2(row, command.startTokenId, command.endTokenId, command.framing, command.framingBy));
     case "move_visual_to_row": {
       const source = findRow(document, command.blockId);
       const destination = document.activeDraft.blocks.find((row) => row.id === command.destinationBlockId);
@@ -226,11 +232,23 @@ function applyCommand(
       });
     }
     case "attach_visual_to_words":
-      return lifecycleInRow(document, command.blockId, command.slotId, (row) => attachVisualToWordsV2(row, command.slotId, command.startTokenId, command.endTokenId));
+      return lifecycleInRow(document, command.blockId, command.slotId, (row) => attachVisualToWordsV2(row, command.slotId, command.startTokenId, command.endTokenId, command.restoreCutaways));
+    case "add_waiting_visual":
+      return lifecycleInRow(document, command.blockId, command.slotId, (row) => addWaitingVisualV2(row, command.slotId, command.payloadId, command.visualType));
     case "add_visual_on_selection":
       return lifecycleInRow(document, command.blockId, command.slotId, (row) => addVisualOnSelectionV2(
         row, command.slotId, command.payloadId, command.startTokenId, command.endTokenId, command.visualType,
       ));
+    case "replace_research_clip": {
+      if (command.visualType !== "on_camera") {
+        const ids = [command.newSlotId, command.newPayloadId].map(id => typeof id === "string" ? id.toLowerCase() : "");
+        if (!ids.every(id => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(id)) ||
+            ids[0] === ids[1] || usesIdentity(document, new Set(ids))) {
+          return refused("RESEARCH_CLIP_REPLACEMENT_ID", "Use fresh slot and payload IDs for the new visual.", command.blockId, command.slotId);
+        }
+      }
+      return lifecycleInRow(document, command.blockId, command.slotId, row => replaceResearchClipV2(row, command));
+    }
     case "change_visual_type":
       return lifecycleInRow(document, command.blockId, command.slotId, (row) => changeVisualTypeV2(row, command.slotId, command.to));
     case "delete_visual":
@@ -936,6 +954,14 @@ function acceptsPolicy(slot: ContentSlot, payload: ContentSlot["payload"]): bool
 
 function isClip(slot: ContentSlot): boolean {
   return slot.payload.kind === "visual" && slot.payload.pictureKind === "clip";
+}
+
+function usesIdentity(value: unknown, ids: Set<string>): boolean {
+  if (Array.isArray(value)) return value.some(item => usesIdentity(item, ids));
+  if (typeof value !== "object" || value === null) return false;
+  return Object.entries(value).some(([key, item]) =>
+    typeof item === "string" && (key === "id" || key === "slotId" || key === "payloadId")
+      ? ids.has(item.toLowerCase()) : usesIdentity(item, ids));
 }
 
 function findRow(document: ScriptDocumentV2, blockId: string): NarrationBlockV2 | undefined {

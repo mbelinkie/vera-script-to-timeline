@@ -6,11 +6,14 @@ import {
 } from "../src/research-clip-client.js";
 import { MAX_RESEARCH_AUDIO_BYTES } from "../src/research-music-records.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
-import { researchCandidate, researchId } from "./issue-367-fixture.js";
+import { noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId } from "./issue-367-fixture.js";
 
 const SECRET = "private-dev-credential-do-not-print";
 const PROJECT = researchId(710002);
 const CLIP = researchId(710001);
+
+const catalogPage = (clips: unknown, nextCursor: string | null = null) =>
+  ({ projectId: PROJECT, clips, nextCursor, syncCursor: "123" });
 
 function fakeService(handler: (url: URL) => Response | Promise<Response>) {
   const calls: { url: URL; init: RequestInit | undefined }[] = [];
@@ -29,6 +32,33 @@ function client(request: typeof fetch) {
 const serviceError = (status: number) => new Response(JSON.stringify({
   error: { code: "upstream", message: SECRET },
 }), { status, headers: { "content-type": "application/json" } });
+
+const importedFrom = {
+  originProjectId: researchId(720010), originItemId: researchId(720011), originVersion: 7,
+  originProjectName: "Stored project", importedBy: researchId(720012),
+  importedAt: "2026-08-09T23:30:00Z", operationId: researchId(720013),
+};
+
+describe("target catalog import metadata", () => {
+  it("preserves optional transcript metadata without changing the immutable snapshot or making origin reads", async () => {
+    const native = researchCandidate();
+    const imported = { ...native, importProvenance: { ...importedFrom, hidden: SECRET } };
+    const fake = fakeService(url => Response.json(url.pathname.endsWith("/clip-catalog") ? catalogPage([imported]) : imported));
+    const api = client(fake.request);
+    const [listed] = await api.clips(PROJECT);
+    expect(listed).toEqual({ ...native, importProvenance: importedFrom });
+    expect(await api.clip(PROJECT, CLIP)).toEqual(listed);
+    expect(snapshotResearchCandidateV2(listed!)).toEqual(snapshotResearchCandidateV2(native));
+    expect(fake.calls.map(({ url }) => url.pathname)).toEqual([
+      "/api/authoring/projects/" + PROJECT + "/clip-catalog", "/api/projects/" + PROJECT + "/clips/" + CLIP,
+    ]);
+    const bad = { ...native, importProvenance: { ...importedFrom, originProjectId: PROJECT } };
+    const invalid = client(fakeService(() => Response.json(catalogPage([bad]))).request);
+    expect(await invalid.clips(PROJECT)).toEqual([native]);
+    const foreign = client(fakeService(() => Response.json(catalogPage([{ ...imported, projectId: importedFrom.originProjectId }]))).request);
+    await expect(foreign.clips(PROJECT)).rejects.toThrow("another project");
+  });
+});
 
 describe("Research project member names", () => {
   const owner = "abcdef12-0000-0000-0000-000000000001";
@@ -430,7 +460,7 @@ describe("Research GET-only transport", () => {
     const candidate = researchCandidate();
     const initial = structuredClone(candidate);
     const fake = fakeService((url) => {
-      if (url.pathname.endsWith("/clips")) return Response.json([candidate]);
+      if (url.pathname.endsWith("/clip-catalog")) return Response.json(catalogPage([candidate]));
       return Response.json(candidate);
     });
     const api = client(fake.request);
@@ -438,39 +468,206 @@ describe("Research GET-only transport", () => {
     expect(await api.clip(PROJECT, CLIP)).toEqual(candidate);
     expect(candidate).toEqual(initial);
     expect(fake.calls.map(({ url }) => url.pathname)).toEqual([
-      `/api/projects/${PROJECT}/clips`,
+      `/api/authoring/projects/${PROJECT}/clip-catalog`,
       `/api/projects/${PROJECT}/clips/${CLIP}`,
     ]);
     expect(fake.calls.every(({ init }) => init?.method === "GET" && init.redirect === "manual"))
       .toBe(true);
   });
 
-  it("reads transcript clips for counting and marks a player-marked clip unsupported alone (#919)", async () => {
+  it("keeps the supported list and reports player-marked overlap as unsupported (#1832)", async () => {
     const valid = researchCandidate();
-    const player = { ...valid, id: researchId(710030), version: 4, selection: { selectionType: "player_time_range",
-      sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000, exportEndMs: 2000, origin: "manual_player",
-      speechStatus: "no_speech" } };
-    const api = client(fakeService(() => Response.json([valid, player])).request);
-    expect(await api.countCandidates(PROJECT)).toEqual([
-      { kind: "transcript", candidate: valid }, { kind: "unsupported", clipId: player.id, clipVersion: 4 },
-    ]);
-    // The ordinary clip list still refuses what it cannot read.
-    await expect(api.clips(PROJECT)).rejects.toThrow("Research returned an invalid logged clip.");
-    for (const bad of [{ ...player, projectId: researchId(710031) }, { ...player, id: "nope" }, { ...player, version: 0 },
-      { ...valid, selection: { selectionType: "other" } }, null]) {
-      await expect(client(fakeService(() => Response.json([bad])).request).countCandidates(PROJECT)).rejects.toThrow();
+    const explicit = { ...valid, selection: { ...valid.selection, selectionType: "transcript_range" } };
+    const player = playerResearchCandidate();
+    const noSpeech = { ...noSpeechResearchCandidate(), id: researchId(710031) };
+    const speech = { ...player, id: researchId(710032), selection: { ...player.selection, speechStatus: "speech" } };
+    const attached = { ...speech, id: researchId(710033), selection: { ...speech.selection,
+      transcriptAttachment: { ...valid.selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+        exportStartMs: 1000, exportEndMs: 2000, selectionType: "transcript_range" } } };
+    for (const rows of [[valid, player], [player, explicit], [noSpeech, speech, attached], [player], []]) {
+      const api = client(fakeService(() => Response.json(catalogPage(rows))).request);
+      const supported = rows.filter(row => row === valid || row === explicit);
+      expect(await api.clips(PROJECT)).toEqual(supported);
+      expect(await api.countCandidates(PROJECT)).toEqual(rows.map(row =>
+        row === valid || row === explicit ? { kind: "transcript", candidate: row } :
+          { kind: "unsupported", clipId: row.id, clipVersion: row.version }));
     }
-    await expect(client(fakeService(() => Response.json([{ ...valid, projectId: researchId(710032) }])).request)
-      .countCandidates(PROJECT)).rejects.toThrow("Research returned a clip from another project.");
-    await expect(client(fakeService(() => Response.json({})).request).countCandidates(PROJECT))
-      .rejects.toThrow("Research returned an invalid clip list.");
-    await expect(api.countCandidates("../x")).rejects.toThrow("Research project ID must be a UUID");
+    for (const row of [player, noSpeech, speech, attached,
+      { ...valid, selection: { ...valid.selection, selectionType: "player_time_range" } },
+      { ...valid, selection: { ...valid.selection, selectionType: "other" } }]) {
+      await expect(client(fakeService(() => Response.json(row)).request).clip(PROJECT, row.id))
+        .rejects.toThrow("Research returned an invalid logged clip.");
+    }
+  });
+
+  it("fails the entire list and count on malformed, foreign, unknown or duplicate rows", async () => {
+    const valid = researchCandidate();
+    const player = playerResearchCandidate();
+    const noSpeech = noSpeechResearchCandidate();
+    const attachment = { ...valid.selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+      exportStartMs: 1000, exportEndMs: 2000 };
+    for (const bad of [
+      { ...player, projectId: researchId(710031) },
+      { ...player, id: "nope" }, { ...player, version: 0 },
+      { ...player, catalogVideoId: "nope" },
+      { ...player, video: { ...player.video, canonicalUrl: "not a URL" } },
+      { ...player, id: valid.id.toUpperCase() },
+      { ...player, selection: { ...player.selection, sourceEndMs: 1 } },
+      { ...player, selection: { ...player.selection, exportStartMs: 1300 } },
+      { ...player, selection: { ...player.selection, exportEndMs: 1700 } },
+      { ...player, selection: { ...player.selection, sourceStartMs: 1.5 } },
+      { ...player, selection: { ...player.selection, origin: "other" } },
+      { ...player, selection: { ...player.selection, speechStatus: "unknown" } },
+      { ...player, selection: { ...player.selection, speechStatus: "no_speech" } },
+      { ...noSpeech, selection: { ...noSpeech.selection, speechStatus: "speech" } },
+      { ...noSpeech, selection: { ...noSpeech.selection, noSpeechAttestation: {
+        ...noSpeech.selection.noSpeechAttestation, actor: { ...noSpeech.selection.noSpeechAttestation.actor, handle: "!!" },
+      } } },
+      { ...noSpeech, selection: { ...noSpeech.selection, noSpeechAttestation: {
+        ...noSpeech.selection.noSpeechAttestation, attestedAt: "not a timestamp",
+      } } },
+      { ...player, selection: { ...player.selection, trackId: valid.selection.trackId } },
+      { ...player, selection: { ...player.selection, transcriptAttachment: attachment } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, transcriptStartMs: 1100 } } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, exportEndMs: 2100 } } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, endTiming: "derived" } } },
+      { ...valid, selection: { ...valid.selection, selectionType: "other" } },
+      { ...valid, englishText: undefined }, null,
+      { ...valid, id: researchId(710033), projectId: researchId(710032) },
+    ]) {
+      const api = client(fakeService(() => Response.json(catalogPage([valid, bad]))).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
+    for (const rows of [[player, { ...player, id: player.id.toUpperCase() }], [valid, valid], {}]) {
+      const api = client(fakeService(() => Response.json(catalogPage(rows))).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
+  });
+
+  it("reads all compact pages sequentially, including the oldest supported identity", async () => {
+    for (const size of [0, 1, 49, 50, 51, 500, 502]) {
+      const rows = Array.from({ length: size }, (_, i) => ({
+        ...researchCandidate(), id: researchId(900000 + size - i),
+        createdAt: "2026-12-01T12:00:00Z",
+      }));
+      const fake = fakeService(url => {
+        expect(url.pathname).toBe(`/api/authoring/projects/${PROJECT}/clip-catalog`);
+        expect(url.searchParams.get("limit")).toBe("50");
+        const cursor = url.searchParams.get("cursor");
+        const offset = cursor ? Number(cursor.slice("pageoffset".length)) : 0;
+        const next = offset + 50;
+        return Response.json(catalogPage(rows.slice(offset, next), next < size ? "pageoffset" + next : null));
+      });
+      expect(await client(fake.request).clips(PROJECT)).toEqual(rows);
+      expect(fake.calls).toHaveLength(Math.max(1, Math.ceil(size / 50)));
+      expect(await client(fake.request).countCandidates(PROJECT)).toEqual(rows.map(candidate => ({ kind: "transcript", candidate })));
+    }
+  });
+
+  it("rejects every late-page failure for both list and count, and never follows cursor URLs", async () => {
+    const rows = Array.from({ length: 50 }, (_, i) => ({ ...researchCandidate(), id: researchId(900100 + i) }));
+    const player = playerResearchCandidate();
+    const cursor = "pageoffset50";
+    for (const invalidFirst of [
+      { ...catalogPage([]), syncCursor: "0123" },
+      { ...catalogPage([]), syncCursor: "-1" },
+      { ...catalogPage([]), syncCursor: undefined },
+      catalogPage([], cursor),
+    ]) {
+      const api = client(fakeService(() => Response.json(invalidFirst)).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
+    for (const late of [
+      { ...catalogPage([player]), projectId: researchId(900001) },
+      catalogPage([{ ...player, projectId: researchId(900002) }]),
+      catalogPage([{ ...player, selection: { ...player.selection, sourceEndMs: 0 } }]),
+      catalogPage([{ ...rows[0], id: rows[0]!.id.toUpperCase() }]),
+      { ...catalogPage([player]), nextCursor: undefined },
+      catalogPage([], "pageoffset100"),
+      catalogPage([]),
+      catalogPage(Array.from({ length: 51 }, (_, i) => ({ ...researchCandidate(), id: researchId(901000 + i) }))),
+      [player],
+      catalogPage(rows.map((r, i) => ({ ...r, id: researchId(900200 + i) })), cursor),
+      catalogPage([player], "pageoffset100"),
+      catalogPage(rows.map((r, i) => ({ ...r, id: researchId(902000 + i) })), "https://example.invalid"),
+      { ...catalogPage([player]), syncCursor: "124" },
+      { ...catalogPage([player]), syncCursor: "0123" },
+      { ...catalogPage([player]), syncCursor: 123 },
+      { ...catalogPage([player]), extra: true },
+      403, 404, 409,
+    ]) {
+      const fake = fakeService(url => !url.searchParams.has("cursor")
+        ? Response.json(catalogPage(rows, cursor))
+        : typeof late === "number" ? serviceError(late) : Response.json(late));
+      const api = client(fake.request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+      expect(fake.calls).toHaveLength(4);
+    }
+    const fake = fakeService(url => Response.json(url.searchParams.has("cursor")
+      ? catalogPage([player]) : catalogPage(rows, cursor)));
+    expect(await client(fake.request).clips(PROJECT)).toEqual(rows);
+    expect(await client(fake.request).countCandidates(PROJECT)).toHaveLength(51);
+  });
+
+  it("rejects an oversized catalog body before JSON parsing", async () => {
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024).fill(32);
+    let chunks = 0;
+    // Valid JSON with leading whitespace, not a never-ending invalid stream.
+    // Without the byte guard the body would parse as an empty catalog.
+    const fake = fakeService(() => new Response(new ReadableStream({
+      pull(stream) {
+        if (chunks++ < 33) stream.enqueue(chunk);
+        else {
+          stream.enqueue(new TextEncoder().encode(JSON.stringify(catalogPage([]))));
+          stream.close();
+        }
+      },
+      cancel() { cancelled = true; },
+    })));
+    await expect(client(fake.request).clips(PROJECT)).rejects.toThrow("Research returned invalid JSON.");
+    expect(cancelled).toBe(true);
+    expect(fake.calls).toHaveLength(1);
+  });
+
+  it("cancels a noncooperative later page without exposing the first page", async () => {
+    for (const method of ["clips", "countCandidates"] as const) {
+      const controller = new AbortController();
+      const rows = Array.from({ length: 50 }, (_, i) => ({ ...researchCandidate(), id: researchId(900300 + i) }));
+      const fake = fakeService(url => {
+        if (!url.searchParams.has("cursor")) return Response.json(catalogPage(rows, "pageoffset50"));
+        controller.abort();
+        return new Promise<Response>(() => {});
+      });
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const outcome = await Promise.race([
+          client(fake.request)[method](PROJECT, controller.signal).then(
+            () => "resolved", () => "rejected"),
+          new Promise<string>(resolve => { watchdog = setTimeout(() => resolve("stalled"), 1000); }),
+        ]);
+        expect(outcome).toBe("rejected");
+      } finally {
+        clearTimeout(watchdog);
+      }
+      expect(fake.calls).toHaveLength(2);
+      expect(fake.calls[1]?.init?.signal?.aborted).toBe(true);
+      expect(fake.calls[1]?.init?.signal?.reason).toMatchObject({ name: "AbortError" });
+    }
   });
 
   it("refuses invalid IDs before sending a request", async () => {
     const fake = fakeService(() => Response.json([]));
     const api = client(fake.request);
     await expect(api.clips("../another-project")).rejects.toThrow("Research project ID must be a UUID");
+    await expect(api.countCandidates("../another-project")).rejects.toThrow("Research project ID must be a UUID");
     await expect(api.clip(PROJECT, "not-a-uuid")).rejects.toThrow("Research project and clip IDs");
     await expect(api.clip("bad-id", CLIP)).rejects.toThrow("Research project and clip IDs");
     expect(fake.calls).toHaveLength(0);
@@ -482,11 +679,11 @@ describe("Research GET-only transport", () => {
       { ...valid, selection: { ...valid.selection, transcriptVersion: 0 } },
       { ...valid, englishText: undefined },
     ]) {
-      await expect(client(fakeService(() => Response.json([malformed])).request).clips(PROJECT))
+      await expect(client(fakeService(() => Response.json(catalogPage([malformed]))).request).clips(PROJECT))
         .rejects.toThrow("Research returned an invalid logged clip.");
     }
     const wrongProject = { ...valid, projectId: researchId(710020) };
-    await expect(client(fakeService(() => Response.json([wrongProject])).request).clips(PROJECT))
+    await expect(client(fakeService(() => Response.json(catalogPage([wrongProject]))).request).clips(PROJECT))
       .rejects.toThrow("Research returned a clip from another project.");
     await expect(client(fakeService(() => Response.json(wrongProject)).request).clip(PROJECT, CLIP))
       .rejects.toThrow("Research returned a different clip identity.");
@@ -682,6 +879,29 @@ describe("digest-bound Research cut transcript", () => {
       .rejects.toMatchObject({ status });
   });
 
+  it("reads the transcript version the cut was made from, not only the video's current one", async () => {
+    const service = fakeService(url => Response.json(url.searchParams.get("transcriptVersionId") === clock.transcriptVersionId
+      ? workspace() : { ...workspace(), transcriptVersionId: researchId(998) }));
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toMatchObject({ precision: "word" });
+    expect(service.calls.map(call => call.url.search))
+      .toEqual([`?preferredLanguage=en&transcriptVersionId=${clock.transcriptVersionId}`]);
+  });
+
+  it.each([400, 404])("asks an older Research again without the version after %s, and never uses another version's words", async status => {
+    let current: object = workspace();
+    const service = fakeService(url => url.searchParams.has("transcriptVersionId") ? serviceError(status) : Response.json(current));
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toMatchObject({ precision: "word" });
+    expect(service.calls.map(call => call.url.searchParams.has("transcriptVersionId"))).toEqual([true, false]);
+    current = { ...workspace(), transcriptVersionId: researchId(998) };
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toBeNull();
+  });
+
+  it("does not repeat the read when Research is failing", async () => {
+    const service = fakeService(() => serviceError(503));
+    await expect(client(service.request).matchedCutTranscript(pin, clock)).rejects.toThrow("could not complete");
+    expect(service.calls).toHaveLength(1);
+  });
+
   it("falls back to verified cues for unaligned words or full text for a mismatched identity", () => {
     const partial = workspace();
     partial.english.tokens[0]!.alignmentStatus = "unaligned";
@@ -807,6 +1027,18 @@ describe("kept still catalog metadata", () => {
       original: asset, provenance: manifest.provenance });
   });
 
+  it("keeps import metadata on the still choice but not its kept asset pin", async () => {
+    const imported = { ...still, importProvenance: importedFrom };
+    const fake = fakeService(url => Response.json(url.pathname.endsWith("/items") ? [imported] :
+      url.pathname.endsWith("/assets") ? manifest : url.pathname.includes("/sources/") ? source : imported));
+    const api = client(fake.request);
+    expect((await api.stills(PROJECT, 0)).stills[0]).toMatchObject({
+      researchProjectId: PROJECT, itemId: still.id, itemVersion: still.version, importProvenance: importedFrom,
+    });
+    expect(await api.still(PROJECT, still.id, still.version)).not.toHaveProperty("importProvenance");
+    expect(fake.calls.every(({ url }) => url.pathname.startsWith("/api/projects/" + PROJECT + "/"))).toBe(true);
+  });
+
   it("keeps valid stills on a page with malformed records and refuses authorization failures", async () => {
     const badAssets = { ...still, id: researchId(752000) };
     const entries = [
@@ -874,6 +1106,19 @@ describe("verified Research #83 Audio selections", () => {
       return Response.json(options.asset ?? manifest);
     });
   }
+
+  it("keeps import metadata on the audio choice, never on its placement selection", async () => {
+    const native = { ...item, content: { ...content, role: "speech" } };
+    const imported = { ...native, importProvenance: importedFrom };
+    const original = await client(fixture({ entry: native }).request).audioSelection(PROJECT, itemId);
+    const fake = fixture({ entry: imported });
+    const api = client(fake.request);
+    const choice = await api.audioSelection(PROJECT, itemId);
+    expect(choice).toEqual({ ...original, importProvenance: importedFrom });
+    expect(choice.selection).toEqual(original.selection);
+    expect((await api.audioSelections(PROJECT, 0)).audio).toEqual([choice]);
+    expect(fake.calls.every(({ url }) => url.pathname.startsWith("/api/projects/" + PROJECT + "/"))).toBe(true);
+  });
 
   it("refuses audio playback above the byte limit in headers or in a streamed body", async () => {
     const entry = { ...item, content: { ...content, role: "music" } };
@@ -979,5 +1224,60 @@ describe("verified Research #83 Audio selections", () => {
       { headers: { "Content-Type": "audio/wav" } }) });
     expect((await client(pageFake.request).audioSelections(PROJECT, 0)).audio.map(({ status }) => status)).toEqual(["unavailable", "candidate"]);
     await expect(client(fixture({ entries: [entry], denied: "/playback" }).request).audioSelections(PROJECT, 0)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe("versioned Research clip labels (#2227)", () => {
+  it("round trips full canonical notes and tags and verifies one exact inverse", async () => {
+    const notes = "Long canonical note ".repeat(80).trim();
+    const tags = Array.from({ length: 45 }, (_, i) => "Tag " + i);
+    let saved = { ...researchCandidate(), notes, tags };
+    const calls: { method: string | undefined; body: unknown }[] = [];
+    const research = client((_input, init) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) as unknown : undefined;
+      calls.push({ method: init?.method, body });
+      if (init?.method === "PATCH") {
+        if (typeof init.body !== "string") throw new Error("Expected a JSON request body");
+        const edit = body as { expectedVersion: number; notes: string; tags: string[] };
+        if (edit.expectedVersion !== saved.version) return Promise.resolve(serviceError(409));
+        saved = { ...saved, version: saved.version + 1, notes: edit.notes,
+          tags: edit.tags.map(tag => tag === "harbor" ? "Harbor" : tag).sort() };
+      }
+      return Promise.resolve(Response.json(saved));
+    });
+    const before = saved.version;
+    expect(await research.setClipLabel(PROJECT, CLIP, before, "add", "harbor")).toEqual({ version: before + 1, label: "Harbor" });
+    expect(calls.map(call => call.method)).toEqual(["GET", "PATCH", "GET"]);
+    expect(calls[1]?.body).toEqual({ expectedVersion: before, notes, tags: [...tags, "harbor"] });
+    await expect(research.setClipLabel(PROJECT, CLIP, before, "remove", "Harbor")).rejects.toMatchObject({ status: 409 });
+    await expect(research.setClipLabel(PROJECT, CLIP, before + 1, "remove", "harbor")).rejects.toMatchObject({ status: 409 });
+    expect(await research.setClipLabel(PROJECT, CLIP, before + 1, "remove", "Harbor")).toEqual({ version: before + 2, label: "Harbor" });
+    expect(saved.notes).toBe(notes);
+    expect([...saved.tags].sort()).toEqual([...tags].sort());
+    expect(calls.filter(call => call.method === "PATCH")).toHaveLength(2);
+  });
+
+  it("refuses malformed or missing metadata, duplicate normalized labels and changed readback without retry", async () => {
+    const candidate = { ...researchCandidate(), notes: "Keep this", tags: ["Ｈarbor"] };
+    const fake = fakeService(() => Response.json(candidate));
+    await expect(client(fake.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "Harbor")).rejects.toMatchObject({ status: 409 });
+    await expect(client(fake.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "\u0000")).rejects.toMatchObject({ status: 400 });
+    expect(fake.calls).toHaveLength(1);
+    const missing = fakeService(() => Response.json(researchCandidate()));
+    await expect(client(missing.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 422 });
+    expect(missing.calls).toHaveLength(1);
+    let reads = 0, writes = 0;
+    const raced = client((_input, init) => {
+      if (init?.method === "PATCH") {
+        writes++;
+        return Promise.resolve(Response.json({ ...candidate, version: candidate.version + 1, tags: [...candidate.tags, "New"] }));
+      }
+      return Promise.resolve(Response.json(reads++ ? { ...candidate, version: candidate.version + 2, tags: ["Other"] } : candidate));
+    });
+    // Written, then changed again before the readback: unconfirmed, not "nothing changed".
+    const unconfirmed = await raced.setClipLabel(PROJECT, CLIP, candidate.version, "add", "New").catch((error: unknown) => error);
+    expect(unconfirmed).toBeInstanceOf(Error);
+    expect(unconfirmed).not.toHaveProperty("status");
+    expect(writes).toBe(1);
   });
 });

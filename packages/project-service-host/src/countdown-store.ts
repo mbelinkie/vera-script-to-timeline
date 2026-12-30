@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync,
-  readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+  readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { AuthoringProjectSettingsV2 } from "@vera/contracts/v2";
 import { CountdownInvalid, decodeCountdownPng, MAX_COUNTDOWN_PNG_BYTES,
@@ -8,6 +8,9 @@ import { CountdownInvalid, decodeCountdownPng, MAX_COUNTDOWN_PNG_BYTES,
 
 export type CountdownDescriptor = NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>;
 export const COUNTDOWN_CHUNK_BYTES = 256 * 1024;
+/** Product limit for one clip, all frames together: 1 GB as Finder counts it.
+ * browser/next/countdown-settings.js repeats it to refuse before copying. */
+export const MAX_COUNTDOWN_CLIP_BYTES = 1_000_000_000;
 const uuid = (value: string) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
 const positive = (value: number) => Number.isSafeInteger(value) && value > 0;
 const digest = (bytes: Buffer | string) => "sha256:" + createHash("sha256").update(bytes).digest("hex");
@@ -41,22 +44,25 @@ const canonicalFile = (ordinal: number) => String(ordinal).padStart(16, "0") + "
 /** A private, host-owned root (not browser-served). All paths derive from UUIDs
  * and server ordinals; uploaded names are display/ordering data only. */
 export class CountdownStore {
-  private readonly root: string;
-  constructor(root: string, protectedRoots: readonly string[] = []) {
+  readonly projectMediaRoot: string;
+  /** Declared bytes per open upload; rebuilt from staging after a restart. */
+  private readonly declared = new Map<string, number>();
+  constructor(root: string, protectedRoots: readonly string[] = [],
+    private readonly maxClipBytes = MAX_COUNTDOWN_CLIP_BYTES) {
     if (!isAbsolute(root)) throw invalid();
     const stat = lstatSync(root);
     if (!stat.isDirectory() || (stat.mode & 0o777) !== 0o700 ||
         (process.getuid !== undefined && stat.uid !== process.getuid())) throw invalid();
-    this.root = realpathSync(root);
+    this.projectMediaRoot = realpathSync(root);
     for (const checkout of protectedRoots) {
-      const rel = relative(realpathSync(checkout), this.root);
+      const rel = relative(realpathSync(checkout), this.projectMediaRoot);
       if (rel === "" || (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel))) throw invalid();
     }
   }
 
   private paths(projectId: string, assetId: string) {
     if (!uuid(projectId) || !uuid(assetId)) throw invalid();
-    const project = join(this.root, projectId);
+    const project = join(this.projectMediaRoot, projectId);
     const locator = "countdowns/" + assetId;
     return { project, locator, staging: join(project, "staging", assetId),
       published: join(project, locator) };
@@ -84,6 +90,12 @@ export class CountdownStore {
     return { ...paths, stage };
   }
 
+  private declaredBytes(staging: string, assetId: string): number {
+    return this.declared.get(assetId) ?? readdirSync(staging)
+      .filter(file => file.endsWith(".png.json"))
+      .reduce((total, file) => total + readJson<Frame>(join(staging, file)).length, 0);
+  }
+
   /** Append exactly at the acknowledged offset. A stale or duplicate chunk
    * cannot extend/overwrite a file. A crashed partial write is never complete. */
   append(projectId: string, actorId: string, assetId: string, ordinal: number,
@@ -97,7 +109,16 @@ export class CountdownStore {
     const metadata = path + ".json";
     if (!existsSync(metadata)) {
       if (offset !== 0) throw conflict();
+      // Count the whole declared frame before writing any of it. Chunks cannot
+      // exceed their declared length, so staging never holds more than the limit.
+      const total = this.declaredBytes(staging, assetId) + length;
+      if (total > this.maxClipBytes) {
+        this.declared.delete(assetId);
+        rmSync(staging, { recursive: true, force: true });
+        throw new CountdownInvalid("too_large");
+      }
       writeJson(metadata, { name, length });
+      this.declared.set(assetId, total);
     }
     const frame = readJson<Frame>(metadata);
     if (frame.name !== name || frame.length !== length || (existsSync(path) ? fileSize(path) : 0) !== offset) throw conflict();
@@ -153,17 +174,18 @@ export class CountdownStore {
       renameSync(temporary, published);
       flush(join(published, ".."));
       flush(paths.project);
-      flush(this.root);
+      flush(this.projectMediaRoot);
     } catch (error) {
       rmSync(temporary, { recursive: true, force: true });
       throw error;
     }
+    this.declared.delete(assetId);
     // No subsequent append can reach these inodes, even if cleanup fails.
     try { rmSync(staging, { recursive: true, force: true }); } catch { /* harmless private staging */ }
     return this.published(projectId, assetId).descriptor;
   }
 
-  private published(projectId: string, assetId: string) {
+  private published(projectId: string, assetId: string, checkFiles = true) {
     const { published, locator } = this.paths(projectId, assetId);
     try {
       const raw = readFileSync(join(published, "manifest.json"), "utf8");
@@ -174,12 +196,12 @@ export class CountdownStore {
       for (const [index, frame] of manifest.frames.entries()) {
         if (frame.file !== canonicalFile(index + 1) || !positive(frame.length) ||
             frame.length > MAX_COUNTDOWN_PNG_BYTES || !/^sha256:[a-f0-9]{64}$/u.test(frame.hash) ||
-            fileSize(join(published, frame.file)) !== frame.length) throw missing();
+            (checkFiles && fileSize(join(published, frame.file)) !== frame.length)) throw missing();
       }
       const descriptor: CountdownDescriptor = { assetId, folderName: manifest.folderName,
         projectRelativeLocator: locator, contentHash: digest(raw), frameCount: manifest.frameCount,
         width: manifest.width, height: manifest.height };
-      return { manifest, descriptor, published };
+      return { manifest, descriptor, published, raw };
     } catch { throw missing(); }
   }
 
@@ -192,6 +214,20 @@ export class CountdownStore {
           reference.thumbnailFrame <= descriptor.frameCount)) &&
         manifest.frames.every(frame => digest(readFileSync(join(published, frame.file))) === frame.hash);
     } catch { return false; }
+  }
+
+  buildBytes(projectId: string, reference: CountdownDescriptor, ordinal: number): Buffer | null {
+    try {
+      const { manifest, descriptor, published, raw } = this.published(projectId, reference.assetId, ordinal === 0);
+      if (Object.entries(descriptor).some(([key, value]) => reference[key as keyof CountdownDescriptor] !== value)) return null;
+      if (ordinal === 0) return Buffer.from(raw);
+      const frame = manifest.frames[ordinal - 1];
+      if (!frame) return null;
+      const path = join(published, frame.file);
+      if (fileSize(path) !== frame.length) return null;
+      const bytes = readFileSync(path);
+      return digest(bytes) === frame.hash ? bytes : null;
+    } catch { return null; }
   }
 
   preview(projectId: string, assetId: string, ordinal: number): Buffer {

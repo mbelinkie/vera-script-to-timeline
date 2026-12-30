@@ -1,14 +1,16 @@
 # S17 single audio cue contract (#1035)
 
-Authority: S17 r10 (`docs/prototypes/issue-61/final/`, S17 handoff and decision
-log). Backend: the role-routed `rowAudioSpans` from #804. Code:
+Authority: S17 r11 (`docs/prototypes/issue-1194/`), which is r10 with its
+unreachable role markup removed. "Audio is just audio" (#1194). Backend: the role-routed `rowAudioSpans` from #804. Code:
 `src/row-audio-cue.ts`. Old records load and compile as before
 (`test/compiler-v2.test.ts`, "#1035 saved audio compatibility").
 
 ## One cue, role kept for routing
 
-The writer sees one ♪ cue. Saved `role` (music, ambience, effects, dialogue)
-stays and picks the lane (A5–A8) and rules. The source decides the kind:
+The writer sees one ♪ cue and is never asked for, or shown, a type. Saved `role`
+(music, ambience, effects, dialogue) stays internal. It comes from the Library
+label, and an unlabelled sound saves none, which reads as music. It picks the
+first-choice lane (A5–A8), the starting level and the default fades. The source decides the kind:
 `researchClipAudio` present = footage audio, otherwise audio file
 (`rowAudioSourceKindV2`). Footage that plays its own audio is a picture, not a
 cue; its Full/Low/Off is the existing `audioPolicy` / source-audio level policy.
@@ -116,6 +118,42 @@ omit explicit fades. Music records with a saved fade-out alone keep the
 original duration limit and rounding. New fade edits save both durations.
 A pictured Footage use has no fade fields.
 
+### Frozen default treatment (#646)
+
+The optional `rowAudioTreatment` compiler dependency carries the Producer's
+December 21 sound defaults. A build without it compiles exactly as before.
+
+- `defaultFadeMs` supplies the fade for each edge that saves none: music
+  1000 ms, ambience 500 ms, effects and dialogue 0. A saved fade always wins,
+  including 0 and the legacy `fadeInFrames` / `fadeOutFrames` value. A default
+  rounds up to whole frames, then shortens to half the cue, or to the room left
+  by a longer saved fade on the other edge. It never blocks a Build.
+  One exception: the two fades together are at most the cue's length minus one
+  frame, because Resolve holds no more. The fade-out is shortened to fit.
+- `speechOverNarration: "warn"` builds speech with no saved acknowledgment and
+  reports `SPEECH_OVER_NARRATION` once for each speech cue whose placed range
+  meets a placed narration clip, with a timeline marker when that frame has no
+  other marker. Neither sound is
+  muted. The warning also appears for acknowledged cues. Contradictory overlap
+  fields are still refused.
+
+Prep Media freezes this treatment for every script with placed sounds, at every
+frame rate (`music_input.freeze_row_audio_treatment`). Build uses what its
+prepared inputs carry, so building earlier inputs again changes nothing. An
+in-place Update and the offline compare use whatever the finished build froze,
+so new defaults never look like script edits.
+
+The package check recomputes both the fades and the exact set of warned cues.
+The levels and ducking rules from the same decision are not part of this input.
+
+### Fades that no longer fit
+
+New words or a shorter source can leave a saved fade longer than half the cue.
+The Build refuses it. The rebuilt panel still opens the cue, names the limit and
+holds a new value to it. A timing edit that would cause this is refused until the
+fades are shorter, so a fade is never changed silently (#1124). The one
+exception is the length minus one frame limit above.
+
 ## Overlap and acknowledgment
 
 Provenance is read, never invented (`rowAudioOverlapProvenanceV2`), and only
@@ -126,19 +164,35 @@ overlap fields say. For example, a Dialogue cue with
 On a valid cue, `narrationOverlapAcknowledged: true` means the writer confirmed
 the overlap (old and new Dialogue), and a new explicit
 `overlapPolicy: "allow_overlap"` records a permitted overlap and never writes
-an acknowledgment. `planDirectClipAudioV2` copies the verified source pin from the host and
+an acknowledgment. Since #1194 it is also what a placed speech file saves, so
+no confirmation is asked. `planDirectClipAudioV2` copies the verified source pin from the host and
 returns `place_direct_clip_audio` for the three-pin placement. The four-pin
 writer-acknowledged plan uses the legacy `place_row_audio` command.
 
+## Which track a sound plays on (#1194)
+
+`assignSoundLanes` picks from the emitted frame ranges, in start order, with
+saved order breaking ties. A sound takes its role's lane when that is free,
+otherwise the lowest free one of A5–A8. Ranges that only touch do not overlap.
+Scripts without an overlap therefore build exactly as before.
+
+- A lane no saved role uses is added to the manifest as `sound-a<n>`. The
+  frozen dependencies and `roles` do not change. A lane that another track
+  already holds is never used.
+- A fifth sound at the same moment has no free lane. The Build is refused before
+  Resolve opens, and the message names the file and the frame.
+- `music_input.assign_sound_lanes` recomputes the choice for the signed package,
+  and delivery checks each sound against its signed track.
+- The browser has no measured timing. It estimates overlaps
+  (`next/z23-music-model.js`) to draw the second rail and to warn the writer about
+  a fifth sound before a Build.
+
 ## Not supported yet
 
-- Same-lane overlaps (including intersecting A8 cues) are refused by both the
-  compiler and signed verifier. Audio can overlap narration and other audio
-  roles on separate lanes. #646 owns native lane and mix proof.
-- The native guard still refuses A6–A8 before Resolve opens.
-- DF-71 (#1124) owns Library placement, cue editing, preview, Undo, and the
-  preference control in the rebuilt browser. #692 owns integrated design
-  verification.
+- Resolve delivery of A6–A8, which every overlap needs, is admitted only for a new 24 fps project on Studio
+  21.2.0 build 6, and is not yet proven there (RK-42, #646 check A). Other rates,
+  existing projects, other builds and in-place updates are refused by name.
+- The panel's Transcript view: logged clips have no word timings here (#1124).
 
 ## Downstream work packages
 
@@ -146,13 +200,11 @@ writer-acknowledged plan uses the legacy `place_row_audio` command.
    with explicit `overlapPolicy: "allow_overlap"` in both prepare and insert.
    Music and unassigned audio still use `create_row_audio_span`.
    Effects, Ambience and Dialogue files use `place_row_audio`, which refuses Music.
-   Place on an unassigned Library file opens no role chooser and saves one Music cue (#1100: if that row already has a Music bed, the host saves an
-    Effects cue instead; a row counts as occupied when it lies in the bed's saved
-    row range; rows reached only by moving the bed's end bracket are not covered
-    yet, tracked separately).
+   Place on an unassigned Library file opens no role chooser and saves one Music cue, on any row and over any other sound (#1194). A selection
+   of part of a row pins the cue to those words.
    The browser test "#804 places named and per-use audio" covers this route.
-   Add to Stash still asks for a role for
-   an unassigned file. The revisioned
+   Add to Stash asks
+   nothing either. The revisioned
    `edit_saved_row_audio` command accepts three-pin timing and Full/Low and
    fade edits for each role. The browser follow-up wires those operations,
    playback and Undo to the approved screens.

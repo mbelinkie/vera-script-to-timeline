@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
-import { accountFixture, isPresenceTicket } from "./account-fixture.js";
+import { accountFixture, holdCommentRefresh, isPresenceTicket } from "./account-fixture.js";
 
 it("renders persisted authorized Viewer text highlights at both sizes without writes", async () => {
   const h = await accountFixture();
@@ -25,6 +25,7 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(context);
       await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
@@ -62,8 +63,10 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
         expect((await highlight.allTextContents()).join("")).toBe(row.text.slice(first.startOffset, last.endOffset));
         expect(await highlight.evaluateAll(nodes => nodes.every(node =>
           getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)" &&
-          node.getBoundingClientRect().height > 0 &&
-          !node.hasAttribute("tabindex") && !node.hasAttribute("role")))).toBe(true);
+          node.getBoundingClientRect().height > 0))).toBe(true);
+        // r2 (#1278): marked words open their thread, as one control for the whole stretch.
+        expect(await highlight.evaluateAll(nodes => nodes.map(node => [node.getAttribute("role"), node.getAttribute("tabindex")])))
+          .toEqual([["button", "0"], ...Array<null[]>(await highlight.count() - 1).fill([null, null])]);
         expect(await prose.locator("button,input,[contenteditable]").count()).toBe(0);
       }
       expect(comments).toEqual([200]);

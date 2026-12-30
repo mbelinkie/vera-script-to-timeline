@@ -18,15 +18,51 @@ unsupported media can leave availability unknown. Framing compares only
 inspector values readable both at build time and on observation. Rebuild
 to establish a framing baseline if the original map lacks one.
 
-## Native acceptance still required
+A clip whose zoom, crop, scaling or Dynamic Zoom changed has the status
+`reframed`. Older row maps lack scaling and Dynamic Zoom, so changes to
+those cannot be reported for them. `inboundReview.cannotTell` lists clips
+and transitions whose place Resolve would not give; they make no card,
+and they block reconciling and outbound review input. Prepared files
+missing from the package's `Media` folder no longer stop the review. Changed
+or extra package files still do.
 
-On Resolve 21.2, build a disposable synthetic timeline with narration, two
-sections and a local video. Trim a clip, move a passage, add a visual and
-change another clip's zoom. Save, close and reopen. Check the original UIDs,
-one card per edit, no downstream ripple cards and the zoom before/after.
-Repeat with the disposable source temporarily unavailable. Check that the
-clip stays present and its UID appears in the offline list. Restore the
-source. No render or audio comparison is needed.
+## Native acceptance (#1553)
+
+Run on 2026-12-21 with generated 24 fps media: nine narrated rows, two
+sections, and one video per row. VERA built with Resolve Studio 21.2.0 build
+6 into an open disposable project. Edits went through the scripting API, not
+the mouse. The project was saved, closed and reopened before each review.
+
+| Edit | Result after reopen |
+| --- | --- |
+| Trim narration and picture on one row, closing the gap | one edited-row card |
+| Zoom 1.0 to 1.25 on another | one card showing both values |
+| Add a visual on V2 over a third | one card |
+| Move a two-row passage | one card for both rows |
+| None on the other four rows, which only slid | no cards |
+
+All 18 original UIDs survived. With three source files moved away, their
+clips stayed present, exactly their UIDs were listed as offline and the four
+cards did not change. Restoring the files emptied the offline list.
+
+A second timeline covered the review follow-ups. Scaling and Dynamic Zoom
+each gave one card, and accepting them wrote a script that passes the v2
+schema. Three touching clips across V1 and V2 in a gap gave one new row.
+
+Both edited timelines gave the same cards when reopened in Studio 21.2.1
+build 7. The two versions report the source end of an uncut clip differently
+(RK-46), which the review now treats as the same frames.
+
+Narration that ends inside a frame reads two frames short in 21.2.0. All 144
+measured clips (four frame rates, uncut and trimmed at either end) compare as
+unchanged across the two versions, and every trim reads as trimmed. This used
+generated tones and the comparison step alone, not a full build.
+
+The review does not read clip speed. A slowdown that uses one or two fewer
+source frames in the same length can look like the same frames.
+
+An added clip with unreadable timing has only a unit test: Resolve did not
+produce one. Edits by hand in the Resolve window were not tested.
 
 ## Reconcile a frozen script (#1431)
 
@@ -48,6 +84,19 @@ Covered alternatives stay on their lower tracks with `dormant` set. A
 fulfilled request keeps the physical underlay but sets `fulfilsRequest`.
 Combine uses the current narration tokens and audio timing. Accept uses
 the baseline words when both sides edited the row.
+A saved narration trim names the recording it was measured on in
+`narrationAudioHash`. The compiler applies it to that recording only. For any
+other recording, or a trim saved before the field existed, the narration plays
+in full and the build report carries a warning.
+
+The observation records whether each clip is turned on (`enabled`, null when
+Resolve won't say). Narration that is turned off or unreadable is Blocked. An
+observation saved before this field existed still loads, but trimmed narration
+in it is Blocked until Resolve is read again. Any other clip that is turned off
+or unreadable blocks its row too (#2100). An observation saved before the field
+existed offers Keep and Defer on its row cards, not Accept. When two rows traded clips by
+dragging, or one row gave a clip to another, each row's `resolveCut` holds the
+clip now in it.
 
 The compiler emits `resolve_clip` events marked for manual completion.
 These IDs are not portable source files. Native delivery needs a binding
@@ -58,10 +107,24 @@ needed. The offline tests compare compiler events with the observed edit,
 excluding unanswered blocked changes and checking refreshed narration
 identity separately for Combine.
 
+## Checks before reconciling (#2067)
+
+- **Resolve changed again.** Observe the timeline once more just before saving,
+  and pass the new file as `--latest-observation`. If Resolve changed since the
+  first read, nothing is written and the changed rows are named.
+- **Presenter visibility.** Resolve can't say who is in a clip. After looking,
+  pass `--presenter-visible MEDIA_ID` or `--presenter-not-visible MEDIA_ID`.
+- **Cut words.** Accepting a narration cut removes the words listed in the
+  card's `cutWords`. The row needs a new recording before the next build.
+- **In the live app.** `acceptReviewedScript` in `packages/project-collaboration`
+  writes the reconciled script into the shared document as one Undo step. It
+  refuses if anybody changed those rows since the review opened. No screen
+  calls it yet.
+
 ## Review memory (#1432)
 
-A successful `--reconciled-script` write remembers just the deferred row
-IDs under `~/.local/state/vera/inbound-review/`. The key covers the script,
+A successful `--reconciled-script` write remembers the deferred row IDs, the
+Resolve corrections queued by Keep, and the presenter answers under `~/.local/state/vera/inbound-review/`. The key covers the script,
 VERA project, Resolve project and timeline. Reopening `--inbound` reads the
 last completed review even after a restart. The badge follows a row across
 further edits, including a split passage. It never creates a card on its own.

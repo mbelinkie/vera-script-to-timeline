@@ -12,6 +12,8 @@ terminal frame remainder. The original #174 WAV is retained in the package.
 
 The conversion requires a complete prepared interval, an exact native start,
 the authored rounded duration, and less than half a frame of terminal silence.
+(#1964 later widened that to less than one timeline frame, the most that rounding
+up can add.)
 Other fractional source ranges retain their refusal. No policy still emits no
 source-audio event. Full remains 0 dB; Quiet remains −18 dB.
 

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers";
-import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { mountUndoMenu, renderUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
 
 const menuDom = {
@@ -13,6 +14,26 @@ const menuDom = {
   }),
 };
 const menuText = node => node.text ?? node.children.map(menuText).join("");
+
+test("a repeated failed save notifies status even when its wording is unchanged (#1193)", () => {
+  const updates = [];
+  const status = { get textContent() { return updates.at(-1); }, set textContent(text) { updates.push(text); } };
+  const state = { save: "failed", message: "Unsaved changes are still here." };
+  const edits = createEdits({ document: {}, status, remount: async () => {} });
+  edits.attach({ read: () => state });
+  edits.changed();
+  assert.deepEqual(updates, [state.message, state.message]);
+});
+
+test("a local draft read warning accompanies live status but not a project closure (#1193)", () => {
+  const status = {};
+  const state = { save: "saved", message: "Saved.", draftReadWarning: "Draft read failed." };
+  const edits = createEdits({ document: {}, status, remount: async () => {} });
+  edits.attach({ read: () => state });
+  assert.equal(status.textContent, "Saved. Draft read failed.");
+  edits.setNotice(() => "Project closed.");
+  assert.equal(status.textContent, "Project closed.");
+});
 
 for (const viewport of ["1280x800", "1024x768"]) {
   test(`Undo menu shows only this session's six steps, newest first (${viewport})`, () => {
@@ -340,6 +361,27 @@ test("refused ordinary input remains copyable and does not restore focus to a st
   assert.match(status.textContent, /attempted/u);
 });
 
+for (const kept of [false, true]) {
+  test(`a draft read warning gives way to words held to copy (${kept ? "lock refusal" : "ordinary refusal"})`, async () => {
+    globalThis.CSS ??= { escape: value => value };
+    const field = {}, prose = { textContent: "hello", focus() { assert.fail("must not steal focus"); } };
+    const document = { activeElement: field, querySelector: () => prose };
+    const status = {};
+    const edits = createEdits({ document, status, remount: async (_model, restore) => { await restore(); } });
+    const message = "Refused.", draftReadWarning = "Saved Restore drafts could not be loaded.";
+    edits.attach({
+      read: () => ({ writable: true, message, document: {}, draftReadWarning,
+        ...(kept && { kept: { instead: message, label: "Copy your words: " } }) }),
+      edit: async () => ({ ok: false, message }),
+      settled: async () => {},
+    });
+    assert.equal((await edits.type("source", "old", "hello")).ok, false);
+    assert.equal(status.textContent, kept
+      ? "Copy your words: hello"
+      : `${message} Input not applied; copy your pending text here: hello`);
+  });
+}
+
 // Simulate a route being intercepted before Playwright publishes the request,
 // and unroute taking ownership of a handler that has not yet completed.
 function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = true, duplicateRoute = false } = {}) {
@@ -384,6 +426,33 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
   };
   return { page, calls, finished: async () => { await pending; assert.equal(routeError, undefined); } };
 }
+
+test("independent split setup waits for the mounted document and restored editable focus", async () => {
+  const { restoredProseReady } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { rowId: "source", text: "The harbor light" };
+  const prose = { isContentEditable: true, textContent: expected.text };
+  const state = { save: "saved", document: {} };
+  let mounted = {};
+  const root = { activeElement: prose, querySelector: selector => {
+    assert.equal(selector, '[data-prose="source"]');
+    return prose;
+  } };
+  const app = { currentEdits: () => state, currentProject: () => ({ head: { document: mounted } }) };
+  const ready = () => restoredProseReady(expected, app, root);
+  // Matching writer receipt, DOM text and focus alone do not prove the
+  // remount has completed: its final restoration can still move the caret.
+  assert.equal(ready(), false);
+  mounted = state.document;
+  root.activeElement = {};
+  assert.equal(ready(), false);
+  root.activeElement = prose;
+  assert.equal(ready(), true);
+  prose.isContentEditable = false;
+  assert.equal(ready(), false);
+  prose.isContentEditable = true;
+  state.save = "saving";
+  assert.equal(ready(), false);
+});
 
 test("rapid-writing seed waits for async live caret readiness before native Tab", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
@@ -531,7 +600,7 @@ function deferred() {
 function setup() {
   let saved = { text: "before" }, settling = Promise.resolve(), refuse = false;
   globalThis.CSS ??= { escape: value => value };
-  const prose = { isContentEditable: true, closest: () => prose };
+  const prose = { isContentEditable: true, closest: selector => selector === "[data-prose]" ? prose : null };
   const trigger = { closest: () => null, focus(options) { this.focusOptions = options; document.activeElement = trigger; } };
   const document = { activeElement: prose, querySelector: selector => selector === "#trigger" ? trigger : null };
   const draws = [];
@@ -676,6 +745,102 @@ test("refocusing prose defers reconciliation to the next leave; stale releases c
   assert.deepEqual(s.draws, [{ text: "after" }]);
 });
 
+test("History focus keeps an acknowledged typing blur pending until focus departs", async () => {
+  const s = setup();
+  const history = { closest: selector => selector === "[data-z62-history]" ? history : null };
+  await s.type();
+  const release = s.edits.holdBlurRefresh();
+  s.document.activeElement = history;
+  await s.edits.leave(null);
+  await release();
+  assert.deepEqual(s.draws, [], "History stays mounted after its native click");
+  s.document.activeElement = s.trigger;
+  await s.edits.drainBlur();
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  await s.edits.drainBlur();
+  assert.equal(s.draws.length, 1);
+});
+
+function historyEvents(s) {
+  const events = new Map(), viewEvents = new Map(), timers = new Map();
+  let timerId = 0;
+  s.document.addEventListener = (name, fn) => events.set(name, fn);
+  s.document.removeEventListener = name => events.delete(name);
+  s.document.defaultView = {
+    addEventListener: (name, fn) => viewEvents.set(name, fn),
+    removeEventListener: name => viewEvents.delete(name),
+    setTimeout: fn => { const id = ++timerId; timers.set(id, fn); return id; },
+    clearTimeout: id => timers.delete(id),
+  };
+  const dispose = mountHistoryBlur(s.document, s.edits);
+  const target = selector => ({ closest: value => value === selector ? {} : null });
+  return { history: target("[data-z62-history]"), row2: target("[data-r32hist-btn]"),
+    emit: (name, props) => events.get(name)({ isPrimary: true, button: 0, pointerId: 1, ...props }),
+    blur: () => viewEvents.get("blur")(),
+    async tick() {
+      for (const [id, fn] of [...timers]) if (timers.delete(id)) fn();
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    dispose() { dispose(); assert.equal(events.size + viewEvents.size + timers.size, 0); },
+  };
+}
+
+test("native History gestures defer blur through release and preserve focus until departure", async () => {
+  const s = setup(), e = historyEvents(s);
+  await s.type();
+  e.emit("pointerdown", { target: e.history });
+  s.document.activeElement = e.history;
+  await s.edits.leave(null);
+  e.emit("pointerup");
+  e.emit("click");
+  await e.tick();
+  assert.deepEqual(s.draws, []);
+  // A History render can briefly remove its old focused control.
+  e.emit("focusout", { target: e.history, relatedTarget: null });
+  await e.tick();
+  assert.deepEqual(s.draws, []);
+  // A native outside click also needs to finish before the deferred redraw.
+  e.emit("pointerdown", { target: s.trigger });
+  s.document.activeElement = s.trigger;
+  e.emit("focusout", { target: e.history, relatedTarget: s.trigger });
+  await e.tick();
+  assert.deepEqual(s.draws, []);
+  e.emit("pointerup");
+  e.emit("click");
+  assert.deepEqual(s.draws, []);
+  await e.tick();
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  e.dispose();
+});
+
+test("row2 gesture releases after click, no-click release, cancellation or window blur", async () => {
+  for (const end of ["click", "pointerup", "pointercancel", "blur"]) {
+    const s = setup(), e = historyEvents(s);
+    await s.type();
+    e.emit("pointerdown", { target: e.row2 });
+    await s.blur();
+    e.emit("pointercancel", { pointerId: 2 });
+    await e.tick();
+    assert.deepEqual(s.draws, [], "unrelated pointer cannot release");
+    if (end === "blur") e.blur();
+    else e.emit(end);
+    await e.tick();
+    assert.deepEqual(s.draws, [{ text: "after" }], end);
+    e.dispose();
+  }
+});
+
+test("unrelated presses do not delay typing reconciliation", async () => {
+  for (const props of [{ target: null }, { button: 2 }, { isPrimary: false }]) {
+    const s = setup(), e = historyEvents(s);
+    await s.type();
+    e.emit("pointerdown", { target: e.row2, ...props });
+    await s.blur();
+    assert.deepEqual(s.draws, [{ text: "after" }]);
+    e.dispose();
+  }
+});
+
 test("no dirty typing means no redraw; later focus change suppresses old Escape restoration", async () => {
   const s = setup();
   await s.edits.holdBlurRefresh()();
@@ -792,6 +957,154 @@ test("trim receipt survives redraw only for exact acknowledged occurrence and hi
   assert.equal(edits.footage.trimReceipt, null);
   });
 
+// #1839: the real writer and the real controller, against a host whose first PUT fails.
+async function retriedTrim({ statuses = [503], before: change = value => value, trimmed = "r" } = {}) {
+  const digestAt = n => "sha256:" + n.toString(16).padStart(64, "0");
+  const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
+  const clip = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin, payload: { payloadId: id + "-p" } });
+  const cardOf = id => ({ kind: "visual_only", rowId: id, placementId: id, payloadId: id + "-p" });
+  const saved = { id: "d", projectId: "project", rowEditRevision: 0, activeDraft: { blocks: [
+    { type: "narration", id: "n", version: 1, state: "active", text: "words" }, clip("r"), clip("sibling")] } };
+  const puts = [], draws = [];
+  let revision = 1, hold;
+  const request = async (path, init) => {
+    const body = JSON.parse(init.body);
+    const answer = (value, status = 200) => ({ ok: status === 200, status, json: async () => structuredClone(value) });
+    if (init.method === "PUT") {
+      puts.push(body);
+      const status = statuses[puts.length - 1] ?? 200;
+      if (hold && status === 200) await hold;
+      return status === 200 ? answer({ revision: ++revision, digest: digestAt(revision) }) : answer({}, status);
+    }
+    const document = body.document ?? structuredClone(saved);
+    if (path === "/authoring/command") document.activeDraft.blocks[0].text = body.command.insertedText;
+    else {
+      document.activeDraft.blocks.find(block => block.id === body.command.clipRowId).range = [body.command.startFrame, body.command.endFrame];
+      document.rowEditRevision += 1;
+    }
+    return answer({ ok: true, document });
+  };
+  const edits = createEdits({ document: { querySelector: () => null }, status: {}, remount: async () => { draws.push(edits.footage?.trimReceipt); } });
+  let seen = 0, serial = 0;
+  const makeWriter = () => createScriptWriter({ projectId: "project", head: { document: saved, revision, digest: digestAt(revision) },
+    headers: {}, request, newId: () => "mutation-" + ++serial, onChange: () => edits.changed(),
+    scheduleRetry: () => 1, cancelRetry: () => {} });
+  const writer = makeWriter();
+  edits.attach(writer);
+  edits.subscribe(() => { if (edits.footage?.trimReceipt) seen += 1; });
+  await edits.openFootage(cardOf(trimmed), true);
+  const head = writer.read();
+  const before = change({ saved: { enabled: true }, identity: { projectId: "project", documentId: "d", revision: head.revision,
+    digest: head.digest, rowEditRevision: 0, rowId: trimmed, placementId: trimmed, payloadId: trimmed + "-p", rowVersion: 1,
+    sequenceVersion: null, slotVersion: null, ...pin } });
+  const command = { kind: "trim_research_clip", clipRowId: trimmed, edge: "range", startFrame: 1, endFrame: 2 };
+  const drawn = draws.length;
+  assert.equal(await edits.trimFootage(head, command, null, before), false);
+  return { edits, writer, puts, before, command, cardOf, makeWriter, saved,
+    seen: () => seen, redraws: () => draws.length - drawn,
+    holdPut() { let release; hold = new Promise(resolve => { release = resolve; }); return () => { hold = null; release(); }; } };
+}
+
+test("#1839 Try again publishes the exact trim receipt once the same change is saved, with a working Undo trim", async () => {
+  const f = await retriedTrim();
+  assert.equal(f.writer.read().save, "failed");
+  assert.equal(f.edits.footage.trimReceipt, undefined);
+  const epoch = f.writer.read().undoEpoch, release = f.holdPut();
+  const retry = f.edits.retrySave();
+  assert.equal(f.writer.read().save, "saving");
+  assert.equal(f.edits.footage.trimReceipt, undefined);
+  assert.equal(f.seen(), 0);
+  release();
+  await retry;
+  assert.equal(f.puts.length, 2);
+  assert.equal(f.puts[0].clientMutationId, f.puts[1].clientMutationId);
+  assert.deepEqual(f.puts[0], f.puts[1]);
+  const receipt = f.edits.footage.trimReceipt, state = f.writer.read();
+  assert.ok(receipt, "the acknowledged retry has a receipt");
+  assert.ok(f.seen() > 0, "the open panel is told");
+  assert.equal(receipt.before, f.before);
+  assert.equal(receipt.command, f.command);
+  assert.equal(receipt.undoToken, epoch);
+  assert.deepEqual(receipt.head, { document: state.document, revision: 2, digest: state.digest });
+  assert.deepEqual(state.undo, [{ label: "Trim footage" }]);
+  assert.equal(f.redraws(), 0, "a retry still does not redraw the script");
+  assert.equal((await f.edits.undoTrim(receipt)).ok, true);
+  await f.writer.settled();
+  assert.equal(f.edits.footage.trimReceipt, null);
+  assert.deepEqual(f.writer.read().document.activeDraft, f.saved.activeDraft);
+  assert.equal(f.puts.length, 3);
+  assert.notEqual(f.puts[2].clientMutationId, f.puts[0].clientMutationId);
+});
+
+test("#1839 repeated failures wait for the save that succeeds", async () => {
+  const f = await retriedTrim({ statuses: [503, 503] });
+  await f.edits.retrySave();
+  assert.equal(f.writer.read().save, "failed");
+  assert.equal(f.edits.footage.trimReceipt, undefined);
+  await f.edits.retrySave();
+  assert.ok(f.edits.footage.trimReceipt);
+  assert.equal(new Set(f.puts.map(put => put.clientMutationId)).size, 1);
+});
+
+test("#1839 a retried trim that no longer belongs to the open panel never shows a notice", async () => {
+  const cases = {
+    "closed panel": f => f.edits.closeFootage(),
+    "closed and reopened on the same clip": async f => { f.edits.closeFootage(); await f.edits.openFootage(f.cardOf("r"), true); },
+    "another clip": f => f.edits.openFootage(f.cardOf("sibling"), true),
+    "replaced writer": f => f.edits.attach(f.makeWriter()),
+    "same writer attached again": f => f.edits.attach(f.writer),
+    "newer edit": async f => { await f.edits.type("n", "words", "newer"); },
+    "undone before it was saved": f => f.edits.undo(),
+    "disposed writer": f => f.writer.dispose(),
+  };
+  for (const [name, invalidate] of Object.entries(cases)) {
+    for (const during of [false, true]) {
+      const f = await retriedTrim(), label = name + (during ? " during the retry" : " before the retry");
+      const release = during && f.holdPut(), retry = during && f.writer.retry();
+      const changing = invalidate(f);
+      if (during) { release(); await retry; }
+      await changing;
+      await f.writer.retry();
+      await f.writer.settled();
+      assert.ok(!f.edits.footage?.trimReceipt, label);
+      assert.equal(f.seen(), 0, label);
+    }
+  }
+});
+
+test("#1839 a conflicting retry, an unproven basis or a presentation that is off never shows a notice", async () => {
+  for (const options of [{ statuses: [503, 409] },
+    { before: value => ({ ...value, identity: { ...value.identity, payloadId: "other" } }) },
+    { before: value => ({ ...value, identity: { ...value.identity, revision: 9 } }) },
+    { before: value => ({ ...value, saved: { enabled: false } }) }, { before: () => null }]) {
+    const f = await retriedTrim(options);
+    await f.edits.retrySave();
+    assert.equal(f.writer.read().save, options.statuses ? "conflict" : "saved");
+    assert.ok(!f.edits.footage.trimReceipt);
+    assert.equal(f.seen(), 0);
+  }
+});
+
+test("Footage readiness is notified only after the replacement redraw and focus restore finish", async () => {
+  const entered = deferred(), finish = deferred();
+  const state = { document: {}, writable: true, save: "saved" };
+  const edits = createEdits({ document: {}, status: {}, remount: async () => {
+    entered.resolve();
+    await finish.promise;
+  } });
+  edits.attach({ read: () => state, settled: async () => {} });
+  const observed = [];
+  edits.subscribe(() => observed.push(edits.redrawing));
+  const opening = edits.openFootage({ rowId: "row" });
+  await entered.promise;
+  assert.equal(edits.redrawing, true);
+  assert.equal(observed.at(-1), true);
+  finish.resolve();
+  await opening;
+  assert.equal(edits.redrawing, false);
+  assert.equal(observed.at(-1), false);
+});
+
 test("toast Undo redraw focuses its restored control without scrolling; keyboard Undo keeps navigation", async () => {
   const s = setup();
   await s.edits.undoAction(7);
@@ -800,6 +1113,18 @@ test("toast Undo redraw focuses its restored control without scrolling; keyboard
   await s.edits.undo("keyboard");
   assert.equal(s.document.activeElement, s.trigger);
   assert.equal(s.trigger.focusOptions, undefined);
+});
+
+test("toolbar Undo keeps toolbar focus while keyboard Undo returns to the restored row control", async () => {
+  const s = setup();
+  const toolbar = { focus() { s.document.activeElement = this; } };
+  s.document.activeElement = toolbar;
+  const query = s.document.querySelector;
+  s.document.querySelector = selector => selector === "#next-z11-row2 [data-undo]" ? toolbar : query(selector);
+  await s.edits.undo("button");
+  assert.equal(s.document.activeElement, toolbar);
+  await s.edits.undo("keyboard");
+  assert.equal(s.document.activeElement, s.trigger);
 });
 
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {
@@ -821,4 +1146,28 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   // The YouTube presentation editor keeps its own Undo/Redo.
   assert.equal(press(editor), false);
   assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
+});
+
+test("locked shortcuts dispatch only the currently admitted comment inverse", () => {
+  const handlers={}, calls=[];
+  const doc={addEventListener:(name,fn)=>{handlers[name]=fn;},removeEventListener(){},querySelector:()=>null};
+  let state={commentUndo:false,commentRedo:false};
+  const edits={writable:false,state:()=>state,writingTarget:()=>null,
+    undo:from=>calls.push(["undo",from]),redo:()=>calls.push(["redo"])};
+  mountUndoKeys(doc,edits);
+  const target={closest:()=>null};
+  const press=shiftKey=>{
+    let prevented=false;
+    handlers.keydown({target,key:"z",ctrlKey:true,shiftKey,preventDefault:()=>{prevented=true;}});
+    return prevented;
+  };
+  assert.equal(press(false),false);
+  assert.equal(press(true),false);
+  state={commentUndo:true,commentRedo:false};
+  assert.equal(press(false),true);
+  assert.equal(press(true),false);
+  state={commentUndo:false,commentRedo:true};
+  assert.equal(press(false),false);
+  assert.equal(press(true),true);
+  assert.deepEqual(calls,[["undo","keyboard"],["redo"]]);
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
@@ -86,6 +86,43 @@ describe("private immutable countdown storage", () => {
     expect(() => reopened.preview(project, assetId, 1)).toThrow("countdown_not_found");
     unlinkSync(file);
     expect(reopened.verify(project, actor, ref)).toBe(false);
+  });
+
+  it.each([["just under", 1], ["exactly at", 0]])("publishes a clip %s the size limit", (_label, spare) => {
+    const { root } = setup();
+    const first = frame(0), last = frame(255);
+    const store = new CountdownStore(root, [], first.length + last.length + spare);
+    const { assetId } = store.begin(project, actor, "fits", 2);
+    send(store, assetId, 1, "f1.png", first);
+    send(store, assetId, 2, "f2.png", last);
+    expect(store.finish(project, actor, assetId, target)).toMatchObject({ assetId, frameCount: 2 });
+  });
+
+  it.each([false, true])("refuses a clip one byte over the limit, removes its files and keeps the chosen clip (restarted: %s)", restarted => {
+    const { root } = setup();
+    const first = frame(0), last = frame(255);
+    const limit = first.length + last.length - 1;
+    const store = new CountdownStore(root, [], limit);
+    const chosen = store.begin(project, actor, "chosen", 1);
+    send(store, chosen.assetId, 1, "f1.png", first);
+    const ref = store.finish(project, actor, chosen.assetId, target);
+    const { assetId } = store.begin(project, actor, "over", 2);
+    const staging = join(root, project, "staging");
+    send(store, assetId, 1, "f1.png", first);
+    expect(existsSync(join(staging, assetId))).toBe(true);
+    const current = restarted ? new CountdownStore(root, [], limit) : store;
+    // The first byte of the frame that would cross the limit is already refused.
+    expect(() => current.append(project, actor, assetId, 2, "f2.png", last.length, 0, last.subarray(0, 1))).toThrow("too_large");
+    expect(readdirSync(staging)).toEqual([]);
+    expect(readdirSync(join(root, project, "countdowns"))).toEqual([chosen.assetId]);
+    expect(() => send(current, assetId, 1, "f1.png", first)).toThrow("countdown_not_found");
+    expect(current.verify(project, actor, ref)).toBe(true);
+    // The limit is per clip: kept earlier clips do not use up a replacement's room.
+    for (const folderName of ["second", "third"]) {
+      const next = current.begin(project, actor, folderName, 1);
+      send(current, next.assetId, 1, "f1.png", first);
+      expect(current.finish(project, actor, next.assetId, target)).toMatchObject({ folderName });
+    }
   });
 
   it("refuses foreign staged operations, invalid chunk bounds and unpublishable selections", () => {

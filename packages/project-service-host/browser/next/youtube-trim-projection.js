@@ -1,5 +1,7 @@
 import { compareTrim } from "./youtube-trim-impact.js";
 
+// Nothing authored means a trim has nothing to exclude, whether or not words are timed.
+const defaultMove = saved => saved.frames.length === 0 && saved.groups.length === 0;
 const ints = (...xs) => xs.every(Number.isSafeInteger);
 const span = r => r && Number.isFinite(r.startSeconds) && Number.isFinite(r.endSeconds) &&
   r.startSeconds >= 0 && r.startSeconds < r.endSeconds;
@@ -66,6 +68,12 @@ export function normalizedSupport(start, end, use) {
     : { status: "active", visibleSeconds: b - a };
 }
 
+// A visible gap is not sufficient: both authored holds need positive support.
+export function transitionTrimStatus(from, to, use) {
+  return normalizedSupport(from.startSeconds, from.endSeconds, use).status === "inactive" ||
+    normalizedSupport(to.startSeconds, to.endSeconds, use).status === "inactive" ? "inactive" : "active";
+}
+
 export function trimItems(input, use) {
   if (!span(use)) throw new RangeError("Invalid use");
   const ordered = [...input.frames].sort((a, b) => a.hold.startSeconds - b.hold.startSeconds);
@@ -75,7 +83,7 @@ export function trimItems(input, use) {
   // Cuts and touching holds are boundaries too; never bridge a removed hold.
   const transitions = ordered.slice(1).map((f, i) => ({ kind: "transition",
     id: [ordered[i].id, f.id],
-    status: frames[i].status === "inactive" || frames[i + 1].status === "inactive" ? "inactive" : "active" }));
+    status: transitionTrimStatus(ordered[i].hold, f.hold, use) }));
   const groups = input.groups.map(g => {
     // Keep in parity with DEFAULT_FADE_SECONDS and support in #1512's evaluator.
     const end = g.offSeconds === undefined ? Infinity :
@@ -110,6 +118,10 @@ export function trimSnapshot(projection, saved = projection?.trimRange) {
 export function previewTrim(projection, saved, command) {
   if (!projection) return null;
   if (!projection.saved?.enabled) return compareTrim([], [], false);
+  // A default page has nothing to exclude, but the range must still be the saved one.
+  if (defaultMove(projection.saved)) {
+    return sameInterval(saved, projection.trimRange) && proposedInterval(saved, command) ? compareTrim([], []) : null;
+  }
   const prior = trimSnapshot(projection, saved);
   const candidate = proposedInterval(saved, command);
   if (!prior || !candidate) return null;
@@ -137,6 +149,11 @@ export function compareTrimProjections(before, after) {
     if (!before || !after || !ownerKeys.every(k => before.identity[k] != null &&
         before.identity[k] === after.identity[k]) || !same(before.saved, after.saved)) return null;
     if (!before.saved?.enabled) return compareTrim([], [], false);
+    if (defaultMove(before.saved)) {
+      const from = before.trimRange, to = after.trimRange;
+      return from?.mediaReferenceId && from.mediaReferenceId === to?.mediaReferenceId &&
+        from.min === to.min && from.max === to.max ? compareTrim([], []) : null;
+    }
     const prior = trimSnapshot(before), next = trimSnapshot(after);
     if (!prior || !next || before.trimRange.mediaReferenceId !== after.trimRange.mediaReferenceId ||
         before.trimRange.min !== after.trimRange.min || before.trimRange.max !== after.trimRange.max ||

@@ -1,7 +1,7 @@
 import { insertResearchStillBrowserV2 } from "../src/research-still-browser-insert.js";
 import { createResearchClipOccurrenceV2, type ResearchLoggedCandidateInputV2 } from "../src/authoring-v2-research-snapshot.js";
 import { toNarratedPlacementV2, wordlessPlacementsV2 } from "../src/authoring-v2-wordless.js";
-import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
+import type { NarrationBlockV2, ResearchPlainClipSnapshotV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 
 export const researchId = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 
@@ -19,6 +19,31 @@ export function researchCandidate(): ResearchLoggedCandidateInputV2 {
   };
 }
 
+/** Raw Research player selection, intentionally without fabricated transcript evidence. */
+export function playerResearchCandidate() {
+  const base = researchCandidate();
+  return {
+    id: researchId(710030), projectId: base.projectId, catalogVideoId: base.catalogVideoId,
+    version: 4, createdBy: base.createdBy!, video: base.video,
+    createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-01T12:00:00Z",
+    notes: "Synthetic player range", tags: [], researchStatus: "candidate", exportStatus: "not_requested",
+    selection: {
+      selectionType: "player_time_range", sourceStartMs: 1200, sourceEndMs: 1800,
+      exportStartMs: 1000, exportEndMs: 2000, origin: "manual_player", speechStatus: "transcript_unavailable",
+    },
+  };
+}
+
+export function noSpeechResearchCandidate() {
+  const player = playerResearchCandidate();
+  return { ...player, selection: { ...player.selection, speechStatus: "no_speech",
+    noSpeechAttestation: {
+      schemaVersion: 1, actor: { id: player.createdBy, handle: "synthetic_researcher", displayName: "Synthetic Researcher" },
+      attestedAt: "2026-12-01T12:00:00Z",
+    },
+  } };
+}
+
 export function researchOccurrence(rowNumber: number, resolved = true) {
   return createResearchClipOccurrenceV2({
     rowId: researchId(rowNumber), payloadId: researchId(rowNumber + 1), orderKey: `clip-${rowNumber}`,
@@ -30,6 +55,30 @@ export function researchOccurrence(rowNumber: number, resolved = true) {
       }, selectedRange: { startFrame: 24, endFrame: 60 },
     } : {}),
   });
+}
+
+/** A clip kept only in the Library, from a file on someone's Mac. */
+export function plainLibraryClip(): ResearchPlainClipSnapshotV2 {
+  return {
+    form: "library_item", transcriptEvidence: "none", researchProjectId: researchId(710002),
+    clipId: researchId(710050), clipVersion: 2,
+    sourceId: researchId(710051), source: { title: "Harbor reel", localFile: { sha256: "b".repeat(64), byteSize: 4000 } },
+    startMs: 1000, endMs: 2500, title: "Boats leave", text: "Boats leave the harbor.",
+  };
+}
+
+/** A YouTube range marked by hand, whose source nobody has named. */
+export function plainPlayerClip(): ResearchPlainClipSnapshotV2 {
+  return {
+    form: "player_range", transcriptEvidence: "none", researchProjectId: researchId(710002),
+    clipId: researchId(710060), clipVersion: 1,
+    sourceId: researchId(710061), source: { url: "https://youtu.be/synthetic", youtubeVideoId: "synthetic" },
+    startMs: 0, endMs: 900,
+  };
+}
+
+export function plainOccurrence(rowNumber: number, clip = plainLibraryClip()): VisualOnlyBlockV2 {
+  return { ...researchOccurrence(rowNumber, false), researchClip: clip };
 }
 
 export function researchNote(n: number): NarrationBlockV2 {

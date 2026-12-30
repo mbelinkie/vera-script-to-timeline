@@ -1,0 +1,243 @@
+{
+  "provenance": "Recorded by `resolve_inventory_cli record` on DaVinci Resolve Studio 21.2.1 build 7, 2026-12-27, after the export fix. The five presets saved on that Mac are renamed. Exports are SHA-256 hashes, and null means Resolve refused the export. observedTests lists what `resolve_inventory_cli test` answered there; its raw readings were not recorded.",
+  "installed": true,
+  "running": true,
+  "templateFoldersFound": [
+    true,
+    true,
+    true
+  ],
+  "productName": "DaVinci Resolve Studio",
+  "version": [
+    21,
+    2,
+    1,
+    7,
+    ""
+  ],
+  "renderPresets": [
+    "H.264 Master",
+    "HyperDeck",
+    "H.265 Master",
+    "ProRes 422 HQ",
+    "YouTube - 720p",
+    "YouTube - 1080p",
+    "YouTube - 1440p",
+    "YouTube - 2160p",
+    "Vimeo - 720p",
+    "Vimeo - 1080p",
+    "Vimeo - 2160p",
+    "TikTok - 720p",
+    "TikTok - 1080p",
+    "Presentations",
+    "Dropbox - 720p",
+    "Dropbox - 1080p",
+    "Dropbox - 2160p",
+    "Replay - 720p",
+    "Replay - 1080p",
+    "Replay - 2160p",
+    "IMF - Generic",
+    "IMF - 20th Century Fox",
+    "IMF - Netflix",
+    "IMF - Sony Pictures",
+    "IMF - iQIYI",
+    "IMF - HDR Vivid",
+    "FCP - Final Cut Pro 7",
+    "FCP - Final Cut Pro X",
+    "Premiere XML",
+    "Audio Only",
+    "AVID AAF",
+    "Pro Tools",
+    "Tencent - IMF",
+    "Tencent - MOV",
+    "Tencent - MP4",
+    "VR 180/360 - Meta Quest VR",
+    "VR 180/360 - YouTube VR",
+    "Custom Preset 1",
+    "Custom Preset 2",
+    "Custom Preset 3",
+    "Custom Preset 4",
+    "Custom Preset 5"
+  ],
+  "presetExports": {
+    "H.264 Master": [
+      null,
+      null
+    ],
+    "HyperDeck": [
+      null,
+      null
+    ],
+    "H.265 Master": [
+      null,
+      null
+    ],
+    "ProRes 422 HQ": [
+      null,
+      null
+    ],
+    "YouTube - 720p": [
+      null,
+      null
+    ],
+    "YouTube - 1080p": [
+      null,
+      null
+    ],
+    "YouTube - 1440p": [
+      null,
+      null
+    ],
+    "YouTube - 2160p": [
+      null,
+      null
+    ],
+    "Vimeo - 720p": [
+      null,
+      null
+    ],
+    "Vimeo - 1080p": [
+      null,
+      null
+    ],
+    "Vimeo - 2160p": [
+      null,
+      null
+    ],
+    "TikTok - 720p": [
+      null,
+      null
+    ],
+    "TikTok - 1080p": [
+      null,
+      null
+    ],
+    "Presentations": [
+      null,
+      null
+    ],
+    "Dropbox - 720p": [
+      null,
+      null
+    ],
+    "Dropbox - 1080p": [
+      null,
+      null
+    ],
+    "Dropbox - 2160p": [
+      null,
+      null
+    ],
+    "Replay - 720p": [
+      null,
+      null
+    ],
+    "Replay - 1080p": [
+      null,
+      null
+    ],
+    "Replay - 2160p": [
+      null,
+      null
+    ],
+    "IMF - Generic": [
+      null,
+      null
+    ],
+    "IMF - 20th Century Fox": [
+      null,
+      null
+    ],
+    "IMF - Netflix": [
+      null,
+      null
+    ],
+    "IMF - Sony Pictures": [
+      null,
+      null
+    ],
+    "IMF - iQIYI": [
+      null,
+      null
+    ],
+    "IMF - HDR Vivid": [
+      null,
+      null
+    ],
+    "FCP - Final Cut Pro 7": [
+      null,
+      null
+    ],
+    "FCP - Final Cut Pro X": [
+      null,
+      null
+    ],
+    "Premiere XML": [
+      null,
+      null
+    ],
+    "Audio Only": [
+      null,
+      null
+    ],
+    "AVID AAF": [
+      null,
+      null
+    ],
+    "Pro Tools": [
+      null,
+      null
+    ],
+    "Tencent - IMF": [
+      null,
+      null
+    ],
+    "Tencent - MOV": [
+      null,
+      null
+    ],
+    "Tencent - MP4": [
+      null,
+      null
+    ],
+    "VR 180/360 - Meta Quest VR": [
+      null,
+      null
+    ],
+    "VR 180/360 - YouTube VR": [
+      null,
+      null
+    ],
+    "Custom Preset 1": [
+      "ac083935be328057f65011863f10ebdcddbb781338937750a48e03e8dae5dca3",
+      "ac083935be328057f65011863f10ebdcddbb781338937750a48e03e8dae5dca3"
+    ],
+    "Custom Preset 2": [
+      "6f9e9af41cb33b171e270c96cba48627224ffcc45c82136c607d9d48e6d1ce85",
+      "6f9e9af41cb33b171e270c96cba48627224ffcc45c82136c607d9d48e6d1ce85"
+    ],
+    "Custom Preset 3": [
+      "9c6770a171a5fffbc9246d6a3ea46693c22d431b5139b93311443bf01b01c6d0",
+      "9c6770a171a5fffbc9246d6a3ea46693c22d431b5139b93311443bf01b01c6d0"
+    ],
+    "Custom Preset 4": [
+      "84b6fa92ccc3a8226e2d4f1486cd6de775956663820f8fd42379ea8d50bb390d",
+      "84b6fa92ccc3a8226e2d4f1486cd6de775956663820f8fd42379ea8d50bb390d"
+    ],
+    "Custom Preset 5": [
+      "7da53d19bf4c27d6098470c736a0060ca1bf37ac1d8517c06c7cea0f9be8764a",
+      "7da53d19bf4c27d6098470c736a0060ca1bf37ac1d8517c06c7cea0f9be8764a"
+    ]
+  },
+  "observedTests": {
+    "builtin_transition/Cross Dissolve": "passed",
+    "builtin_transition/Edge Wipe": "passed",
+    "builtin_transition/Push": "passed",
+    "fusion_transition/Cross Dissolve": "passed",
+    "fusion_transition/Slide Left": "passed",
+    "fusion_transition/loose .setting file": "passed",
+    "title_template/EV24 Lower Third": "passed",
+    "render_preset/own preset saved as QuickTime": "not_mp4",
+    "render_preset/own preset saved as MP4": "passed"
+  }
+}

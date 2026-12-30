@@ -8,9 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
+
+from .ordinary_pdf_package import soft_saved_pages
+from .transition_delivery_v2 import (
+    MISSING_TRANSITION_CODE,
+    missing_transition_message,
+)
 
 Json = dict[str, Any]
 P = ParamSpec("P")
@@ -39,12 +45,28 @@ TEMPORARY_PRESENTER_COMPLETION_MESSAGE = (
 TEMPORARY_PRESENTER_RECOVERY_INSTRUCTION = (
     "Replace the temporary still with an accepted presenter source when available."
 )
+NARRATION_TRIM_UNNAMED_WARNING = (
+    "The narration trim accepted from Resolve does not say which recording it was "
+    "made for, so the narration plays in full. Trim it again in Resolve to keep the "
+    "cut."
+)
+NARRATION_TRIM_OTHER_WARNING = (
+    "The narration trim accepted from Resolve was made for another recording, so the "
+    "new narration plays in full."
+)
+_SOFT_PAGE = "SAVED_PAGE_SHOT_SOFT"
+_PLAYER_REVIEW = "YOUTUBE_PLAYER_REVIEW_REQUIRED"
+_PLAYER_REVIEW_MESSAGE = (
+    "Check where the clip sits on its YouTube page. The player position was not "
+    "confirmed for this page version."
+)
 _MUSIC_WARNING_CODES = frozenset(
     {
         "MUSIC_FILE_MISSING",
         "MUSIC_SOURCE_SHORTER",
         "MUSIC_SPAN_INVALID",
         "MUSIC_SETTINGS_UNSUPPORTED",
+        "SPEECH_OVER_NARRATION",
     }
 )
 
@@ -88,9 +110,28 @@ def _stable_compiler_id(label: str) -> str:
     )
 
 
+def speech_over_narration_spans(events: Iterable[Json]) -> set[str]:
+    """Name each speech cue whose placed range meets a placed narration clip."""
+    placed = list(events)
+    narration = [
+        event["recordRange"] for event in placed if event.get("kind") == "narration"
+    ]
+    return {
+        event["music"]["spanId"]
+        for event in placed
+        if event.get("kind") == "row_audio" and event.get("trackRole") == "dialogue"
+        if any(
+            spoken["startFrame"] < event["recordRange"]["endFrame"]
+            and spoken["endFrame"] > event["recordRange"]["startFrame"]
+            for spoken in narration
+        )
+    }
+
+
 def _validate_music_diagnostic(
     diagnostic: Any,
     spans: set[str],
+    events: dict[str, Json],
 ) -> None:
     """Accept compiler-shaped music diagnostics for authored spans."""
     _require(
@@ -99,6 +140,11 @@ def _validate_music_diagnostic(
     code = diagnostic.get("code")
     span_id = _identity(diagnostic.get("entity", {}).get("id"))
     _require(span_id in spans, "music warning does not name an authored span")
+    _require(
+        code != "SPEECH_OVER_NARRATION"
+        or span_id in speech_over_narration_spans(events.values()),
+        "speech warning does not name speech placed over narration",
+    )
     message = diagnostic.get("message")
     _require(
         type(message) is str
@@ -133,6 +179,32 @@ def _validate_music_diagnostic(
             "recoveryActionKinds": diagnostic["recoveryActionKinds"],
         },
         "build report contains a non-canonical music warning",
+    )
+
+
+def _validate_production_note_warning(diagnostic: Json) -> None:
+    """Accept only the compiler's exact warning for one note it left out."""
+    thread_id = _identity(diagnostic.get("entity", {}).get("id"))
+    path = f"productionNotes/{thread_id}"
+    message = diagnostic.get("message")
+    code = "PRODUCTION_NOTE_OMITTED"
+    _require(
+        type(message) is str
+        and 0 < len(message) <= 4096
+        and all(unicodedata.category(c) not in {"Cc", "Cf", "Cs"} for c in message)
+        and diagnostic
+        == {
+            "id": _stable_compiler_id(
+                f"{code}:supporting_item:{thread_id}:{path}:{message}"
+            ),
+            "severity": "warning",
+            "code": code,
+            "message": message,
+            "entity": {"id": thread_id, "kind": "supporting_item", "path": path},
+            "evidence": {"kind": "details", "message": message},
+            "recoveryActionKinds": ["none"],
+        },
+        "build report contains a non-canonical production note warning",
     )
 
 
@@ -381,6 +453,53 @@ def _expected_quote_background_warnings(
     return expected, research_slate_events
 
 
+def _expected_narration_trim_warnings(
+    blocks: list[Any], events: dict[str, Json]
+) -> dict[str, Json]:
+    """The warning for each row whose saved Resolve trim is not for its recording."""
+    playing = {
+        source.get("blockId"): source.get("deliveredSourceHash")
+        for event in events.values()
+        if event.get("kind") == "narration"
+        for source in [event.get("provenance") or {}]
+    }
+    expected: dict[str, Json] = {}
+    for block in blocks:
+        cut = block.get("resolveCut") or {}
+        row = block.get("id")
+        if row not in playing or not (
+            "narrationFrames" in cut or "narrationSourceStartFrame" in cut
+        ):
+            continue
+        made_for = cut.get("narrationAudioHash")
+        if made_for == playing[row]:
+            continue
+        code = "SOURCE_MAPPING_MISMATCH"
+        message = (
+            NARRATION_TRIM_OTHER_WARNING if made_for else NARRATION_TRIM_UNNAMED_WARNING
+        )
+        expected[row] = {
+            "id": _stable_compiler_id(f"{code}:block:{row}:resolveCut:{message}"),
+            "severity": "warning",
+            "code": code,
+            "message": message,
+            "entity": {"kind": "block", "id": row, "path": "resolveCut"},
+            "evidence": {"kind": "details", "message": message},
+            "recoveryActionKinds": ["none"],
+        }
+    return expected
+
+
+def narration_trim_warnings(report: Json) -> tuple[str, ...]:
+    """The rows whose saved Resolve trim this build left out, for its output."""
+    return tuple(
+        f"row {diagnostic['entity']['id']}: {diagnostic['message']}"
+        for diagnostic in report.get("diagnostics", [])
+        if diagnostic.get("code") == "SOURCE_MAPPING_MISMATCH"
+        and diagnostic.get("entity", {}).get("path") == "resolveCut"
+    )
+
+
 def _diagnostic_recovery_actions(diagnostics: list[Json], manifest: Json) -> list[Json]:
     """Derive canonical recovery rows in the compiler's global diagnostic order."""
     kinds: list[str] = []
@@ -460,9 +579,11 @@ def validate_temporary_presenter_report(
     This stdlib-only check is shared by host packaging, cached admission replay,
     and the installed native boundary. Music, transition and speech warnings
     are admitted independently. Quote background warnings require authored links
-    and concrete slates. Presenter warnings require concrete still events and
-    matching recovery and manual-completion rows. The optional slate set receives
-    exact Research Need to Find event IDs only after validation succeeds.
+    and concrete slates. A narration trim warning requires a saved trim that was
+    not made for the recording its row plays. Presenter warnings require concrete
+    still events and matching recovery and manual-completion rows. The optional
+    slate set receives exact Research Need to Find event IDs only after validation
+    succeeds.
     """
     _require(
         type(document) is dict and type(manifest) is dict and type(report) is dict,
@@ -568,10 +689,19 @@ def validate_temporary_presenter_report(
     expected_quotes, validated_research_slates = _expected_quote_background_warnings(
         blocks, events, manifest
     )
+    expected_trims = _expected_narration_trim_warnings(blocks, events)
     seen_quotes: set[str] = set()
     presenter_diagnostics = []
     warned_speech_slots: set[str] = set()
     recovery_diagnostics: list[Json] = []
+    soft_pages = soft_saved_pages(manifest)
+    unchecked_players = [
+        event["provenance"]["payloadId"]
+        for event in manifest["events"]
+        if (event.get("youtubePageComposite") or {})
+        .get("player", {})
+        .get("reviewRequired")
+    ]
     for diagnostic in diagnostic_values:
         if type(diagnostic) is dict and diagnostic.get("code") == "VISUAL_UNDEFINED":
             overlay_id = _identity(diagnostic.get("entity", {}).get("id"))
@@ -585,30 +715,62 @@ def validate_temporary_presenter_report(
             continue
         if (
             type(diagnostic) is dict
+            and diagnostic.get("code") == "SOURCE_MAPPING_MISMATCH"
+        ):
+            row = _identity(diagnostic.get("entity", {}).get("id"))
+            _require(
+                diagnostic == expected_trims.pop(row, None),
+                "build report contains a non-canonical narration trim warning",
+            )
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if (
+            type(diagnostic) is dict
             and isinstance(diagnostic.get("code"), str)
             and diagnostic["code"] in _MUSIC_WARNING_CODES
         ):
             _validate_music_diagnostic(
                 diagnostic,
                 music_spans,
+                events,
             )
             recovery_diagnostics.append(diagnostic)
             continue
-        if type(diagnostic) is dict and (
-            diagnostic.get("code") == "ROW_TRANSITION_CUT_SHORT_HANDLES"
+        if (
+            type(diagnostic) is dict
+            and diagnostic.get("code") == "PRODUCTION_NOTE_OMITTED"
+        ):
+            _validate_production_note_warning(diagnostic)
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and diagnostic.get("code") in (
+            "ROW_TRANSITION_CUT_SHORT_HANDLES",
+            MISSING_TRANSITION_CODE,
         ):
             ident = _identity(diagnostic.get("entity", {}).get("id"))
             path = f"rowTransitions/{ident}"
             message = diagnostic.get("message")
-            code = "ROW_TRANSITION_CUT_SHORT_HANDLES"
-            _require(
-                type(message) is str
-                and any(
+            code = diagnostic["code"]
+            if code == MISSING_TRANSITION_CODE:
+                matches = any(
+                    pair.get("id") == ident
+                    and pair.get("state") == "active"
+                    and pair.get("effect") in ("Cross Dissolve", "Edge Wipe")
+                    and missing_transition_message(pair) == message
+                    for pair in document.get("rowTransitions", [])
+                ) and all(
+                    plan.get("id") != ident for plan in manifest.get("transitions", [])
+                )
+            else:
+                matches = any(
                     plan.get("id") == ident
                     and plan.get("disposition") == "cut_insufficient_handles"
                     and plan.get("reason") == message
                     for plan in manifest.get("transitions", [])
                 )
+            _require(
+                type(message) is str
+                and matches
                 and diagnostic
                 == {
                     "code": code,
@@ -623,6 +785,58 @@ def validate_temporary_presenter_report(
                 },
                 "build report contains a non-canonical transition cut warning",
             )
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _SOFT_PAGE:
+            payload_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = soft_pages.pop(payload_id, None)
+            _require(
+                message is not None
+                and diagnostic
+                == {
+                    "code": _SOFT_PAGE,
+                    "id": _stable_compiler_id(
+                        f"{_SOFT_PAGE}:occurrence:{payload_id}:pageFraming:{message}"
+                    ),
+                    "entity": {
+                        "kind": "occurrence",
+                        "id": payload_id,
+                        "path": "pageFraming",
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["none"],
+                },
+                "build report contains a non-canonical saved page warning",
+            )
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _PLAYER_REVIEW:
+            payload_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = _PLAYER_REVIEW_MESSAGE
+            _require(
+                payload_id in unchecked_players
+                and diagnostic
+                == {
+                    "code": _PLAYER_REVIEW,
+                    "id": _stable_compiler_id(
+                        f"{_PLAYER_REVIEW}:occurrence:{payload_id}:"
+                        f"youtubePresentation:{message}"
+                    ),
+                    "entity": {
+                        "kind": "occurrence",
+                        "id": payload_id,
+                        "path": "youtubePresentation",
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["manual_review"],
+                },
+                "build report contains a non-canonical YouTube player warning",
+            )
+            unchecked_players.remove(payload_id)
             recovery_diagnostics.append(diagnostic)
             continue
         if (
@@ -657,6 +871,10 @@ def validate_temporary_presenter_report(
             warned_speech_slots.add(slot_id)
         else:
             presenter_diagnostics.append(diagnostic)
+    _require(not soft_pages, "build report leaves out a soft saved page")
+    _require(
+        not unchecked_players, "build report leaves out an unconfirmed YouTube player"
+    )
     _require(
         seen_quotes == set(expected_quotes),
         "quote background warnings do not exactly cover authored intentional slates",

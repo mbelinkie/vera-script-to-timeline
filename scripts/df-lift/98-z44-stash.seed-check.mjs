@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 
 const selector = "#next-side-panel > [data-cmt-stash]";
@@ -6,15 +7,54 @@ const ready = (page, frame) => page.locator(frame + '[data-state="ready"]').wait
 const receipt = page => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
 const openStash = url => url + "&panel=stash";
 
+// The page's own last load is the spelling worker, which starts by itself up to
+// seconds after the script shows (#2175). Network idle can come before it.
+const spellingWorker = "/spellcheck-worker.js";
+const spellingModules = ["/spellcheck-core.js", "/spellcheck-dictionary-key.js", "/spellcheck-vendor.js"];
+
+function watchLoads(page) {
+  const started = [], pending = new Set();
+  let leaving = false;
+  const start = request => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) leaving = true;
+    started.push(new URL(request.url()).pathname);
+    pending.add(request);
+  };
+  const end = request => pending.delete(request);
+  // Until the new page arrives the old one's worker can still ask for its files, and
+  // those requests never end. Everything asked for before then is the old page's.
+  const arrived = frame => {
+    if (!leaving || frame !== page.mainFrame()) return; // Not a change of address within the page.
+    leaving = false; started.length = 0; pending.clear();
+  };
+  page.on("request", start).on("requestfinished", end).on("requestfailed", end).on("framenavigated", arrived);
+  return {
+    async finished() {
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const worker = started.indexOf(spellingWorker);
+        const missing = worker < 0 ? [spellingWorker] :
+          spellingModules.filter(path => !started.includes(path, worker));
+        if (!missing.length && !pending.size) return;
+        assert.ok(Date.now() < deadline, "the page did not finish its own loading; not requested: " +
+          JSON.stringify(missing) + "; unfinished: " +
+          JSON.stringify([...pending].map(request => new URL(request.url()).pathname)));
+        await delay(50);
+      }
+    },
+    stop() { page.off("request", start).off("requestfinished", end).off("requestfailed", end).off("framenavigated", arrived); },
+  };
+}
+
 const note = locator => locator.evaluate(node => {
   const host = node.localName === "input" && node.hasAttribute("data-done") ? node.closest("[data-sitem]") :
     node.localName === "input" ? node.closest("label") : node;
   const after = getComputedStyle(host, "::after");
-  return after.display === "none" ? null : after.content;
+  return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
-// Not wired yet (DF-57): r36's look and focus order, no disabled state, nothing
-// happens, and "Not available yet" only on hover or keyboard focus.
+// Unwired controls retain r36's focus order and unavailable indication. #2267
+// connects the add controls without changing their resting shape or saving a draft on cancel.
 async function assertInert(root, page) {
   const before = await root.innerHTML();
   const url = page.url();
@@ -25,7 +65,7 @@ async function assertInert(root, page) {
   assert.ok(triggers.every(([unwired, expanded]) => !unwired && expanded === "false"));
   assert.ok(inputs.length >= 2);
   assert.ok(inputs.every(input => !input.disabled));
-  const controls = await root.locator("button[data-z44-unwired], input").evaluateAll(nodes => nodes.map(node => ({
+  const controls = await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.map(node => ({
     unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
     tabIndex: node.tabIndex, type: node.getAttribute("type") })));
   assert.ok(controls.length);
@@ -35,18 +75,57 @@ async function assertInert(root, page) {
     assert.equal(control.tabIndex, 0);
   }
   await page.mouse.move(0, 0);
-  for (const control of await root.locator("button[data-z44-unwired], input").all()) assert.equal(await note(control), null, "note hidden at rest");
+  for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
-  assert.equal(await note(root.locator("[data-addsec]")), '"Not available yet"');
+  assert.equal(await note(root.locator("[data-addsec]")), null);
   await root.locator("[data-hidedone]").hover();
   assert.equal(await note(root.locator("[data-hidedone]")), '"Not available yet"');
   await page.mouse.move(0, 0);
   await root.locator("[data-addnote]").focus();
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
-  assert.equal(await note(root.locator("[data-addnotemenu]")), '"Not available yet"');
-  await root.locator("button[data-z44-unwired], input").evaluateAll(nodes => nodes.forEach(node => node.click()));
-  for (const control of await root.locator("button[data-z44-unwired], input").all()) {
+  for (const control of await root.locator("[data-addnote], [data-addnotemenu], [data-addsec], [data-secmorest], [data-secnote], [data-secclip]").all()) {
+    assert.equal(await control.getAttribute("data-z44-unwired"), null);
+    assert.equal(await control.isEnabled(), true);
+  }
+  const menuTrigger = root.locator("[data-addnotemenu]");
+  assert.equal(await note(menuTrigger), null, "wired add menu has no unavailable note");
+  await page.keyboard.press("Enter");
+  await root.locator('[data-addmenu] [data-addclip]').waitFor();
+  assert.equal(await menuTrigger.getAttribute("aria-expanded"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addclip")), true);
+  await page.keyboard.press("Escape");
+  await root.locator("[data-addmenu]").waitFor({ state: "detached" });
+  assert.equal(await menuTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
+  await root.locator("[data-addsec]").click();
+  const newTitle = root.locator("[data-secnew]");
+  await newTitle.fill("Discard section draft");
+  await newTitle.press("Escape");
+  await newTitle.waitFor({ state: "detached" });
+  for (const trigger of await root.locator("[data-secmorest]").all()) {
+    await trigger.click();
+    await root.locator("[data-secact=rename]").click();
+    const title = root.locator("[data-secren]");
+    await title.fill("Discard rename draft");
+    await title.press("Escape");
+    await title.waitFor({ state: "detached" });
+    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+  }
+  for (const control of await root.locator("[data-addnote], [data-secnote]").all()) {
+    await control.focus();
+    assert.equal(await note(control), null);
+    await page.keyboard.press("Enter");
+    const draft = root.locator("[data-z44-new-note] [data-noteedit]");
+    await draft.waitFor();
+    assert.equal(await draft.evaluate(node => node === node.ownerDocument.activeElement), true);
+    await draft.fill("Discard this synthetic draft");
+    await page.keyboard.press("Escape");
+    await draft.waitFor({ state: "detached" });
+    assert.equal(await control.evaluate(node => node === node.ownerDocument.activeElement), true);
+  }
+  await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.forEach(node => node.click()));
+  for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) {
     await control.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
@@ -58,6 +137,52 @@ async function assertInert(root, page) {
   assert.equal(await root.innerHTML(), before);
   assert.deepEqual(await state(), inputs);
   assert.equal(page.url(), url);
+}
+
+// The shared side-panel header (#1334) sits directly above the Stash body: one
+// header, titled Stash, whose Close now performs view-only navigation (#2227).
+async function assertHeader(next, viewport) {
+  const panel = next.locator("#next-side-panel");
+  assert.deepEqual(await panel.locator("[data-cmt-stash]").evaluate(body => {
+    const header = body.previousElementSibling;
+    return [header?.getAttribute("data-df-lift"), header?.getAttribute("data-df-variant"),
+      header?.querySelector("span").textContent.trim()];
+  }), ["z40-library-header", viewport, "Stash"]);
+  const close = panel.locator("[data-cmt-side-close]");
+  assert.equal(await close.count(), 1);
+  assert.equal(await close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");
+  assert.equal(await close.getAttribute("aria-disabled"), null);
+  assert.equal(await close.isDisabled(), false);
+  assert.equal(await note(close), null, "note hidden at rest");
+  await close.hover();
+  assert.equal(await note(close), null, "wired Close has no unavailable note");
+  await next.mouse.move(0, 0);
+}
+
+// Exercise Close after the existing resize and inert-control assertions, so
+// those checks still run on the actual open panel at every viewport.
+async function assertClose(next, saved) {
+  await next.locator("#next-side-panel [data-cmt-side-close]").click();
+  await next.waitForURL(url => url.searchParams.get("panel") === "closed");
+  await next.locator(selector).waitFor({ state: "detached" });
+  assert.deepEqual(await receipt(next), saved, "Close does not change the saved document");
+}
+
+async function assertLiveSize(root, next) {
+  const slider = root.locator("[data-strel]");
+  const tree = root.locator("[data-tree]");
+  assert.equal(await slider.getAttribute("data-z44-unwired"), null);
+  assert.equal(await slider.isEnabled(), true);
+  assert.equal(await slider.inputValue(), "100");
+  await slider.focus();
+  assert.equal(await note(slider), null, "live size has no unavailable note");
+  await next.keyboard.press("ArrowRight");
+  assert.equal(await slider.inputValue(), "105");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "105% of the Authoring size");
+  assert.equal(await tree.evaluate(node => Number(getComputedStyle(node).zoom)), 1.05);
+  await slider.dblclick();
+  assert.equal(await slider.inputValue(), "100");
+  assert.equal(await tree.evaluate(node => Number(getComputedStyle(node).zoom)), 1);
 }
 
 async function assertPopulated(next, saved, viewport) {
@@ -96,6 +221,19 @@ async function assertPopulated(next, saved, viewport) {
     assert.equal(item.label, entry.kind === "clip" ? "Clip: " + title(row) :
       "Note: " + row.text + (footage ? ". With footage " + footage : ""));
     assert.equal(item.checked, entry.kind === "note" && row.stashChecklist?.completed === true);
+    const disclosure = root.locator('button[data-z44-note-fold="' + entry.rowId + '"]');
+    const hasChildren = expected.some(candidate => candidate.parentRowId === entry.rowId);
+    assert.equal(await disclosure.count(), hasChildren ? 1 : 0);
+    if (hasChildren) {
+      assert.equal(await disclosure.getAttribute("data-z44-unwired"), null);
+      assert.equal(await disclosure.getAttribute("data-unavailable-control"), null);
+      assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
+      assert.equal(await disclosure.innerText(), "▾");
+      assert.match(await disclosure.getAttribute("aria-label"), /^Collapse items under /u);
+      await disclosure.focus();
+      assert.equal(await note(disclosure), null, "wired note fold has no unavailable tooltip");
+      await disclosure.evaluate(node => node.blur());
+    }
     if (row.attachedFootage?.clip) assert.ok(item.attachment.includes(footage));
     else assert.equal(item.attachment, null);
   }
@@ -111,7 +249,9 @@ async function assertPopulated(next, saved, viewport) {
   assert.equal(await root.locator("[data-hidedone]").isChecked(), false);
   assert.equal(await root.locator("[data-strel]").inputValue(), "100");
   assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-pressed"), "true");
+  await assertHeader(next, viewport);
   await assertInert(root, next);
+  await assertLiveSize(root, next);
   assert.deepEqual(await receipt(next), saved);
 }
 
@@ -121,6 +261,7 @@ export default {
     assert.equal(await next.locator(selector).count(), 0, "default Library owns the sidebar");
   },
   async afterAllViewports({ next, url, frame, saved, requests, origin }) {
+    const loads = watchLoads(next);
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -131,18 +272,22 @@ export default {
         await ready(next, frame);
         await assertPopulated(next, saved, viewport);
         const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+        await loads.finished();
         const reads = requests.length;
         await next.setViewportSize(VIEWPORTS[alternate]);
         await assertPopulated(next, saved, alternate);
         await next.setViewportSize(size);
         await assertPopulated(next, saved, viewport);
-        assert.equal(requests.length, reads, "resize and inert controls make no requests");
+        assert.equal(requests.length, reads, "resize and inert controls make no requests; extra: " +
+          JSON.stringify(requests.slice(reads).map(req => req.method + " " + new URL(req.url).pathname)));
+        await assertClose(next, saved);
       }
       await next.goto(url + "&panel=comments");
       await ready(next, frame);
       assert.equal(await next.locator(selector).count(), 0);
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
     } finally {
+      loads.stop();
       await next.goto(url);
       await ready(next, frame);
     }
@@ -159,8 +304,11 @@ export default {
       assert.equal(await root.locator("[data-breakdown]").innerText(), "Nothing in Stash");
       assert.match(await root.locator("[data-empty]").innerText(), /Stash is empty/);
       assert.equal(await root.locator("[data-sitem]").count(), 0);
+      await assertHeader(next, viewport);
       await assertInert(root, next);
+      await assertLiveSize(root, next);
       assert.deepEqual(await receipt(next), emptySaved);
+      await assertClose(next, emptySaved);
     } finally {
       await next.goto(url);
       await ready(next, frame);

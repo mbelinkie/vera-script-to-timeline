@@ -7,6 +7,7 @@ import {
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
 import { DEFAULT_HIGHLIGHT_APPEARANCE, resolveHighlightAppearance } from "@vera/contracts/highlight-appearance";
+import { TRANSITION_DEFAULT_LABELS } from "@vera/contracts/transition-menu-v2";
 import type { QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import settingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with { type: "json" };
@@ -14,7 +15,8 @@ import settingsSchema from "../../../contracts/authoring-project-settings-v1.sch
 import settingsV2Schema from "../../../contracts/authoring-project-settings-v2.schema.json" with { type: "json" };
 
 export type ErrorCode = "invalid_request" | "not_found" | "version_conflict" |
-  "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable";
+  "setting_conflict" | "idempotency_conflict" | "already_exists" | "service_unavailable" |
+  "content_mismatch" | "dictionary_limit_reached";
 
 export class ProjectDocumentError extends Error {
   override readonly name = "ProjectDocumentError";
@@ -123,6 +125,7 @@ export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSetti
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
   "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
+  "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb", "quoteTemplateProjectRevisionId", "renderPresets",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -168,6 +171,8 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   imageBackground: Object.freeze({ mode: "black" } as const),
   highlightAppearance: DEFAULT_HIGHLIGHT_APPEARANCE,
   wallOfTextCountdown: null,
+  allowJumpCuts: false,
+  rowAudioLowAttenuationDb: -15,
   framingProfile: Object.freeze({
     wide: Object.freeze({ zoomPercent: 100, centerX: 0.5, centerY: 0.5 }),
     tight: Object.freeze({ zoomPercent: 240, centerX: 0.48, centerY: 0.27 }),
@@ -175,7 +180,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
 });
 
 export type EffectiveProjectSettings = Required<Pick<V2,
-  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance">> & {
+  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance" | "allowJumpCuts" | "rowAudioLowAttenuationDb">> & {
   wallOfTextCountdown: NonNullable<V2["wallOfTextCountdown"]> | null;
   framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
 };
@@ -202,6 +207,8 @@ export function effectiveSettings(doc: ProjectSettings | null): EffectiveProject
     imageBackground: v2?.imageBackground ?? PROJECT_SETTINGS_DEFAULTS.imageBackground,
     highlightAppearance: resolveHighlightAppearance(v2?.highlightAppearance),
     wallOfTextCountdown: v2?.wallOfTextCountdown ?? null,
+    allowJumpCuts: v2?.allowJumpCuts ?? PROJECT_SETTINGS_DEFAULTS.allowJumpCuts,
+    rowAudioLowAttenuationDb: v2?.rowAudioLowAttenuationDb ?? PROJECT_SETTINGS_DEFAULTS.rowAudioLowAttenuationDb,
     framingProfile: v2?.framingProfile ?? {
       ...PROJECT_SETTINGS_DEFAULTS.framingProfile,
       ...(v2?.presenterStill ? { stillContentHash: v2.presenterStill.contentHash } : {}),
@@ -220,7 +227,8 @@ export function settingValue(doc: ProjectSettings | null, key: ProjectSettingKey
     });
   }
   if (doc.schemaVersion === "authoring-project-settings/v1") {
-    return key === "visualOnlyStillDurationMs" || key === "imageMotionDefault" || key === "hideEncodedBars"
+    return key === "visualOnlyStillDurationMs" || key === "imageMotionDefault" || key === "hideEncodedBars" ||
+      key === "quoteTemplateProjectRevisionId"
       ? structuredClone(doc[key] ?? null) : null;
   }
   return structuredClone(doc[key] ?? null);
@@ -231,8 +239,9 @@ export function sameSettingValue(a: ProjectSettings | null, b: ProjectSettings |
 }
 
 export class SettingConflictError extends ProjectDocumentError {
-  constructor(setting: ProjectSettingKey, currentValue: ProjectSettingValue, currentSettingsRevision: number) {
-    super("setting_conflict", 409, { setting, currentValue, currentSettingsRevision });
+  constructor(setting: ProjectSettingKey, currentValue: ProjectSettingValue, currentSettingsRevision: number,
+    attribution?: { currentChangedBy: string | null; currentChangedAt: string }) {
+    super("setting_conflict", 409, { setting, currentValue, currentSettingsRevision, ...attribution });
   }
 }
 
@@ -240,14 +249,20 @@ export class SettingConflictError extends ProjectDocumentError {
 export function requireJsonValue(value: unknown, ancestors = new Set<object>()): void {
   if (value === null || typeof value === "string" || typeof value === "boolean" ||
       (typeof value === "number" && Number.isFinite(value))) return;
+  const array = Array.isArray(value);
   if (typeof value !== "object" || ancestors.has(value) ||
-      Object.getPrototypeOf(value) !== Object.prototype || Array.isArray(value)) {
+      Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) {
     throw new ProjectDocumentInputError("Invalid settings JSON value.");
   }
+  const keys = Reflect.ownKeys(value).filter(key => !array || key !== "length");
+  if (array && keys.length !== value.length) {
+    throw new ProjectDocumentInputError("Invalid settings JSON array.");
+  }
   ancestors.add(value);
-  for (const key of Reflect.ownKeys(value)) {
+  for (const [index, key] of keys.entries()) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
-    if (typeof key !== "string" || !descriptor.enumerable || !Object.hasOwn(descriptor, "value")) {
+    if (typeof key !== "string" || (array && key !== String(index)) ||
+        !descriptor.enumerable || !Object.hasOwn(descriptor, "value")) {
       throw new ProjectDocumentInputError("Invalid settings JSON property.");
     }
     requireJsonValue(descriptor.value, ancestors);
@@ -255,7 +270,39 @@ export function requireJsonValue(value: unknown, ancestors = new Set<object>()):
   ancestors.delete(value);
 }
 
+export function assertTransitionDefaultsRetained(previous: ProjectSettings | null, next: ProjectSettings): void {
+  const before = previous?.schemaVersion === "authoring-project-settings/v2" ? previous.transitions : undefined;
+  const after = next.schemaVersion === "authoring-project-settings/v2" ? next.transitions : undefined;
+  if (!before) return;
+  const ids = new Set(after?.entries.map(entry => entry.id));
+  refuseMissingTransitionDefaults(before.defaults, ids);
+}
+
+function refuseMissingTransitionDefaults(defaults: NonNullable<V2["transitions"]>["defaults"], ids: ReadonlySet<string>): void {
+  const missing = (Object.keys(TRANSITION_DEFAULT_LABELS) as Array<keyof typeof defaults>)
+    .filter(key => defaults[key] !== null && !ids.has(defaults[key]));
+  if (missing.length) {
+    throw new ProjectDocumentError("version_conflict", 409, {
+      operationCode: "TRANSITION_IS_DEFAULT",
+      defaults: missing.map(key => TRANSITION_DEFAULT_LABELS[key]).join(", "),
+    });
+  }
+}
+
 function checkSettingsSemantics(settings: V2, qualify: boolean): void {
+  if (settings.transitions) {
+    const ids = new Set(settings.transitions.entries.map(entry => entry.id));
+    if (ids.size !== settings.transitions.entries.length) throw new ProjectDocumentInputError("Transition entries must be unique.");
+    refuseMissingTransitionDefaults(settings.transitions.defaults, ids);
+  }
+  if (settings.renderPresets) {
+    const { entries, defaultId } = settings.renderPresets;
+    const ids = new Set(entries.map(entry => entry.id));
+    if (ids.size !== entries.length) throw new ProjectDocumentInputError("Render preset entries must be unique.");
+    if (defaultId !== null && !ids.has(defaultId)) {
+      throw new ProjectDocumentInputError("The default render preset must be in the project list.");
+    }
+  }
   const measured = settings.narrationPace?.measured;
   if (measured && measured.wordsPerMinute !== Math.round(measured.spokenWords / (measured.durationMs / 60000))) {
     throw new ProjectDocumentInputError("Measured pace does not match the sample.");
@@ -315,6 +362,13 @@ export function checkedSettings(input: unknown, projectId: string, expectedSetti
 /** Historic reads retain structural/relational validation but not today's write qualification. */
 export function checkedStoredSettings(input: unknown, projectId: string, expectedSettingsId?: string): CheckedSettings {
   return checkSettings(input, projectId, expectedSettingsId, false);
+}
+
+/** Settings with nothing chosen: every unset key already has a default on read, so
+ * storing today's defaults here would only freeze them. */
+export function defaultSettings(projectId: string, settingsId: string): CheckedSettings {
+  const settings = { schemaVersion: "authoring-project-settings/v2", id: settingsId, projectId, version: 1 };
+  return checkedSettings({ ...settings, settingsHash: fingerprint(settings) }, projectId, settingsId);
 }
 
 /** Merge one setting into the current head; never mutate the head or the caller's value. */

@@ -26,16 +26,131 @@ async function assertCards(next, viewport, expected) {
     scriptCount: Number(node.getAttribute("data-z41-script-count")), stashCount: Number(node.getAttribute("data-z41-stash-count")),
     variant: node.getAttribute("data-df-variant"), media: node.getAttribute("data-z41-media"),
     owner: node.parentElement.getAttribute("aria-label"),
-    // Preview and the single-use jump are wired; nested actions stay inert.
-    inert: [...node.querySelectorAll("button")].every(b => !b.disabled &&
+    // DF-71: a clip with a saved range can be placed as sound only.
+    soundOnly: [...node.querySelectorAll("[data-z71-place-audio]")].map(b => [b.textContent, b.disabled]),
+    // Uses, placement and labels are wired (#2227); a preview is too, for a clip with a saved range.
+    inert: [...node.querySelectorAll("button:not([data-z71-place-audio])")].every(b => !b.disabled &&
       b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
         (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
-        (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1"))),
+        ["data-fpill", "data-fplace", "data-flabfilter", "data-flabadd", "data-flabrm"].some(name => b.hasAttribute(name)))),
     unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true]") ||
       node.querySelector("[data-ftrmark]").textContent !== "",
   })));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, media: "unavailable",
-    owner: "Project footage", inert: true, unsafe: false })));
+    owner: "Project footage", soundOnly: [["Place audio only", false]], inert: true, unsafe: false })));
+}
+async function assertLayout(next, viewport) {
+  const errors = await next.locator(selector).evaluateAll(async nodes => {
+    const failures = [];
+    // Fractional DOM geometry only, not a pixel-comparison tolerance.
+    const epsilon = 1;
+    const bounds = node => node.getBoundingClientRect();
+    const insideX = (inner, outer) => inner.left >= outer.left - epsilon && inner.right <= outer.right + epsilon;
+    const insideY = (inner, outer) => inner.top >= outer.top - epsilon && inner.bottom <= outer.bottom + epsilon;
+    const textRects = node => {
+      const walker = document.createTreeWalker(node, 4); // SHOW_TEXT
+      const rects = [];
+      while (walker.nextNode()) {
+        const text = walker.currentNode;
+        if (!text.textContent.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        for (const rect of range.getClientRects()) {
+          if (rect.width && rect.height) rects.push({ rect, parent: text.parentElement });
+        }
+      }
+      return rects;
+    };
+    function inspect(card, probe = false) {
+      const check = (ok, message) => {
+        if (!ok) failures.push(card.getAttribute("data-z41-title") + ": " + message);
+      };
+      const head = card.querySelector("[data-fhead]");
+      const title = card.querySelector("[data-ftitle]");
+      const meta = card.querySelector('[data-df-node="0.0.1.1"]');
+      const labels = card.querySelector("[data-flabs]");
+      const summary = card.querySelector("[data-ftr]");
+      const footer = card.querySelector("[data-ffoot]");
+      check(insideX(bounds(head), bounds(card)) && insideX(bounds(labels), bounds(head)),
+        "label row extends beyond header/card");
+      check(insideX(bounds(summary), bounds(card)), "summary extends beyond card");
+      check(bounds(title).bottom <= bounds(meta).top + epsilon, "date overlaps title");
+      // A logger's name can wrap the details: each further line is a whole 15px, so the cards below stay on their pixels.
+      const margins = getComputedStyle(meta), taken = bounds(meta).height + parseFloat(margins.marginTop) + parseFloat(margins.marginBottom);
+      const further = (taken - 14.85) / 15;
+      check(Math.abs(further - Math.round(further)) < 0.01, "details line leaves the cards below between pixels: " + taken);
+      check(bounds(meta).bottom <= bounds(labels).top + epsilon, "date overlaps labels");
+      check(bounds(head).bottom <= bounds(summary).top + epsilon, "summary overlaps header");
+      check(bounds(summary).bottom <= bounds(footer).top + epsilon, "summary overlaps footer");
+      for (const element of [meta, summary]) {
+        const runs = textRects(element);
+        check(runs.length > 0, "missing date/summary text geometry");
+        for (const { rect, parent } of runs) {
+          check(insideX(rect, bounds(element)) && insideY(rect, bounds(element)), "date/summary text outside its block");
+          // Ignore the scrolling list and viewport: off-screen cards are valid.
+          for (let ancestor = parent; ancestor && card.contains(ancestor); ancestor = ancestor.parentElement) {
+            const style = getComputedStyle(ancestor);
+            const outer = bounds(ancestor);
+            if (style.overflowX !== "visible") check(insideX(rect, outer), "date/summary horizontally clipped");
+            if (style.overflowY !== "visible") check(insideY(rect, outer), "date/summary vertically clipped");
+          }
+        }
+      }
+      const chips = [...labels.querySelectorAll("[data-flab]")];
+      for (const [index, chip] of chips.entries()) {
+        const filter = chip.querySelector("[data-flabfilter]");
+        const remove = chip.querySelector("[data-flabrm]");
+        const dot = chip.firstElementChild;
+        const outer = bounds(chip);
+        check(insideX(outer, bounds(labels)) && insideY(outer, bounds(labels)), "label outside row");
+        for (const part of [filter, remove, dot]) {
+          check(insideX(bounds(part), outer) && insideY(bounds(part), outer), "label control outside chip");
+        }
+        check([bounds(dot).width, bounds(dot).height].every(size => Math.abs(size - 8) <= epsilon) &&
+          [bounds(remove).width, bounds(remove).height].every(size => Math.abs(size - 18) <= epsilon),
+          "dot or remove control compressed");
+        check(bounds(dot).right <= bounds(filter).left + epsilon &&
+          bounds(filter).right <= bounds(remove).left + epsilon, "overlapping label controls");
+        const runs = textRects(filter);
+        check(runs.length > 0, "label text has no geometry");
+        for (const { rect } of runs) {
+          check(insideX(rect, bounds(filter)) && insideY(rect, outer), "label text outside chip");
+        }
+        if (runs.length === 1) check(Math.abs(outer.height - 22) <= epsilon, "one-line chip changed height");
+        if (probe && index === 0) check(runs.length === 1, "short label wrapped");
+        if (probe && index > 0) check(runs.length > 1 && outer.height > 22, "long label did not wrap/grow");
+      }
+      const add = labels.querySelector("[data-flabadd]");
+      check(insideX(bounds(add), bounds(labels)) && insideY(bounds(add), bounds(labels)), "add-label outside row");
+    }
+    for (const node of nodes) inspect(node);
+    // Exercise a long word and a multiword label on each mounted template.
+    // Use the real renderer and CSS, never a persisted catalog/seed change.
+    const { renderFootageCard, ownedLibraryCard } = await import("/next/z41-library-footage.js");
+    const seen = new Set();
+    for (const node of nodes) {
+      const template = node.getAttribute("data-df-lift");
+      if (seen.has(template)) continue;
+      seen.add(template);
+      const card = ownedLibraryCard(node);
+      const probe = renderFootageCard(document, node.getAttribute("data-df-variant"), {
+        ...card, clipId: "z41-layout-probe-" + seen.size, title: "Label wrapping probe",
+        labels: ["Tide", "A long descriptive label with several words ".repeat(4).trim(), "LongUnbrokenLabel".repeat(12)],
+      });
+      const list = node.parentElement;
+      const { scrollTop, scrollLeft } = list;
+      try {
+        list.append(probe);
+        inspect(probe, true);
+      } finally {
+        probe.remove();
+        list.scrollTop = scrollTop;
+        list.scrollLeft = scrollLeft;
+      }
+    }
+    return failures;
+  });
+  assert.deepEqual(errors, [], "Z41 date, summary and chip geometry at " + viewport);
 }
 const cardSelector = id => selector + '[data-z41-card="' + id + '"]';
 const unavailable = '"Not available yet"';
@@ -151,7 +266,8 @@ async function exerciseJump(next, expected, usage) {
     const seen = globalThis.__z41JumpEvents;
     delete globalThis.__z41JumpEvents;
     return seen;
-  }), [{ clipId: clip.id, index: 0 }]);
+  }), [{ use: { projectId: clip.projectId, clipId: clip.id,
+    version: Number(await target.getAttribute("data-z31-clip-version")), rowId: use.rowId, placementId: use.placementId, surface: "script" } }]);
   await next.waitForFunction(id => {
     const card = document.querySelector('[data-z31-footage][data-z31-clip="' + id + '"]');
     return card?.getAnimations().length === 1;
@@ -195,7 +311,7 @@ export default {
       assert.equal(c.projectId, state.projectId);
       const usage = state.usage.find(u => u.clipId === c.id && u.researchProjectId === c.projectId);
       return { id: c.id, projectId: c.projectId, version: c.version,
-        title: title(c), labels: c.tags ?? [], transcript: (c.englishText || c.selection.text).trim(),
+        title: title(c), labels: c.tags ?? [], transcript: c.englishText?.trim() || c.selection.text?.trim() || "No saved transcript",
         start: c.selection.exportStartMs, end: c.selection.exportEndMs,
         scriptCount: usage?.scriptCount ?? 0, stashCount: usage?.stashCount ?? 0 };
     });
@@ -204,6 +320,7 @@ export default {
     assert.ok(expected.some(c => c.labels.length > 1), "several labels");
     await assertCards(next, viewport, expected);
     const before = requests.length, framesBefore = frames.length, url = next.url();
+    await assertLayout(next, viewport);
     const cards = next.locator(selector);
     // Restore native scroll positions before the shared frame/region captures.
     const scrollOwners = await cards.first().evaluateHandle(node => {
@@ -251,6 +368,7 @@ export default {
     // for the actual new card mount, then verify the entire catalog as before.
     await next.locator(selector + '[data-df-variant="' + viewport + '"]').first().waitFor({ state: "attached" });
     await assertCards(next, viewport, state.expected);
+    await assertLayout(next, viewport);
   },
   async empty({ next, emptySaved }) {
     assert.equal(await next.locator(selector).count(), 0, "ambiguous catalog does not fall through to another project");

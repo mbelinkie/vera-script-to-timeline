@@ -50,6 +50,8 @@ export interface ContributionPart {
   state: PartState;
   location: ContributionLocation | null;
   interval: { startOffset: number; endOffset: number } | null;
+  /** A removed script row: the row still in the script that it stood after (null: above them all), and its turn among others there. */
+  former?: { after: string | null; order: number };
 }
 
 export interface ProjectedContributionReference extends ContributionRecord {
@@ -66,6 +68,8 @@ interface Summary {
   actorId: string;
   text: string;
   records: readonly ContributionRecord[];
+  /** Overwritten summaries only: a later edit by the reader is proven to have replaced part of this (r36 decision 71). */
+  replacedBySelf?: boolean;
 }
 
 export interface ContributionProjection {
@@ -455,6 +459,17 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   }
   const state = present && location ? "current" : current?.state === "absent" ? "overwritten" : "unknown";
   const diff = changedTokens(evidence.beforeText, evidence.afterText, evidence.rekeys);
+  if (evidence.ambiguousRekeys?.length && evidence.beforeText && evidence.afterText) {
+    const uncertain = new Set(evidence.ambiguousRekeys);
+    const values = new Set(evidence.beforeText.tokens.filter(token => uncertain.has(token.id))
+      .map(token => tokenValue(evidence.beforeText!, token)));
+    diff.pairs = diff.pairs.filter(pair => !uncertain.has(pair.old.id));
+    diff.removed = diff.removed.filter(token => !uncertain.has(token.id));
+    diff.ambiguous ??= new Set();
+    for (const token of evidence.afterText.tokens) {
+      if (values.has(tokenValue(evidence.afterText, token))) diff.ambiguous.add(token);
+    }
+  }
   const trace = traceOccurrences(lineages, JSON.stringify([target, record.sourceCursor.stream]), record,
     evidence.beforeText, evidence.afterText, diff);
   if (record.changeKind === "removed") {
@@ -556,7 +571,8 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
   const folds = new Map<string, EntityEvidence>();
   for (const original of records) {
     let record = original;
-    if (record.origin === "system" && record.evidence.kind === "entity" && record.evidence.rekeys) {
+    if (record.origin === "system" && record.evidence.kind === "entity" &&
+        (record.evidence.rekeys?.length || record.evidence.ambiguousRekeys?.length)) {
       // Process a fold in live sequence order without counting it as an edit.
       entityParts(record, undefined, lineages);
       folds.set(JSON.stringify([record.documentBasis, record.semanticId]), record.evidence);
@@ -566,9 +582,11 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
     if (record.sourceCursor.stream === "document" && record.evidence.kind === "entity" &&
         record.evidence.after?.collection === "row") {
       const fold = folds.get(JSON.stringify([record.sourceCursor.position, record.semanticId]));
-      if (fold?.rekeys && JSON.stringify(fold.beforeText) === JSON.stringify(record.evidence.beforeText) &&
+      if (fold && JSON.stringify(fold.beforeText) === JSON.stringify(record.evidence.beforeText) &&
           JSON.stringify(fold.afterText) === JSON.stringify(record.evidence.afterText)) {
-        record = { ...record, evidence: { ...record.evidence, rekeys: fold.rekeys } };
+        record = { ...record, evidence: { ...record.evidence,
+          ...(fold.rekeys !== undefined && { rekeys: fold.rekeys }),
+          ...(fold.ambiguousRekeys !== undefined && { ambiguousRekeys: fold.ambiguousRekeys }) } };
       }
     }
     let id = recordId(record);
@@ -755,6 +773,69 @@ function resolveLatest(units: Unit[]): void {
 }
 
 /**
+ * Where each removed script row stood, among the rows there now. Every record holds the row it
+ * followed at that moment, which may itself have left since. Putting rows back in reverse order,
+ * last to leave first, finds each one's neighbor in place again.
+ */
+function placeFormerRows(units: readonly Unit[], records: Iterable<ContributionRecord>,
+  current: ReadonlyMap<string, CurrentContributionTarget>): void {
+  const left: { record: ContributionRecord; previous: string | null; index: number }[] = [];
+  for (const record of records) {
+    if (record.evidence.kind !== "entity" || record.evidence.beforePrevious === undefined) continue;
+    left.push({ record, previous: record.evidence.beforePrevious, index: record.evidence.before?.index ?? 0 });
+  }
+  if (!left.length) return;
+  // Rows that left in one step go back top to bottom, each after the one before it.
+  left.sort((a, b) => streamOrder[b.record.sourceCursor.stream] - streamOrder[a.record.sourceCursor.stream] ||
+    b.record.sourceCursor.position - a.record.sourceCursor.position || a.index - b.index);
+  const gone = new Set(left.map(({ record }) => record.semanticId).filter(id => {
+    const now = current.get(targetKey("row", id));
+    return !(now?.state === "present" && now.location?.surface === "script" && now.location.parentId === null);
+  }));
+  const groups = new Map<string | null, ContributionRecord[]>();
+  const group = (after: string | null) => {
+    const found = groups.get(after) ?? [];
+    groups.set(after, found);
+    return found;
+  };
+  let waiting = left;
+  while (waiting.length) {
+    const later: typeof left = [];
+    for (const item of waiting) {
+      if (item.previous === null || !gone.has(item.previous)) { group(item.previous).unshift(item.record); continue; }
+      const home = [...groups.values()].find(list => list.some(record => record.semanticId === item.previous));
+      if (home) home.splice(home.findIndex(record => record.semanticId === item.previous) + 1, 0, item.record);
+      else later.push(item);
+    }
+    // Evidence too incomplete to place the rest: they keep only the index they had.
+    if (later.length === waiting.length) break;
+    waiting = later;
+  }
+  const places = new Map<ContributionRecord, NonNullable<ContributionPart["former"]>>();
+  for (const [after, list] of groups) list.forEach((record, order) => places.set(record, { after, order }));
+  for (const unit of units) for (const part of unit.parts) {
+    const former = part.view.part === "entity" && part.view.state === "removed" ? places.get(part.record) : undefined;
+    if (former) part.view.former = former;
+  }
+}
+
+/** Whether this record took away exactly what the part put there: its word, its field, or the whole item. */
+function undoes(record: ContributionRecord, part: WorkPart): boolean {
+  if (record.evidence.kind !== "entity" || !before(part.record, record)) return false;
+  if (record.changeKind === "removed") return true;
+  if (part.occ) {
+    const { beforeText, afterText, rekeys } = record.evidence;
+    const holds = (text: ContributionText | null) => {
+      const token = text ? tokensById(text).get(part.occ!.tokenId) : undefined;
+      return token !== undefined && tokenValue(text!, token) === part.occ!.value;
+    };
+    return holds(beforeText) && !holds(afterText) && !rekeys?.some(([id]) => id === part.occ!.tokenId);
+  }
+  return part.view.part.startsWith("field:payload.") || part.view.part === "payload" ?
+    record.evidence.fields.includes(part.view.part === "payload" ? "payload.payloadId" : part.view.part.slice(6)) : false;
+}
+
+/**
  * Consume all pages of the reader's frozen, authorized window before applying
  * presentation filters. Neither actor nor Show removed changes the boundary
  * or the global pending count. No permissions, I/O or review writes here.
@@ -791,6 +872,7 @@ export function projectContributions(request: ContributionProjectionRequest): Co
   }
   const units = collectUnits([...seen.values()].sort(compare), current);
   resolveLatest(units);
+  placeFormerRows(units, seen.values(), current);
   const pending = (record: ContributionRecord) => record.actorId !== request.selfActorId &&
     record.sourceCursor.position > position(request.reviewed, record.sourceCursor.stream);
   const inRange = (record: ContributionRecord) => {
@@ -819,6 +901,8 @@ export function projectContributions(request: ContributionProjectionRequest): Co
   const overwrittenUnits = new Set(pendingUnits.filter(unit => (!request.actorId || unit.records[0]!.actorId === request.actorId) &&
     unit.parts.some(part => part.view.state === "overwritten")));
 
+  const ownEdits = groupBy([...seen.values()].filter(record => record.actorId === request.selfActorId && record.evidence.kind === "entity"),
+    record => targetKey(record.evidence.kind === "entity" ? entityLocation(record.evidence)?.collection ?? "unknown" : "unknown", record.semanticId));
   const refs = new Map<Unit, ProjectedContributionReference>();
   for (const unit of selected) {
     const surviving = unit.parts.filter(({ view }) =>
@@ -846,7 +930,8 @@ export function projectContributions(request: ContributionProjectionRequest): Co
   const visibleReferences = page.flatMap(unit => refs.get(unit) ?? []);
   const removedSummaries = page.filter(unit => removedUnits.has(unit)).map(unit => summary(unit, "Removed contribution"));
   const overwrittenSummaries = page.filter(unit => overwrittenUnits.has(unit))
-    .map(unit => summary(unit, "A later change replaced an unreviewed contribution."));
+    .map(unit => ({ ...summary(unit, "A later change replaced an unreviewed contribution."), replacedBySelf: unit.parts.some(part =>
+      !part.historical && part.view.state === "overwritten" && (ownEdits.get(part.target) ?? []).some(record => undoes(record, part))) }));
   const uncertain = [...seen.values()].some(record => record.origin === "unknown" ||
     record.origin === "user" && record.actorId === null) ||
     units.some(unit => unit.parts.some(part => part.view.state === "unknown"));

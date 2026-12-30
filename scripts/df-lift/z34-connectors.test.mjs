@@ -4,9 +4,12 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createNarrationRow, locateWord } from "../../packages/project-service-host/browser/next/narration-region.js";
 import { mountAnnotations } from "../../packages/project-service-host/browser/next/z22-annotations.js";
+import { cssZoom } from "../../packages/project-service-host/browser/next/css-zoom.js";
 import {
-  alignOffsets, connectorTargets, cssZoom, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
+  alignOffsets, connectorTargets, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
 } from "../../packages/project-service-host/browser/next/z34-connectors.js";
+import connectorRegion from "../../packages/project-service-host/browser/next/84-z34-connectors.region.js";
+import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { connectorRow, savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
 
 // Minimal DOM for identity, placement, ownership and rollback. Real layout and
@@ -64,6 +67,7 @@ class Node {
       ...(attrs.some(attr => node.attrs.has(attr)) ? [node] : []), ...node.querySelectorAll(selector),
     ]);
   }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   getBoundingClientRect() {
     const box = this.box ?? zero;
     return { ...box, bottom: box.top + box.height, right: box.left + box.width };
@@ -91,6 +95,10 @@ function fixture({ role = "editor", trailing = "" } = {}) {
   } };
   const root = new Node("div");
   root.id = "z20-script";
+  const drawn = drawRow(saved, block, root, role);
+  return { saved, block, root, ...drawn };
+}
+function drawRow(saved, block, root = new Node("div"), role = "editor") {
   const band = new Node("div");
   for (const [k, v] of Object.entries({ "data-z20-block": block.id, "data-rowband": block.id, "data-z20-row-kind": "narration" })) band.setAttribute(k, v);
   const left = new Node("div");
@@ -104,7 +112,7 @@ function fixture({ role = "editor", trailing = "" } = {}) {
   left.append(prose);
   band.append(left, right);
   root.append(band);
-  const ranges = savedConnectors(saved);
+  const ranges = savedConnectors(saved).filter(range => range.rowId === block.id);
   const cards = ranges.map((range, i) => {
     const card = new Node("div");
     for (const [k, v] of Object.entries({ "data-slot": range.occurrenceId, "data-next-card-slot": range.occurrenceId,
@@ -113,10 +121,11 @@ function fixture({ role = "editor", trailing = "" } = {}) {
     right.append(card);
     return card;
   });
-  const annotations = mountAnnotations(root, { head: { projectId: saved.projectId, revision: 1, document: saved },
+  const annotations = mountAnnotations(root, { head: { projectId: saved.projectId, revision: 1,
+    document: { ...saved, activeDraft: { ...saved.activeDraft, blocks: [block] } } },
     commentView: null, headerContext: { role } }, "1280x800");
   for (const cap of root.querySelectorAll("[data-z22-cap]")) cap.box = { left: 20, top: 20, width: 22, height: 14 };
-  return { saved, block, root, band, left, right, prose, ranges, cards, annotations, text: prose.textContent };
+  return { band, left, right, prose, ranges, cards, annotations, text: prose.textContent };
 }
 const lanes = f => f.root.querySelectorAll("[data-z34-lane]");
 const caps = f => f.root.querySelectorAll("[data-z34-cap]");
@@ -168,7 +177,7 @@ test("the close cap follows the last word's trailing space, or draws that space 
   mounted.dispose();
   const bare = fixture();
   bare.annotations.dispose();
-  const again = mountConnectors(bare.root, bare.saved, "1280x800");
+  const again = mountConnectors(bare.root, bare.saved, "1280x800", "editor");
   const last = bare.prose.querySelectorAll("[data-w]").at(-1);
   assert.equal(last.getAttribute("data-z34-tail"), "");
   assert.equal(last.nextElementSibling, caps(bare)[1]);
@@ -341,4 +350,189 @@ test("resize retains primary and overlay lanes when their own endpoint was edite
     f.annotations.dispose();
     assert.equal(f.prose.textContent,shown);
   }
+});
+
+test("Researcher and unknown access select the read-only overlay caps", async () => {
+  const { capTemplates } = await import("../../packages/project-service-host/browser/next/z34-connectors.js");
+  for (const role of ["researcher", null, undefined, "unknown"]) {
+    assert.deepEqual(capTemplates(role), capTemplates("viewer"));
+  }
+  assert.notDeepEqual(capTemplates("editor"), capTemplates("viewer"));
+});
+
+test("#1876 every row is measured before any row is written, so rows never restyle the script one by one", () => {
+  const rows = Array.from({ length: 12 }, () => fixture());
+  const root = rows[0].root, saved = rows[0].saved;
+  const rename = (value, i) => JSON.parse(JSON.stringify(value).replaceAll(/[0-9a-f]{8}(-[0-9a-f]{4}-)/gu, String(i).padStart(8, "0") + "$1"));
+  rows.slice(1).forEach((f, i) => {
+    saved.activeDraft.blocks.push(rename(f.block, i + 1));
+  });
+  // One script of twelve rows, each drawn as the single-row fixture draws it.
+  const script = rename(saved, 0);
+  script.activeDraft.blocks = saved.activeDraft.blocks.map((block, i) => rename(block, i + 100));
+  root.querySelectorAll("[data-z20-block]").forEach(node => node.remove());
+  const cells = script.activeDraft.blocks.map(block => {
+    const one = drawRow(script, block);
+    root.append(one.band);
+    return one;
+  });
+  let dirty = false, flushes = 0;
+  const read = Node.prototype.getBoundingClientRect, insert = Node.prototype.insert, append = Node.prototype.append;
+  Node.prototype.getBoundingClientRect = function () { if (dirty) flushes++; dirty = false; return read.call(this); };
+  Node.prototype.insert = function (...args) { dirty = true; return insert.apply(this, args); };
+  Node.prototype.append = function (...args) { dirty = true; return append.apply(this, args); };
+  const create = dom.createElement;
+  dom.createElement = tag => { const node = new Node(tag); node.style = new Proxy({}, { set(o, k, v) { dirty = true; o[k] = v; return true; } }); return node; };
+  try {
+    const mounted = mountConnectors(root, script, "1280x800", "editor");
+    assert.equal(root.querySelectorAll("[data-z34-lane]").length, cells.length * 2);
+    assert.equal(flushes, 2, "one layout for the cards, one after they move");
+    mounted.dispose();
+  } finally {
+    Object.assign(Node.prototype, { getBoundingClientRect: read, insert, append });
+    dom.createElement = create;
+  }
+});
+
+test("transient cross-line cap movement reanchors existing row lanes and restores offsets without rebuilding", async () => {
+  const { refreshConnectorRow } = await import("../../packages/project-service-host/browser/next/z34-connectors.js");
+  const f = fixture();
+  const second = JSON.parse(JSON.stringify(f.block).replaceAll(/[0-9a-f]{8}(-[0-9a-f]{4}-)/gu, "deadbeef$1"));
+  f.saved.activeDraft.blocks.push(second);
+  const other = drawRow(f.saved, second);
+  f.root.append(other.band);
+  const mounted = mountConnectors(f.root, f.saved, "1280x800", "editor");
+  const cap = f.prose.querySelectorAll("[data-z22-cap]").find(node => node.getAttribute("data-z22-cap") === "start");
+  const initial = lanes(f), offsets = zones(f);
+  const lane = initial.find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
+  const initialTop = lane.style.top, initialOffsets = offsets.map(node => node.style.height);
+  // Model the actual flow contribution of existing alignment spacers in this fake DOM.
+  for (const card of f.cards) {
+    const natural = card.box.top;
+    card.getBoundingClientRect = () => {
+      const shift = f.right.children.slice(0, f.right.children.indexOf(card))
+        .filter(node => node.hasAttribute("data-z34-offset")).reduce((sum, node) => sum + parseInt(node.style.height, 10), 0);
+      return { ...card.box, top: natural + shift, bottom: natural + shift + card.box.height };
+    };
+  }
+  const otherRect = other.right.getBoundingClientRect;
+  other.right.getBoundingClientRect = () => { throw Error("unrelated row measured during drag"); };
+  cap.box.top = 100;
+  refreshConnectorRow(f.root, f.block.id);
+  assert.equal(lane.style.top, "103px");
+  assert.equal(offsets[0].style.height, "46px");
+  assert.ok(lanes(f).every((node, i) => node === initial[i]));
+  assert.ok(zones(f).every((node, i) => node === offsets[i]));
+  cap.box.top = 20;
+  refreshConnectorRow(f.root, f.block.id);
+  assert.equal(lane.style.top, initialTop);
+  assert.deepEqual(offsets.map(node => node.style.height), initialOffsets);
+  other.right.getBoundingClientRect = otherRect;
+  mounted.resize("1024x768");
+  const resized = lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
+  cap.box.top = 80;
+  refreshConnectorRow(f.root, f.block.id);
+  assert.equal(resized.style.top, "83px");
+  mounted.dispose();
+  refreshConnectorRow(f.root, f.block.id);
+  assert.equal(lanes(f).length, 0);
+});
+
+test("Sorting inspection only annotates and connects its exact read-only row", () => {
+  const f = fixture({ role: "viewer" });
+  f.annotations.dispose();
+  f.root.removeAttribute("id");
+  f.root.setAttribute("data-z56-detail", f.block.id);
+  // A second real narration row has no mounted prose in the inspection.
+  const other = { ...structuredClone(f.block), id: "other-row", primaryVisualSequence: { slots: [] }, overlayEvents: [] };
+  f.saved.activeDraft.blocks.push(other);
+  const receipt = { head: { document: f.saved }, headerContext: { role: "viewer" } };
+  const options = { inspectionRowId: f.block.id };
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800"), /saved prose mismatch/);
+  assert.throws(() => mountAnnotations(f.root, { ...receipt, headerContext: { role: "editor" } }, "1280x800", options),
+    /Invalid inspection annotation root/);
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", { inspectionRowId: other.id }),
+    /Invalid inspection annotation root/);
+  // Independently corrupt each identity boundary while leaving the other correct.
+  f.root.setAttribute("data-z56-detail", other.id);
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", options), /Invalid inspection annotation root/);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "viewer", options), /Invalid or populated/);
+  f.root.setAttribute("data-z56-detail", f.block.id);
+  f.root.firstElementChild.setAttribute("data-z20-block", other.id);
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", options), /Invalid inspection annotation root/);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "viewer", options), /Invalid or populated/);
+  f.root.firstElementChild.setAttribute("data-z20-block", f.block.id);
+  const annotations = mountAnnotations(f.root, receipt, "1280x800", options);
+  for (const cap of f.root.querySelectorAll("[data-z22-cap]")) cap.box = { left: 20, top: 20, width: 22, height: 14 };
+  assert.equal(f.prose.textContent, f.text);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "editor", options), /Invalid or populated/);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "viewer", { inspectionRowId: other.id }),
+    /Invalid or populated/);
+  const connectors = mountConnectors(f.root, f.saved, "1280x800", "viewer", options);
+  assert.ok(lanes(f).length > 0);
+  assert.ok(caps(f).every(cap => cap.getAttribute("data-df-lift").endsWith("-role-viewer")));
+  connectors.dispose();
+  annotations.dispose();
+  assert.equal(lanes(f).length, 0);
+  assert.equal(f.prose.textContent, f.text);
+});
+
+test("view size changes coalesce connector geometry refresh and disposal cancels it", async () => {
+  const f = fixture(), preferences = createViewPreferences();
+  const frames = new Map(), listeners = new Map(), slots = new Map(), cleanup = [];
+  let serial = 0;
+  const view = {
+    requestAnimationFrame(fn) { frames.set(++serial, fn); return serial; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name, fn) {
+      assert.equal(listeners.get(name), fn);
+      listeners.delete(name);
+    },
+  };
+  const flush = () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const fn of pending) fn();
+  };
+  connectorRegion.mount({
+    document: { defaultView: view, fonts: { ready: Promise.resolve() } },
+    savedProject: { head: { document: f.saved }, headerContext: { role: "editor" } },
+    requireSlot: name => { assert.equal(name, "z20Root"); return f.root; },
+    viewport: () => "1280x800",
+    defer: fn => cleanup.push(fn),
+    onResize() {},
+    viewPreferences: preferences,
+    slots,
+  });
+  await Promise.resolve();
+  assert.equal(frames.size, 1);
+  flush();
+  // A card that grew without a redraw (#2461) asks for the same measurement.
+  slots.get("measureConnectors")();
+  assert.equal(frames.size, 1);
+  flush();
+  const lane = () => lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
+  const initial = lane().style.top;
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side"), false);
+  f.right.box.width = 318;
+  const cap = f.prose.querySelectorAll("[data-z22-cap]")[0];
+  cap.box.top = 100;
+  preferences.set("size", 80);
+  preferences.set("size", 150);
+  preferences.set("thumbs", 0);
+  assert.equal(frames.size, 1);
+  assert.equal(lane().style.top, initial);
+  flush();
+  assert.equal(lane().style.top, "103px");
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side"), true);
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side-cutaway"), true);
+  preferences.set("size", 100);
+  assert.equal(frames.size, 1);
+  while (cleanup.length) cleanup.pop()();
+  assert.equal(frames.size, 0);
+  preferences.set("size", 125);
+  assert.equal(frames.size, 0);
+  assert.equal(lanes(f).length, 0);
+  assert.equal(listeners.size, 0);
 });

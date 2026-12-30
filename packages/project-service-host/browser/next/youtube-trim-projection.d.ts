@@ -9,6 +9,7 @@ export function proposedInterval(saved: TrimInterval | null, command: TrimRangeC
 export function proposedUse(base: Pick<ResearchPresentationTimeBase, "playerRange" | "duration">,
   saved: TrimInterval, proposed: TrimInterval | null, footage: SourceRange | null): SourceRange | null;
 export function normalizedSupport(start: number, end: number, use: SourceRange): TrimState & { visibleSeconds?: number };
+export function transitionTrimStatus(from: SourceRange, to: SourceRange, use: SourceRange): "active" | "inactive";
 export function trimItems(input: EvaluationInput, use: SourceRange): TrimItem[];
 export function trimSnapshot(projection: YouTubePresentationProjection | null, saved?: TrimInterval | null): TrimItem[] | null;
 export function previewTrim(projection: YouTubePresentationProjection | null, saved: TrimInterval, command: TrimRangeCommand): TrimComparison | null;

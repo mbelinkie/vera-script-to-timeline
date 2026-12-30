@@ -1,3 +1,5 @@
+import { isAuthoringReadOnly } from "./authoring-role.js";
+import { cssZoom } from "./css-zoom.js";
 import { wordElement } from "./narration-region.js";
 import { fullCardTarget, insertRightChrome } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
@@ -10,7 +12,7 @@ import * as close from "./z34-overlay-close-default.generated.js";
 import * as viewerOpen from "./z34-overlay-open-role-viewer.generated.js";
 import * as viewerClose from "./z34-overlay-close-role-viewer.generated.js";
 
-export const capTemplates = role => role === "viewer" ? [viewerOpen, viewerClose] : [open, close];
+export const capTemplates = role => isAuthoringReadOnly(role) ? [viewerOpen, viewerClose] : [open, close];
 const exact = (nodes, attr, value) => {
   const matches = [...nodes].filter(node => node.getAttribute(attr) === value);
   return matches.length === 1 ? matches[0] : null;
@@ -194,22 +196,61 @@ function paint(node, g) {
   px(port, { left: g.track, top: g.nudge + 8 + g.elbow, width: Math.max(0, g.dot + 7 - g.track) });
   px(dot, { left: g.dot, top: g.nudge + 5 + g.elbow });
 }
-// r36 text-small zooms the script (k = 0.8). offsetWidth is a whole number, so
-// the ratio alone would skew every rounding; Chromium reports the zoom itself.
-export const cssZoom = (element, box) => typeof element.currentCSSZoom === "number" && element.currentCSSZoom > 0
-  ? element.currentCSSZoom : Math.round(box.width / element.offsetWidth * 100) / 100;
 const usable = box => [box.top, box.left, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0;
 
-export function mountConnectors(root, saved, viewport, role) {
-  if (root.id !== "z20-script" || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-offset]").length) {
+// Z52 can move a cap while the saved document and mounted cards stay intact.
+// Refresh just that row's geometry; never remount or resolve saved words again.
+const mountedRows = new WeakMap();
+export function refreshConnectorRow(root, rowId) {
+  mountedRows.get(root)?.(rowId);
+}
+
+function measureOffsets(items, scale) {
+  let shift = 0;
+  return alignOffsets(items.map(item => {
+    const slot = item.slot.getBoundingClientRect(), card = item.card.getBoundingClientRect();
+    // Remove the flow contribution of this and all preceding spacers to
+    // recover the natural slot position without resetting the live DOM.
+    shift += item.offset * scale;
+    return { top: slot.top - shift, height: card.bottom - slot.top, capTop: item.cap.getBoundingClientRect().top,
+      transition: item.range.transition };
+  }), scale);
+}
+function applyOffsets(items, offsets, initialize = false) {
+  items.forEach((item, i) => {
+    if (initialize || item.offset !== offsets[i]) item.spacer.style.height = offsets[i] + "px";
+    item.offset = offsets[i];
+  });
+}
+function measureLanes(right, scale, items) {
+  const box = right.getBoundingClientRect();
+  const entries = items.flatMap(item => {
+    const card = item.card.getBoundingClientRect(), cap = item.cap.getBoundingClientRect();
+    if (!usable(card) || !Number.isFinite(cap.top)) return [];
+    const pin = pinInputs({ capTop: cap.top, slotTop: item.slot.getBoundingClientRect().top, cardLeft: card.left, cell: box, scale });
+    return pin.edge < 25 ? [] : [{ range: item.range, ordinal: item.range.ordinal, offset: item.offset, ...pin }];
+  });
+  return entries.length ? laneGeometry(entries, Math.round(box.height / scale)) : [];
+}
+
+export function mountConnectors(root, saved, viewport, role, { inspectionRowId } = {}) {
+  const validRoot = inspectionRowId === undefined ? root.id === "z20-script" :
+    isAuthoringReadOnly(role) && root.getAttribute("data-z56-detail") === inspectionRowId &&
+    root.children.length === 1 && root.firstElementChild.getAttribute("data-z20-block") === inspectionRowId;
+  if (!validRoot || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-offset]").length) {
     throw Error("Invalid or populated Z34 root");
   }
-  const ranges = savedConnectors(saved);
+  const ranges = savedConnectors(saved).filter(range => inspectionRowId === undefined || range.rowId === inspectionRowId);
   const names = new Map(z20Blocks(saved).filter(item => item.kind === "row").map(item => [item.id, item.name]));
   const caps = placeCaps(root, ranges, capTemplates(role), names, viewport);
   const owned = [];
-  const clear = () => { for (const node of owned.splice(0)) node.remove(); };
+  const rowsById = new Map();
+  const clear = () => {
+    rowsById.clear();
+    for (const node of owned.splice(0)) node.remove();
+  };
   const dispose = () => {
+    mountedRows.delete(root);
     clear();
     while (caps.undo.length) caps.undo.pop()();
     caps.owned.length = 0;
@@ -229,32 +270,32 @@ export function mountConnectors(root, saved, viewport, role) {
       slot.before(spacer);
       owned.push(spacer);
       if (!rows.has(targets.right)) rows.set(targets.right, []);
-      rows.get(targets.right).push({ range, card: targets.card, slot, spacer, cap: targets.anchor });
+      rows.get(targets.right).push({ range, card: targets.card, slot, spacer, cap: targets.anchor, offset: 0 });
     }
+    // Measure every row, then write every row, then measure again: a write
+    // between two rows' reads restyles the whole script once per row (#1876).
+    // A row's numbers are all relative to its own cell, so rows are independent.
+    const measured = [];
     for (const [right, found] of rows) {
       const cell = right.getBoundingClientRect();
       if (!usable(cell) || !(right.offsetWidth > 0)) continue;
       const scale = cssZoom(right, cell);
       const order = [...right.children];
       const items = found.sort((a, b) => order.indexOf(a.card) - order.indexOf(b.card));
-      const offsets = alignOffsets(items.map(item => {
-        const slot = item.slot.getBoundingClientRect(), card = item.card.getBoundingClientRect();
-        return { top: slot.top, height: card.bottom - slot.top, capTop: item.cap.getBoundingClientRect().top,
-          transition: item.range.transition };
-      }), scale);
-      items.forEach((item, i) => { item.spacer.style.height = offsets[i] + "px"; });
-      const box = right.getBoundingClientRect();
-      const entries = items.flatMap((item, i) => {
-        const card = item.card.getBoundingClientRect(), cap = item.cap.getBoundingClientRect();
-        if (!usable(card) || !Number.isFinite(cap.top)) return [];
-        const pin = pinInputs({ capTop: cap.top, slotTop: item.slot.getBoundingClientRect().top, cardLeft: card.left, cell: box, scale });
-        return pin.edge < 25 ? [] : [{ range: item.range, ordinal: item.range.ordinal, offset: offsets[i], ...pin }];
-      });
-      if (!entries.length) continue;
-      for (const g of laneGeometry(entries, Math.round(box.height / scale))) {
+      const offsets = measureOffsets(items, scale);
+      measured.push({ right, scale, items, offsets });
+    }
+    for (const { items, offsets } of measured) applyOffsets(items, offsets, true);
+    const lanes = measured.map(({ right, scale, items }) =>
+      ({ right, items, geometry: measureLanes(right, scale, items) }));
+    for (const { right, items, geometry } of lanes) {
+      const nodes = new Map();
+      rowsById.set(items[0].range.rowId, { right, items, nodes });
+      for (const g of geometry) {
         const node = makeLane(root.ownerDocument, g.range, size);
         paint(node, g);
         owned.push(node);
+        nodes.set(g.range.occurrenceId, node);
         // A settled or resized row may already have its Z35 add-visual zone.
         // Keep that flow element last; lanes are absolute-positioned siblings.
         insertRightChrome(right, node);
@@ -263,6 +304,19 @@ export function mountConnectors(root, saved, viewport, role) {
   }
   try {
     render(viewport);
+    mountedRows.set(root, rowId => {
+      const row = rowsById.get(rowId);
+      if (!row?.nodes.size) return;
+      const { right, items, nodes } = row;
+      const cell = right.getBoundingClientRect();
+      if (!usable(cell) || !(right.offsetWidth > 0)) return;
+      const scale = cssZoom(right, cell);
+      applyOffsets(items, measureOffsets(items, scale));
+      for (const g of measureLanes(right, scale, items)) {
+        const node = nodes.get(g.range.occurrenceId);
+        if (node) paint(node, g);
+      }
+    });
   } catch (error) {
     dispose();
     throw error;

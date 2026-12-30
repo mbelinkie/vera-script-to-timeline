@@ -29,8 +29,9 @@ test("Wide and Tight are locked; the Viewer pair stays pending (#1346)", () => {
 });
 
 test("wide-card-subpixel: pixels only, one entry per size, linked to the Producer's yes", () => {
-  assert.deepEqual(z30.map((exception) => exception.id), ["z30-wide-card-subpixel-1280", "z30-wide-card-subpixel-1024"]);
-  for (const exception of z30) {
+  const subpixel = z30.filter((exception) => !exception.id.includes("-action-name-"));
+  assert.deepEqual(subpixel.map((exception) => exception.id), ["z30-wide-card-subpixel-1280", "z30-wide-card-subpixel-1024"]);
+  for (const exception of subpixel) {
     assert.equal(exception.region, WIDE);
     assert.deepEqual(exception.approval, { by: "Producer", link: APPROVAL });
     assert.equal(exception.structure, undefined, "no structure is ignored: the card's elements match");
@@ -39,5 +40,20 @@ test("wide-card-subpixel: pixels only, one entry per size, linked to the Produce
     const area = exception.pixels.rectangles.reduce((sum, r) => sum + r.width * r.height, 0);
     assert.ok(area * 100 < width * height * 6, "masks stay under 6% of the card");
     for (const r of exception.pixels.rectangles) assert.ok(r.x + r.width <= width && r.y + r.height <= height);
+  }
+});
+
+// #1173: the ⋯ names the three actions its menu has. Approved for one property of the two
+// locked cards at both sizes and nothing else, so any wider entry fails here.
+test("action-name: exactly four entries, one label property, no pixels, linked to the Producer's yes", () => {
+  const named = z30.filter((exception) => exception.id.includes("-action-name-"));
+  assert.deepEqual(named.map(({ id, region, viewport }) => [id, region, viewport]), ["wide", "tight"].flatMap((framing) =>
+    ["1280x800", "1024x768"].map((viewport) =>
+      [`z30-oc-${framing}-action-name-${viewport}`, `s03.dfz-z30-oc-${framing}.default`, viewport])));
+  for (const exception of named) {
+    assert.deepEqual(exception.structure, { ignoreProperties: ["div>div:0>button:2 aria.aria-label"] });
+    assert.equal(exception.pixels, undefined, "every pixel is still compared");
+    assert.deepEqual(exception.approval, { by: "Producer",
+      link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912" });
   }
 });

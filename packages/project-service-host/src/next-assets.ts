@@ -12,8 +12,11 @@ const types = new Map([
   ["css", "text/css; charset=utf-8"],
 ]);
 const headers = {
-  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
-    "media-src blob:; img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; connect-src 'self'; " +
+    // Like classic, the Stash Clip player can embed only YouTube's privacy-enhanced player.
+    "frame-src https://www.youtube-nocookie.com; " +
+    // 'self': the script preview's clips play straight from this host, a range at a time (#1921).
+    "media-src 'self' blob:; img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "Cross-Origin-Resource-Policy": "same-origin",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
@@ -34,11 +37,18 @@ async function regionIndex(directory: URL): Promise<string> {
   ].join("\n");
 }
 
+/** `/?project=<id>`: the normal address of a script in the rebuilt editor. */
+export function isProjectEntry({ pathname, searchParams }: URL): boolean {
+  return pathname === "/" &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(searchParams.get("project") ?? "");
+}
+
 /** Only public next assets. A single literal basename permits future drafts without host changes. */
 export async function serveNextAsset(request: Request, directory = nextDirectory,
   getInterFace = loadInterFace): Promise<Response | undefined> {
-  const { pathname } = new URL(request.url);
-  if (pathname !== "/next" && !pathname.startsWith("/next/")) return undefined;
+  const url = new URL(request.url), { pathname } = url;
+  const projectEntry = isProjectEntry(url);
+  if (!projectEntry && pathname !== "/next" && !pathname.startsWith("/next/")) return undefined;
   const notFound = () => new Response(null, { status: 404, headers });
   if (request.method !== "GET") return notFound();
   if (pathname === "/next") {
@@ -52,7 +62,7 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
       return new Response(await getInterFace(face.index), { headers: { ...headers, "Content-Type": "font/ttf" } });
     }
     const match = /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$/u.exec(pathname);
-    if (pathname !== "/next/" && !match) return notFound();
+    if (!projectEntry && pathname !== "/next/" && !match) return notFound();
     const name = match?.[1] ?? "index.html";
     const mime = match ? types.get(match[2]!)! : "text/html; charset=utf-8";
     // A symlink is not a draft asset, even when it targets another public file.

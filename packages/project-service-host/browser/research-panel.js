@@ -1,6 +1,6 @@
 import { lowerThirdTitle } from "./lower-third.js";
 import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.js";
-import { audioRoleLabel, filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
+import { filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
 import { normalizeResearchStillPage } from "./research-still-panel.js";
 import { mountFootagePlayer, mountVerifiedFootagePlayer } from "./footage-player.js";
 
@@ -218,10 +218,10 @@ export function researchAudioUsage(model, audio) {
   });
 }
 
-const audioStatus = (item) => ({ candidate: "Available", unassigned: "Role unassigned",
+const audioStatus = (item) => ({ candidate: "Available", unassigned: "Available",
   relink_required: "Relink required", unavailable: "Unavailable" }[item.status] ?? "Unavailable");
 const audioRange = (item) => `${(item.startMs / 1000).toFixed(3)}s – ${(item.endMs / 1000).toFixed(3)}s`;
-const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(item)} · ${audioStatus(item)}`;
+const audioDetails = (item) => `Audio · ${audioRange(item)} · ${audioStatus(item)}`;
 
 /** Sidebar & quick picker share one authorized catalog and one cancellation path. */
 export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
@@ -633,20 +633,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
       audioOnly.dataset.clipAudioPlace = clip.id;
       audioOnly.disabled = committing;
       audioOnly.setAttribute("aria-label", "Place audio only: " + titleText);
-      audioOnly.addEventListener("click", () => {
-        if (committing) return;
-        try {
-          const placement = typeof selection?.placement === "function"
-            ? selection.placement(getDocument()) : selection?.placement;
-          if (selection && placement?.kind !== "selected_words") {
-            onStatus("Select spoken words, then open Library from the selection to use clip audio.");
-            return;
-          }
-          void commitAudio(clip, selection?.placement ?? (audioTarget?.pointOnly ? null : audioTarget));
-        } catch {
-          onStatus("The selected words changed. Choose the words again.");
-        }
-      });
+      audioOnly.addEventListener("click", () => void commitAudio(clip));
       card.append(audioOnly);
       if (stashClipAudio) {
         const stash = make(doc, "button", "footage-item__preview", "Add audio only to Stash");
@@ -664,19 +651,31 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
     }
     results.append(card);
   };
-  const commitAudio = async (clip, placement) => {
+  const commitAudio = async (clip) => {
     if (committing) return;
     committing = true;
     const started = generation;
+    const researchProjectId = projects.value;
+    const timelineProjectId = getDocument()?.projectId;
+    const isCurrent = () => visible && generation === started && projects.value === researchProjectId &&
+      getDocument()?.projectId === timelineProjectId;
     render();
     try {
-      const result = await insertAudio(clip, placement);
-      if (generation === started) {
+      const result = await insertAudio(clip);
+      if (!isCurrent()) return;
+      if (result.ok) {
         close();
-        if (result.ok) onStatus("Logged clip audio added without picture.");
+        onStatus("Logged clip audio added without picture.");
+      } else {
+        onStatus({
+          cancelled: "Logged clip audio placement cancelled.",
+          denied: "Permission to acquire logged clip audio was denied.",
+          "stale-selection": "The selected words changed. Choose the words again.",
+          "unavailable-audio": result.detail || "Logged clip audio is unavailable.",
+        }[result.reason] ?? "Logged clip audio could not be added.");
       }
     } catch {
-      onStatus("Logged clip audio is unavailable or the script changed.");
+      if (isCurrent()) onStatus("Logged clip audio could not be added.");
     } finally {
       committing = false;
       render();
@@ -932,7 +931,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
       audioExcerpt.textContent = current.speechExcerpt ?? "";
       audioAction.textContent = current.status === "relink_required" ? "Relink the original in Research before use."
         : current.status === "unavailable" ? "This selection cannot currently be used."
-        : current.status === "unassigned" ? "Choose a role for this use only." : "Place on current spoken words.";
+        : "Place on current spoken words.";
       if (insertKeptAudio && ["candidate", "unassigned"].includes(current.status)) {
         const action = make(doc, "button", "footage-item__preview", "Place audio");
         action.type = "button";
@@ -1455,7 +1454,8 @@ function occurrenceFor(model, rowId, placementId) {
   if (row?.type === "visual_only") {
     if (row.id === placementId) return { snapshot: row.researchClip, owner: row };
     const visual = row.additionalVisuals?.find(item => item.payload.payloadId === placementId);
-    return visual && { snapshot: visual.researchClip };
+    return visual && { snapshot: visual.researchClip, owner: visual,
+      selector: { additionalPayloadId: visual.payload.payloadId }, playbackOnly: true };
   }
   if (row?.type !== "narration") return null;
   const slots = row.primaryVisualSequence?.slots ?? [];
@@ -1706,7 +1706,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   const whole = () => interval?.start === interval?.min && interval?.end === interval?.max;
   const ready = () => Boolean(descriptor?.bound && interval && basis && !pending);
-  const trimReady = () => ready() && (!canTrim || canTrim(basis));
+  const trimReady = () => ready() && !occurrence?.playbackOnly && (!canTrim || canTrim(basis));
   const overlapsRange = (entry, start, end) => entry.startFrame < end && entry.endFrame > start;
   const overlapsSaved = entry => overlapsRange(entry, interval.start, interval.end);
   function writeCardTiming(card, timing, bounds) {
@@ -1852,8 +1852,9 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       `Frames ${interval.start}–${interval.end} (end exclusive) · Logged ${interval.min}–${interval.max}` :
       "This occurrence has no saved frame range.";
     controls.hidden = !openTrim || !interval;
-    toggle.disabled = !interval;
-    bindButton.hidden = !currentOwner || Boolean(interval) ||
+    toggle.hidden = !!occurrence.playbackOnly;
+    toggle.disabled = !interval || !!occurrence.playbackOnly;
+    bindButton.hidden = !!occurrence.playbackOnly || !currentOwner || Boolean(interval) ||
       !(descriptor?.bindable || lookupError?.body?.bindable);
     bindButton.disabled = pending || !basis;
     inputIn.disabled = inputOut.disabled = !editable;
@@ -1895,7 +1896,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     const nextBasis = getBasis();
     if (current !== model || basis?.revision !== nextBasis?.revision || basis?.digest !== nextBasis?.digest) {
       const nextOccurrence = occurrenceFor(current, selected.rowId, selected.placementId);
-      if (!nextOccurrence?.snapshot) { close(false); return; }
+      if (!nextOccurrence?.snapshot || nextOccurrence.snapshot.transcriptEvidence === "none") { close(false); return; }
       model = current;
       occurrence = nextOccurrence;
       interval = boundInterval(occurrence.owner);
@@ -1919,8 +1920,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     close(false);
     const current = getDocument();
     occurrence = occurrenceFor(current, rowId, placementId);
-    if (!occurrence?.snapshot) return;
-    openTrim = trim;
+    if (!occurrence?.snapshot || occurrence.snapshot.transcriptEvidence === "none") return;
+    openTrim = trim && !occurrence.playbackOnly;
     selected = { rowId, placementId };
     root.hidden = false;
     toggle.setAttribute("aria-expanded", String(openTrim));
@@ -1983,6 +1984,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     }
   });
   toggle.addEventListener("click", () => {
+    if (occurrence?.playbackOnly) return;
     openTrim = !openTrim;
     gesture = null;
     wordDrag = wordKeyProposal = null;
@@ -2000,7 +2002,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   });
 
   bindButton.addEventListener("click", async () => {
-    if (!basis || pending || !owner()) return;
+    if (!basis || pending || !owner() || occurrence?.playbackOnly) return;
     const target = selected;
     pending = true;
     feedback.textContent = "Binding verified footage…";

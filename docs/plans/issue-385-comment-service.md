@@ -47,6 +47,11 @@ derives `createCommentStateV2` from the current checked document. The state
 size is capped at 8 MiB in SQL. Phase 2 additionally caps history growth
 (at most 5,000 operations) before insert/update; refuse, never truncate.
 
+Update (#2033): at either limit the service now folds the script copies of older
+document edits out of `state_json` before refusing. Each is already an immutable
+`stt_document_revisions` row. Every comment operation, its revision and its
+receipt digest are kept (`authoring-comments/v2`); the limits are unchanged.
+
 `stt_comment_events` is immutable history **of client comments only**, keyed
 by `(project_id, comment_revision)`; `(project_id,actor_id,client_mutation_id)`
 is also unique. Each event records the expected and resulting comment CAS

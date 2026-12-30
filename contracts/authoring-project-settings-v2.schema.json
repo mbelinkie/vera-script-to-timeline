@@ -42,6 +42,16 @@
       "type": "boolean",
       "description": "Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off."
     },
+    "allowJumpCuts": {
+      "type": "boolean",
+      "description": "Do not flag or suggest against jump cuts between on-camera takes; absent means jump cuts are not allowed. Every join is still reported."
+    },
+    "rowAudioLowAttenuationDb": {
+      "type": "number",
+      "minimum": -60,
+      "maximum": 0,
+      "description": "Relative Low audio cue attenuation in dB; absent means -15 dB."
+    },
     "narrationPace": {
       "$ref": "#/$defs/SettingsNarrationPaceV2"
     },
@@ -83,12 +93,97 @@
         }
       }
     },
+    "transitions": {
+      "$ref": "#/$defs/ProjectTransitionsV2"
+    },
+    "renderPresets": {
+      "$ref": "#/$defs/ProjectRenderPresetsV2",
+      "description": "Project list of tested Resolve MP4 presets. Absent means an empty list."
+    },
     "wallOfTextCountdown": {
       "$ref": "#/$defs/WallOfTextCountdownV2",
       "description": "Immutable project-owned PNG sequence; absent means no countdown."
     }
   },
   "$defs": {
+    "ProjectRenderPresetsV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries", "defaultId"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ProjectRenderPresetV2" }
+        },
+        "defaultId": {
+          "description": "ID of one of the saved entries, or null when no default is set.",
+          "anyOf": [
+            { "$ref": "#/$defs/ProjectRenderPresetId" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "ProjectRenderPresetV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "fingerprint"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ProjectRenderPresetId" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fingerprint": { "$ref": "#/$defs/ContentHash" }
+      }
+    },
+    "ProjectRenderPresetId": {
+      "type": "string",
+      "pattern": "^resolve/render-preset/[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 100
+    },
+    "ProjectTransitionsV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries", "defaults"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "startingDurationFrames"],
+            "properties": {
+              "id": { "$ref": "#/$defs/ProjectTransitionId" },
+              "startingDurationFrames": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 9007199254740991,
+                "multipleOf": 2
+              }
+            }
+          }
+        },
+        "defaults": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["presenterToBroll", "brollToPresenter", "brollToBroll"],
+          "properties": {
+            "presenterToBroll": { "$ref": "#/$defs/ProjectTransitionDefault" },
+            "brollToPresenter": { "$ref": "#/$defs/ProjectTransitionDefault" },
+            "brollToBroll": { "$ref": "#/$defs/ProjectTransitionDefault" }
+          }
+        }
+      }
+    },
+    "ProjectTransitionId": {
+      "type": "string",
+      "pattern": "^resolve/(native/simple|fusion/transition)/[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 256
+    },
+    "ProjectTransitionDefault": {
+      "anyOf": [
+        { "$ref": "#/$defs/ProjectTransitionId" },
+        { "type": "null" }
+      ]
+    },
     "EntityId": {
       "type": "string",
       "format": "uuid"

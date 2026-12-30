@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { URL } from "node:url";
 import { z32Rows, z32Kind, z32CardData, sameOriginImageURL } from "../../packages/project-service-host/browser/next/z32-card-model.js";
 
 const visual = (id, pictureKind, source, extra = {}) =>
@@ -81,9 +82,21 @@ test("standalone base and additions use payload identity and actual saved hold, 
       { payload: still("p3"), visualOnlyTiming: { kind: "visual_only", placementDuration: { numerator: 5, denominator: 2 } } },
       { payload: still("p4"), visualOnlyTiming: { kind: "visual_only", matchAudioDuration: { cueId: "c" }, durationOverrideMs: 3000 } },
       { payload: still("p5"), visualOnlyTiming: { kind: "visual_only" } },
+      { payload: still("p6"), visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: 0, durationFrames: 5 } } },
     ] }));
   assert.deepEqual(result[0].cards.map(c => [c.occurrenceId, c.ordinal, c.holdSeconds, c.placement]),
-    [["p1", 0, "1.25", "standalone"], ["p3", 2, "2.5", "standalone"], ["p4", 3, null, "standalone"], ["p5", 4, null, "standalone"]]);
+    [["p1", 0, "1.25", "standalone"], ["p3", 2, "2.5", "standalone"], ["p4", 3, null, "standalone"], ["p5", 4, null, "standalone"], ["p6", 5, null, "standalone"]]);
+  assert.deepEqual(result[0].cards.map(c => c.canEditHold), [true, true, false, true, false]);
+});
+
+test("a saved Wall of Text card retains its exact copy and hold", () => {
+  for (const text of ["", "First paragraph.\n\nSecond paragraph. "]) {
+    const [row] = z32Rows(doc({ type: "visual_only", id: "wall",
+      payload: visual("copy", "wall_of_text", { kind: "wall_of_text", text }),
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } }));
+    assert.deepEqual(row.cards.map(({ kind, copy, holdSeconds }) => [kind, copy, holdSeconds]),
+      [["wall-of-text", text, "4"]]);
+  }
 });
 
 test("rejects duplicate identities including sibling return collisions and missing owned payload IDs", () => {
@@ -140,4 +153,36 @@ test("r36's label inputs: row name from its words, spoken words, swappable slots
   // A cutaway and the visual it cuts away from never swap.
   assert.deepEqual(c.cards.map(x => [x.occurrenceId, x.swappable]), [["cut-parent", false], ["cut", false], ["free", false]]);
   assert.deepEqual(v.cards.map(x => [x.rowWords, x.swappable]), [[false, true], [false, true]]);
+});
+
+// Approved on #138, 2026-12-22. A captured page picture is saved only as ids, so it still has no name.
+test("a web capture saved by its address is named by it", () => {
+  const named = url => z32CardData(visual("w", "capture", { kind: "url", url })).detail;
+  assert.equal(named("https://www.example.org/status/today/"), "example.org/status/today");
+  assert.equal(named("https://example.org/watch?v=abc#top"), "example.org/watch?v=abc");
+  assert.equal(named("https://example.org/"), "example.org");
+  assert.equal(named("not an address"), null);
+  assert.equal(z32CardData(visual("w", "capture", { kind: "url", url: "https://example.org" }, { displayName: "My page" })).detail, "My page");
+  assert.equal(z32CardData(visual("w", "image", { kind: "url", url: "https://example.org/a.png" })).detail, null);
+});
+
+test("S15 only addresses placed pending captures and exact saved Page identities", async () => {
+  const { pagePayload, capturePlacement } = await import("../../packages/project-service-host/browser/next/z32-page-capture.js");
+  const candidate = pending("p", "capture");
+  const legacy = visual("legacy", "capture", { kind: "url", url: "https://example.org/story" });
+  const model = doc(row("r", [slot("s", candidate), slot("legacy-slot", legacy)], [{ slotId: "wait", payload: candidate }]));
+  assert.equal(pagePayload(model, { rowId: "r", occurrenceId: "s", payloadId: "p", placement: "content" }), candidate);
+  assert.equal(pagePayload(model, { rowId: "r", occurrenceId: "wait", payloadId: "p", placement: "waiting" }), null);
+  assert.equal(pagePayload(model, { rowId: "r", occurrenceId: "legacy-slot", payloadId: "legacy", placement: "content" }), null);
+  const preview = { jobId: "job", captureId: "capture", revisionId: "r2", state: "committed_review_required",
+    identity: { captureId: "capture", revisionId: "r2", rasterDigest: "sha256:exact", status: "review_required" },
+    expectedPreviousSelectionId: "r1-selection" };
+  assert.equal(capturePlacement(preview, false), null);
+  assert.equal(capturePlacement({ ...preview, state: "queued" }, true), null);
+  assert.equal(capturePlacement({ ...preview, revisionId: "other" }, true), null);
+  assert.deepEqual(capturePlacement(preview, true), {
+    kind: "insert_local", jobId: "job", revisionId: "r2", rasterDigest: "sha256:exact",
+    acknowledgeWarnings: true, expectedPreviousSelectionId: "r1-selection",
+    framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } },
+  });
 });

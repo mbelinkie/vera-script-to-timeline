@@ -117,7 +117,9 @@ test("parses cross-roadmap dependency references", () => {
 
 test("rejects prose and duplicate dependency declarations", () => {
   assert.throws(() => parseDependencies("## Dependencies\n\nComplete the design first.", "owner/repo"), /must use/);
-  assert.throws(() => parseDependencies("## Dependencies\n\n- Blocked by #12\n- Blocked by #12", "owner/repo"), /duplicates/);
+  assert.deepEqual(parseDependencies("## Dependencies\n\n- Blocked by #12\n- Blocked by #12", "owner/repo"), [
+    { repository: "owner/repo", number: 12 },
+  ]);
 });
 
 test("requires every dependency to be closed and Done", () => {
@@ -264,4 +266,25 @@ if (query.includes("RoadmapRateLimit")) {
       ...classified, priority: "P1", error: /Project Priority/,
     })), 0);
   }
+});
+
+test("dependency lines accept notes, other wording, checkboxes and lists", () => {
+  const parse = (section) => parseDependencies(`## Dependencies\n\n${section}`, "mbelinkie/vera-research-video-clips");
+  assert.deepEqual(parse("- Blocked by #625\n- Blocked by #750 (restore the locked baseline first)"), [
+    { repository: "mbelinkie/vera-research-video-clips", number: 625 },
+    { repository: "mbelinkie/vera-research-video-clips", number: 750 },
+  ]);
+  assert.deepEqual(parse("- [x] Depends on: #1, #2 and vera-script-to-timeline#3. See #99 for context."), [
+    { repository: "mbelinkie/vera-research-video-clips", number: 1 },
+    { repository: "mbelinkie/vera-research-video-clips", number: 2 },
+    { repository: "mbelinkie/vera-script-to-timeline", number: 3 },
+  ]);
+  assert.deepEqual(parse("Requires https://github.com/mbelinkie/vera-script-to-timeline/issues/1868 — exporter\nAfter #7."), [
+    { repository: "mbelinkie/vera-script-to-timeline", number: 1868 },
+    { repository: "mbelinkie/vera-research-video-clips", number: 7 },
+  ]);
+  assert.deepEqual(parse("- Blocked by #5\n\nThe design note is in the PR."), [{ repository: "mbelinkie/vera-research-video-clips", number: 5 }]);
+  assert.deepEqual(parse("- None yet."), []);
+  assert.throws(() => parse("- Blocked by the design review"), /Invalid dependency target/);
+  assert.throws(() => parse("Complete the design first."), /must use/);
 });

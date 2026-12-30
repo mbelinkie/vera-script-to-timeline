@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "clip-breaker.r2.offer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "state": "clip-breaker.r2.main",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cb-frame=\"main\"] a[href=\"Play-long-script.dc.html\"]"
+      },
+      "app": {
+        "state": "clip-breaker-offer",
+        "selector": ".clip-breaker-offer"
+      }
+    },
+    {
+      "id": "clip-breaker.r2.modal-long",
+      "kind": "region",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "state": "clip-breaker.r2.play-long-script",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cb-frame=\"main\"] section[aria-label=\"Clip Breaker\"]"
+      },
+      "app": {
+        "state": "clip-breaker-long",
+        "selector": "#clip-breaker[open]"
+      }
+    },
+    {
+      "id": "clip-breaker.r2.modal-short",
+      "kind": "region",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "state": "clip-breaker.r2.play-short-script",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cb-frame=\"main\"] section[aria-label=\"Clip Breaker\"]"
+      },
+      "app": {
+        "state": "clip-breaker-short",
+        "selector": "#clip-breaker[open]"
+      }
+    },
+    {
+      "id": "clip-breaker.r2.modal-empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "state": "clip-breaker.r2.play-empty-script",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cb-frame=\"main\"] section[aria-label=\"Clip Breaker\"]"
+      },
+      "app": {
+        "state": "clip-breaker-empty",
+        "selector": "#clip-breaker[open]"
+      }
+    },
+    {
+      "id": "clip-breaker.r2.ready-card",
+      "kind": "region",
+      "status": "pending",
+      "authority": "clip-breaker-r2",
+      "reference": {
+        "design": "clip-breaker-r2",
+        "entry": "default"
+      },
+      "state": "clip-breaker.r2.timeline-ready",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cb-frame=\"main\"] section[aria-label=\"Clip Breaker\"] div:has(> div > h2):has(> div > button)"
+      },
+      "app": {
+        "state": "clip-breaker-ready",
+        "selector": "#clip-breaker[open] .cb-ready-card"
+      }
+    }
+  ]
+}

@@ -11,6 +11,6 @@ export default {
     const edits = ctx.edits;
     if (!edits?.writable) return;
     const footer = () => ctx.document.querySelector('#next-footer [data-zone="2"] [role="status"]');
-    ctx.defer(mountTyping(ctx.requireSlot("z20Root"), edits, footer));
+    ctx.defer(mountTyping(ctx.requireSlot("z20Root"), edits, footer, { spelling: true }));
   },
 };

@@ -10,8 +10,9 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -19,7 +20,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Literal, TypeVar, cast
 
-from . import studio_spike
+from . import resolve_studio_versions, studio_spike
 from .build_compiler_bridge import BlockedBuildReport, BridgeOutput, invoke_bridge
 from .build_jobs import (
     BuildJobError,
@@ -30,11 +31,14 @@ from .build_jobs import (
 from .build_stage_receipt import hash_file
 from .music_input import (
     MusicResolution,
+    match_row_audio_treatment,
     music_event_id,
     resolve_music_bindings,
     verify_music_pins,
 )
 from .package_cache import default_cache_root
+from .presenter_warning_validation import narration_trim_warnings
+from .production_notes import omitted_note_warnings
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
@@ -43,6 +47,7 @@ from .v2_package import V2PackageError, build_v2_package, verify_v2_package
 from .workflow_package import sha256
 from .workflow_v2 import (
     QUALIFIED_CLI_ROUTE,
+    DeliveryTargetKwargs,
     VerifiedPackageV2,
     load_verified_package_v2,
     run_workflow_delivery_v2,
@@ -62,6 +67,11 @@ class BuildOptions:
     package_cache: Path | None = None
     resolve_app: Path | None = None
     quote_template_registry: QuoteTemplateRegistry | None = None
+    # A Build uses the sound defaults frozen by Prep Media. An Update passes those
+    # of the finished build instead, or None if it had none.
+    row_audio_treatment: Mapping[str, Any] | Literal["prepared"] | None = "prepared"
+    recover_assembly: Path | None = None
+    allow_unverified_2997: bool = False
 
 
 @dataclass(frozen=True)
@@ -93,6 +103,8 @@ class DeliveryResult:
     denominator: int
     named_transition_cuts: tuple[str, ...] = ()
     music_warnings: tuple[str, ...] = ()
+    narration_trim_warnings: tuple[str, ...] = ()
+    omitted_notes: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
 
 
@@ -313,6 +325,10 @@ def compile_prepared(
         original = _read_json(inputs.dependencies)
         media = _read_json(inputs.media_paths) if inputs.media_paths else {}
         resolved = resolve_music_bindings(document, original, media)
+        if options.row_audio_treatment != "prepared":
+            match_row_audio_treatment(
+                resolved.dependencies, options.row_audio_treatment
+            )
         if (
             hash_file(inputs.script) != source_hash
             or hash_file(inputs.dependencies) != original_deps_hash
@@ -511,7 +527,6 @@ RESOLVE_PREFERENCES_FILE = (
 )
 _SCRIPTING_MODE_LINE = re.compile(r"^System\.Scripting\.Mode\s*=\s*(\S+)\s*$")
 _SCRIPTING_MODE_LOCAL = "1"
-_STUDIO_212_BUNDLE_IDENTITY = (21, 2, 0, 6, "")
 
 
 def _resolve_scripting_mode_is_local() -> bool:
@@ -595,12 +610,19 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
             "connected Resolve Studio version/build does not match selected app; "
             "no project was modified"
         )
+    identity = (connected.version, connected.build)
+    requires_local = (
+        identity in resolve_studio_versions.RESTRICTED_TRANSITION_IDENTITIES
+        or identity in resolve_studio_versions.EDGE_WIPE_IDENTITIES
+    )
     if (
-        expected == _STUDIO_212_BUNDLE_IDENTITY
+        not connected.suffix
+        and requires_local
         and not _resolve_scripting_mode_is_local()
     ):
         raise NeedsAction(
-            "Studio 21.2.0 build 6 transitions are measured only with External "
+            f"Studio {connected.version} build {connected.build} transitions "
+            "are measured only with External "
             "scripting set to Local; set it to Local in Resolve Preferences "
             "(or it could not be verified); no project was modified"
         )
@@ -707,15 +729,9 @@ def package_compiled(
     package_root = compiled.output / "package"
 
     def package_once() -> None:
-        detail = (
-            {
-                "stage_observer": lambda label, elapsed, passed: timings.record(
-                    f"package/{label}", elapsed, passed=passed
-                )
-            }
-            if timings.package_detail
-            else {}
-        )
+        def record_detail(label: str, elapsed: float, passed: bool) -> None:
+            timings.record(f"package/{label}", elapsed, passed=passed)
+
         built = build_v2_package(
             compiled.manifest,
             compiled.report,
@@ -734,7 +750,7 @@ def package_compiled(
                     else None
                 )
             ),
-            **detail,
+            stage_observer=record_detail if timings.package_detail else None,
         )
         verified = (
             timings.run(
@@ -774,8 +790,18 @@ def deliver_compiled(
     package_cache: Path | None = None,
     resolve_app: Path | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
+    recover_assembly: Path | None = None,
+    expected_project_id: str | None = None,
+    allow_unverified_2997: bool = False,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
+    target_kwargs: DeliveryTargetKwargs = {}
+    if expected_project_id is not None:
+        target_kwargs["expected_project_id"] = expected_project_id
+    if recover_assembly is not None:
+        if existing_project is None:
+            raise NeedsAction("assembly recovery requires an existing project")
+        target_kwargs["assembly_recovery"] = _read_json(recover_assembly)
     checked, attestation, digest = package_compiled(
         compiled, timings=timings, package_cache=package_cache
     )
@@ -797,6 +823,8 @@ def deliver_compiled(
                 qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
+                allow_unverified_2997=allow_unverified_2997,
+                **target_kwargs,
             ),
         )
         _require_workflow_status(
@@ -813,10 +841,38 @@ def deliver_compiled(
             qualified_route=QUALIFIED_CLI_ROUTE,
             existing_project=existing_project,
             allow_fractional_native=existing_project is None,
+            allow_unverified_2997=allow_unverified_2997,
             stage_observer=lambda label, elapsed, passed: timings.record(
                 label, elapsed, passed=passed
             ),
+            **target_kwargs,
         )
+        receipt = native.get("failedAssemblyRecovery")
+        if (
+            existing_project is not None
+            and native.get("status") == "mutation_failed"
+            and native.get("partialTargetRetained") is True
+            and isinstance(receipt, dict)
+        ):
+            receipt_path = compiled.output / "failed-assembly-recovery.json"
+            try:
+                publish_immutable_output(
+                    receipt_path,
+                    (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode(
+                        "utf-8"
+                    ),
+                )
+            except (OSError, BuildJobError, ValueError) as error:
+                raise UncertainResult(
+                    "Resolve failed build retained; recovery receipt could not "
+                    "be saved; "
+                    "inspect the target before another attempt"
+                ) from error
+            raise UncertainResult(
+                "Resolve failed before creating the timeline; partial media retained. "
+                "Inspect the named project, then explicitly retry with a fresh output "
+                "directory and --recover-assembly " + shlex.quote(str(receipt_path))
+            )
         _require_workflow_status(
             native, "verified", existing_project=existing_project is not None
         )
@@ -879,8 +935,11 @@ def deliver_compiled(
                 "MUSIC_SOURCE_SHORTER",
                 "MUSIC_SPAN_INVALID",
                 "MUSIC_SETTINGS_UNSUPPORTED",
+                "SPEECH_OVER_NARRATION",
             }
         ),
+        narration_trim_warnings=narration_trim_warnings(_read_json(compiled.report)),
+        omitted_notes=omitted_note_warnings(_read_json(compiled.report)),
         bar_removal_outcomes=tuple(
             (outcome["eventId"], outcome.get("reason", "applied"))
             for outcome in native.get("barRemovalOutcomes", ())
@@ -896,4 +955,6 @@ def build_once(options: BuildOptions, *, timings: StageTimings) -> DeliveryResul
         package_cache=options.package_cache or default_cache_root(),
         resolve_app=options.resolve_app,
         quote_template_registry=options.quote_template_registry,
+        recover_assembly=options.recover_assembly,
+        allow_unverified_2997=options.allow_unverified_2997,
     )

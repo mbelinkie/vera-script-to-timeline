@@ -1,0 +1,480 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s17.dfz-z71-music-body.range-to-end",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2a",
+      "note": "The live panel body on the design's own words and timing. Pending: the design shows this state before the timing is measured (\"~12s\", \"≈ 2:48:00\"). The app opens timing only on prepared narration, so it shows the exact values. The waveform is the design's made-up sample sound.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.estimated-shortfall",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2b",
+      "note": "Estimated shortfall body.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body]",
+        "unreachable": "The app has no estimated audio timing: the panel's timing and shortfall warnings need prepared narration, so the amber estimate state does not exist."
+      }
+    },
+    {
+      "id": "s17.dfz-z71-music-body.file-missing",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2c",
+      "note": "File missing body.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body]",
+        "unreachable": "The app has no missing-file state in this panel: there is no missing-file warning, Choose another file or Find file to compare."
+      }
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The live panel body on the design's own words and timing. Pending only for its waveform, which is the design's made-up sample sound, and its monospace figures. Its other parts are locked on their own.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.warning",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The red warning that the file is too short.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) > [data-f=\"tshort\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] > [data-f=\"tshort\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.sentence",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The sentence that says what plays.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"tsentence\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"tsentence\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.mode",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The Fixed length… button.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"modelink\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"modelink\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.script-heading",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "SCRIPT and its hint.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"lanes\"] > :nth-child(1)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"lanes\"] > :nth-child(1)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.script-points",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "Script In and Out, their Pick word buttons and the length between them.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"lanes\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"lanes\"] > :nth-child(2)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.bridge",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The lines from the script points to the source points.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"lanes\"] > :nth-child(3)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"lanes\"] > :nth-child(3)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.waveform",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The waveform box, with its handles, playhead and note. Pending: the design draws a sample sound it makes up in the page, and the fixture has no sound to draw.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"wf\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"wf\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.ruler",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The time ruler and zoom buttons. Pending: it matches exactly here at both sizes, but its figures are drawn in the computer's own monospace font, which the gate doesn't fix (see its README).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"lanes\"] > :nth-child(4) > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"lanes\"] > :nth-child(4) > :nth-child(2)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.source-points",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "Source In and Out, their Pin switches and Go to buttons. Pending: it matches exactly here at both sizes, but its figures are drawn in the computer's own monospace font, which the gate doesn't fix (see its README).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"lanes\"] > :nth-child(5)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"lanes\"] > :nth-child(5)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.source-heading",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "SOURCE, its hint and the Waveform and Transcript buttons.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"lanes\"] > :nth-child(6)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"lanes\"] > :nth-child(6)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.mix",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "Fades, audio level and the fades hint. Pending: it matches exactly here at both sizes, but its figures are drawn in the computer's own monospace font, which the gate doesn't fix (see its README).",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"tmix\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"tmix\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.mix-note",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The hint under the fades.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"tmix\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"tmix\"] > :nth-child(2)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.remove",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The Remove audio cue button.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"tremove\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"tremove\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.level",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "Audio level, Full or Low.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"tmix\"] > :nth-child(1) > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"tmix\"] > :nth-child(1) > :nth-child(2)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall.zoom",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "The zoom buttons.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2) [data-f=\"lanes\"] > :nth-child(4) > :nth-child(2) > :nth-child(3)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body] [data-f=\"lanes\"] > :nth-child(4) > :nth-child(2) > :nth-child(3)"
+      },
+      "alignPageY": true
+    }
+  ]
+}

@@ -25,7 +25,9 @@ def _optional_get(value: Any, method_name: str) -> Any:
         return None
 
 
-_FRAMING = frozenset(
+# Recorded since #1553. Older baselines have the other framing values only.
+LATER_FRAMING = frozenset({"Scaling", "DynamicZoomEnabled", "DynamicZoomEase"})
+_FRAMING = LATER_FRAMING | frozenset(
     {
         "Pan",
         "Tilt",

@@ -1,9 +1,17 @@
-import type { ScriptDocumentV2, ScriptSettings } from "./generated/contracts-v2.js";
+import type { ProjectTransitionsV2, ScriptDocumentV2, ScriptSettings } from "./generated/contracts-v2.js";
+import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import type { V2Rate, V2TransitionAlignment } from "./transition-boundary-v2.js";
 
 /** Stable chooser keys, independent of localized labels and signed runtime fingerprints. */
 export const CROSS_DISSOLVE_MENU_ID = "resolve/native/simple/cross-dissolve";
 export const EDGE_WIPE_MENU_ID = "resolve/native/simple/13";
+
+export const TRANSITION_MENU_BUILDS_V2 = {
+  crossDissolve: ["21.1.1.10", "21.2.0.6"],
+  openingFade: ["21.1.1.10", "21.2.0.6"],
+  edgeWipe: ["21.2.0.6"],
+  restrictedCrossDissolve: ["21.2.0.6"],
+} as const;
 
 export interface TransitionMenuDescriptorV2 {
   readonly id: string;
@@ -32,6 +40,51 @@ const catalog = [
 /** Legacy documents did not curate the menu. Never persist this default on read. */
 export function transitionMenuIdsV2(settings: ScriptSettings | undefined): string[] {
   return [...(settings?.transitionMenu ?? [CROSS_DISSOLVE_MENU_ID])];
+}
+
+export const TRANSITION_DEFAULT_LABELS = {
+  presenterToBroll: "Presenter to B-roll",
+  brollToPresenter: "B-roll to Presenter",
+  brollToBroll: "B-roll to B-roll",
+} as const;
+type TransitionDefault = keyof typeof TRANSITION_DEFAULT_LABELS;
+type TransitionRow = NonNullable<ReturnType<typeof rowTransitionDividerV2>>["to"];
+
+export function projectTransitionsV2(saved: ProjectTransitionsV2 | undefined, legacy?: ScriptSettings): ProjectTransitionsV2 {
+  return saved ?? {
+    entries: transitionMenuIdsV2(legacy).map(id => ({ id, startingDurationFrames: id === EDGE_WIPE_MENU_ID ? 24 : 12 })),
+    defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
+  };
+}
+
+export function rowTransitionDefaultV2(document: ScriptDocumentV2, fromRowId: string | undefined, toRowId: string): TransitionDefault | undefined {
+  const divider = rowTransitionDividerV2(document.activeDraft.blocks, fromRowId, toRowId);
+  if (!divider?.from) return undefined;
+
+  const edge = (row: TransitionRow, side: "start" | "end") => {
+    if (row.type === "visual_only") return "broll";
+    if (row.type !== "narration" || row.state !== "active" || row.plainDirection) return undefined;
+    const slots = row.primaryVisualSequence?.slots;
+    const slot = side === "start" ? slots?.[0] : slots?.at(-1);
+    const content = slot?.kind === "return" ? slots?.find(candidate => candidate.id === slot.parentSlotId) : slot;
+    if (content?.kind !== "content" || content.payload.kind === "undefined") return undefined;
+    return content.payload.kind === "on_camera" ? "presenter" : "broll";
+  };
+  const outgoing = edge(divider.from, "end");
+  const incoming = edge(divider.to, "start");
+  if (outgoing === "presenter" && incoming === "broll") return "presenterToBroll";
+  if (outgoing === "broll" && incoming === "presenter") return "brollToPresenter";
+  if (outgoing === "broll" && incoming === "broll") return "brollToBroll";
+  return undefined;
+}
+
+/** Called when the user opens Apply Transition. A plain boundary still starts as Cut. */
+export function transitionPrefillV2(
+  project: ProjectTransitionsV2,
+  boundary: TransitionDefault | undefined,
+) {
+  const id = boundary === undefined ? null : project.defaults[boundary];
+  return id === null ? null : project.entries.find(entry => entry.id === id) ?? null;
 }
 
 /** Exact ordered basis for a stale confirmation; order is not set equality. */
@@ -92,6 +145,12 @@ const unavailable = (reason: string): TransitionAvailabilityV2 => ({ available: 
 export function transitionMenuAvailabilityV2(
   id: string, target?: TransitionBuildTargetV2,
 ): TransitionAvailabilityV2 {
+  return availabilityForPlacement(id, target);
+}
+
+function availabilityForPlacement(
+  id: string, target?: TransitionBuildTargetV2, placement?: TransitionMenuRequestV2["placement"],
+): TransitionAvailabilityV2 {
   const descriptor = transitionMenuDescriptorV2(id);
   if (!descriptor) return unavailable("Unknown or ambiguous verified transition identity.");
   if (!target) return unavailable("Qualified Resolve Build target is not known.");
@@ -101,12 +160,16 @@ export function transitionMenuAvailabilityV2(
     return unavailable("Requires a verified Studio target, fresh 24 fps Build and qualified Local CLI scripting.");
   }
   if (id === EDGE_WIPE_MENU_ID) {
-    if (target.build !== "21.2.0.6" || target.edgeWipeCompositionQualified !== true) {
+    if (!TRANSITION_MENU_BUILDS_V2.edgeWipe.some(build => build === target.build) || target.edgeWipeCompositionQualified !== true) {
       return unavailable("Edge Wipe requires Studio 21.2.0 build 6 and a qualified picture-and-narration OTIO Build without black-bar removal.");
     }
-  } else if ((target.build !== "21.1.1.10" && target.build !== "21.2.0.6") ||
-      target.directCompositionQualified !== true) {
-    return unavailable("Cross Dissolve requires a qualified Studio 21.1.1 build 10 or 21.2.0 build 6 direct Build.");
+  } else {
+    const qualified =
+      (placement !== "opening" && TRANSITION_MENU_BUILDS_V2.crossDissolve.some(build => build === target.build)) ||
+      (placement !== "adjacent" && TRANSITION_MENU_BUILDS_V2.openingFade.some(build => build === target.build));
+    if (!qualified || target.directCompositionQualified !== true) {
+      return unavailable("Cross Dissolve requires a qualified Studio 21.1.1 build 10 or 21.2.0 build 6 direct Build.");
+    }
   }
   return available();
 }
@@ -145,7 +208,7 @@ export function transitionMenuRequestAvailabilityV2(
   otherAppliedEffects: readonly string[],
   retainedNativeAngle = false,
 ): TransitionAvailabilityV2 {
-  const support = transitionMenuAvailabilityV2(id, target);
+  const support = availabilityForPlacement(id, target, request.placement);
   if (!support.available) return support;
   const descriptor = transitionMenuDescriptorV2(id)!;
   if (otherAppliedEffects.some((effect) => effect !== descriptor.effect && effect !== "cut")) {
@@ -165,7 +228,8 @@ export function transitionMenuRequestAvailabilityV2(
     return durationFrames === 24 && alignment === "right"
       ? available() : unavailable("Opening fade requires 24 frames aligned right from frame zero.");
   }
-  if (target?.build === "21.2.0.6" && (durationFrames !== 24 || alignment !== "center")) {
+  if (target && TRANSITION_MENU_BUILDS_V2.restrictedCrossDissolve.some(build => build === target.build) &&
+      (durationFrames !== 24 || alignment !== "center")) {
     return unavailable("Studio 21.2.0 build 6 requires an explicit centered 24-frame Cross Dissolve; the logical default is not qualified.");
   }
   return available();

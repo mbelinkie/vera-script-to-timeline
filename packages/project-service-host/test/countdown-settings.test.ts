@@ -1,25 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { WallOfTextCountdownV2 } from "@vera/contracts/v2";
-import { countdownFacts, createCountdownSettings } from "../browser/next/countdown-settings.js";
+import { countdownFacts, createCountdownSettings, MAX_COUNTDOWN_CLIP_BYTES } from "../browser/next/countdown-settings.js";
+import { MAX_COUNTDOWN_CLIP_BYTES as HOST_LIMIT } from "../src/countdown-store.js";
 
 const projectId = randomUUID(), assetId = randomUUID(), mutationId = randomUUID();
 const format = { frameRate: "23.976", resolution: "1920x1080" } as const;
 const hash = (rev: number) => "sha256:" + String(rev).repeat(64);
 const clip: WallOfTextCountdownV2 = { assetId, contentHash: hash(8), folderName: "countdown", projectRelativeLocator: "countdowns/" + assetId,
   frameCount: 2, width: 1920, height: 1080 };
-const view = (rev = 0, value: WallOfTextCountdownV2 | null = null) => Response.json({
+const view = (rev = 0, value: WallOfTextCountdownV2 | null = null, settingChange?: object) => Response.json({
   projectId, settingsRevision: rev, digest: rev ? hash(rev) : null, settings: rev ? (value ? { wallOfTextCountdown: value } : {}) : null,
-  effective: { wallOfTextCountdown: value, videoFormat: format },
+  effective: { wallOfTextCountdown: value, videoFormat: format }, settingChange,
 });
 const receipt = (rev: number, value: WallOfTextCountdownV2 | null) => Response.json({
   projectId, settingsRevision: rev, digest: hash(rev), setting: "wallOfTextCountdown", clientMutationId: mutationId, value,
 });
 const file = (name: string, size = 5) => Object.assign(new File([new Uint8Array(size)], name), { webkitRelativePath: "countdown/" + name });
-function setup(role = "producer") {
+function setup(role = "producer", maxClipBytes?: number) {
   const request = vi.fn<typeof fetch>();
   const headers = { "X-VERA-Authoring": "1", "X-VERA-CSRF": "synthetic" };
-  const controller = createCountdownSettings({ projectId, role, headers, request, mutationId: () => mutationId });
+  const controller = createCountdownSettings({ projectId, role, headers, request, mutationId: () => mutationId,
+    ...(maxClipBytes !== undefined && { maxClipBytes }) });
   return { request, controller, headers };
 }
 describe("countdown settings", () => {
@@ -56,6 +58,35 @@ describe("countdown settings", () => {
       expect(request.mock.calls.every(([, init]) => init?.method !== "PATCH")).toBe(true);
       expect(controller.state().refusal?.reason).toBeTruthy();
     }
+  });
+  it("limits a clip to 1 GB in total, the same as the host", () => {
+    expect(MAX_COUNTDOWN_CLIP_BYTES).toBe(1_000_000_000);
+    expect(HOST_LIMIT).toBe(MAX_COUNTDOWN_CLIP_BYTES);
+  });
+  it.each([["just under", 9, true], ["exactly at", 10, true], ["just over", 11, false]] as const)(
+    "a folder %s the limit is copied only if it fits", async (_label, bytes, fits) => {
+      const { request, controller } = setup("producer", 10);
+      request.mockResolvedValueOnce(view(1, clip)); await controller.reload();
+      // Stop an accepted folder at its first upload request; other files are not counted.
+      request.mockRejectedValueOnce(Error("offline"));
+      await controller.choose([file("f1.png"), file("f2.png", bytes - 5), file("notes.txt", 50)]);
+      expect(request).toHaveBeenCalledTimes(fits ? 2 : 1);
+      expect(controller.state().current?.value).toEqual(clip);
+      if (fits) expect(controller.state().refusal).toBeNull();
+      else {
+        expect(controller.state()).toMatchObject({ phase: "refused", refusal: { folder: "countdown" } });
+        expect(controller.state().refusal?.reason).toContain("more than 1 GB");
+      }
+    });
+  it("shows the host's size refusal and keeps the chosen clip", async () => {
+    const { request, controller } = setup();
+    request.mockResolvedValueOnce(view(1, clip)); await controller.reload();
+    request.mockResolvedValueOnce(Response.json({ assetId }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ error: "too_large", message: "too_large" }, { status: 422 }));
+    await controller.choose([file("f1.png")]);
+    expect(controller.state()).toMatchObject({ phase: "refused", current: { value: clip } });
+    expect(controller.state().refusal?.reason).toContain("more than 1 GB");
+    expect(request).toHaveBeenCalledTimes(3);
   });
   it("writes thumbnail ordinal, automatic reset, then removal, with exact authenticated preview", async () => {
     const { request, controller, headers } = setup();
@@ -115,5 +146,17 @@ describe("countdown settings", () => {
     expect(request.mock.calls[1]?.[1]?.body).toBe(request.mock.calls[2]?.[1]?.body);
     expect(controller.state()).toMatchObject({ phase: "conflict", current: { value: { ...clip, thumbnailFrame: 2 } } });
     await controller.remove(); expect(request).toHaveBeenCalledTimes(4);
+  });
+  it("recovers the concurrent countdown's attribution when the refusal is lost", async () => {
+    const { request, controller } = setup();
+    request.mockResolvedValueOnce(view(1, clip)); await controller.reload();
+    const currentValue = { ...clip, thumbnailFrame: 2 };
+    request.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(view(3, currentValue, {
+      setting: "wallOfTextCountdown", currentValue, currentSettingsRevision: 3,
+      currentChangedBy: "Sam Lee", currentChangedAt: "2026-12-27T15:04:00.000Z",
+    }));
+    await controller.remove();
+    expect(controller.state()).toMatchObject({ phase: "conflict", current: { value: currentValue } });
+    expect(controller.state().message).toMatch(/The current countdown was saved by Sam Lee at \d{1,2}:\d{2} [ap]m\./u);
   });
 });

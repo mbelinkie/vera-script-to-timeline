@@ -1,14 +1,19 @@
+/* r36 cardStyle indents every cutaway: 30 px, or 22 px at 1024 x 768. These lifts were
+   captured from main-level cards, so a cutaway adds the margin here. */
+:is(#z20-script, [data-z56-detail]) [data-z33-cutaway] { margin-left: 30px; }
+:is(#z20-script, [data-z56-detail]) [data-z33-cutaway][data-df-variant="1024x768"] { margin-left: 22px; }
+
 /* r36's hover and focus rules for the graphic card (S03 Integrated Authoring r36). The card's ⋯
    rests at opacity 0 and shows while the card or its row is hovered, while any card in the row
    has focus (focusCard sets hoverSlot and hoverRow) or while the ⋯ itself has focus. */
-#z20-script [data-rowband]:hover [data-z33-card] [data-vmore],
-#z20-script [data-rowband]:has([data-slot][role="button"]:focus) [data-z33-card] [data-vmore] {
+:is(#z20-script, [data-z56-detail]) [data-rowband]:hover [data-z33-card] [data-vmore],
+:is(#z20-script, [data-z56-detail]) [data-rowband]:has([data-slot][role="button"]:focus) [data-z33-card] [data-vmore] {
   opacity: 1;
 }
 /* A transparent overlay always draws its dashed theme border. A full-frame graphic draws a solid
    neutral border with its 2px theme edge on the left, and takes the theme border while hovered or
    focused (cardStyle, TYPE_THEME.graphic). */
-#z20-script [data-z33-card]:not([data-z33-kind="overlay"]) {
+:is(#z20-script, [data-z56-detail]) [data-z33-card]:not([data-z33-kind="overlay"]) {
   border-style: solid;
   border-color: #e2e5e8 #e2e5e8 #e2e5e8 #9879ad;
 }
@@ -30,10 +35,10 @@
   outline-offset: 1px;
 }
 
-/* A control that is not wired yet looks exactly as designed. Only on hover or keyboard focus
-   does it say so. The note is a pseudo-element just below the card (the card is the nearest
+/* A card that opens nothing says why, and a ⋯ that is not wired yet says so, only on hover or
+   keyboard focus. The note is a pseudo-element just below the card (the card is the nearest
    positioned box), so nothing is added to the card's elements and nothing moves. */
-#z20-script [data-z33-card][data-z33-unwired]::after,
+#z20-script [data-z33-card][data-z33-note]::after,
 #z20-script [data-z33-card] [data-z33-unwired]::after {
   content: "Not available yet";
   display: none;
@@ -51,14 +56,100 @@
   white-space: nowrap;
   pointer-events: none;
 }
-#z20-script [data-z33-card][data-z33-unwired]::after {
+#z20-script [data-z33-card][data-z33-note]::after {
+  content: attr(data-z33-note);
   left: 0;
 }
 #z20-script [data-z33-card] [data-vmore][data-z33-unwired]::after {
   right: 0;
 }
 /* The card's own note gives way while its ⋯ is hovered or focused, so only one note shows. */
-#z20-script [data-z33-card][data-z33-unwired]:is(:hover, :focus-visible):not(:has([data-vmore]:is(:hover, :focus-visible)))::after,
+#z20-script [data-z33-card][data-z33-note]:is(:hover, :focus-visible):not(:has([data-vmore]:is(:hover, :focus-visible)))::after,
 #z20-script [data-z33-card] [data-z33-unwired]:is(:hover, :focus-visible)::after {
   display: block;
+}
+
+/* #2461: r36's open card (its grey panel) and quote box editor (data-q30ed), as drawn in S03
+   Integrated Authoring r36. */
+[data-z33-quote-editor] {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #e2e5e8;
+  border-radius: 5px;
+  background: #f7f8f9;
+  cursor: auto;
+}
+[data-z33-quote-editor] [data-q30ed] {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px dashed #8b929e;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #3f4650;
+  font: 600 11px/1.3 Inter, sans-serif;
+}
+[data-q30ed] [data-q30ed-head],
+[data-q30ed] label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+[data-q30ed] [data-q30ed-head] {
+  gap: 2px;
+}
+[data-q30ed] strong {
+  color: #16181c;
+  font: 600 12.5px/1.3 Inter, sans-serif;
+}
+[data-q30ed] [data-q30ed-head] span {
+  font: 400 11.5px/1.4 Inter, sans-serif;
+  text-wrap: pretty;
+}
+[data-q30ed] [data-q30ed-pair] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+[data-q30ed] :is(input, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid #b9bfc7;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #16181c;
+  font: 500 12.5px/1.4 Inter, sans-serif;
+}
+[data-q30ed] textarea {
+  resize: vertical;
+}
+[data-q30ed] :is(input, textarea):focus {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+[data-q30ed] [data-q30ed-row] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+[data-q30ed] [data-q30ed-tpl] {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid #c9cdd3;
+  border-radius: 999px;
+  background: #f6f7f8;
+  color: #2b2f36;
+  font: 600 11.5px/1 Inter, sans-serif;
+}
+[data-q30ed] [role="alert"] {
+  color: #8c2f26;
+  font: 500 12px/1.4 Inter, sans-serif;
 }

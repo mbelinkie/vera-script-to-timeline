@@ -1,3 +1,4 @@
+/* global structuredClone */
 // #1822: report-only complex-script workload, deliberately separate from DF-80.
 import assert from "node:assert/strict";
 import { blankNarrationRow, seedId } from "./seed-design-script.mjs";

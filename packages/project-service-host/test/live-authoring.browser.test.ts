@@ -5,13 +5,14 @@ import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX } from "@vera/pro
 import { chromium, type Browser, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { actAndHold, interceptable } from "./next-live-studio.js";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { placePreparedRowAudioV2 } from "../src/authoring.js";
 import { captureResearchStashItemV2 } from "@vera/contracts/authoring-v2";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 
-async function editorPage(browser: Browser, h: Fixture, who: string): Promise<Page> {
+async function editorPage(browser: Browser, h: Fixture, who: string, beforeLoad?: (page: Page) => Promise<void>): Promise<Page> {
   const context = await browser.newContext();
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
     url: h.origin, httpOnly: true, sameSite: "Strict" }]);
@@ -25,7 +26,8 @@ async function editorPage(browser: Browser, h: Fixture, who: string): Promise<Pa
     };
   });
   const page = await context.newPage();
-  await page.goto(h.origin + `/?project=${h.projectId}`);
+  await beforeLoad?.(page);
+  await page.goto(h.origin + `/classic?project=${h.projectId}`);
   await expect.poll(() => page.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
   await page.locator("[data-narration-editor]").first().waitFor();
   return page;
@@ -270,7 +272,7 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
     ownerBrowser = await chromium.launch();
     editorBrowser = await chromium.launch();
     const owner = await editorPage(ownerBrowser, h, "owner");
-    const editor = await editorPage(editorBrowser, h, "editor");
+    const editor = await editorPage(editorBrowser, h, "editor", interceptable);
     const rows = (page: Page) => page.locator("[data-narration-editor]");
     const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
       { timeout: 15_000 }).toBe(true);
@@ -357,21 +359,11 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
     await verify(earlier, false);
 
     // Move the affected row as a peer while the editor's Undo is already in flight.
-    let received!: () => void;
-    let release!: () => void;
-    const prepared = new Promise<void>((resolve) => { received = resolve; });
-    const held = new Promise<void>((resolve) => { release = resolve; });
     const path = `/authoring/projects/${h.projectId}/document/extras-operations`;
-    await editor.route(`**${path}`, async (route) => {
-      received();
-      await held;
-      await route.continue();
-    }, { times: 1 });
     const staleResponse = editor.waitForResponse((response) =>
       response.url().endsWith(path) && response.request().method() === "POST");
+    const undoing = await actAndHold(editor, "extras-operations", "the Undo", () => undo("Undo Stash row"));
     try {
-      await undo("Undo Stash row");
-      await prepared;
       const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
       const destination = { sectionId: null, afterRowId: head.document.activeDraft.blocks[0]?.id, beforeRowId: null };
       expect(await owner.evaluate<boolean>(`import('/app.js').then(app => app.queueExtrasOperation(
@@ -379,7 +371,7 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
         'Place Stash row'))`)).toBe(true);
       await saved(owner);
     } finally {
-      release();
+      await undoing.continue();
     }
     const refusal = await staleResponse;
     expect(refusal.status(), await refusal.text()).toBe(409);
@@ -710,7 +702,7 @@ it("merges offline and disjoint editor changes and refuses a stale structural co
     });
     browser = await chromium.launch();
     const owner = await editorPage(browser, h, "owner");
-    const editor = await editorPage(browser, h, "editor");
+    const editor = await editorPage(browser, h, "editor", interceptable);
     const first = (page: Page) => page.locator("[data-narration-editor]").first();
     const original = await first(owner).innerText();
     const puts: string[] = [];
@@ -755,26 +747,15 @@ it("merges offline and disjoint editor changes and refuses a stale structural co
       .getAttribute("aria-pressed")).toBe("true");
     expect(await rows(owner).last().innerText()).toContain("Second row by editor.");
 
-    let release!: () => void;
-    let arrived!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const staged = new Promise<void>((resolve) => { arrived = resolve; });
-    await editor.route("**/authoring/command", async (route) => {
-      arrived();
-      await held;
-      await route.continue();
-    });
+    const adding = await actAndHold(editor, "command", "the added row", () => addRow(editor).click());
     try {
-      await addRow(editor).click();
-      await staged;
       await first(owner).fill((await first(owner).innerText()) + " Accepted while command waited.");
       await first(owner).blur();
       await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
-    } finally { release(); }
+    } finally { await adding.continue(); }
     await expect.poll(() => editor.locator("#save-status").innerText()).toContain("script changed");
     expect(await rows(editor).count()).toBe(2);
     expect(await first(editor).innerText()).toContain("Accepted while command waited.");
-    await editor.unroute("**/authoring/command");
     const movedId = await rows(owner).last().locator("xpath=ancestor::*[@data-row-id][1]").getAttribute("data-row-id");
     const moved = owner.locator(`#script-rows [data-row-id="${movedId}"]`);
     await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
@@ -976,6 +957,196 @@ it("observes acknowledged saved heads without forcing materialization while typi
   }
 }, 120_000);
 
+it("#785 previews the typed words promptly after typing stops, on the scheduled save alone", async () => {
+  // The host keeps its own two-second save delay, and nothing here flushes it.
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: h.projectId, version: 1, settingsHash: "sha256:" + "a".repeat(64) } });
+    browser = await chromium.launch();
+    const editor = await editorPage(browser, h, "editor");
+    const original = await firstNarration(editor).innerText();
+    const baseline = await h.documents.getDocument(h.projectId, h.actors.owner!);
+
+    await setOffsets(editor, original.length);
+    // Most project requests save pending words early, the page's own build poll
+    // included, so that poll is cut off here and no other one may be sent.
+    const buildPoll = "/builds/latest-display";
+    await editor.route("**" + buildPoll, (route) => route.abort());
+    // The spelling dictionary skips the host's flush-before-read, like comments (serve.ts).
+    const neverSave = ["/access", "/comments", "/dictionary", buildPoll];
+    const forcedSaves: string[] = [];
+    editor.on("request", (sent) => {
+      const { pathname } = new URL(sent.url());
+      if (pathname.startsWith("/authoring/projects/") && !neverSave.some((path) => pathname.endsWith(path))) {
+        forcedSaves.push(pathname);
+      }
+    });
+    const typed = original + " Preview these exact words.";
+    await editor.keyboard.type(typed.slice(original.length), { delay: 40 });
+    const stopped = Date.now();
+    expect(await firstNarration(editor).innerText()).toBe(typed);
+
+    // What the person's own page has been told is saved, not a server read.
+    type SavedHead = { revision: number; digest: string; liveSequence: number; text: string } | null;
+    const savedHead = () => editor.evaluate<SavedHead>(`import('/app.js').then(app => {
+      const { head } = app.acknowledgedSavedHead();
+      return head && { revision: head.revision, digest: head.digest, liveSequence: head.liveSequence,
+        text: app.currentLiveAuthoring().read().document.activeDraft.blocks[0].text };
+    })`);
+    let head: SavedHead = null;
+    await expect.poll(async () => {
+      head = await savedHead();
+      const live = await h.db.query<{ materialization: string }>(
+        "SELECT materialization FROM stt_live_heads WHERE project_id=$1", [h.projectId]);
+      return head !== null && head.text === typed && live.rows[0]?.materialization === "current";
+    }, { timeout: 3_000, interval: 50 }).toBe(true);
+    const { revision, digest, liveSequence } = head!;
+    expect(revision).toBeGreaterThan(baseline.revision);
+    expect(forcedSaves).toEqual([]);
+
+    const request = (path: string, body?: unknown) => fetch(`${h.origin}/v1/projects/${h.projectId}${path}`, {
+      method: body ? "POST" : "GET", headers: { authorization: h.bearers.editor!, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }) });
+    const response = await request("/builds", { buildClass: "preview", mode: "free", expectedRevision: revision,
+      expectedDigest: digest, expectedLiveSequence: liveSequence, idempotencyKey: randomUUID(), selectedSources: [],
+      render: false, delivery: false });
+    const built = await response.json() as { jobId: string };
+    expect({ status: response.status, body: built }).toMatchObject({ status: 202, body: { status: "queued" } });
+    expect(Date.now() - stopped).toBeLessThan(5_000);
+
+    // The build froze the acknowledged save, and that save holds the typed words.
+    expect(await (await request(`/builds/${built.jobId}`)).json()).toMatchObject({ buildClass: "preview",
+      source: { kind: "saved_head", documentId: h.document.id, revision, digest, checkpointId: null } });
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(saved).toMatchObject({ revision, digest });
+    expect(saved.document.activeDraft.blocks[0]).toMatchObject({ text: typed });
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
+it("#785 names the live edit in the page's own Preview, which a client outside the editor need not", async () => {
+  // Nothing is saved on a schedule here, so typed words stay unsaved until a request needs them.
+  const h = await accountFixture(false, 3_600_000);
+  let browser: Browser | undefined;
+  try {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: h.projectId, version: 1, settingsHash: "sha256:" + "a".repeat(64) } });
+    const live = async () => (await h.db.query<{ live_sequence: string | number; materialization: string }>(
+      "SELECT live_sequence,materialization FROM stt_live_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+    const call = async (path: string, body?: string) => {
+      const response = await fetch(`${h.origin}/v1/projects/${h.projectId}${path}`, { method: body ? "POST" : "GET",
+        headers: { authorization: h.bearers.editor!, "content-type": "application/json" }, ...(body && { body }) });
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+    const saved = async () => (await call("/document")).body as { revision: number; digest: string };
+    const outside = (head: { revision: number; digest: string }) => call("/builds", JSON.stringify({
+      buildClass: "preview", mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
+      idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false }));
+
+    browser = await chromium.launch();
+    const first = await editorPage(browser, h, "editor");
+    await first.context().close();
+    // Opened and closed without an edit: the saved script is still all there is to name.
+    expect(await outside(await saved())).toMatchObject({ status: 202, body: { status: "queued" } });
+
+    const page = await editorPage(browser, h, "editor");
+    await page.route("**/builds/latest-display", (route) => route.abort());
+    const sent: Record<string, unknown>[] = [];
+    await page.route(`**/authoring/projects/${h.projectId}/builds`, async (route) => {
+      const raw = route.request().postData()!;
+      sent.push(JSON.parse(raw) as Record<string, unknown>);
+      const answer = await call("/builds", raw);
+      await route.fulfill({ status: answer.status, json: answer.body });
+    });
+    const preview = () => page.evaluate<Record<string, unknown>>("import('/app.js').then(app => app.submitPreview())");
+    expect(await preview()).toMatchObject({ status: "queued" });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.expectedLiveSequence).toBe(Number((await live()).live_sequence));
+
+    // Unsaved words are saved first, so a request for the script before them is out of date.
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await setOffsets(page, (await firstNarration(page).innerText()).length);
+    await page.keyboard.type(" unsaved");
+    await expect.poll(async () => (await live()).materialization).toBe("pending");
+    expect(await outside(before)).toEqual({ status: 409, body: { error: "stale_snapshot" } });
+    expect(await outside(await saved())).toMatchObject({ status: 202, body: { status: "queued" } });
+
+    // The page's next request names the newer edit.
+    expect(await preview()).toMatchObject({ status: "queued" });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.expectedLiveSequence).toBe(Number((await live()).live_sequence));
+    expect(sent[1]!.expectedLiveSequence).toBeGreaterThan(sent[0]!.expectedLiveSequence as number);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
+it("#785 asks again by itself, once, when a colleague types just before Preview arrives", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
+      clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
+        projectId: h.projectId, version: 1, settingsHash: "sha256:" + "a".repeat(64) } });
+    browser = await chromium.launch();
+    const editor = await editorPage(browser, h, "editor");
+    const colleague = await editorPage(browser, h, "owner");
+    const original = await firstNarration(colleague).innerText();
+    await setOffsets(colleague, original.length);
+
+    type Sent = { expectedLiveSequence: number; idempotencyKey: string };
+    type Answer = { status: number; body: { jobId?: string; error?: string } };
+    const sent: Sent[] = [], answers: Answer[] = [];
+    // Shared mode sends a page's build requests to the build service as they are.
+    // This test host has no such route, so the test carries each one over itself.
+    const typeFirst = { times: 1 };
+    await editor.route(`**/authoring/projects/${h.projectId}/builds`, async (route) => {
+      const raw = route.request().postData()!;
+      const text = await firstNarration(colleague).innerText();
+      if (typeFirst.times-- > 0) {
+        await colleague.keyboard.type(" again");
+        // The words have reached the host, so this request is now out of date.
+        await firstNarration(editor).filter({ hasText: text + " again" }).waitFor();
+      }
+      sent.push(JSON.parse(raw) as Sent);
+      const response = await fetch(`${h.origin}/v1/projects/${h.projectId}/builds`, { method: "POST", body: raw,
+        headers: { authorization: h.bearers.editor!, "content-type": "application/json" } });
+      const answer = { status: response.status, body: await response.json() as Answer["body"] };
+      answers.push(answer);
+      await route.fulfill({ status: answer.status, json: answer.body });
+    });
+    const preview = () => editor.evaluate<{ jobId?: string; refused?: string }>(`import('/app.js')
+      .then(app => app.submitPreview()).catch(error => ({ refused: error.body?.error ?? String(error) }))`);
+    const jobs = async () => (await h.db.query("SELECT id FROM stt_build_submissions")).rows.length;
+
+    // The person gets their build, of the script their page now shows. No refusal reaches them.
+    const built = await preview();
+    expect(answers).toMatchObject([{ status: 409, body: { error: "stale_snapshot" } }, { status: 202 }]);
+    expect(built).toMatchObject({ jobId: answers[1]!.body.jobId });
+    expect(sent[1]!.expectedLiveSequence).toBeGreaterThan(sent[0]!.expectedLiveSequence);
+    expect(sent[1]!.idempotencyKey).toBe(sent[0]!.idempotencyKey);
+    const frozen = (await h.db.query<{ document_json: string }>("SELECT document_json FROM stt_build_submissions")).rows;
+    expect(frozen).toHaveLength(1);
+    expect(JSON.parse(frozen[0]!.document_json)).toMatchObject({ activeDraft: { blocks: [{ text: original + " again" }] } });
+
+    // It asks once more, not for ever: a second change in a row is reported.
+    typeFirst.times = 2;
+    sent.length = answers.length = 0;
+    expect(await preview()).toEqual({ refused: "stale_snapshot" });
+    expect(answers.map(({ status }) => status)).toEqual([409, 409]);
+    expect(await jobs()).toBe(1);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
 
 it("#910 retains an unstorable warning when reconnect is refused", async () => {
   const h = await accountFixture();
@@ -1236,6 +1407,8 @@ it.each([false, true])("#957 grows and caps reconnect delay (upgrades open: %s),
     await page.route("https://reconnect.test/**", async (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/live-authoring.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comment-model.js") await route.fulfill({ contentType: "text/javascript",
+        body: readFileSync(new URL("../browser/comment-model.js", import.meta.url), "utf8") });
       else if (path === "/collaboration-client.js") await route.fulfill({ contentType: "text/javascript", body: `
         export function browserRestoreDraftStore() {}
         export class CollaborationClient {
@@ -1420,26 +1593,147 @@ it("#870 backs off refused tickets and reconnects with buffered narration exactl
   }
 }, 60_000);
 
+it.each(["search and retry", "late insert refusal", "Research denial", "account denial"] as const)(
+  "#953 handles %s through the collaborator's classic Library", async scenario => {
+    const h = await accountFixture();
+    let browser: Browser | undefined;
+    let release = () => {};
+    try {
+      const seed = structuredClone(h.document);
+      const row = seed.activeDraft.blocks[0];
+      if (row?.type !== "narration") throw new Error("Expected a narration row");
+      row.text = "hello world";
+      const nextToken = { id: randomUUID(), value: "world", startOffset: 6, endOffset: 11 };
+      row.tokens.push(nextToken);
+      await h.documents.putDocument(h.projectId, h.actors.owner!, {
+        expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
+      });
+      const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+      const before = await saved();
+      browser = await chromium.launch();
+      await editorPage(browser, h, "owner");
+      const researchId = randomUUID(), clipId = randomUUID();
+      const root = `**/authoring/research/${h.projectId}/projects`;
+      const prepare = "research-clip-audio-prepare";
+      const insert = "research-clip-audio-insert";
+      const cutDenied = { code: "denied", error: "Research cut authorization was refused." };
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const editor = await editorPage(browser, h, "editor", async page => {
+        await page.route(root, route => route.fulfill({ json: { projects: [{ id: researchId, name: "Synthetic Research" }] } }));
+        await page.route(`${root}/${researchId}/**`, route => {
+          const path = new URL(route.request().url()).pathname;
+          return route.fulfill({ json: path.endsWith("/clips")
+            ? { clips: [{ id: clipId, projectId: researchId, version: 1, video: { title: "Synthetic clip" } }] }
+            : { quotes: [], stills: [], audio: [], nextOffset: null } });
+        });
+        await page.route(`**/authoring/${prepare}`, route => {
+          if (scenario === "late insert refusal") return route.fulfill({ json: { ok: true, preparedReceipt: "synthetic-receipt" } });
+          if (scenario === "search and retry") return route.fulfill({ status: 422, json: { error: "Synthetic audio unavailable." } });
+          return route.fulfill({ status: 403, json: scenario === "Research denial" ? cutDenied : { error: "action_not_allowed" } });
+        });
+        await page.route(`**/authoring/${insert}`, async route => {
+          await held;
+          await route.fulfill({ status: 403, json: cutDenied });
+        });
+      });
+      editor.setDefaultTimeout(5_000);
+      const library = editor.locator("#footage-panel");
+      const search = library.locator("[data-footage-search]");
+      const place = library.getByRole("button", { name: "Place audio only: Synthetic clip" });
+      const status = editor.locator("#save-status");
+      const notice = editor.locator("#account-notice");
+      const clickPlace = async () => {
+        editor.once("dialog", dialog => void dialog.accept());
+        await place.click();
+      };
+      const preparation = () => editor.waitForResponse(response => response.url().endsWith(`/${prepare}`), { timeout: 5_000 });
+      await setOffsets(editor, 0, 5);
+      await editor.keyboard.press("Control+Shift+F");
+      if (scenario === "search and retry") {
+        await search.waitFor();
+        for (const [index, tokenId] of [row.tokens[0]!.id, row.tokens[0]!.id, nextToken.id].entries()) {
+          if (index === 2) await setOffsets(editor, 6, 11);
+          await search.click();
+          await search.fill(index % 2 ? "clip" : "Synthetic");
+          const [response] = await Promise.all([preparation(), clickPlace()]);
+          expect(response.request().postDataJSON()).toMatchObject({
+            placement: { startTokenId: tokenId, endTokenId: tokenId },
+          });
+          await expect.poll(() => status.innerText()).toBe("Synthetic audio unavailable.");
+          expect(await library.isVisible()).toBe(true);
+        }
+      } else if (scenario === "late insert refusal") {
+        await Promise.all([editor.waitForRequest(request => request.url().endsWith(`/${insert}`)), clickPlace()]);
+        await library.locator("[data-footage-close]").click();
+        await editor.locator("#open-footage").click();
+        await place.waitFor();
+        const reported = await status.evaluateHandle(node => {
+          const values: string[] = [];
+          new MutationObserver(records => {
+            for (const record of records) {
+              for (const added of record.addedNodes) values.push(added.textContent ?? "");
+            }
+          }).observe(node, { childList: true });
+          return values;
+        });
+        const response = editor.waitForResponse(response => response.url().endsWith(`/${insert}`));
+        release();
+        expect((await response).status()).toBe(403);
+        await expect.poll(() => place.isEnabled()).toBe(true);
+        expect(await status.innerText()).toBe("Saved");
+        const messages = await reported.jsonValue();
+        expect(messages).not.toContain(cutDenied.error);
+        expect(messages).not.toContain("Permission to acquire logged clip audio was denied.");
+        expect(await notice.isHidden()).toBe(true);
+      } else {
+        const [response] = await Promise.all([preparation(), clickPlace()]);
+        expect(response.status()).toBe(403);
+        if (scenario === "Research denial") {
+          await expect.poll(() => status.innerText()).toBe("Permission to acquire logged clip audio was denied.");
+          expect(await library.isVisible()).toBe(true);
+          expect(await notice.isHidden()).toBe(true);
+          expect(await firstNarration(editor).isEditable()).toBe(true);
+        } else {
+          await notice.waitFor();
+          expect(await notice.locator("#account-notice-title").innerText()).toBe("Access could not be verified");
+          expect(await library.isHidden()).toBe(true);
+          expect(await editor.locator("#open-footage").isHidden()).toBe(true);
+        }
+      }
+      expect(await saved()).toEqual(before);
+    } finally {
+      release();
+      await browser?.close();
+      await h.stop();
+    }
+  }, 35_000);
+
+/** The fixture's script with a second narration row, so an edit can miss the selected words. */
+function twoRowSeed(h: Fixture): ScriptDocumentV2 {
+  const seed = structuredClone(h.document);
+  const first = seed.activeDraft.blocks[0];
+  if (first?.type !== "narration") throw new Error("Expected a narration row");
+  const base = first.primaryVisualSequence?.slots[0];
+  if (base?.kind !== "content") throw new Error("Expected the fixture's base card");
+  base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
+  const second = structuredClone(first);
+  second.id = randomUUID();
+  second.orderKey = "a1";
+  second.tokens = second.tokens.map((token) => ({ ...token, id: randomUUID() }));
+  const sequence = second.primaryVisualSequence;
+  if (!sequence) throw new Error("Expected the fixture's visual sequence");
+  sequence.id = randomUUID();
+  sequence.slots = sequence.slots.map((slot) => ({ ...slot, id: randomUUID() }));
+  seed.activeDraft.blocks.push(second);
+  return seed;
+}
+
 it.each([false, true])("#961 leaves live edits and Undo free during acquisition (stale=%s)", async (stale) => {
   const h = await accountFixture();
   let browser: Browser | undefined;
   let release = () => {};
   try {
-    const seed = structuredClone(h.document);
-    const first = seed.activeDraft.blocks[0];
-    if (first?.type !== "narration") throw new Error("Expected a narration row");
-    const base = first.primaryVisualSequence?.slots[0];
-    if (base?.kind !== "content") throw new Error("Expected the fixture's base card");
-    base.payload = { kind: "on_camera", presenterChoiceId: null, framing: "wide" };
-    const second = structuredClone(first);
-    second.id = randomUUID();
-    second.orderKey = "a1";
-    second.tokens = second.tokens.map(token => ({ ...token, id: randomUUID() }));
-    const sequence = second.primaryVisualSequence;
-    if (!sequence) throw new Error("Expected a visual sequence");
-    sequence.id = randomUUID();
-    sequence.slots = sequence.slots.map(slot => ({ ...slot, id: randomUUID() }));
-    seed.activeDraft.blocks.push(second);
+    const seed = twoRowSeed(h);
     await h.documents.putDocument(h.projectId, h.actors.owner!, {
       expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
     });
@@ -1502,12 +1796,11 @@ it.each([false, true])("#961 leaves live edits and Undo free during acquisition 
       app.queueResearchClipAudioInsert(${JSON.stringify({ researchProjectId, clipId, clipVersion: 1, placement })}))`);
     if (!stale) {
       editor.once("dialog", dialog => void dialog.dismiss());
-      expect(await insert()).toEqual({ ok: false, reason: "denied" });
+      expect(await insert()).toEqual({ ok: false, reason: "cancelled" });
       expect(initial).toBeUndefined();
       unavailable = true;
       editor.once("dialog", dialog => void dialog.accept());
-      expect(await insert()).toEqual({ ok: false, reason: "unavailable-audio" });
-      expect(await editor.locator("#save-status").innerText()).toContain("Synthetic audio preparation unavailable.");
+      expect(await insert()).toEqual({ ok: false, reason: "unavailable-audio", detail: "Synthetic audio preparation unavailable." });
       expect(placements).toHaveLength(0);
       expect((await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
       unavailable = false;
@@ -1630,6 +1923,98 @@ it("#1024 lets slow Stash audio preparation finish while edits and Undo stay fre
     await expect.poll(async () => (await saved()).document.stashResearchItems).toHaveLength(1);
     await editor.locator("#undo").click();
     await expect.poll(async () => (await saved()).document.stashResearchItems ?? []).toHaveLength(0);
+  } finally {
+    release();
+    await browser?.close();
+    await h.stop();
+  }
+}, 60_000);
+
+it.each([false, true])("#2444 leaves live edits and Undo free while a saved Library file prepares (stale=%s)", async (stale) => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  let release = () => {};
+  try {
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: twoRowSeed(h),
+    });
+    browser = await chromium.launch();
+    const editor = await editorPage(browser, h, "editor");
+    const rows = editor.locator("[data-narration-editor]");
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const researchProjectId = randomUUID(), itemId = randomUUID();
+    type Intent = { document: ScriptDocumentV2; expectedDocumentRevision: number; cueId: string; preparedReceipt?: string;
+      placement: { rowId: string; startTokenId: string } };
+    const prepares: Intent[] = [], commits: Intent[] = [];
+    let arrived = () => {};
+    const started = new Promise<void>(resolve => { arrived = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await editor.route("**/authoring/research-audio-prepare", async route => {
+      prepares.push(route.request().postDataJSON() as Intent);
+      arrived();
+      await held;
+      await route.fulfill({ json: { ok: true, preparedReceipt: "synthetic-file-receipt" } });
+    });
+    await editor.route("**/authoring/research-audio-insert", async route => {
+      const body = route.request().postDataJSON() as Intent;
+      commits.push(body);
+      const row = body.document.activeDraft.blocks.find(block => block.id === body.placement.rowId);
+      if (row?.type !== "narration") throw new Error("Expected a narration row");
+      const hash = "sha256:" + "a".repeat(64);
+      await route.fulfill({ json: placePreparedRowAudioV2(body.document, body.expectedDocumentRevision, {
+        kind: "place_row_audio", role: "effects", cueId: body.cueId, expectedRevision: body.expectedDocumentRevision,
+        point: { kind: "word", anchor: { blockId: row.id, tokenId: body.placement.startTokenId,
+          quotedWord: row.tokens.find(token => token.id === body.placement.startTokenId)!.value,
+          anchorVersion: row.version, affinity: "before" } },
+        sourceInFrame: 0, sourceOutFrame: 24,
+      }, { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1, contentHash: hash,
+        researchSelection: { researchProjectId, sourceId: randomUUID(), sourceVersion: 1, itemId, itemVersion: 1,
+          title: "Synthetic", startMs: 0, endMs: 1000, playbackHash: hash } }) });
+    });
+    const original = await rows.last().innerText();
+    const basis = (await saved()).document.activeDraft.blocks[0];
+    if (basis?.type !== "narration" || !basis.primaryVisualSequence) throw new Error("Expected selected words");
+    const item = { researchProjectId, itemId, itemVersion: 1, sourceVersion: 1, role: "sound_effect" };
+    const placement = { kind: "selected_words", rowId: basis.id, expectedRowVersion: basis.version,
+      expectedSequenceVersion: basis.primaryVisualSequence.version,
+      startTokenId: basis.tokens[0]!.id, endTokenId: basis.tokens[0]!.id };
+    const pending = editor.evaluate<boolean>(`import('/app.js').then(app =>
+      app.queueResearchAudioInsert(${JSON.stringify(item)}, ${JSON.stringify(placement)}))`);
+    void pending.catch(() => {});
+    await Promise.race([started, pending.then(result => {
+      throw new Error("Placement returned before the held prepare request: " + JSON.stringify(result));
+    })]);
+    await rows.last().fill(original + " changed");
+    await rows.last().blur();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks[1]).toMatchObject({ text: original + " changed" });
+    await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+    await editor.locator("#undo").click();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks[1]).toMatchObject({ text: original });
+    // Leave another accepted edit on the latest basis before the file is ready.
+    const target = stale ? rows.first() : rows.last();
+    const text = await target.innerText() + " retained";
+    await target.fill(text);
+    await target.blur();
+    await expect.poll(async () => (await saved()).document.activeDraft.blocks[stale ? 0 : 1]).toMatchObject({ text });
+    await expect.poll(() => editor.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
+    expect(commits).toHaveLength(0);
+    release();
+    expect(await pending).toBe(!stale);
+    if (stale) {
+      expect(await editor.locator("#save-status").innerText()).toBe("The selected narration changed. Select the words again.");
+      expect(commits).toHaveLength(0);
+      expect((await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
+    } else {
+      expect(prepares).toHaveLength(1);
+      expect(commits).toHaveLength(1);
+      expect(commits[0]).toMatchObject({ preparedReceipt: "synthetic-file-receipt", cueId: prepares[0]!.cueId,
+        placement: prepares[0]!.placement });
+      await expect.poll(async () => (await saved()).document.rowAudioSpans).toMatchObject([{ id: prepares[0]!.cueId, role: "effects" }]);
+      await expect.poll(() => editor.locator("#undo").isEnabled()).toBe(true);
+      await editor.locator("#undo").click();
+      await expect.poll(async () => (await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
+      expect((await saved()).document.activeDraft.blocks[1]).toMatchObject({ text });
+    }
   } finally {
     release();
     await browser?.close();

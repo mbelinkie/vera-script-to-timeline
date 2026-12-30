@@ -1,3 +1,4 @@
+/* global structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { blankNarrationRow } from "./seed-design-script.mjs";

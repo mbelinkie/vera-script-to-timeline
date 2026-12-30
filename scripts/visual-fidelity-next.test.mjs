@@ -1,3 +1,4 @@
+/* global document, getComputedStyle */
 // DF-13 (#1137): the gate measures the new front end (/next/) on the seeded Harbor Lights project.
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
@@ -10,9 +11,90 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
-import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/z11-library-counts.js";
-import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence, youtubeMeasurementFailures } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
+
+test("YouTube requires both app captures at each CI viewport even when pixels differ", async () => {
+  const { states, regions } = await loadFidelityInputs();
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const shards = [1, 2, 3].map(index => planRenderWork(states.states, regions.regions, states,
+      { onlyViewports: [viewport], shard: { index, count: 3 } }));
+    const captures = shards.map(work => work.flatMap(({ groups }) => groups.flatMap(({ regions }) =>
+      regions.filter(region => region.app?.state === "youtube-presentation").map(region => ({
+        region: region.id, viewport, app: { measured: true, pass: false },
+      })))));
+    assert.deepEqual(captures.flat().map(result => result.region).sort(),
+      ["s16-youtube.default", "s16-youtube.highlight-fades"]);
+    for (const [index, work] of shards.entries()) {
+      const results = captures[index];
+      assert.deepEqual(youtubeMeasurementFailures(work, results), []);
+      assert.deepEqual(youtubeMeasurementFailures(work, [], true), []);
+      for (const capture of results) {
+        const missing = results.filter(result => result !== capture);
+        assert.deepEqual(youtubeMeasurementFailures(work, missing),
+          [`${capture.region} at ${viewport}: YouTube app capture missing`]);
+        assert.deepEqual(youtubeMeasurementFailures(work, [...missing,
+          { ...capture, app: { measured: false, captureFailed: true, reason: "selector failed" } }]),
+          [`${capture.region} at ${viewport}: selector failed`]);
+      }
+    }
+  }
+});
+
+const PANEL = { id: "s03.dfz-z45-comments.comments", reference: { design: "s03-r36" }, state: "s03.comments", design: { selector: "[data-cmt-sidebar]" } };
+const SCROLLER = { ...PANEL, id: "s03.dfz-page-scroller.default", state: "s03.default", design: { selector: "[data-scroller]" } };
+const FRAME = { ...SCROLLER, id: "s03.dfz-next-frame.default", design: { selector: '[data-frame="1"]' } };
+
+test("#1768 reference reflow is confined to the full-height r36 regions", async () => {
+  assert.equal(needsChromeFreeReference(PANEL), true);
+  assert.equal(needsChromeFreeReference({ ...PANEL, id: "s03.dfz-z45-comments.header" }), false);
+  assert.equal(needsChromeFreeReference({ ...PANEL, reference: { design: "s03-r29" } }), false);
+  const { regions } = await loadFidelityInputs();
+  const chosen = regions.regions.filter(needsChromeFreeReference);
+  assert.deepEqual(chosen.map(({ id }) => id).filter((id) => !id.startsWith("s03.dfz-z40-library.")).sort(),
+    [FRAME.id, SCROLLER.id, PANEL.id].sort());
+  assert.deepEqual(chosen.filter(({ status }) => status === "locked").map(({ id }) => id), [PANEL.id]);
+  for (const region of chosen) assert.ok(!region.route?.length, `${region.id}: a routed region is captured another way`);
+});
+
+test("#1768 only a pending region proves repeatability on its original capture", () => {
+  const plain = { base: "base", routes: [] }, reflowed = { ...plain, original: "original" };
+  assert.deepEqual(selfCheckSide({ status: "pending" }, reflowed), { base: "original", routes: [] });
+  assert.equal(selfCheckSide({ status: "locked" }, reflowed), reflowed);
+  for (const status of ["pending", "locked"]) assert.equal(selfCheckSide({ status }, plain), plain);
+});
+
+test("#1768 hiding the drawn strip gives the page and panel exactly its 30 px, and the frame none", async () => {
+  const browser = await chromium.launch({ args: LAUNCH_ARGS });
+  try {
+    for (const [name, { width, height }] of Object.entries(VIEWPORTS)) {
+      const page = await browser.newPage({ viewport: { width, height } });
+      const panelWidth = width === 1280 ? 340 : 300, pageWidth = width === 1280 ? 933 : 717;
+      const contentHeight = height === 800 ? 610 : 580;
+      const show = (strip = "height:var(--titlebar-h)", panel = "") => page.setContent(`<body style="margin:0"><div data-frame="1" style="--titlebar-h:30px;width:${width}px;height:${height}px;display:flex;flex-direction:column">
+        <div style="${strip};flex:none">vera.suite / script-to-timeline / harbor-lights-explainer</div>
+        <div data-product-nav="1" style="height:${height - contentHeight - 30 - 0.421875}px;flex:none"></div>
+        <div style="flex:1;display:flex"><div data-scroller style="width:${pageWidth}px"></div><aside data-cmt-sidebar="1" style="width:${panelWidth}px;${panel}"></aside></div></div>`);
+      const all = [FRAME, SCROLLER, PANEL];
+      await show();
+      assert.equal((await page.locator('[data-cmt-sidebar="1"]').boundingBox()).height, contentHeight + 0.421875);
+      const size = (w) => ({ original: { width: w, height: contentHeight }, reflowed: { width: w, height: contentHeight + 30 } });
+      assert.deepEqual(await reflowChromeFreeReference(page, all, name), {
+        [FRAME.id]: { original: { width, height }, reflowed: { width, height } },
+        [SCROLLER.id]: size(pageWidth), [PANEL.id]: size(panelWidth),
+      });
+      await assert.rejects(reflowChromeFreeReference(page, all, name), /unexpected mock chrome/);
+      await show("height:30px");
+      await assert.rejects(reflowChromeFreeReference(page, all, name), /unexpected mock chrome/);
+      await show(undefined, `height:${contentHeight}px`);
+      await assert.rejects(reflowChromeFreeReference(page, [PANEL], name), /did not reflow by exactly the approved 30 px/);
+      await show(undefined, `width:${panelWidth - 1}px`);
+      await assert.rejects(reflowChromeFreeReference(page, [PANEL], name), /unexpected original geometry/);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
 const fakePage = (state) => ({ context: () => ({ storageState: async () => state }) });
@@ -258,10 +340,17 @@ test("shard planning preserves empty and routed groups and selects hosts from ac
   assert.deepEqual(appHostsForWork(all), { classic: true, next: true });
   assert.deepEqual(appHostsForWork(all, true), { classic: false, next: false });
   assert.deepEqual(appHostsForWork(plan({ shard: { index: 6, count: 6 } })), { classic: false, next: false });
+
+  const aligned = { id: "aligned", state: "classic", alignPageY: true, design: { selector: "#card" },
+    app: { state: "home", selector: "#card" }, viewports: [wide] };
+  const [withAlignment] = planRenderWork(states, [aligned, ...regions], book, { onlyViewports: [wide] });
+  assert.deepEqual(withAlignment.groups.slice(0, -1), all[0].groups);
+  assert.deepEqual(withAlignment.groups.at(-1).regions, [aligned]);
+  assert.equal(withAlignment.groups.at(-1).routed, true);
 });
 
 test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed", async () => {
-  const { headerFixtureKeys, headerFixtureFor } = await import("./df-lift/z10-header.measure-state.mjs");
+  const { headerFixtureKeys, headerFixtureFor, headerRoleAccount } = await import("./df-lift/z10-header.measure-state.mjs");
   const { discoverStateHooks } = await import("./df-lift/measure-region.mjs");
   const hooks = await discoverStateHooks();
   const { regions } = await loadFidelityInputs();
@@ -281,7 +370,7 @@ test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed"
     assert.deepEqual(region.viewports, Object.keys(VIEWPORTS), id);
     if (id.startsWith("s03.dfz-z10.")) assert.ok(headerFixtureFor(region), id);
     const resolved = await nextStatePlan(region, hooks);
-    if (id.endsWith(".role-viewer") || id.endsWith(".made-viewer")) {
+    if (headerRoleAccount(region) || id.endsWith(".made-viewer")) {
       assert.deepEqual(resolved, { plan: null,
         reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
     } else {
@@ -344,21 +433,43 @@ test("concurrent app pages keep their own clocks", async () => {
   }
 });
 
-test("a capture comparison uses the exception's approved size; the diff image still shows the strip (#1449)", () => {
+test("a capture comparison uses the exception's approved size and masks the strip only in its evidence (#1449, #1465)", () => {
   const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
   const capture = (png) => ({ base: { png, structure: [], stable: true }, routes: [] });
+  const pixel = (png, x, y) => [...png.data.subarray((y * png.width + x) * 4, (y * png.width + x + 1) * 4)];
+  const blue = [55, 114, 220, 255];
   const size = { design: { width: 4, height: 2 }, app: { width: 4, height: 3 } };
   const strip = { x: 0, y: 2, width: 4, height: 1 };
   const design = capture(flat(4, 2));
   const app = capture(flat(4, 3));
+
   const accepted = compareCaptures(design, app, { sizes: [size], rectangles: [strip] });
   assert.equal(accepted.pass, true);
   assert.deepEqual(accepted.pixels.acceptedSize, size);
-  assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "an accepted strip is still shown in the diff image (cut, #1450)");
-  assert.equal(compareCaptures(design, app, { rectangles: [strip] }).pixels.geometryMatch, false, "no size exception: still a size difference");
+  for (let x = 0; x < 4; x += 1) {
+    assert.deepEqual(pixel(accepted.images.diff, x, 2), [246, 247, 248, 255], "an accepted size's masked strip is unchanged in the diff image");
+    assert.deepEqual(pixel(accepted.images.overlay, x, 2), [242, 243, 245, 255], "and in the overlay");
+  }
+
+  const partial = compareCaptures(design, app, { sizes: [size], rectangles: [{ x: 0, y: 2, width: 2, height: 1 }] });
+  assert.equal(partial.pass, false, "an uncovered strip pixel still counts as changed");
+  assert.deepEqual(pixel(partial.images.diff, 1, 2), [246, 247, 248, 255], "the covered part is masked");
+  assert.deepEqual(pixel(partial.images.diff, 3, 2), blue, "the uncovered part is still shown");
+
+  const noSize = compareCaptures(design, app, { rectangles: [strip] });
+  assert.equal(noSize.pixels.geometryMatch, false, "no size exception: still a size difference");
+  assert.deepEqual(pixel(noSize.images.diff, 0, 2), blue, "no accepted size: the strip is shown even under a rectangle");
+
   const wrong = compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] });
   assert.equal(wrong.pass, false, "any other size fails");
-  assert.deepEqual([...wrong.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "a rejected size still shows its extra rows");
+  assert.equal(wrong.pixels.acceptedSize, undefined);
+  for (let y = 2; y < 4; y += 1) {
+    assert.deepEqual(pixel(wrong.images.diff, 0, y), blue, "a rejected size still shows its extra rows");
+    assert.deepEqual(pixel(wrong.images.overlay, 0, y), blue, "in the overlay too");
+  }
+
+  assert.deepEqual(pixel(evidenceImages(design.base.png, app.base.png).diff, 0, 2), blue,
+    "the two-argument callers (self-diff, revisions) still paint every one-sided strip");
 });
 
 test("gate selects isolated saved fixture before navigation, without replacing the base app", async () => {
@@ -555,5 +666,282 @@ test("Z32 gate enrolls only the exact still Viewer and rechecks the capture rece
       role = "viewer"; mode = "account"; head = seeded.saved;
     }
     assert.equal(closed, before + 18);
+  }
+});
+
+test("the settings card's read-only captures need real Editor and Viewer accounts (#1170)", async () => {
+  const { captureAccount } = await import("./visual-fidelity-capture.mjs");
+  const { needsEditor, needsViewer, withEditorSession } = await import("./df-lift/measure-seed.mjs");
+  const { stateHook } = await import("./df-lift/z10-image-background.measure-state.mjs");
+  const { regions } = (await loadFidelityInputs()).regions;
+  const card = regions.filter(region => region.id.startsWith("tl1106.image-background."));
+  const role = name => card.find(region => region.id.endsWith(".role-" + name));
+  // History's locked design is drawn for an Editor (#896).
+  assert.deepEqual(regions.filter(needsEditor).map(region => region.id).sort(),
+    ["s03.dfz-z62-history.history", role("editor").id]);
+  assert.equal(needsViewer(role("viewer")), true);
+  const editor = { origin: "http://127.0.0.1:2", actorId: "editor", storageState: {} };
+  const app = { origin: "http://127.0.0.1:1", editor };
+  assert.equal(await captureAccount(app, role("editor"), {}), editor);
+  await assert.rejects(captureAccount({ ...app, editor: undefined }, role("editor"), {}), /separate/);
+  await assert.rejects(withEditorSession({}, { ...app, editor: undefined }, () => {}), /separate seeded Editor/);
+  // Every state is driven except Researcher, which this app cannot sign in as.
+  for (const region of card) {
+    const wanted = /\.role-(\w+)$/u.exec(region.id)?.[1] ?? "producer";
+    assert.equal(stateHook.plan(region, { role: wanted }) !== null, wanted !== "researcher", region.id);
+    if (wanted !== "producer") assert.equal(stateHook.plan(region, { role: "producer" }), null, region.id);
+  }
+});
+
+test("Z33 gate enrolls only the exact standalone graphic Viewer", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+  const { stateHook } = await import("./df-lift/z33-graphics.measure-state.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z33-graphic.role-viewer");
+  const normal = regions.regions.find(r => r.id === "s03.dfz-z33-graphic.default");
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer };
+  let mode = "account", role = "viewer", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  assert.equal(region.state, undefined);
+  assert.equal(needsViewer(region), true);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount({ ...app, viewer: { ...viewer, origin: app.origin } }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  assert.deepEqual(await session(region), { role: "viewer" });
+  assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+  for (const wrong of [{ ...region, state: "s03.role-viewer" }, { ...region, state: "s03.default" },
+    { ...region, state: null }, { ...region, id: "s03.dfz-z33-graphic.other.role-viewer" }]) {
+    assert.equal(needsViewer(wrong), false);
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    assert.equal((await captureRegionApp(wrong, never, [stateHook], undefined, session)).measured, false);
+  }
+  assert.equal(needsViewer(normal), false);
+  assert.equal((await nextStatePlan(normal, [stateHook], { role: "viewer" })).plan, null);
+  assert.equal((await nextStatePlan({ ...normal, state: "s03.default" }, [stateHook])).plan, null);
+  for (const change of [
+    () => { role = "producer"; }, () => { mode = "local"; },
+    () => { head = { ...seeded.saved, revision: 120 }; },
+  ]) {
+    change();
+    assert.equal((await captureRegionApp(region, never, [stateHook], undefined, session)).captureFailed, true);
+    mode = "account"; role = "viewer"; head = seeded.saved;
+  }
+  assert.equal(closed, 8);
+});
+
+test("Z33 capture rejects wrong receipt and saved occurrence before and after capture", async () => {
+  const { stateHook } = await import("./df-lift/z33-graphics.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  for (const viewer of [true, false]) {
+    const region = regions.regions.find(r => r.id === "s03.dfz-z33-graphic." + (viewer ? "role-viewer" : "default"));
+    const rowId = /data-z20-block="([^"]+)"/u.exec(region.app.selector)[1];
+    const occurrenceId = /data-z33-card="([^"]+)"/u.exec(region.app.selector)[1];
+    const session = viewer ? { role: "viewer" } : undefined;
+    for (const viewport of region.viewports) {
+      const event = { id: occurrenceId, payload: { kind: "visual", pictureKind: "graphic", payloadId: "p",
+        source: { kind: "graphic_revision", graphicId: "g", revisionId: "r" } }, lowerThird: { templateRevision: "t" } };
+      const good = { mode: viewer ? "account" : "local", role: viewer ? "viewer" : "producer",
+        rowId, rowType: "narration", rightId: rowId, mount: "right", occurrenceId, slot: occurrenceId,
+        kind: "overlay", event, payload: "p", graphic: "g", revision: "r", templateRevision: "t",
+        controls: viewer ? 0 : 1, editable: false };
+      const template = viewer ? "z33-graphic-viewer" : "z33-graphic-default";
+      const check = async (before = {}, after = {}) => {
+        let result = { ...good, ...before }, captured = false;
+        const page = { locator(selector) {
+          const steps = viewer ? [] : region.app.setup.filter(step => step.target.selector === selector);
+          const nth = index => {
+            assert.equal(index, 0);
+            return Object.fromEntries(steps.map(step => [step.action, async () => {}]));
+          };
+          if (steps.length && selector !== region.app.selector) return { nth };
+          assert.equal(selector, region.app.selector);
+          return { nth, count: async () => result.count ?? 1,
+            getAttribute: async key => key === "data-df-lift" ? result.template ?? template : result.viewport ?? viewport,
+            evaluate: async () => result };
+        } };
+        const outcome = await captureRegionApp(region, plan => withMeasurementState(plan, { page, viewport }, () => {
+          captured = true;
+          result = { ...good, ...after };
+          return { measured: true, pass: true };
+        }), [stateHook], undefined, () => session);
+        return { outcome, captured };
+      };
+      assert.deepEqual(await check(), { outcome: { measured: true, pass: true }, captured: true });
+      const invalid = [{ rowId: "other" }, { rowType: "visual_only" }, { rightId: "other" },
+        { mount: "left" }, { occurrenceId: "other" }, { slot: "other" }, { kind: "primary" },
+        { event: null }, { event: { ...event, id: "other" } }, { payload: "stale" },
+        { graphic: "stale" }, { revision: "stale" }, { templateRevision: "stale" },
+        { event: { ...event, lowerThird: undefined } }, { count: 2 }, { template: "wrong" }, { viewport: "wrong" },
+        ...(viewer ? [{ mode: "local" }, { role: "producer" }, { controls: 1 }, { editable: true }] : [{ role: "viewer" }])];
+      for (const bad of invalid) {
+        const before = await check(bad);
+        assert.equal(before.outcome.captureFailed, true, JSON.stringify(bad));
+        assert.equal(before.captured, false, JSON.stringify(bad));
+        const after = await check({}, bad);
+        assert.equal(after.outcome.captureFailed, true, JSON.stringify(bad));
+        assert.equal(after.captured, true, JSON.stringify(bad));
+      }
+    }
+  }
+});
+
+// DF-33 (#1148): the capture put the still's keyboard note over the graphic card, and never
+// scrolled the Viewer's card into view. Real card styles and the manifest's own setup steps.
+test("Z33 capture setup shows the row's \u22ef without another card's note, and brings the Viewer card on screen", async () => {
+  const { runStep, screenshotRegion } = await import("./visual-fidelity-capture.mjs");
+  const { regions } = await loadFidelityInputs();
+  const next = path.join(import.meta.dirname, "../packages/project-service-host/browser/next");
+  const css = (await Promise.all(["z32-cards.css", "z33-graphics.css"].map(file => readFile(path.join(next, file), "utf8")))).join("\n");
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  try {
+    for (const state of ["default", "role-viewer"]) for (const viewport of ["1280x800", "1024x768"]) {
+      const region = regions.regions.find(r => r.id === "s03.dfz-z33-graphic." + state);
+      const rowId = /data-z20-block="([^"]+)"/u.exec(region.app.selector)[1];
+      const cardId = /data-z33-card="([^"]+)"/u.exec(region.app.selector)[1];
+      const [width, height] = viewport.split("x").map(Number);
+      const page = await browser.newPage({ viewport: { width, height } });
+      const card = "position:relative;width:200px;height:90px;margin:16px 0";
+      await page.setContent(`<style>${css}\nbody{margin:0}#z20-script{height:600px;overflow:auto}[data-vmore]{opacity:0}</style>
+        <div id="z20-script"><div style="height:3000px"></div>
+        <div data-z20-block="${rowId}" data-rowband="${rowId}" style="display:flex">
+          <div data-z20-mount="left" style="width:300px">Rain gathers along the window</div>
+          <div data-z20-mount="right">
+            <div data-z32-kind="still" data-slot="still" data-next-card-order="0" role="button" tabindex="0" style="${card}">Still</div>
+            <div data-z33-card="${cardId}" data-z33-kind="overlay" data-z33-note="You can view this graphic but not edit it." data-slot="${cardId}" data-next-card-order="1" role="button" tabindex="0" onclick="document.body.dataset.opened = 'lower third'" style="${card}">Graphic${
+              state === "default" ? '<button data-vmore="x" data-z33-unwired tabindex="0">more</button>' : ""}</div>
+          </div></div><div style="height:3000px"></div></div>`);
+      const notes = () => page.evaluate(() => [...document.querySelectorAll("[data-z32-kind], [data-z33-note], [data-z33-unwired]")]
+        .filter(el => getComputedStyle(el, "::after").display !== "none").map(el => el.getAttribute("data-slot") ?? "more"));
+      // The seeded state plan and the gate each replay the setup once.
+      for (let replay = 0; replay < 2; replay += 1) {
+        for (const step of region.app.setup ?? []) assert.equal(await runStep(page, step, "app", viewport), "done");
+      }
+      assert.deepEqual(await notes(), [], `${region.id} ${viewport}: no unavailable note in the capture`);
+      // Clicking the graphic opens its Lower Third panel, whose shadow falls on the card (#1176).
+      assert.equal(await page.evaluate(() => document.body.dataset.opened), undefined, `${region.id} ${viewport}: no panel opened`);
+      const shot = PNG.sync.read(await screenshotRegion(page, region.app.selector));
+      assert.deepEqual([shot.width, shot.height], await page.locator(region.app.selector).evaluate(el => [el.offsetWidth, el.offsetHeight]));
+      assert.ok(await page.locator(region.app.selector).evaluate(el => {
+        const box = el.getBoundingClientRect(), pane = document.querySelector("#z20-script").getBoundingClientRect();
+        return box.top >= pane.top && box.bottom <= pane.bottom;
+      }), `${region.id} ${viewport}: the whole card is on screen`);
+      if (state === "default") {
+        assert.equal(await page.locator("[data-vmore]").evaluate(el => getComputedStyle(el).opacity), "1", "r36 hoverRow shows the \u22ef");
+        assert.equal(await page.evaluate(() => document.activeElement.getAttribute("data-slot")), "still", "the design focuses the still");
+        // The explanation itself stays: hover and real keyboard focus still show it.
+        await page.locator("[data-z32-kind]").hover();
+        assert.deepEqual(await notes(), ["still"]);
+        await page.locator(region.app.selector).hover({ position: { x: 150, y: 80 } });
+        assert.deepEqual(await notes(), [cardId]);
+        await page.mouse.move(0, 0);
+        assert.deepEqual(await notes(), []);
+        await page.keyboard.press("Tab");
+        assert.deepEqual(await notes(), [cardId]);
+        await page.keyboard.press("Shift+Tab");
+        assert.deepEqual(await notes(), ["still"]);
+      }
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+test("Z11 Viewer gate uses the exact header row2 account route and verifies the capture page", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { stateHook } = await import("./df-lift/z11-row2.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.role-viewer");
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer, account };
+  let role = "viewer", mode = "account", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount({ ...app, viewer: { ...viewer, origin: app.origin } }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  await assert.rejects(captureAccount(app, region, { provisionFixture: never }), /enrolled seed/);
+  for (const wrong of [{ ...region, state: "s03.default" }, { ...region, id: region.id + ".extra.role-viewer" }]) {
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    const result = await captureRegionApp(wrong, never, [stateHook], undefined, session);
+    assert.equal(result.measured, false);
+    assert.notEqual(result.captureFailed, true);
+  }
+  const ordinary = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.default");
+  assert.equal(await captureAccount(app, ordinary, {}), null);
+  assert.equal(await captureAccount(app, ordinary, { signedIn: true }), account);
+  assert.equal(await session(ordinary), undefined);
+  assert.equal(closed, 0);
+  const missingSession = r => viewerCaptureSession(browser, { ...app, viewer: undefined }, r);
+  assert.equal((await captureRegionApp(region, never, [stateHook], undefined, missingSession)).measured, false);
+  for (const viewport of region.viewports) {
+    const measure = async (plan, after = { mode: "account", role: "viewer" }) => {
+      assert.deepEqual(plan.query, {});
+      let receipt = { mode: "account", role: "viewer" };
+      const page = {
+        evaluate: async () => receipt,
+        viewportSize: () => VIEWPORTS[viewport],
+        url: () => viewer.origin + "/next/?project=" + seeded.projectId,
+        locator(selector) {
+          if (selector === "#next-side-panel > [data-fpanel]") return { count: async () => 1 };
+          assert.equal(selector, region.app.selector);
+          return { count: async () => 1, getAttribute: async key =>
+            key === "data-df-lift" ? "z11-row2-role-viewer" : viewport,
+            locator: marker => ({ count: async () => 1,
+              getAttribute: async () => String(marker === "[data-foot-btn]") }) };
+        },
+      };
+      return withMeasurementState(plan, { page, viewport }, () => {
+        receipt = after;
+        return { measured: true, pass: true };
+      });
+    };
+    const before = closed;
+    assert.deepEqual(await captureRegionApp(region, measure, [stateHook], undefined, session),
+      { measured: true, pass: true });
+    for (const [receipt, reason] of [
+      [{ mode: "account", role: "producer" }, /real Viewer receipt/],
+      [{ mode: "local", role: "viewer" }, /account receipt/],
+    ]) {
+      const refused = await captureRegionApp(region, plan => measure(plan, receipt), [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      assert.match(refused.reason, reason);
+    }
+    for (const change of [
+      () => { role = "producer"; }, () => { mode = "local"; }, () => { head = { ...seeded.saved, revision: 120 }; },
+    ]) {
+      change();
+      const refused = await captureRegionApp(region, never, [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      role = "viewer"; mode = "account"; head = seeded.saved;
+    }
+    assert.equal(closed, before + 12);
   }
 });

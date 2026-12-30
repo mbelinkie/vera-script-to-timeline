@@ -3,32 +3,55 @@ import * as fieldsTemplate from "./z72-fields-default.generated.js";
 import * as unavailableTemplate from "./z72-fields-lookup-unavailable.generated.js";
 import * as missingTemplate from "./z72-template-missing.generated.js";
 
+// S17 r10's own ids. Only one fields panel is ever open.
+const HEADING = "s17-fh", YEAR_NOTE = "s17-yn";
+
 export function lowerThirdTemplate(fields) {
   if (fields.schemaStatus === "revision-mismatch") return missingTemplate;
   return fields.lookupStatus === "available" ? fieldsTemplate : unavailableTemplate;
 }
 
+// S17 r10: what stands in an automatic line that VERA can't show yet.
+export const RESOLVE_LINE = "Automatically filled in Resolve";
+
+/** S17 r10's words for the present fields. The panel is drawn, and redrawn as it is edited, from these. */
+export function lowerThirdCopy(fields) {
+  const line = (override, text) => ({ mode: override == null ? "· automatic" : "· override",
+    text: text ?? (override == null ? RESOLVE_LINE : ""),
+    tone: override != null ? "override" : text == null ? "resolve" : "automatic" });
+  const known = fields.schemaStatus === "matched";
+  const place = fields.countryLabel + (fields.omitYear || fields.year == null ? "" : " " + fields.year);
+  return {
+    yearNote: fields.omitYear ? "Otis doesn’t use a Year, so Year is inactive." : "Country and Year drive the automatic lines.",
+    top: line(fields.topLineOverride, fields.topText), bottom: line(fields.bottomLineOverride, fields.bottomText),
+    lookupNote: fields.lookupStatus === "available" ? "Automatic text from the pinned EV24 lookup (checked-in table · " + place + ")."
+      : known && fields.hasLookup ? "This Country and Year aren’t in the checked-in lookup table. Resolve fills the automatic lines when it builds."
+        : "The pinned EV24 lookup isn’t available. Resolve fills each automatic line when it builds.",
+    badge: fields.badgeOverrideAssetId != null ? "Saved custom badge" : fields.country ? fields.countryLabel + " badge (from Country)" : "Badge follows Country",
+  };
+}
+
 function fieldBindings(fields) {
-  const prefix = "z72-" + fields.id;
+  const copy = lowerThirdCopy(fields);
   const values = {
     "0.0.0.0:text": fields.range ? "On the timeline: V4 over “" + fields.range + "”" : "Saved word range unavailable",
-    "0.0.1.0:text": fields.schemaStatus === "matched" ? "EV24 Lower third · pinned revision" : "Saved template revision · metadata unavailable",
+    "0.0.1.0:text": fields.schemaStatus === "matched" ? "EV24 Lower third · revision 2 · pinned" : "EV24 Lower third · pinned",
     "0.1.0.0:text": "Country", "0.1.0.1:data-f": "country", "0.1.0.1:data-val": fields.country,
-    "0.1.1.0:text": fields.omitYear ? "Year (not applicable)" : "Year",
-    "0.1.1.1:data-f": "year", "0.1.1.1:aria-describedby": prefix + "-lookup",
+    "0.1.1.0:text": "Year",
+    "0.1.1.1:data-f": "year", "0.1.1.1:aria-describedby": YEAR_NOTE,
     "0.1.1.1:value": fields.year == null ? "" : String(fields.year),
-    "0.2:id": prefix + "-lookup",
-    "0.2.0.0:text": fields.lookupStatus === "available" ? "Automatic text available" : "Automatic text unavailable",
-    "0.3.0.0.0.0:text": "Top line", "0.3.0.0.2.0.0:text": fields.topLineOverride != null ? "Override" : "Automatic",
-    "0.3.0.1.0:data-f": "top-override", "0.3.0.1.1:text": "Override",
-    "0.3.1:data-f": "top", "0.3.1:aria-label": "Top line", "0.3.1:value": fields.topText ?? "",
-    "0.4.0.0.0.0:text": "Bottom line", "0.4.0.0.2.0.0:text": fields.bottomLineOverride != null ? "Override" : "Automatic",
-    "0.4.0.1.0:data-f": "bottom-override", "0.4.0.1.1:text": "Override",
-    "0.4.1:data-f": "bottom", "0.4.1:aria-label": "Bottom line", "0.4.1:value": fields.bottomText ?? "",
-    "0.5:data-f": "badge", "0.5.0.0:text": fields.badgeOverrideAssetId != null ? "Saved custom badge · availability unknown" : "Built-in badge",
-    "0.6.0.0:text": "Saved graphic fields · read-only",
-    "0.6.1.0.0:text": "Template installation not verified",
-    "0.6.2.0:text": "No changes can be made in this draft",
+    "0.2:id": YEAR_NOTE,
+    "0.2.0.0:text": copy.yearNote,
+    "0.3.0.0.0.0:text": "Top line", "0.3.0.0.2.0.0:text": copy.top.mode,
+    "0.3.0.1.0:data-f": "ovr-top", "0.3.0.1.1:text": "Override",
+    "0.3.1:data-f": "top", "0.3.1:aria-label": "Top line, " + copy.top.mode.slice(2), "0.3.1:value": copy.top.text,
+    "0.4.0.0.0.0:text": "Bottom line", "0.4.0.0.2.0.0:text": copy.bottom.mode,
+    "0.4.0.1.0:data-f": "ovr-bottom", "0.4.0.1.1:text": "Override",
+    "0.4.1:data-f": "bottom", "0.4.1:aria-label": "Bottom line, " + copy.bottom.mode.slice(2), "0.4.1:value": copy.bottom.text,
+    "0.5:data-f": "lookupnote", "0.5.0.0:text": copy.lookupNote,
+    "0.6.0.0:text": "Badge",
+    "0.6.1.0.0:text": copy.badge,
+    "0.6.2.0:text": "Custom badges aren’t available.",
   };
   for (let index = 0; index < 6; index++) {
     const option = fields.options[index];
@@ -40,8 +63,8 @@ function fieldBindings(fields) {
 
 function missingBindings(fields) {
   return {
-    "0:data-f": "gmissing", "0.0.0:text": "Saved template revision unavailable",
-    "0.1.0:text": "The host schema does not match " + fields.templateRevision + ". Installation is not verified.",
+    "0:data-f": "gmissing", "0.0.0:text": "This lower third uses a template VERA doesn’t have",
+    "0.1.0:text": "It won’t build until you choose EV24 Lower third revision 2 or remove it. VERA won’t change it for you.",
     "0.2.0:data-f": "choose", "0.2.0.0.0:text": "Choose template",
     "0.2.1:data-f": "remove", "0.2.1.0:text": "Remove",
   };
@@ -53,6 +76,8 @@ export function createLowerThirdPanel(document, fields, viewport, template = low
   const body = template.instantiate(document, viewport, values);
   const root = missing ? body : createFloatingShell(document, viewport, "EV24 Lower third · fields");
   if (!missing) {
+    root.setAttribute("aria-labelledby", HEADING);
+    root.querySelector("h3").setAttribute("id", HEADING);
     // Replace the lifted empty shell boundary rather than nesting a second body.
     root.children[1].replaceWith(body);
   }
@@ -79,23 +104,24 @@ export function createLowerThirdPanel(document, fields, viewport, template = low
     }, { path: "0.1.0.1.5" }));
   }
   country.value = fields.country;
-  country.setAttribute("aria-label", "Country");
   const year = find("0.1.1.1");
   year.setAttribute("type", "number");
-  year.setAttribute("aria-label", "Year");
+  if (fields.omitYear) year.setAttribute("data-z72-off", "");
   if (Number.isSafeInteger(fields.yearMinimum)) year.setAttribute("min", String(fields.yearMinimum));
   if (Number.isSafeInteger(fields.yearMaximum)) year.setAttribute("max", String(fields.yearMaximum));
   year.value = fields.year == null ? "" : String(fields.year);
   for (const [path, override, text] of [
-    ["0.3", fields.topLineOverride, fields.topText], ["0.4", fields.bottomLineOverride, fields.bottomText],
+    ["0.3", fields.topLineOverride, lowerThirdCopy(fields).top], ["0.4", fields.bottomLineOverride, lowerThirdCopy(fields).bottom],
   ]) {
     const checkbox = find(path + ".0.1.0");
     checkbox.setAttribute("type", "checkbox");
-    checkbox.setAttribute("aria-label", path === "0.3" ? "Override top line" : "Override bottom line");
+    // Both read "Override"; the tooltip says which line without changing the design's name.
+    checkbox.setAttribute("title", path === "0.3" ? "Override top line" : "Override bottom line");
     checkbox.checked = override != null;
     const input = find(path + ".1");
     input.setAttribute("type", "text");
-    input.value = text ?? "";
+    input.setAttribute("data-z72-line", text.tone);
+    input.value = text.text;
   }
   return root;
 }

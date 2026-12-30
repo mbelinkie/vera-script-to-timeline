@@ -1,4 +1,5 @@
 import type { NarrationBlockV2, ScriptDocumentV2, StashChecklistV2, StashOutlineEntryV2 } from "./generated/contracts-v2.js";
+import { withoutPresenterChoicesV2 } from "./presenter-choices.js";
 
 type StashRow = NonNullable<ScriptDocumentV2["stash"]>[number]["rows"][number];
 
@@ -101,7 +102,8 @@ export function copyStashNoteAsSpokenV2(note: NarrationBlockV2, seed: string): N
     }
     return copy;
   };
-  const copied = replace(note) as NarrationBlockV2;
+  // The copy is unrecorded until someone chooses a take for it; the note keeps its choices.
+  const copied = replace(withoutPresenterChoicesV2(note)) as NarrationBlockV2;
   copied.orderKey = `stash-copy-${copied.id}`;
   delete copied.stashOrigin;
   delete copied.stashChecklist;

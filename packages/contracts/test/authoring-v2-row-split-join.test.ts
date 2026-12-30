@@ -4,9 +4,12 @@ import { expect,it } from "vitest";
 import { applySplitOrJoinV2, isSplitOrJoinCommandV2, joinReversesSplitV2,
   cutNarrationWordRangeV2, moveWordAnchoredEntitiesToStashV2,
   type SplitRowCommandV2, type JoinRowsCommandV2 } from "../src/authoring-v2-row-split-join.js";
-import type { NarrationBlockV2, OverlayEventV2, RowAudioSpanIntentV2 } from "../src/generated/contracts-v2.js";
+import type { NarratedVisualPayloadV2, NarrationBlockV2, OverlayEventV2, RowAudioSpanIntentV2 } from "../src/generated/contracts-v2.js";
 import { createRowEditSessionV2, applyRowEditV2 } from "../src/authoring-v2.js";
-import { projectPrimarySequenceV2 } from "../src/authoring-v2.js";
+import { deserializeAuthoringDocumentV2, projectPrimarySequenceV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2.js";
+import { pageSource } from "../src/research-page-records.js";
+import { pinNewPlacement } from "../src/page-revision.js";
+import { buildBaseHistory, ids as pageIds } from "./page-revision-scenario.js";
 import { id,rowOf,docOf,still,assertValid,assertTokens,ids,narration } from "./support/row-direction-examples-v2.js";
 it("split and immediate inverse restore the clipped authored visual and all references",()=>{
   const row=rowOf(10,"one two three four");
@@ -64,6 +67,98 @@ it("ordinary join is not the session snapshot inverse",()=>{
   expect(joined!.primaryVisualSequence!.slots.filter(s=>s.kind==="content").map(s=>s.payload)).toEqual([first.payload,second.payload]);
   expect(joined!.primaryVisualSequence!.slots[1]).toMatchObject({boundaryBefore:{kind:"spoken_word",anchor:{blockId:a.id,tokenId:b.tokens[0]!.id}}});
 });
+function placedPage(row: NarrationBlockV2, cueIndex: number): NarratedVisualPayloadV2 {
+  const history = buildBaseHistory();
+  const payloadId = id(818001);
+  const word = row.tokens[cueIndex]!;
+  const payload: NarratedVisualPayloadV2 = {
+    kind: "visual", payloadId, pictureKind: "capture",
+    source: pageSource(id(818002), history.revisions.at(-1)!),
+    sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain",
+    pageFraming: { startPercent: 0, endPercent: 100, target: { kind: "auto" } },
+    pagePin: pinNewPlacement(history, { placementId: payloadId, cuedGroupIds: [pageIds.revenue] }),
+    pageCues: [{ id: id(818003), anchor: { blockId: row.id, tokenId: word.id,
+      affinity: "before", quotedWord: word.value, anchorVersion: 1 },
+      changes: [{ groupId: pageIds.revenue, direction: "on" }] }],
+  };
+  row.primaryVisualSequence!.slots = [{ ...still(818000, "Page"), payload }];
+  return payload;
+}
+
+it("joins an independently placed Page with its exact Spotlight word and pin through save/reload", () => {
+  const first = rowOf(11, "one harbor");
+  const second = rowOf(12, "the harbor wakes");
+  const payload = placedPage(second, 1);
+  const doc = docOf(first, second);
+  assertValid(doc);
+  const before = structuredClone(doc);
+  const result = applyRowEditV2(doc, 0, { kind: "join_rows", rowId: second.id,
+    direction: "previous", destinationRowId: first.id, words: null });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  assertValid(result.document);
+  const saved = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document));
+  expect(saved.ok).toBe(true);
+  if (!saved.ok) throw new Error("Joined document did not reload");
+  assertValid(saved.document);
+  expect(saved.document).toEqual(result.document);
+  const rows = narration(saved.document);
+  expect(rows).toHaveLength(1);
+  const joined = rows[0]!;
+  expect(joined.id).toBe(first.id);
+  expect(ids(joined)).toEqual([...ids(first), ...ids(second)]);
+  assertTokens(joined);
+  const slot = joined.primaryVisualSequence!.slots.find(item => item.id === id(818000));
+  const cue = payload.pageCues![0]!;
+  if (slot?.kind !== "content") throw new Error("Placed Page did not survive");
+  expect(slot.payload).toEqual({
+    ...payload, pageCues: [{ ...cue, anchor: { ...cue.anchor, blockId: first.id } }],
+  });
+  expect(doc).toEqual(before);
+});
+
+it("moves a later Page and its exact cue together when splitting a row", () => {
+  const row = rowOf(11, "one harbor the harbor wakes");
+  const camera = row.primaryVisualSequence!.slots[0]!;
+  const payload = placedPage(row, 3);
+  const page = row.primaryVisualSequence!.slots[0]!;
+  if (page.kind !== "content") throw new Error("Expected placed Page");
+  const start = row.tokens[2]!;
+  row.primaryVisualSequence!.slots = [camera, { ...page, relation: { kind: "sequential" },
+    boundaryBefore: { kind: "spoken_word", anchor: { blockId: row.id, tokenId: start.id,
+      affinity: "before", quotedWord: start.value, anchorVersion: 1 } } }];
+  const doc = docOf(row);
+  assertValid(doc);
+  const newRowId = id(818005);
+  const result = applyRowEditV2(doc, 0, { kind: "split_row", rowId: row.id,
+    newRowId, at: { beforeTokenId: start.id } });
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  assertValid(result.document);
+  const [kept, moved] = narration(result.document);
+  expect(kept!.primaryVisualSequence!.slots.some(slot => slot.id === page.id)).toBe(false);
+  expect(moved!.id).toBe(newRowId);
+  expect(ids(moved!)).toEqual(ids(row).slice(2));
+  const movedPage = moved!.primaryVisualSequence!.slots.find(slot => slot.id === page.id);
+  if (movedPage?.kind !== "content") throw new Error("Placed Page did not move");
+  const cue = payload.pageCues![0]!;
+  expect(movedPage.payload).toEqual({
+    ...payload, pageCues: [{ ...cue, anchor: { ...cue.anchor, blockId: newRowId } }],
+  });
+});
+
+it("refuses a split that would leave a Page and its cue in different rows", () => {
+  const row = rowOf(11, "one two three four");
+  placedPage(row, 3);
+  const doc = docOf(row);
+  assertValid(doc);
+  const before = structuredClone(doc);
+  const result = applyRowEditV2(doc, 0, { kind: "split_row", rowId: row.id,
+    newRowId: id(818004), at: { beforeTokenId: row.tokens[2]!.id } });
+  expect(result.ok).toBe(false);
+  expect(result.diagnostics.map(d => d.code)).toContain("PAGE_CUE_ANCHOR_INVALID");
+  expect(result.document).toBe(doc);
+  expect(doc).toEqual(before);
+});
+
 it("cursor at start refuses without touching the caller's document",()=>{
   const row=rowOf(13,"one two");const doc=docOf(row);const before=structuredClone(doc);
   const cmd={kind:"split_row" as const,rowId:row.id,newRowId:id(820001),at:{beforeTokenId:row.tokens[0]!.id}};

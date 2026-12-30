@@ -10,11 +10,12 @@ import re
 import stat
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from http.client import HTTPException
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Any, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -24,6 +25,9 @@ DEFAULT_RESEARCH_ORIGIN = "http://127.0.0.1:43110"
 DEFAULT_CATALOG_ORIGIN = "http://127.0.0.1:43111"
 REQUEST_TIMEOUT_SECONDS = 35 * 60
 MAX_RESPONSE_BYTES = 256 * 1024
+DEFAULT_CUT_RETRY_SECONDS = 30
+# Allow two normal Retry-After waits plus time for the catalog rechecks.
+MAX_CUT_RETRY_WAIT_SECONDS = 75
 
 Json = dict[str, Any]
 
@@ -34,6 +38,10 @@ class ResearchCutError(ValueError):
 
 class ResearchCutAuthorizationError(ResearchCutError):
     """Current Research authorization was refused."""
+
+
+class ResearchCutBusyError(ResearchCutError):
+    """Research could not start the cut within the retry budget."""
 
 
 @dataclass(frozen=True)
@@ -62,11 +70,45 @@ class _Response:
     status: int
     body: bytes
     oversized: bool
+    retry_after: str | None
 
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
+
+
+def _built_research_clips(document: dict[str, Any]) -> Iterator[dict[str, Any] | None]:
+    """Clips a build would show. Waiting and stashed visuals are not built."""
+    for row in document["activeDraft"]["blocks"]:
+        if row["type"] == "visual_only":
+            for visual in (row, *row.get("additionalVisuals", [])):
+                yield visual.get("researchClip")
+        elif row["type"] == "narration" and row["state"] == "active":
+            yield (row.get("attachedFootage") or {}).get("clip", {}).get("researchClip")
+            slots = (row.get("primaryVisualSequence") or {}).get("slots", [])
+            for owner in (*slots, *row.get("overlayEvents", [])):
+                yield owner.get("payload", {}).get("researchClip")
+
+
+def refuse_plain_research_clips(document: dict[str, Any]) -> None:
+    """Stop before any download or narration; the wording matches the compiler's."""
+    for clip in _built_research_clips(document):
+        if not clip or clip.get("transcriptEvidence") != "none":
+            continue
+        source = clip["source"]
+        title = clip.get("title") or source.get("title") or "Untitled clip"
+        reason = (
+            "Its original is a file on someone's Mac, and builds can't use those "
+            "files yet."
+            if "localFile" in source
+            else "It was placed without a transcript, and builds can't use clips like "
+            "that yet."
+        )
+        raise ValueError(
+            f'RESEARCH_MEDIA_UNRESOLVED: The clip "{title}" can\'t be built yet. '
+            f"{reason} Move it to the Stash to build the rest of the script."
+        )
 
 
 def acquire_research_cut(
@@ -75,6 +117,7 @@ def acquire_research_cut(
     *,
     research_origin: str = DEFAULT_RESEARCH_ORIGIN,
     catalog_origin: str = DEFAULT_CATALOG_ORIGIN,
+    bearer: str | Callable[[], str] | None = None,
 ) -> Path | ResearchAcquisitionFailure:
     """Return the authorized package path for one frozen logged clip.
 
@@ -91,13 +134,16 @@ def acquire_research_cut(
 
     research_base = _loopback_origin(research_origin, "Research origin")
     catalog_base = _loopback_origin(catalog_origin, "catalog origin")
-    token = _bearer_token()
+
+    def token() -> str:
+        return _bearer_token(bearer() if callable(bearer) else bearer)
+
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     catalog_path = (
         f"/api/projects/{quote(clip.project_id, safe='')}/clips/"
         f"{quote(clip.clip_id, safe='')}"
     )
-    _assert_current_catalog(opener, catalog_base, catalog_path, token, clip)
+    _assert_current_catalog(opener, catalog_base, catalog_path, token(), clip)
 
     if _existing_package(package, root):
         verify_cut(package, pin, require_revision=True)
@@ -112,25 +158,58 @@ def acquire_research_cut(
             return legacy
 
     cut_path = f"/api/projects/{quote(clip.project_id, safe='')}/clips/cut"
-    response = _request(
-        opener,
-        "POST",
-        research_base + cut_path,
-        token,
-        {
-            "clipIds": [clip.clip_id],
-            "authorizationConfirmed": True,
-            "expectedClipVersion": clip.clip_version,
-        },
-    )
+    payload = {
+        "clipIds": [clip.clip_id],
+        "authorizationConfirmed": True,
+        "expectedClipVersion": clip.clip_version,
+    }
+    retry_deadline: float | None = None
+    while True:
+        credential = token()
+        if retry_deadline is not None:
+            _cut_retry_time_left(retry_deadline)
+        response = _request(
+            opener, "POST", research_base + cut_path, credential, payload
+        )
 
-    # A completed HTTP response is always followed by an exact catalog check,
-    # including a recognized source-download failure.
-    _assert_current_catalog(opener, catalog_base, catalog_path, token, clip)
+        busy = False
+        try:
+            if response.oversized:
+                raise ResearchCutError("Research cut response exceeded its size limit.")
+            result = _json_object(response.body, "Research cut response")
+            error = result.get("error")
+            busy = (
+                response.status == 503
+                and isinstance(error, dict)
+                and error.get("code") == "clip_cuts_busy"
+            )
+            if busy and retry_deadline is None:
+                retry_deadline = monotonic() + MAX_CUT_RETRY_WAIT_SECONDS
+        finally:
+            # Recheck authorization and the exact revision after every cut response.
+            # Only a busy response puts this check on the retry deadline.
+            _assert_current_catalog(
+                opener,
+                catalog_base,
+                catalog_path,
+                token(),
+                clip,
+                retry_deadline=retry_deadline if busy else None,
+            )
 
-    if response.oversized:
-        raise ResearchCutError("Research cut response exceeded its size limit.")
-    result = _json_object(response.body, "Research cut response")
+        if not busy:
+            break
+
+        # Research sends delta seconds. Use its normal delay for missing,
+        # invalid, or zero values so an unavailable service cannot hot-loop.
+        retry_after = (response.retry_after or "").strip()
+        delay = float(retry_after) if re.fullmatch(r"[0-9]+", retry_after) else 0.0
+        delay = delay or DEFAULT_CUT_RETRY_SECONDS
+        assert retry_deadline is not None
+        if delay >= _cut_retry_time_left(retry_deadline):
+            raise ResearchCutBusyError("Research is busy. Try again shortly.")
+        sleep(delay)
+
     if response.status != 200:
         failure = _known_download_failure(response.status, result, clip.video_id)
         if failure is not None:
@@ -156,12 +235,8 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     Timeline record anchors.
     """
     from .build_stage_receipt import hash_file
-    from .media_preparation import (
-        MediaPreparationError,
-        MediaTools,
-        inspect_logged_cut_audio,
-        logged_audio_timestamp_end,
-    )
+    from .logged_clip_audio import inspect_logged_cut_audio, logged_audio_timestamp_end
+    from .media_preparation import MediaPreparationError, MediaTools
     from .music_input import inspect_music
     from .research_cut_binding import (
         copy_cut,
@@ -457,11 +532,18 @@ def _loopback_origin(value: str, label: str) -> str:
     return f"http://{authority}"
 
 
-def _bearer_token() -> str:
-    token = os.environ.get("VERA_RESEARCH_BEARER", "")
+def _bearer_token(bearer: str | None = None) -> str:
+    token = os.environ.get("VERA_RESEARCH_BEARER", "") if bearer is None else bearer
     if not token or len(token) > 4096 or not re.fullmatch(r"[\x21-\x7e]+", token):
         raise ResearchCutError("VERA_RESEARCH_BEARER is missing or invalid.")
     return token
+
+
+def _cut_retry_time_left(deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise ResearchCutBusyError("Research is busy. Try again shortly.")
+    return remaining
 
 
 def _request(
@@ -470,6 +552,8 @@ def _request(
     url: str,
     token: str,
     payload: Json | None = None,
+    *,
+    retry_deadline: float | None = None,
 ) -> _Response:
     data = (
         json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -480,8 +564,13 @@ def _request(
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = Request(url, data=data, headers=headers, method=method)
+    timeout = (
+        REQUEST_TIMEOUT_SECONDS
+        if retry_deadline is None
+        else _cut_retry_time_left(retry_deadline)
+    )
     try:
-        with opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        with opener.open(request, timeout=timeout) as response:
             return _read_response(response.status, response)
     except HTTPError as error:
         try:
@@ -489,6 +578,8 @@ def _request(
         finally:
             error.close()
     except (URLError, TimeoutError, OSError, HTTPException):
+        if retry_deadline is not None:
+            _cut_retry_time_left(retry_deadline)
         raise ResearchCutError("Research local service request failed.") from None
 
 
@@ -498,6 +589,7 @@ def _read_response(status: int, response: Any) -> _Response:
         status=status,
         body=body[:MAX_RESPONSE_BYTES],
         oversized=len(body) > MAX_RESPONSE_BYTES,
+        retry_after=response.headers.get("Retry-After") if status == 503 else None,
     )
 
 
@@ -517,8 +609,12 @@ def _assert_current_catalog(
     path: str,
     token: str,
     clip: _FrozenClip,
+    *,
+    retry_deadline: float | None = None,
 ) -> None:
-    response = _request(opener, "GET", catalog_origin + path, token)
+    response = _request(
+        opener, "GET", catalog_origin + path, token, retry_deadline=retry_deadline
+    )
     if response.oversized:
         raise ResearchCutError("Research catalog response exceeded its size limit.")
     if response.status in (401, 403):

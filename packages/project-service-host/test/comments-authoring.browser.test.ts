@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chromium, type Browser, type Page, type Locator, type Response } from "playwright";
 import { expect, it } from "vitest";
-import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+import { deserializeCommentStateV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { CommentView } from "../../project-documents/src/comments.js";
@@ -32,7 +32,7 @@ async function actor(browser: Browser, h: Fixture, who: string, project = h.proj
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(h.origin + "/?project=" + project);
+  await page.goto(h.origin + "/classic?project=" + project);
   if (who === "outsider") {
     await expect.poll(() => page.locator("#account-access-ended").isVisible(), wait).toBe(true);
   } else {
@@ -67,6 +67,37 @@ async function selectWords(root: Locator, replace?: string, insertAt?: number) {
     selection.addRange(range);
     if (text !== undefined && !document.execCommand("insertText", false, text)) throw new Error("Fixture insertion refused");
   }, { text: replace, insertAt });
+}
+async function selectTextRange(root: Locator, start: number, end: number) {
+  await root.evaluate((element, bounds) => {
+    const editable = element.matches("[contenteditable=true]") ? element : element.querySelector("[contenteditable=true]");
+    const target = editable ?? element;
+    if (editable) (editable as HTMLElement).focus();
+    const nodes: Text[] = [];
+    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+      if (node.length) nodes.push(node);
+    }
+    const point = (offset: number, endPoint: boolean): [Text, number] => {
+      let cursor = 0;
+      for (const node of nodes) {
+        const next = cursor + node.length;
+        if (endPoint ? offset <= next : offset < next) return [node, offset - cursor];
+        cursor = next;
+      }
+      if (offset === cursor && nodes.length) return [nodes.at(-1)!, nodes.at(-1)!.length];
+      throw new Error("Selected text range is outside the rendered row");
+    };
+    if (bounds.start < 0 || bounds.end <= bounds.start) throw new Error("Invalid selected text range");
+    const [startNode, startOffset] = point(bounds.start, false);
+    const [endNode, endOffset] = point(bounds.end, true);
+    const range = document.createRange();
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode, endOffset);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, { start, end });
 }
 async function post(page: Page, body: string, reply = false) {
   await panel(page).getByRole("textbox").fill(body);
@@ -536,6 +567,301 @@ it("#1118 Stash Undo reattaches row and card discussions for a reloaded collabor
   }
 }, 120_000);
 
+it("#1279 restores the original word discussion through Stash, not Undo or a new copy", async () => {
+  const h = await accountFixture();
+  const browsers: Browser[] = [];
+  try {
+    browsers.push(await chromium.launch(), await chromium.launch());
+    const editor = await actor(browsers[0]!, h, "editor");
+    const viewer = await actor(browsers[1]!, h, "viewer");
+    const { page } = editor;
+    const read = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const before = await read();
+    const original = before.document.activeDraft.blocks[0]!;
+    if (original.type !== "narration" || original.tokens.length !== 1) throw new Error("Expected single fixture word");
+    const row = rowOf(page, original.id);
+    await selectWords(rowOf(viewer.page, original.id).locator(".narration-text"));
+    await viewer.page.locator("[data-comment-selection]:visible").click();
+    await post(viewer.page, "Return this exact word discussion");
+    const thread = (await view(h)).threads[0]!;
+    expect(thread.attachment).toMatchObject({ status: "attached", quotedText: original.text, anchor: {
+      kind: "text", blockId: original.id, startTokenId: original.tokens[0]!.id, endTokenId: original.tokens[0]!.id,
+    } });
+    const status = async () => (await view(h)).threads[0]?.attachment.status;
+    const extras = (kind: string) => page.waitForRequest(request =>
+      request.method() === "POST" && request.url().endsWith("/document/extras-operations") &&
+      operationKind(JSON.parse(request.postData() ?? "{}")) === kind);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    const parkRequest = extras("stash_rows");
+    await row.getByRole("menuitem", { name: "Stash row" }).click();
+    expect((await parkRequest).postDataJSON()).toMatchObject({ operation: { rowIds: [original.id] } });
+    await expect.poll(() => row.count(), wait).toBe(0);
+    await saved(page);
+    await expect.poll(status, wait).toBe("stale");
+    const parked = await read();
+    expect(parked.revision).toBeGreaterThan(before.revision);
+    expect(parked.document.stash?.flatMap(bundle => bundle.rows).find(item => item.id === original.id))
+      .toMatchObject({ id: original.id, tokens: original.tokens });
+    expect((await view(h)).threads[0]).toMatchObject({ id: thread.id, attachment: {
+      anchor: thread.attachment.anchor, quotedText: thread.attachment.quotedText,
+    } });
+    if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    const entry = page.locator(`#stash-panel [data-stash-row-id="${original.id}"]`);
+    const chooser = page.locator("#stash-saved-destination");
+    await entry.getByRole("button", { name: /^Duplicate as new/u }).click();
+    await chooser.selectOption("0");
+    const copyRequest = extras("duplicate_stash_rows");
+    await page.getByRole("button", { name: "Duplicate as new", exact: true }).click();
+    expect((await copyRequest).postDataJSON()).toMatchObject({ operation: { rowIds: [original.id] } });
+    await saved(page);
+    await expect.poll(async () => (await read()).document.activeDraft.blocks.length, wait).toBe(1);
+    const copied = await read();
+    const copy = copied.document.activeDraft.blocks[0]!;
+    if (copy.type !== "narration") throw new Error("Expected copied narration");
+    expect(copy.id).not.toBe(original.id);
+    expect(copy.text).toBe(original.text);
+    expect(copy.tokens.map(token => token.id)).not.toContain(original.tokens[0]!.id);
+    expect(await status()).toBe("stale");
+    // Even the identical new occurrence is not the commented word. Edit it,
+    // then return the untouched saved original through the actual Restore UI.
+    if (await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    await selectWords(rowOf(page, copy.id).locator("[data-narration-editor]"), "edited copy");
+    await saved(page);
+    await expect.poll(async () => (await read()).document.activeDraft.blocks[0], wait)
+      .toMatchObject({ id: copy.id, text: "edited copy" });
+    expect(await status()).toBe("stale");
+    if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    await entry.getByRole("button", { name: /^Restore/u }).click();
+    await chooser.selectOption("0");
+    const restoreRequest = extras("restore_stash_rows");
+    await page.getByRole("button", { name: "Restore", exact: true }).click();
+    expect((await restoreRequest).postDataJSON()).toMatchObject({ operation: { rowIds: [original.id] } });
+    await row.waitFor(wait);
+    await saved(page);
+    await expect.poll(status, wait).toBe("attached");
+    const returned = await read();
+    expect(returned.revision).toBeGreaterThan(copied.revision);
+    expect(returned.document.activeDraft.blocks.find(item => item.id === original.id))
+      .toMatchObject({ text: original.text, tokens: original.tokens });
+    expect(returned.document.stash?.flatMap(bundle => bundle.rows).some(item => item.id === original.id) ?? false).toBe(false);
+    expect((await view(h)).threads).toEqual([thread]);
+    await viewer.page.reload();
+    await saved(viewer.page);
+    await openList(viewer.page);
+    await expect.poll(() => panel(viewer.page).getByRole("heading", { name: "Active (1)", exact: true }).isVisible(), wait).toBe(true);
+    await panel(viewer.page).locator(`[data-comment-thread="${thread.id}"]`).click();
+    await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain("Return this exact word discussion");
+    expect([...editor.errors, ...viewer.errors]).toEqual([]);
+  } finally {
+    await Promise.all(browsers.map(browser => browser.close()));
+    await h.stop();
+  }
+}, 120_000);
+
+it.each(["direct", "inline", "sorting"] as const)("#1279 reattaches a live word comment from compact Stash (%s)", async (path) => {
+  const h = await accountFixture();
+  const browsers: Browser[] = [];
+  try {
+    const projectId = randomUUID();
+    const document = structuredClone(h.document);
+    document.id = randomUUID(); document.projectId = projectId; document.title = "Synthetic compact Stash comment";
+    const original = document.activeDraft.blocks[0]!;
+    if (original.type !== "narration") throw new Error("Expected narration");
+    if (!original.primaryVisualSequence) throw new Error("Expected the default camera sequence");
+    original.version = 1;
+    delete original.plainDirection;
+    original.primaryVisualSequence.version = 1;
+    original.primaryVisualSequence.slots = [{
+      id: randomUUID(), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
+    }];
+    original.text = "hello blue world";
+    original.tokens = [
+      { id: randomUUID(), value: "hello", startOffset: 0, endOffset: 5 },
+      { id: randomUUID(), value: "blue", startOffset: 6, endOffset: 10 },
+      { id: randomUUID(), value: "world", startOffset: 11, endOffset: 16 },
+    ];
+    await h.documents.createProject(h.actors.owner!, { projectId, title: document.title,
+      clientRequestId: randomUUID(), document });
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
+    browsers.push(await chromium.launch(), await chromium.launch());
+    const editor = await actor(browsers[0]!, h, "editor", projectId);
+    const viewer = await actor(browsers[1]!, h, "viewer", projectId);
+    const { page } = editor;
+    const read = () => h.documents.getDocument(projectId, h.actors.owner!);
+    const persisted = async () => {
+      const result = await h.db.query<{ state_json: string }>(
+        "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [projectId]);
+      expect(result.rows).toHaveLength(1);
+      return deserializeCommentStateV2(result.rows[0]!.state_json);
+    };
+    const stashRows = (model: Awaited<ReturnType<typeof read>>) => model.document.stash?.flatMap(bundle => bundle.rows) ?? [];
+    const status = async () => (await view(h, projectId)).threads[0]?.attachment.status;
+    const extras = (kind: string) => page.waitForRequest(request =>
+      request.method() === "POST" && request.url().endsWith("/document/extras-operations") &&
+      operationKind(request.postDataJSON()) === kind);
+    const before = await read();
+    await selectTextRange(rowOf(viewer.page, original.id).locator(".narration-text"), 6, 10);
+    await viewer.page.locator("[data-comment-selection]:visible").click();
+    await post(viewer.page, "Return this exact word discussion");
+    const thread = (await view(h, projectId)).threads[0]!;
+    expect(thread.attachment).toMatchObject({ status: "attached", quotedText: "blue", anchor: {
+      kind: "text", blockId: original.id, startTokenId: original.tokens[1]!.id, endTokenId: original.tokens[1]!.id,
+    } });
+
+    const row = rowOf(page, original.id);
+    await selectTextRange(row.locator("[data-narration-editor]"), 6, 10);
+    const cutRequest = page.waitForRequest(request => request.method() === "POST" &&
+      request.url().endsWith("/authoring/command") &&
+      (request.postDataJSON() as { command?: { kind?: string } }).command?.kind === "stash_selected_words");
+    expect(await page.getByRole("button", { name: "Stash words", exact: true }).isVisible()).toBe(true);
+    await page.getByRole("button", { name: "Stash words", exact: true }).click();
+    expect((await cutRequest).postDataJSON()).toMatchObject({ command: {
+      kind: "stash_selected_words", rowId: original.id,
+      words: { startTokenId: original.tokens[1]!.id, endTokenId: original.tokens[1]!.id },
+    } });
+    await saved(page);
+    await expect.poll(status, wait).toBe("stale");
+    const parked = await read();
+    expect(parked.revision).toBeGreaterThan(before.revision);
+    const noteEntry = parked.document.stashOutline?.find(entry => entry.kind === "note");
+    if (!noteEntry) throw new Error("Expected compact note from the selected words");
+    const originalNote = stashRows(parked).find(item => item.id === noteEntry.rowId);
+    if (!originalNote || originalNote.type !== "narration") throw new Error("Expected the original narration note");
+    expect(originalNote).toMatchObject({ id: noteEntry.rowId, type: "narration", text: "blue", plainDirection: true,
+      tokens: [{ id: original.tokens[1]!.id, value: "blue" }] });
+    expect(parked.document.activeDraft.blocks.find(item => item.id === original.id)).toMatchObject({
+      text: "hello world", tokens: [{ id: original.tokens[0]!.id }, { id: original.tokens[2]!.id }],
+    });
+
+    if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    if (path !== "direct") {
+      if (path === "sorting") {
+        await page.locator("#open-sorting").click();
+        if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+      }
+      const entry = page.locator(`#stash-panel [data-stash-row-id="${noteEntry.rowId}"]`);
+      if (path === "inline") {
+        await entry.getByRole("button", { name: /Place note blue in script/u }).click();
+        await page.locator("#stash-destination").selectOption("0");
+        await page.getByRole("button", { name: "Insert note", exact: true }).click();
+      } else {
+        await entry.getByRole("button", { name: /^Place in script/u }).click();
+        await page.locator("#stash-saved-destination").selectOption("0");
+        await page.getByRole("button", { name: "Place in script", exact: true }).click();
+        await expect.poll(() => page.locator("#sorting-accept").isEnabled(), wait).toBe(true);
+        expect(await status()).toBe("stale");
+        await page.locator("#sorting-accept").click();
+      }
+      await saved(page);
+      const placedRow = async () => (await read()).document.activeDraft.blocks.find(item =>
+        item.type === "narration" && (path === "inline" ? item.id === original.id : item.stashOrigin?.sourceNoteRowId === noteEntry.rowId));
+      await expect.poll(placedRow, wait).toMatchObject({ text: path === "inline" ? "hello blue world" : "blue" });
+      const placed = await placedRow();
+      if (placed?.type !== "narration") throw new Error("Expected returned narration");
+      const blue = placed.tokens.find(({ value }) => value === "blue")!;
+      expect(blue.id).not.toBe(original.tokens[1]!.id);
+      await viewer.page.reload();
+      await saved(viewer.page);
+      expect((await view(h, projectId)).threads[0]).toMatchObject({ id: thread.id,
+        attachment: { status: "attached", quotedText: "blue", anchor: {
+          kind: "text", blockId: placed.id, startTokenId: blue.id, endTokenId: blue.id,
+        } } });
+      await openList(viewer.page);
+      await expect.poll(() => panel(viewer.page).getByRole("heading", { name: "Active (1)", exact: true }).isVisible(), wait).toBe(true);
+      await panel(viewer.page).locator(`[data-comment-thread="${thread.id}"]`).click();
+      await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+        .toContain("Return this exact word discussion");
+      expect([...editor.errors, ...viewer.errors]).toEqual([]);
+      return;
+    }
+    // A different Stash item with identical text must not steal the thread.
+    await page.locator("#stash-note").fill("blue");
+    await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
+    await saved(page);
+    const withUnrelatedNote = await read();
+    const unrelatedEntry = withUnrelatedNote.document.stashOutline?.find(entry =>
+      entry.kind === "note" && entry.rowId !== noteEntry.rowId);
+    if (!unrelatedEntry) throw new Error("Expected a second Stash note");
+    const chooser = page.locator("#stash-saved-destination");
+    const placeNote = async (noteRowId: string) => {
+      if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+      const entry = page.locator(`#stash-panel [data-stash-row-id="${noteRowId}"]`);
+      await entry.getByRole("button", { name: /^Place in script/u }).click();
+      await chooser.selectOption("0");
+      const request = extras("place_stash_rows");
+      await page.getByRole("button", { name: "Place in script", exact: true }).click();
+      expect((await request).postDataJSON()).toMatchObject({ operation: { rowIds: [noteRowId] } });
+      await saved(page);
+    };
+    await placeNote(unrelatedEntry.rowId);
+    if (await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    await expect.poll(status, wait).toBe("stale");
+    const afterUnrelated = await read();
+    const unrelatedCopy = afterUnrelated.document.activeDraft.blocks.find(item =>
+      item.type === "narration" && item.stashOrigin?.sourceNoteRowId === unrelatedEntry.rowId);
+    if (!unrelatedCopy || unrelatedCopy.type !== "narration") throw new Error("Expected unrelated note copy");
+    expect(unrelatedCopy.text).toBe("blue");
+    await selectWords(rowOf(page, unrelatedCopy.id).locator("[data-narration-editor]"), "edited unrelated copy");
+    await saved(page);
+    await expect.poll(status, wait).toBe("stale");
+
+    await placeNote(noteEntry.rowId);
+    if (await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    const returned = await read();
+    const placed = returned.document.activeDraft.blocks.find(item =>
+      item.type === "narration" && item.stashOrigin?.sourceNoteRowId === noteEntry.rowId);
+    if (!placed || placed.type !== "narration") throw new Error("Expected original Stash note placement");
+    expect(placed.id).not.toBe(originalNote.id);
+    expect(placed.tokens[0]!.id).not.toBe(originalNote.tokens[0]!.id);
+    await expect.poll(status, wait).toBe("attached");
+    const returnedThread = (await view(h, projectId)).threads[0]!;
+    expect(returnedThread).toMatchObject({ id: thread.id, resolved: thread.resolved, messages: thread.messages,
+      attachment: { status: "attached", quotedText: "blue", anchor: {
+        kind: "text", blockId: placed.id, startTokenId: placed.tokens[0]!.id, endTokenId: placed.tokens[0]!.id,
+      }, tokens: [{ id: placed.tokens[0]!.id, value: "blue" }] } });
+    expect(returnedThread.attachment).not.toHaveProperty("pendingStashReturnV1");
+    expect(returnedThread.attachment).not.toHaveProperty("anchorCapture");
+    const stored = await persisted();
+    expect(stored.threads[0]!.attachment).toMatchObject({ status: "attached", anchor: returnedThread.attachment.anchor,
+      anchorCapture: { anchor: returnedThread.attachment.anchor, liveText: { quote: "blue" } } });
+    expect(stored.threads[0]!.attachment.pendingStashReturnV1).toBeUndefined();
+
+    await viewer.page.reload();
+    await saved(viewer.page);
+    await openList(viewer.page);
+    await expect.poll(() => panel(viewer.page).getByRole("heading", { name: "Active (1)", exact: true }).isVisible(), wait).toBe(true);
+    await panel(viewer.page).locator(`[data-comment-thread="${thread.id}"]`).click();
+    await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain("Return this exact word discussion");
+
+    // Editing the returned copy invalidates the source proof; restoring the
+    // same spelling cannot silently revive a changed occurrence.
+    const placedEditor = rowOf(page, placed.id).locator("[data-narration-editor]");
+    await selectWords(placedEditor, "edited returned copy");
+    await saved(page);
+    await expect.poll(status, wait).toBe("stale");
+    await selectWords(placedEditor, "blue");
+    await saved(page);
+    await expect.poll(status, wait).toBe("stale");
+    const editedState = await persisted();
+    expect(editedState.threads[0]!.attachment.anchorCapture).toEqual(stored.threads[0]!.attachment.anchorCapture);
+    expect(editedState.threads[0]!.attachment.pendingStashReturnV1).toBeUndefined();
+    await viewer.page.reload();
+    await saved(viewer.page);
+    await openList(viewer.page);
+    await expect.poll(() => panel(viewer.page).getByRole("button", { name: "Orphaned comments (1)" }).isVisible(), wait)
+      .toBe(true);
+    expect([...editor.errors, ...viewer.errors]).toEqual([]);
+  } finally {
+    await Promise.all(browsers.map(browser => browser.close()));
+    await h.stop();
+  }
+}, 180_000);
+
 it("#786 review: a second Comment on the same card reopens the active discussion; navigation clears the sticky app bar", async () => {
   await withReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");
@@ -871,8 +1197,9 @@ it("#786 review: opening a discussion never redraws refused Sorting text; it app
     await page.keyboard.press("End");
     await page.keyboard.type(" refused text");
     await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    // Every word, however many of its letters arrived after the refusal.
     const refusedText = await editable.innerText();
-    expect(refusedText).toMatch(/^Row 1 words \S/u);
+    expect(refusedText).toBe("Row 1 words refused text");
     await openList(page);
     await panel(page).locator('[data-comment-thread="' + cardThread.id + '"]').click();
     await page.waitForTimeout(500);
@@ -904,8 +1231,9 @@ it("#786 round 3: a collaborator rebase never redraws refused Sorting text; it a
     await page.keyboard.press("End");
     await page.keyboard.type(" refused text");
     await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    // Every word, however many of its letters arrived after the refusal.
     const refusedText = await editable.innerText();
-    expect(refusedText).toMatch(/^Row 1 words \S/u);
+    expect(refusedText).toBe("Row 1 words refused text");
     await page.unroute("**/sorting-trial");
     const gone = rowOf(owner.page, ids[5]!);
     await gone.hover();
@@ -919,6 +1247,132 @@ it("#786 round 3: a collaborator rebase never redraws refused Sorting text; it a
     page.once("dialog", dialog => void dialog.accept());
     await page.locator("#discard-edit").click();
     await expect.poll(() => rowOf(page, ids[5]!).count(), wait).toBe(0);
+  });
+}, 180_000);
+
+it("#786: everything typed, corrected or pasted after a refusal stays in the unsaved Sorting text", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    await page.locator("#open-sorting").click();
+    await rowOf(page, ids[0]!).getByRole("button", { name: /^Expand/u }).click();
+    const editable = rowOf(page, ids[0]!).locator("[data-narration-editor]");
+    await expect.poll(() => editable.count(), wait).toBe(1);
+    let sent = 0;
+    await page.route("**/sorting-trial", route => { sent++; return route.fulfill({ status: 409,
+      contentType: "application/json", body: JSON.stringify({ error: "stale" }) }); });
+    await editable.click();
+    await page.keyboard.press("End");
+    // Force the order a busy machine produces: the first key is refused before the next one.
+    await page.keyboard.type(" ");
+    await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+    await page.keyboard.type("refused texx");
+    expect(await editable.innerText()).toBe("Row 1 words refused texx");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("t");
+    await editable.evaluate(element => {
+      const data = new DataTransfer();
+      data.setData("text/plain", " pasted");
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await page.keyboard.type(" end");
+    expect(await editable.innerText()).toBe("Row 1 words refused text pasted end");
+    // The draft is only kept for the writer: nothing after the refusal is sent.
+    expect(sent).toBe(1);
+    await page.unroute("**/sorting-trial");
+    page.once("dialog", dialog => void dialog.accept());
+    await page.locator("#discard-edit").click();
+    // Discard reopens the saved script, where typing saves again.
+    await expect.poll(() => page.locator("#sorting-view").isVisible(), wait).toBe(false);
+    const reopened = page.locator('#script-rows .script-row[data-row-id="' + ids[0]! + '"] [data-narration-editor]');
+    await expect.poll(() => reopened.count(), wait).toBe(1);
+    expect(await reopened.innerText()).toBe("Row 1 words");
+    await reopened.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" again");
+    await expect.poll(async () => {
+      const block = (await h.documents.getDocument(projectId, h.actors.editor!)).document.activeDraft.blocks[0]!;
+      return block.type === "narration" ? block.text : null;
+    }, wait).toBe("Row 1 words again");
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+// Every Sorting preview is held, then refused, so the test decides what is typed before the refusal.
+async function withHeldRefusal(run: (page: Page, editable: Locator, other: Locator, refuse: () => Promise<void>) => Promise<void>) {
+  await withReview(async (_h, { ids }, open) => {
+    const { page, errors } = await open("editor");
+    await page.locator("#open-sorting").click();
+    const [editable, other] = [ids[0]!, ids[1]!].map(id => rowOf(page, id).locator("[data-narration-editor]")) as [Locator, Locator];
+    for (const id of [ids[0]!, ids[1]!]) await rowOf(page, id).getByRole("button", { name: /^Expand/u }).click();
+    await expect.poll(async () => [await editable.count(), await other.count()], wait).toEqual([1, 1]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/sorting-trial", async route => { await gate; await route.fulfill({ status: 409,
+      contentType: "application/json", body: JSON.stringify({ error: "stale" }) }); });
+    await editable.click();
+    await page.keyboard.press("End");
+    try {
+      await run(page, editable, other, async () => {
+        release();
+        await expect.poll(() => page.locator("#save-status").innerText(), wait).toContain("Your unsaved text is still here");
+        await expect.poll(() => page.locator("#discard-edit").isEnabled(), wait).toBe(true);
+      });
+    } finally { release(); }
+    expect(errors).toEqual([]);
+  });
+}
+
+it("#786: words typed after Tab stay in the unsaved Sorting text when the edit before Tab is refused", async () => {
+  await withHeldRefusal(async (page, editable, _other, refuse) => {
+    await page.keyboard.type("!");
+    await page.keyboard.press("Tab");
+    // Backspace takes back the Tab, never the letter before it.
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type(" next");
+    await refuse();
+    expect(await editable.innerText()).toBe("Row 1 words! next");
+    // The draft cannot split, but Tab must not send the following words elsewhere.
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(" row");
+    expect(await editable.innerText()).toBe("Row 1 words! next row");
+  });
+}, 180_000);
+
+it("#786: a refusal that arrives while typing in another row leaves the caret and both rows' words alone", async () => {
+  await withHeldRefusal(async (page, editable, other, refuse) => {
+    await page.keyboard.type("!");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type(" next");
+    await other.click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" other");
+    await refuse();
+    await page.keyboard.type(" words");
+    expect(await other.innerText()).toBe("Row 2 words other words");
+    expect(await editable.innerText()).toBe("Row 1 words! next");
+  });
+}, 180_000);
+
+it.each(["Tab", "paste"])("#786: an IME composition begun after a pending %s stays in the unsaved Sorting text when it is refused", async (before) => {
+  await withHeldRefusal(async (page, editable, _other, refuse) => {
+    if (before === "Tab") {
+      await page.keyboard.type("!");
+      await page.keyboard.press("Tab");
+    } else {
+      await editable.evaluate(element => {
+        const data = new DataTransfer();
+        data.setData("text/plain", "!");
+        element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+    }
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await refuse();
+    expect(await editable.innerText()).toBe("Row 1 words!に");
+    await cdp.send("Input.insertText", { text: "日本" });
+    await expect.poll(() => editable.innerText(), wait).toBe("Row 1 words!日本");
+    await page.keyboard.type(" more");
+    expect(await editable.innerText()).toBe("Row 1 words!日本 more");
   });
 }, 180_000);
 

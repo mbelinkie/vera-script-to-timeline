@@ -177,6 +177,41 @@ describe("project-scoped attributed revision history", () => {
       .toEqual(await service.listDocumentRevisions(initial.projectId, viewer));
   });
 
+  it("looks up only displayed verified actors, tolerates directory failures and preserves authorization", async () => {
+    const { service, owner, editor, viewer, pool, auth } = await setup();
+    const initial = initialProject();
+    await service.createProject(owner, initial);
+    await auth.changeMembership(initial.projectId, owner, editor.principalId, "editor");
+    await auth.changeMembership(initial.projectId, owner, viewer.principalId, "viewer");
+    const saved = await service.putDocument(initial.projectId, editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: { ...initial.document, title: "Peer update" },
+    });
+    const lookup = vi.fn((issuer: string, subject: string) => {
+      if (issuer !== "https://trusted.suite.test") return undefined;
+      if (subject === "owner") throw new Error("directory unavailable");
+      return subject === "editor" ? "Editor Example" : "Unrelated Viewer";
+    });
+    const namedAuth = new ProjectAuthorizationService(pool, {
+      authenticate: () => Promise.resolve({ issuer: "https://trusted.suite.test", subject: "viewer" }),
+      displayNameFor: lookup,
+    });
+    const named = new ProjectDocumentService(pool, namedAuth);
+    const page = await named.listDocumentRevisions(initial.projectId, viewer, { limit: 1 });
+    expect(page.revisions[0]).toMatchObject({ actorId: editor.principalId, actorDisplayName: "Editor Example", digest: saved.digest });
+    expect(lookup.mock.calls).toEqual([["https://trusted.suite.test", "editor"]]);
+    const genesis = await named.listDocumentRevisions(initial.projectId, viewer, { beforeRevision: 1 });
+    expect(genesis.revisions[0]).not.toHaveProperty("actorDisplayName");
+    expect(genesis.revisions[0]?.actorId).toBe(owner.principalId);
+    const calls = lookup.mock.calls.length;
+    await expect(named.listDocumentRevisions(randomUUID(), viewer)).rejects.toMatchObject({ status: 403 });
+    expect(lookup).toHaveBeenCalledTimes(calls);
+    const overridden = new ProjectDocumentService(pool, namedAuth, undefined, undefined,
+      () => new Map([[editor.principalId, "Synthetic Override"]]));
+    expect((await overridden.listDocumentRevisions(initial.projectId, viewer)).revisions[0]?.actorDisplayName)
+      .toBe("Synthetic Override");
+    expect(lookup).toHaveBeenCalledTimes(calls);
+  });
+
   it("compares two authorized, checked saved snapshots, not caller-supplied JSON", async () => {
     const { service, owner } = await setup();
     const projectId = randomUUID();
@@ -224,6 +259,35 @@ describe("project-scoped attributed revision history", () => {
     });
     expect((await service.listDocumentRevisions(initial.projectId, owner, { limit: 1 })).revisions[0])
       .toMatchObject({ changeSummary: "Edited “Hello”" });
+  });
+
+  it("lists the full family emoji in a persisted narration edit summary", async () => {
+    const { service, owner } = await setup();
+    const initial = initialProject();
+    const original = narration();
+    initial.document.activeDraft.blocks = [original];
+    await service.createProject(owner, initial);
+    const text = "Meet the family 👨‍👩‍👧‍👦 today";
+    const first = applyRowEditV2(initial.document, 0, {
+      kind: "edit_narration_text", rowId: original.id, startOffset: 0,
+      endOffset: original.text.length, insertedText: text, editId: randomUUID(),
+    });
+    expect(first.ok).toBe(true);
+    await service.putDocument(initial.projectId, owner, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: first.document,
+    });
+    const second = applyRowEditV2(first.document, first.document.rowEditRevision ?? 0, {
+      kind: "edit_narration_text", rowId: original.id, startOffset: text.length - 5,
+      endOffset: text.length, insertedText: "tomorrow", editId: randomUUID(),
+    });
+    expect(second.ok).toBe(true);
+    const saved = await service.putDocument(initial.projectId, owner, {
+      expectedRevision: 1, clientMutationId: randomUUID(), document: second.document,
+    });
+    const listed = await service.listDocumentRevisions(initial.projectId, owner, { limit: 1 });
+    expect(listed.revisions[0]).toMatchObject({
+      revision: 2, digest: saved.digest, changeSummary: "Edited “" + text + "”",
+    });
   });
 
   it("reports a saved move_rows edit even when the persisted order keys do not change", async () => {

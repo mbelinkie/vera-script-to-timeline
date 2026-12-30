@@ -1,6 +1,8 @@
 // Read-only, browser-safe subset of contracts' primary-sequence projection.
 // Saved word coverage, not the presence of a structural return, proves a chip.
 import { spokenBoundary } from "./narration-data.js";
+import { recordingRead } from "./recording-read.js";
+import { cameraPassage } from "./z30-on-camera-data.js";
 
 function slotStart(row, slot) {
   const boundary = slot.boundaryBefore;
@@ -109,13 +111,12 @@ export function projectReturnCards(row, blocks = [row]) {
   for (let start = 0; start < coverage.length;) {
     const slot = coverage[start];
     const camera = slot.payload.kind === "on_camera";
-    let end = start + 1;
-    while (end < coverage.length && (coverage[end].id === slot.id ||
-        (camera && coverage[end].payload.kind === "on_camera"))) end++;
-    const framing = camera ? coverage.slice(start, end).find(item => item.payload.framing)?.payload.framing ?? "wide" : null;
-    const earlier = cards.findLastIndex(card => card.kind === "on_camera" && card.framing === framing);
-    const compact = camera ? earlier >= 0 && cards.slice(earlier + 1).some(card => card.kind !== "on_camera") &&
-      cards.at(-1).endTokenIndexExclusive === start : seen.has(slot.id);
+    let end = start + 1, framing = null;
+    if (camera) ({ end, framing } = cameraPassage(coverage, start));
+    else while (end < coverage.length && coverage[end].id === slot.id) end++;
+    const before = cards.at(-1);
+    const compact = camera ? !!before && before.kind !== "on_camera" && before.endTokenIndexExclusive === start &&
+      cards.some(card => card.kind === "on_camera" && card.framing === framing) : seen.has(slot.id);
     cards.push({
       slotId: slot.id, kind: camera ? "on_camera" : slot.payload.kind === "undefined" ? "undefined" : "visual",
       compact, framing, humanOrdinal: ordinals.get(slot.id) ?? null,
@@ -156,6 +157,43 @@ export function compactReturns(row, projectedRow = projectReturnCards(row)) {
       humanOrdinal: card.humanOrdinal, payload: slot.payload });
   }
   return result;
+}
+
+// Read on demand so the same saved head can pick up a refreshed recording
+// status. A live editor can also supply its current edit state.
+export function compactReturnsWithRecording(saved, rowId, editState) {
+  const { head } = saved;
+  const blocks = head.document.activeDraft.blocks;
+  const row = blocks.find(block => block.id === rowId);
+  if (!row) return [];
+  const returns = compactReturns(row, projectReturnCards(row, blocks));
+  if (!returns.length) return returns;
+  const status = recordingRead(saved)?.status;
+  if (!status || status.projectId !== saved.project.projectId ||
+      status.script.documentId !== head.document.id || status.script.revision !== head.revision ||
+      status.script.digest !== head.digest ||
+      (editState && (editState.save !== "saved" || editState.revision !== head.revision ||
+        editState.digest !== head.digest))) return returns;
+
+  const spoken = row.tokens.filter(token => token.spoken !== false);
+  const positions = new Map(spoken.map((token, index) => [token.id, index]));
+  const gaps = status.entries.flatMap(entry => {
+    if (entry.kind !== "video_missing" || entry.rowId !== row.id) return [];
+    const start = positions.get(entry.startTokenId), last = positions.get(entry.endTokenId);
+    return start === undefined || last === undefined || last < start ? [] : [{ start, end: last + 1, entry }];
+  });
+  return returns.map(item => {
+    if (item.kind !== "on_camera") return item;
+    const missingPicture = gaps.flatMap(gap => {
+      const start = Math.max(item.start, gap.start), end = Math.min(item.end, gap.end);
+      if (start >= end) return [];
+      return [{
+        startTokenId: spoken[start].id, endTokenId: spoken[end - 1].id,
+        hasTakes: gap.entry.hasTakes, cutaway: gap.entry.cutaway,
+      }];
+    });
+    return missingPicture.length ? { ...item, missingPicture } : item;
+  });
 }
 
 export function eligibleVisualRow(row) {

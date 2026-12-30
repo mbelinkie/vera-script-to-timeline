@@ -18,4 +18,4 @@ export function createAppearanceSettings(options: { projectId: string; headers: 
   resolveConflict(keepDraft: boolean): void;
   dispose(): void;
 };
-export function attachAppearanceGear(wrap: HTMLElement, controller: ReturnType<typeof createAppearanceSettings>, countdown?: ReturnType<typeof import("./countdown-settings.js").createCountdownSettings>): () => void;
+export function mountAppearanceCard(parent: HTMLElement, controller: ReturnType<typeof createAppearanceSettings>): () => void;

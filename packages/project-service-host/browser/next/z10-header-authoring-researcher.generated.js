@@ -27,7 +27,40 @@ export const variants = {
           },
           "children": [
             {
-              "slot": "0.0.0:text"
+              "tag": "svg",
+              "namespace": "http://www.w3.org/2000/svg",
+              "supported": true,
+              "path": "0.0.0",
+              "attrs": {
+                "aria-hidden": "true",
+                "width": "26",
+                "height": "26",
+                "viewBox": "0 0 48 48"
+              },
+              "children": [
+                {
+                  "tag": "path",
+                  "namespace": "http://www.w3.org/2000/svg",
+                  "supported": true,
+                  "path": "0.0.0.0",
+                  "attrs": {
+                    "fill": "#c49b50",
+                    "d": "M4 8H15L27 40H16Z"
+                  },
+                  "children": []
+                },
+                {
+                  "tag": "path",
+                  "namespace": "http://www.w3.org/2000/svg",
+                  "supported": true,
+                  "path": "0.0.0.1",
+                  "attrs": {
+                    "fill": "#76a5dc",
+                    "d": "M33 8H44L32 40H29.5L25.25 28.67Z"
+                  },
+                  "children": []
+                }
+              ]
             }
           ]
         },
@@ -636,11 +669,6 @@ export const variants = {
         "semantic": "a"
       },
       {
-        "key": "0.0.0:text",
-        "kind": "text",
-        "semantic": "a"
-      },
-      {
         "key": "0.2:data-toptitle",
         "kind": "data-toptitle",
         "semantic": "h1"
@@ -954,7 +982,40 @@ export const variants = {
           },
           "children": [
             {
-              "slot": "0.0.0:text"
+              "tag": "svg",
+              "namespace": "http://www.w3.org/2000/svg",
+              "supported": true,
+              "path": "0.0.0",
+              "attrs": {
+                "aria-hidden": "true",
+                "width": "26",
+                "height": "26",
+                "viewBox": "0 0 48 48"
+              },
+              "children": [
+                {
+                  "tag": "path",
+                  "namespace": "http://www.w3.org/2000/svg",
+                  "supported": true,
+                  "path": "0.0.0.0",
+                  "attrs": {
+                    "fill": "#c49b50",
+                    "d": "M4 8H15L27 40H16Z"
+                  },
+                  "children": []
+                },
+                {
+                  "tag": "path",
+                  "namespace": "http://www.w3.org/2000/svg",
+                  "supported": true,
+                  "path": "0.0.0.1",
+                  "attrs": {
+                    "fill": "#76a5dc",
+                    "d": "M33 8H44L32 40H29.5L25.25 28.67Z"
+                  },
+                  "children": []
+                }
+              ]
             }
           ]
         },
@@ -1528,11 +1589,6 @@ export const variants = {
       {
         "key": "0.0:aria-label",
         "kind": "aria-label",
-        "semantic": "a"
-      },
-      {
-        "key": "0.0.0:text",
-        "kind": "text",
         "semantic": "a"
       },
       {

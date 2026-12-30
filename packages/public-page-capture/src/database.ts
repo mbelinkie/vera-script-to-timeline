@@ -302,6 +302,12 @@ export async function revertEmptyPublicCaptureMigration(
       "The public capture migration cannot roll back while object references exist.",
     );
   }
+  const representation = await client.query(
+    "SELECT 1 FROM vera_schema_migrations WHERE migration_name = $1", [PDF_REPRESENTATION_MIGRATION_NAME],
+  );
+  if (representation.rows.length) throw new DatabaseMigrationError(
+    "rollback_data_exists", "The PDF representation expansion is forward-only.",
+  );
   const counts = await client.query<{ total: string }>(
     `SELECT sum(row_count)::text AS total
        FROM (
@@ -357,6 +363,39 @@ export async function revertEmptyPublicCaptureMigration(
       "DELETE FROM vera_schema_migrations WHERE migration_name = $1",
       [PUBLIC_CAPTURE_MIGRATION_NAME],
     );
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
+export const PDF_REPRESENTATION_MIGRATION_NAME = "public_page_capture_pdf_representation_v1";
+const pdfRepresentationSql = readFileSync(new URL(
+  "../migrations/public_page_capture_pdf_representation_v1.sql", import.meta.url,
+), "utf8");
+const pdfRepresentationChecksum = sha256(pdfRepresentationSql).slice("sha256:".length);
+
+/** Explicit opt-in expansion. Never rewrite the previously applied v1 bytes. */
+export async function applyPdfRepresentationMigration(client: SqlClient): Promise<void> {
+  await applyPublicCaptureMigration(client);
+  await client.query("BEGIN");
+  try {
+    await client.query("SELECT pg_advisory_xact_lock($1)", [39_000_002]);
+    const found = await client.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum, 'hex') AS checksum, schema_version FROM vera_schema_migrations WHERE migration_name = $1",
+      [PDF_REPRESENTATION_MIGRATION_NAME],
+    );
+    if (found.rows[0]) {
+      if (found.rows[0].checksum !== pdfRepresentationChecksum || Number(found.rows[0].schema_version) !== 1)
+        throw new DatabaseMigrationError("migration_checksum_mismatch", "The PDF representation migration bytes changed.");
+    } else {
+      await execute(client, pdfRepresentationSql);
+      await client.query(
+        "INSERT INTO vera_schema_migrations (migration_name, schema_version, checksum) VALUES ($1, 1, decode($2, 'hex'))",
+        [PDF_REPRESENTATION_MIGRATION_NAME, pdfRepresentationChecksum],
+      );
+    }
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");

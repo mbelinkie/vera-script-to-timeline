@@ -115,6 +115,79 @@
     }
   },
   "$defs": {
+    "PageSpotlightV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "revisionHash", "appearance", "fadeFrames", "cues"],
+      "properties": {
+        "version": { "const": 1 },
+        "revisionHash": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/ContentHash" },
+        "appearance": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/HighlightAppearanceV1" },
+        "fadeFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger" },
+        "cues": {
+          "description": "In order. Each fades from whatever shows at its frame to the page with exactly these groups bright.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cueId", "frame", "groupIds"],
+            "properties": {
+              "cueId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+              "frame": {
+                "description": "Counted from the start of this event.",
+                "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger"
+              },
+              "groupIds": {
+                "description": "Empty returns to the normal page.",
+                "type": "array",
+                "items": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "OrdinaryPdfCompositeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "delivery",
+        "backgroundFrames"
+      ],
+      "properties": {
+        "delivery": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/OrdinaryPdfDeliveryV1"
+        },
+        "backgroundFrames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "frame",
+              "geometry"
+            ],
+            "properties": {
+              "frame": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "geometry": {
+                "anyOf": [
+                  {
+                    "$ref": "compiler-dependencies-v2.schema.json#/$defs/OrdinaryPdfGeometryV1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "TransitionEffectIdentityV2": {
       "description": "Exact verified Resolve library binding, not a name-only Effects Library lookup.",
       "type": "object",
@@ -549,7 +622,7 @@
       ]
     },
     "MusicEventV2": {
-      "description": "Verified music bed treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.",
+      "description": "Verified row audio treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.",
       "type": "object",
       "additionalProperties": false,
       "required": ["spanId", "startRowId", "endRowId", "audioHash", "gainDb", "fadeInFrames", "fadeOutFrames", "requestedEndFrame"],
@@ -559,9 +632,49 @@
         "endRowId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
         "audioHash": { "$ref": "#/$defs/ContentHash" },
         "gainDb": { "type": "number", "minimum": -60, "maximum": 0 },
+        "levelPoints": {
+          "description": "Music and ambience only. Strictly ordered by frame offset from the cue's record start, including its end boundary when needed. Interpolate linearly in dB and use gainDb outside the points.",
+          "type": "array",
+          "minItems": 2,
+          "items": { "$ref": "#/$defs/RowAudioLevelPointV2" }
+        },
         "fadeInFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
         "fadeOutFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
         "requestedEndFrame": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger" }
+      }
+    },
+    "RowAudioLevelPointV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frameOffset", "gainMilliDb"],
+      "properties": {
+        "frameOffset": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
+        "gainMilliDb": {
+          "description": "Gain in thousandths of a decibel, rounded to the nearest integer with ties toward the higher gain.",
+          "type": "integer",
+          "minimum": -60000,
+          "maximum": 0
+        }
+      }
+    },
+    "WallOfTextTitleV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "countdown": { "$ref": "#/$defs/WallOfTextCountdownPlacementV2" }
+      }
+    },
+    "WallOfTextCountdownPlacementV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["predecessorEventId", "recordRange", "sourceRange", "trackIndex"],
+      "properties": {
+        "predecessorEventId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+        "recordRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "sourceRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "trackIndex": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       }
     },
     "TimelineEventV2": {
@@ -593,6 +706,7 @@
             "quote_box",
             "lower_third",
             "still_credit",
+            "wall_of_text",
             "source_audio",
             "music",
             "row_audio",
@@ -668,9 +782,32 @@
             }
           ]
         },
+        "wallOfText": { "$ref": "#/$defs/WallOfTextTitleV2" },
         "encodedBars": {
           "$ref": "#/$defs/EncodedBarsIntentV1",
           "description": "Frozen project intent for optional package-time baked-bar analysis."
+        },
+        "articleFrameComposite": {
+          "description": "An exact article sequence binding, separate from PDF, YouTube and legacy native motion.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["inventoryHash", "shot"],
+          "properties": {
+            "inventoryHash": { "$ref": "#/$defs/ContentHash" },
+            "shot": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/ArticleFrameShotV1" }
+          }
+        },
+        "ordinaryPdfComposite": {
+          "$ref": "#/$defs/OrdinaryPdfCompositeV1",
+          "description": "Original camera stays available to overlays; background samples are rebased into delivered PNG space."
+        },
+        "pageSpotlight": {
+          "$ref": "#/$defs/PageSpotlightV1",
+          "description": "Present when saved words light parts of this page. The page, its range and its zoom stay on the event."
+        },
+        "youtubePageComposite": {
+          "$ref": "#/$defs/YouTubePageCompositeV1",
+          "description": "Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event."
         },
         "music": {
           "$ref": "#/$defs/MusicEventV2"
@@ -821,6 +958,29 @@
           }
         },
         {
+          "if": { "properties": { "kind": { "const": "wall_of_text" } }, "required": ["kind"] },
+          "then": {
+            "required": ["wallOfText"],
+            "properties": {
+              "wallOfText": {},
+              "trackRole": { "const": "primary_root" },
+              "provenance": {
+                "type": "object",
+                "properties": {
+                  "payloadId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+                  "sourceId": { "type": "null" }
+                }
+              },
+              "sourceRange": { "type": "null" },
+              "sourceTimeMapping": { "type": "null" },
+              "preparationBindingHash": { "type": "null" },
+              "audio": { "type": "null" },
+              "pictureTreatment": { "type": "null" }
+            }
+          },
+          "else": { "not": { "properties": { "wallOfText": {} }, "required": ["wallOfText"] } }
+        },
+        {
           "if": { "properties": { "kind": { "const": "still_credit" } }, "required": ["kind"] },
           "then": {
             "required": ["stillCredit"],
@@ -845,15 +1005,7 @@
           "then": {
             "required": ["lowerThird"],
             "properties": {
-              "lowerThird": {
-                "type": "object",
-                "properties": {
-                  "values": {
-                    "type": "object",
-                    "properties": { "badgeOverrideAssetId": { "type": "null" } }
-                  }
-                }
-              },
+              "lowerThird": {},
               "trackRole": { "const": "overlay" },
               "provenance": { "type": "object", "properties": { "sourceId": { "type": "null" }, "payloadId": { "type": "null" } } },
               "sourceRange": { "type": "null" },
@@ -1141,6 +1293,53 @@
         }
       }
     },
+    "YouTubePageCompositeV1": {
+      "description": "One still page-plus-clip composition in page units (1280 by 2880). Representation-neutral: no Resolve controls.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "page", "template", "player", "clip", "fill", "framing"],
+      "properties": {
+        "version": { "const": 1 },
+        "page": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["capture", "raster"],
+          "properties": {
+            "capture": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCapturePinV2" },
+            "raster": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PixelSizeV1" }
+          }
+        },
+        "template": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationTemplatePinV2" },
+        "player": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "width", "height", "origin", "reviewRequired"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+            "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+            "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+            "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 },
+            "origin": { "enum": ["correction", "measured", "template"] },
+            "reviewRequired": { "type": "boolean" }
+          }
+        },
+        "clip": {
+          "description": "The whole clip centered in the player; the rest of the player is fill.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+            "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+            "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+            "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 }
+          }
+        },
+        "fill": { "const": "#000000" },
+        "beyondPage": { "description": "Present when the framing reaches past the page: what shows there.", "const": "#FFFFFF" },
+        "framing": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCropV2" }
+      }
+    },
     "EncodedBarsIntentV1": {
       "oneOf": [
         {
@@ -1289,7 +1488,7 @@
           "description": "Resolved frozen image-motion intent; absent only for historical compiler input without a motion default or override."
         },
         "background": {
-          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SolidStillBackgroundV1"
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/StillBackgroundV1"
         }
       },
       "if": {

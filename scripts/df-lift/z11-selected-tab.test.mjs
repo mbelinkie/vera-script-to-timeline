@@ -18,3 +18,22 @@ test("Z11 selected Stash and Comments tabs keep the selected Library tab backgro
     }
   }
 });
+
+test("keyboard arrival focus is taken once, only at the exact address, and survives blocked storage", async () => {
+  const { pressedWithoutPointer, rememberArrival, takeArrival } = await import(new URL("sidebar-navigation.js", dir));
+  const store = new Map();
+  const view = { location: { href: "http://x/next/?project=p&panel=stash" }, sessionStorage: {
+    getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) } };
+  assert.equal(takeArrival(view, "stash"), false);
+  rememberArrival(view, "stash", view.location.href);
+  assert.equal(takeArrival(view, "history"), false, "another control's focus is left alone");
+  assert.equal(takeArrival(view, "stash"), true);
+  assert.equal(takeArrival(view, "stash"), false);
+  rememberArrival(view, "stash", "http://x/next/?project=other&panel=stash");
+  assert.equal(takeArrival(view, "stash"), false);
+  assert.equal(store.size, 0, "a stale address is dropped");
+  const blocked = { location: view.location, get sessionStorage() { throw Error("denied"); } };
+  rememberArrival(blocked, "stash", view.location.href);
+  assert.equal(takeArrival(blocked, "stash"), false);
+  assert.deepEqual([{ pointerType: "" }, {}, { pointerType: "mouse" }].map(pressedWithoutPointer), [true, true, false]);
+});

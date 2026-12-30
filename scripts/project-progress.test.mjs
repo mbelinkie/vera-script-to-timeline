@@ -133,8 +133,6 @@ test("fails closed on incomplete or ambiguous board data", () => {
   assert.throws(() => parseProjectItems({ ...projectData, totalCount: 6 }), /received 5 of 6 items/);
   for (const [field, replacement, pattern] of [
     ["status", "Paused", /unsupported project status: Paused/],
-    ["labels", ["model:terra", "effort:high"], /exactly one type label/],
-    ["labels", ["model:terra", "model:sol", "effort:high", "type:goal"], /exactly one model label/],
     ["content", { type: "DraftIssue", title: "Draft" }, /must be a GitHub Issue/],
   ]) {
     const items = clone(projectData.items);
@@ -161,7 +159,39 @@ test("the exact #361 operations control needs no implementation route labels", (
   assert.equal(row.type, "operations-control");
   assert.equal(row.model, "n/a");
   control.content.url = "https://github.com/mbelinkie/vera-script-to-timeline/issues/362";
-  assert.throws(() => parseProjectItems({ items: [control], totalCount: 1 }), /exactly one type label/);
+  const other = parseProjectItems({ items: [control], totalCount: 1 }).workItems[0];
+  assert.equal(other.type, "invalid");
+  assert.match(other.labelProblem, /exactly one type label \(has none\)/);
+});
+
+// One issue with two type labels used to reject the whole Project, which stopped Conductor's board.
+test("an issue with bad routing labels stays visible, is flagged, and leaves the other cards alone", () => {
+  for (const [labels, field, problem] of [
+    [["type:implementation", "type:bug", "model:sol", "effort:medium"], "type", /exactly one type label \(has type:implementation, type:bug\)/],
+    [["model:terra", "effort:high"], "type", /exactly one type label \(has none\)/],
+    [["type:implementation", "model:terra", "model:sol", "effort:high"], "model", /exactly one model label \(has model:terra, model:sol\)/],
+    [["type:implementation", "model:terra", "effort:low", "effort:high"], "effort", /exactly one effort label \(has effort:low, effort:high\)/],
+  ]) {
+    const items = clone(projectData.items);
+    const good = parseProjectItems({ totalCount: 5, items });
+    items[1].labels = labels;
+    const parsed = parseProjectItems({ totalCount: 5, items });
+    const bad = parsed.workItems.find((item) => item.number === items[1].content.number);
+    assert.equal(bad[field], "invalid");
+    assert.match(bad.labelProblem, problem);
+    assert.equal(bad.evidenceConflict, true);
+    assert.equal(parsed.workItems.length, good.workItems.length);
+    const rest = (result) => result.workItems.filter((item) => item.number !== bad.number);
+    assert.deepEqual(rest(parsed), rest(good));
+  }
+});
+
+test("a goal with two type labels is reported instead of being counted as a goal", () => {
+  const items = clone(projectData.items);
+  items[0].labels = [...items[0].labels, "type:bug"];
+  const parsed = parseProjectItems({ totalCount: 5, items });
+  assert.equal(parsed.goals.length, 0);
+  assert.equal(parsed.workItems.find((item) => item.number === items[0].content.number).type, "invalid");
 });
 
 test("an issue missing Project Status remains visible and cannot look ready", () => {

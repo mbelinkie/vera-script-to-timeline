@@ -1,12 +1,19 @@
 /* r36 excerptStyle clamps narrated headlines to two lines. The lift records
    display: flow-root but omits the clamp; restore it for both roles. Visual-only
-   footage instead shows the full transcript, so leave those variants alone. */
+   footage instead shows the full transcript, so leave those variants alone.
+   Sorting's expanded read-only row also shows the full headline. */
 #z20-script [data-z31-footage][data-df-lift="z31-footage-narrated"] [data-df-node="0.1.1.0"],
 #z20-script [data-z31-footage][data-df-lift="z31-footage-viewer-narrated"] [data-df-node="0.1.1.0"] {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
+}
+
+/* r36 cardStyle indents only a cutaway (30 px, or 22 px at 1024 x 768). The narrated
+   lifts were captured from one, so every other footage card drops that margin. */
+:is(#z20-script, [data-z56-detail]) [data-z31-footage]:not([data-z31-cutaway]) {
+  margin-left: 0;
 }
 
 /* Runtime narrated marker: the same chip as the lifted standalone marker.
@@ -43,10 +50,9 @@
 #z20-script [data-z31-footage]:focus {
   border-color: #6b98b5;
 }
-/* r36 focusCard sets hoverRow as well as hoverSlot. Tint the row beneath
+/* Row hover is owned by Z20. r36 focusCard sets hoverRow as well as hoverSlot. Tint the row beneath
    standalone footage so its rounded corners and bottom edge pick up the
    correct background without changing card geometry. */
-#z20-script [data-rowband]:hover:has(> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"]),
 #z20-script [data-rowband]:has(> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"]:focus) {
   background-color: #fdfdfc;
 }
@@ -96,4 +102,9 @@
 #z20-script [data-z31-footage] [data-z31-unwired]:hover::after,
 #z20-script [data-z31-footage] [data-z31-unwired]:focus-visible::after {
   display: block;
+}
+
+/* One tip at a time: the approximate-times mark's own sentence (#1984) wins over the card's note. */
+#z20-script [data-z31-footage][data-z31-unwired][data-z31-row]:has([data-approximate-times][tabindex]:is(:hover, :focus))::after {
+  display: none;
 }

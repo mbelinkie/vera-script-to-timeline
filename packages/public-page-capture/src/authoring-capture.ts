@@ -5,6 +5,8 @@ import type { CaptureRevisionView, CreateCaptureRequest, DraftOccurrenceReferenc
 import type { LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2 } from "@vera/contracts/v2";
 import { readPageRevision } from "@vera/contracts/page-revision";
 import { pageSource, type createResearchClient } from "@vera/contracts/research-clip-client";
+import { PDF_PAGE_MAX_BYTES, readResearchPdfPagePin, verifyResearchPdfPageBytes,
+  type PageRect, type ResearchPdfPagePinV1 } from "@vera/contracts/pdf-page-representation";
 import { sha256, stableUuid } from "./crypto.js";
 import { CaptureServiceError } from "./errors.js";
 import { validateProvenance } from "./contracts.js";
@@ -16,6 +18,14 @@ type AcquirePort = Pick<CaptureService, "createCapture" | "requestCaptureJob">;
 type ReadPort = Pick<CaptureService, "getRevision" | "readRasterArtifact" | "readRestrictedProvenance" | "verifyAuthoringUseDecision"> &
   Partial<Pick<CaptureService, "validateAuthoringReference">>;
 export type ResearchPageReadPort = Pick<ReturnType<typeof createResearchClient>, "exactPageRaster">;
+export type ResearchPdfPageReadPort = Pick<ReturnType<typeof createResearchClient>, "exactPagePdf">;
+export type ResearchPdfPageRead = Awaited<ReturnType<ResearchPdfPageReadPort["exactPagePdf"]>>;
+/** The host must supply an independently isolated PDF inspector. Neither the
+ * producer's descriptor nor a PDF header is evidence of the selected box. */
+export type ResearchPdfInspector = (bytes: Buffer, pageIndex: number) => Promise<{
+  pageIndex: number; pageCount: number; encrypted: boolean; rotation: number; userUnit: number;
+  mediaBox: PageRect; cropBox: PageRect;
+}>;
 const commandIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
 /** Stable command key, not URL: a fresh manual command is a distinct observation.
@@ -160,4 +170,63 @@ export async function readPinnedResearchPage(client: ResearchPageReadPort, sourc
     maxBytes: 32 * 1024 * 1024, maxPixels: 3840 * 4320 });
   if (decoded.digest !== source.rasterDigest) throw new Error("Pinned Research Page raster changed.");
   return { revision, bytes };
+}
+
+/** Same validation for a freshly authorized transfer and a private retained
+ * package. A PDF pin never degrades to the legacy PNG-only exchange. */
+export async function verifyPinnedResearchPdfPage(result: ResearchPdfPageRead, expected: ResearchPdfPagePinV1,
+  inspect: ResearchPdfInspector): Promise<ResearchPdfPageRead> {
+  const pin = readResearchPdfPagePin(expected);
+  if (!Buffer.isBuffer(result.bytes) || result.bytes.length > 32 * 1024 * 1024 ||
+      !Buffer.isBuffer(result.pdfBytes) || result.pdfBytes.length > PDF_PAGE_MAX_BYTES)
+    throw new Error("Invalid pinned Research PDF byte envelope.");
+  const bytes = Buffer.from(result.bytes), pdfBytes = Buffer.from(result.pdfBytes);
+  const manifest = verifyResearchPdfPageBytes(result.manifest, pin, bytes, pdfBytes);
+  const { revision } = await readPinnedResearchPage({ exactPageRaster: () => Promise.resolve({
+    revision: result.revision, bytes,
+  }) }, pin.source);
+  const measured = await inspect(Buffer.from(pdfBytes), pin.pageIndex);
+  if (measured.pageIndex !== pin.pageIndex || !Number.isSafeInteger(measured.pageCount) ||
+      measured.pageCount < pin.pageIndex || measured.pageCount > 100 || measured.encrypted !== false ||
+      measured.rotation !== 0 || measured.userUnit !== 1 ||
+      !isDeepStrictEqual(measured.mediaBox, manifest.pdf.pageBox) ||
+      !isDeepStrictEqual(measured.cropBox, manifest.pdf.pageBox)) {
+    throw new Error("Pinned Research PDF geometry changed or is unsupported.");
+  }
+  return { revision, bytes, manifest, pdfBytes };
+}
+
+export async function readPinnedResearchPdfPage(client: ResearchPdfPageReadPort, expected: ResearchPdfPagePinV1,
+  inspect: ResearchPdfInspector, signal?: AbortSignal): Promise<ResearchPdfPageRead> {
+  const pin = readResearchPdfPagePin(expected);
+  signal?.throwIfAborted();
+  const verified = await verifyPinnedResearchPdfPage(await client.exactPagePdf(pin, signal), pin, inspect);
+  signal?.throwIfAborted();
+  return verified;
+}
+
+/** A qualified PDF pin stays separate from the legacy raster-only document identity.
+ * Reauthorize the current occurrence, then read the original protected selection.
+ * The existing raster-only document contract deliberately remains unchanged. */
+export async function readPinnedLocalPdfCapture(
+  service: ReadPort & Pick<CaptureService, "readPinnedPdfArtifact">,
+  saved: { pin: import("@vera/contracts/pdf-page-representation").PdfPagePinV1;
+    selectionReferenceDigest: string; useDecisionId?: string },
+  reference: DraftOccurrenceReference, principal: PrincipalRef,
+) {
+  const { pin } = saved;
+  if (pin.projectId !== reference.projectId) throw new Error("Foreign pinned PDF representation.");
+  const { revision } = await service.getRevision(pin.projectId, pin.revisionId, principal);
+  if (revision.captureId !== pin.captureId || revision.artifact.artifactId !== pin.rasterArtifactId ||
+      revision.artifact.digest !== pin.rasterDigest) throw new Error("Pinned PDF preview identity changed.");
+  if (revision.status === "review_required") {
+    if (!saved.useDecisionId) throw new Error("Pinned capture requires review.");
+    await service.verifyAuthoringUseDecision(pin.projectId, pin.revisionId, saved.useDecisionId, reference, principal);
+  } else if (saved.useDecisionId) throw new Error("Unexpected capture use decision.");
+  if (saved.selectionReferenceDigest !== reference.resourceVersionDigest) {
+    if (!service.validateAuthoringReference) throw new Error("Current Page reference verification unavailable.");
+    await service.validateAuthoringReference(pin.projectId, reference, principal);
+  }
+  return await service.readPinnedPdfArtifact(pin,
+    { ...reference, resourceVersionDigest: saved.selectionReferenceDigest }, principal);
 }

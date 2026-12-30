@@ -1,4 +1,4 @@
-/* global Response */
+/* global Response, structuredClone */
 import { URL, URLSearchParams } from "node:url";
 import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
@@ -39,7 +39,7 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   const uses = savedLibraryUses(doc);
   const cards = footageCatalogCards(a,[clip,{...clip,id:d}],uses);
   assert.deepEqual(cards[0], {projectId:a,clipId:c,clipVersion:2,title:"Actual source",transcript:"<saved text>",startMs:100,endMs:2300,
-    loggedAt:null,labels:[],scriptCount:2,stashCount:1,mediaUnavailable:true});
+    loggedAt:null,loggerId:null,loggerName:null,labels:[],scriptCount:2,stashCount:1,approximateTimes:false,mediaUnavailable:true});
   assert.equal(cards[1].scriptCount,0);
   assert.equal(cards[1].stashCount,0);
   assert.deepEqual(footageCatalogCards(a,[clip,{...clip,id:d,createdAt:"2026-01-01T12:00:00Z"}]).map(c=>c.clipId),[d,c]);
@@ -61,6 +61,43 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   assert.deepEqual(footageCatalogCards(a,[{...clip,tags:["ok",4]}])[0].labels,[]);
 });
 
+test("import provenance is optional target display metadata, never the footage pin", () => {
+  const provenance = { originProjectId: b, originItemId: d, originVersion: 7, originProjectName: "<Project>",
+    importedBy: d, importedAt: "2025-08-09T23:30:00Z", operationId: t };
+  const uses = savedLibraryUses(doc);
+  const [native] = footageCatalogCards(a, [clip], uses);
+  const [imported] = footageCatalogCards(a, [{ ...clip, importProvenance: provenance, importedByName: "Dana Pell" }], uses);
+  const { importMark, ...unchanged } = imported;
+  assert.deepEqual(unchanged, native);
+  assert.deepEqual(importMark, { originProjectId: b, originProjectName: "<Project>", originItemId: d, originVersion: 7,
+    importedAt: provenance.importedAt, importerName: "Dana Pell", text: "From <Project> · Dana Pell · 9 Aug 2025" });
+  for (const name of [undefined, d, "bad\nname"]) {
+    const [former] = footageCatalogCards(a, [{ ...clip, importProvenance: provenance, importedByName: name }], uses);
+    assert.equal(former.importMark.text, "From <Project> · 9 Aug 2025");
+  }
+  for (const bad of [null, {}, { ...provenance, originProjectId: a }, { ...provenance, originItemId: c },
+    { ...provenance, importedAt: "2025-02-30T00:00:00Z" }, { ...provenance, originVersion: 0 },
+    { ...provenance, originVersion: 2147483648 }, { ...provenance, importedBy: "not-an-id" },
+    { ...provenance, originProjectName: "bad\u202ename" }]) {
+    assert.deepEqual(footageCatalogCards(a, [{ ...clip, importProvenance: bad }], uses), [native]);
+  }
+  assert.equal(footageCatalogCards(a, [{ ...clip, projectId: b, importProvenance: provenance }]), null);
+});
+
+test("complete catalog retains the oldest exact clip identity and version after 500 clips", async () => {
+  const oldest = { ...clip, id: c, version: 9, createdAt: "2025-01-01T00:00:00Z", englishText: "Unique oldest testimony" };
+  const newer = Array.from({length: 501}, (_, i) => ({ ...clip,
+    id: "00000000-0000-4000-8000-" + (1000 + i).toString(16).padStart(12, "0"),
+    createdAt: "2026-01-01T00:00:00Z" }));
+  const result = await readFootageCatalog(async path => path.endsWith("/projects")
+    ? response({ projects: [{ id: a }] }) : response({ clips: [...newer, oldest] }), t, doc);
+  assert.equal(result.status, "available");
+  assert.equal(result.cards.length, 502);
+  assert.deepEqual(result.cards.at(-1), { ...footageCatalogCards(a, [oldest], savedLibraryUses(doc))[0] });
+  assert.equal(result.cards.at(-1).clipId, c);
+  assert.equal(result.cards.at(-1).clipVersion, 9);
+});
+
 test("r36's label colours: R13_HUES in the order labels were first logged; r12 dates", () => {
   const at = day => "2026-08-"+day+"T10:00:00Z";
   const cards = footageCatalogCards(a,[{...clip,id:d,createdAt:at(12),tags:["Ferry","Tide change"]},
@@ -79,9 +116,16 @@ test("optional logger name leaves existing Library cards and availability unchan
   const named = {...baseline,createdByName:"Dana Pell"};
   const result = await read(named);
   assert.equal(result.status,"available");
-  assert.deepEqual(result,await read(baseline));
-  assert.deepEqual(footageCatalogCards(a,[named],savedLibraryUses(doc)),
-    footageCatalogCards(a,[baseline],savedLibraryUses(doc)));
+  const unnamed = await read(baseline);
+  assert.equal(result.cards[0].loggerName, "Dana Pell");
+  assert.equal(result.cards[0].loggerId, d);
+  assert.deepEqual({...result.cards[0], loggerName: null}, unnamed.cards[0]);
+  for (const invalid of [d, "Bad\nName", "x".repeat(81), " ", 7]) {
+    assert.equal(footageCatalogCards(a,[{...named,createdByName:invalid}])[0].loggerName,null);
+  }
+  assert.equal(footageCatalogCards(a,[{...named,createdBy:"invalid"}])[0].loggerName,null);
+  assert.deepEqual(footageCatalogCards(a,[{...named,tags:["Harbor","Harbor","Fog"]}])[0].labels,["Harbor","Fog"]);
+  assert.deepEqual(footageCatalogCards(a,[{...named,tags:["x".repeat(81)]}])[0].labels,[]);
 });
 
 test("attachment mirror counts once; independent attachment and audio count separately", () => {
@@ -191,19 +235,21 @@ test("footage stale ownership during backoff or in flight prevents retry or publ
 
 test("core reader and app expose only core options, not region imports or projections", async () => {
   const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
-  for (const file of ["read-project.js", "read-project.d.ts", "app.js"]) {
+  for (const file of ["read-project.js", "read-project.d.ts", "app.js", "library-badge-read.js", "saved-research-uses.js", "sidebar-navigation.js"]) {
     const source = await readFile(new URL(file, base), "utf8");
     if (file === "read-project.js") {
       assert.match(source, /request = fetch, \{ includeHeaderContext = false, includePictureHeaders = false \} = \{\}/);
     } else if (file === "read-project.d.ts") {
       assert.match(source, /type ReadOptions = \{ includeHeaderContext\?: boolean; includePictureHeaders\?: boolean \};/);
     }
-    // DF-50's page-level write controller and writer are not read projections.
-    // Permit only these two exact static imports in app.js, never in the reader.
+    // DF-50's page-level write controller (including the History blur hold)
+    // and writer are not read projections.
+    // Permit only these exact page-owned controllers/model imports in app.js, never in the reader.
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
+      .replace('import { cardPayloadIdentity, cardAnchorPayload, cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";', "")
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
-      .replace('import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
+      .replace('import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
     // The DF-53 writer receives a read-only catalog callback; it neither owns
     // the region nor performs any catalog read or projection in app.js.
     const projectionSource = file === "app.js" ? source.replace(
@@ -250,14 +296,14 @@ test("Z41 catalog uses existing authorized GET closure only after valid saved re
 });
 
 test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer keeps the Library read", async () => {
-  for (const state of ["stash", "comments"]) {
-    const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role: "producer" } };
+  for (const role of ["producer", "viewer"]) for (const state of ["stash", "comments"]) {
+    const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role } };
     const paths = [];
     await descriptor.read({ savedProject, params: new URLSearchParams(`panel=${state}`) }, async path => {
       paths.push(path);
       throw new Error("hidden Library must not request the clip catalog");
     });
-    assert.deepEqual(paths, [], `${state} does not fetch the full clip catalog`);
+    assert.deepEqual(paths, [], `${role} on ${state} does not fetch the full clip catalog`);
     assert.equal(savedProject.libraryFootage, undefined);
   }
 
@@ -265,7 +311,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   const paths = [];
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const reading = descriptor.read({ savedProject, params: new URLSearchParams("panel=stash") }, async path => {
+  const reading = descriptor.read({ savedProject, params: new URLSearchParams() }, async path => {
     paths.push(path);
     if (path.endsWith("/projects")) return response({ projects: [{ id: a }] });
     return await held;
@@ -274,7 +320,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   assert.deepEqual(paths, [
     "/authoring/research/" + t + "/projects",
     "/authoring/research/" + t + "/projects/" + a + "/clips",
-  ], "Viewer role overrides the requested Stash preview and preserves the visible catalog read");
+  ], "Viewer on the visible Library reads the full authorized catalog");
   let settled = false;
   reading.then(() => { settled = true; });
   await new Promise(resolve => setImmediate(resolve));
@@ -289,6 +335,9 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
 class Node {
   constructor(tag){ this.tag=tag; this.attrs={}; this.children=[]; this.props={}; this.style={setProperty:(k,v)=>{this.props[k]=v;}}; }
   setAttribute(k,v){this.attrs[k]=v;}
+  hasAttribute(k){return Object.hasOwn(this.attrs,k);}
+  set title(value){this.setAttribute("title",value);}
+  get title(){return this.attrs.title ?? "";}
   append(...children){for(const c of children){this.children.push(c);c.parent=this;}}
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(c=>c!==this);this.parent=null;}}
   querySelector(selector){return walk(this).find(n=>Object.hasOwn(n.attrs??{},selector.slice(1,-1)))??null;}
@@ -326,14 +375,57 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
     for(const n of walk(root)){
       if(n.tag==="button"){
         assert.equal(n.attrs.disabled,undefined);
-        // Only the one-use pill does something now: it goes to the use in the script.
-        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(count===1&&Object.hasOwn(n.attrs,"data-fpill")));
+        // Place and every used pill are live; other nested controls remain unwired.
+        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(Object.hasOwn(n.attrs,"data-fpill") || Object.hasOwn(n.attrs,"data-fplace") || Object.hasOwn(n.attrs,"data-flabfilter") || Object.hasOwn(n.attrs,"data-flabadd") || Object.hasOwn(n.attrs,"data-flabrm")));
       }
       assert.ok(!["img","video","audio","a"].includes(n.tag));
       assert.ok(Object.keys(n.attrs??{}).every(k=>!/^on|src|href|draggable/u.test(k)));
     }
   }
 });
+test("full authorized summary, date and labels survive every usage template and viewport", async () => {
+  // The Sensor card's source contains all three sentences, not just the
+  // shorter Library excerpt. A different selection must not replace English.
+  const full = "The housing is fouled to about here, that is the waterline. " +
+    "Salt and weed on the rope as well. When the tide drops you can see the opening is half blocked.";
+  const labels = ["Tide change", "A long descriptive label with several words", "LongUnbrokenLabel".repeat(4)];
+  const cases = [
+    { englishText: " " + full + " ", selectionText: "Short fallback", expected: full, tags: labels },
+    { englishText: "  ", selectionText: " " + full + " ", expected: full, tags: labels },
+    { englishText: undefined, selectionText: "<literal fallback>", expected: "<literal fallback>", tags: ["Tide change"] },
+    { englishText: "", selectionText: " ", expected: "No saved transcript", tags: [] },
+  ];
+  for (const { englishText, selectionText, expected, tags } of cases) {
+    for (const count of [0, 1, 3]) {
+      const saved = { ...doc, activeDraft: { ...doc.activeDraft,
+        blocks: Array.from({ length: count }, (_, i) => row(pin(a), "r" + i)) } };
+      const candidate = { ...clip, englishText, selection: { ...clip.selection, text: selectionText },
+        tags, createdAt: "2026-08-13T01:59:00+02:00" };
+      const catalog = await readFootageCatalog(async path => path.endsWith("/projects") ?
+        response({ projects: [{ id: a }] }) : response({ clips: [candidate] }), t, saved);
+      assert.equal(catalog.status, "available");
+      const [card] = catalog.cards;
+      assert.equal(card.transcript, expected);
+      assert.equal(card.scriptCount, count);
+      assert.deepEqual(card.labels, tags);
+      for (const viewport of ["1280x800", "1024x768"]) {
+        const root = renderFootageCard(document, viewport, card);
+        assert.equal(root.attrs["data-z41-card"], c);
+        assert.equal(root.attrs["data-df-variant"], viewport);
+        assert.equal(root.attrs["data-df-lift"], "z41-footage-" +
+          (count === 0 ? "unused" : count === 1 ? "used-single" : "used-multiple") + "-default");
+        assert.equal(content(root.querySelector("[data-ftr]")), expected);
+        assert.equal(content(root.querySelector("[data-ftrmark]")), "");
+        assert.deepEqual(byAttr(root, "data-flabfilter").map(content), tags);
+        assert.deepEqual(byAttr(root, "data-flabrm").map(content), tags.map(() => "×"));
+        assert.equal(content(root.querySelector("[data-flabadd]")), "+ Label");
+        assert.equal(content(walk(root).find(n => n.attrs?.["data-df-node"] === "0.0.1.1")),
+          "2.2s · logged 12 Aug 2026");
+      }
+    }
+  }
+});
+
 test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup preserves siblings",()=>{
   const list=new Node("div"), sentinel=new Node("span");list.append(sentinel);
   const cleanup=[],resizes=[];let viewport="1280x800";
@@ -354,6 +446,49 @@ test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup
   assert.equal(list.children[1].attrs["data-df-variant"],viewport);
   cleanup[0]();
   assert.deepEqual(list.children,[sentinel]);
+});
+
+test("mounted footage tooltips reflect preview availability in writable and Viewer sessions", () => {
+  const cards = footageCatalogCards(a, [clip, { id: d, projectId: a, version: 1 }]);
+  for (const writable of [true, false]) {
+    const list = new Node("div"), cleanup = [], resizes = [];
+    let viewport = "1280x800";
+    mountLibraryFootage({ document, viewport: () => viewport, slots: new Map([["libraryFootage", list]]),
+      savedProject: { actorId: "synthetic", requestHeaders: {}, headerContext: { role: writable ? "editor" : "viewer" }, libraryFootage: { status: "available", cards } },
+      edits: { writable }, defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) });
+    const check = () => {
+      const available = list.children.find(node => node.attrs["data-z41-card"] === c);
+      const unavailable = list.children.find(node => node.attrs["data-z41-card"] === d);
+      assert.equal(available.title, "Preview at its logged range");
+      assert.equal(unavailable.title, writable ? "Preview is not available yet." : "Preview and dragging are not available yet.");
+      for (const node of [available, unavailable]) {
+        assert.equal(Object.hasOwn(node.attrs, "data-z53-library"), writable);
+        assert.equal(Boolean(node.querySelector("[data-fplace]")), writable);
+      }
+      assert.equal(Object.hasOwn(available.attrs, "data-z55-preview"), true);
+      assert.equal(Object.hasOwn(unavailable.attrs, "data-z55-preview"), false);
+    };
+    check();
+    viewport = "1024x768"; resizes[0](); check();
+    cleanup.forEach(fn => fn());
+  }
+});
+
+test("Library label layout permits long text without shrinking the dot or remove control", async () => {
+  const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
+  const prefix = "#next-side-panel [data-z41-card] ";
+  const rules = new Map([...css.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{}]+)\{([^{}]+)\}/gu)]
+    .map(([, selector, declarations]) => [selector.trim(), declarations.trim()]));
+  assert.match(rules.get(prefix + "[data-flabs]") ?? "", /min-width: 0;/u);
+  const chip = rules.get(prefix + "[data-flab]") ?? "";
+  for (const declaration of ["min-width: 0;", "max-width: 100%;", "height: auto;", "min-height: 22px;"]) {
+    assert.ok(chip.includes(declaration), declaration);
+  }
+  assert.match(rules.get(prefix + "[data-flabfilter]") ?? "", /min-width: 0;/u);
+  const text = rules.get(prefix + "[data-flabfilter],\n" + prefix + "[data-flabfilter] span") ?? "";
+  assert.match(text, /white-space: normal;/u);
+  assert.match(text, /overflow-wrap: anywhere;/u);
+  assert.match(rules.get(prefix + "[data-flabrm]") ?? "", /flex-shrink: 0;/u);
 });
 
 test("the thumbnail's focus ring shows only on :focus-visible, not baked into the card at rest", async () => {
@@ -379,7 +514,7 @@ test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-
   assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
   assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
   assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
-    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after"].sort(),
+    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after", "[data-fuselist] button:focus", prefix + "[data-fexp]:focus-visible", "#next-side-panel [data-flabpop] :is(button,input):focus-visible"].sort(),
   "no unconditional keyboard ring or unavailable tooltip");
 });
 
@@ -387,25 +522,37 @@ test("Z41 resize assertion waits for the real asynchronous viewport transition, 
   let settled = false;
   const expected = [{ id: c, title: "Harbor" }];
   let actualVariant = "1280x800";
+  let layoutChecks = 0;
+  let layoutErrors = [];
+  let reads = 0;
   const next = { locator(selector) {
     if (selector === '[data-z41-card][data-df-variant="1280x800"]') return {
-      first: () => ({ waitFor: async options => { assert.deepEqual(options, { state: "attached" }); settled = true; } }),
+      first: () => ({ waitFor: async options => { assert.deepEqual(options, { state: "attached" }); settled = true; reads = 0; } }),
     };
     assert.equal(selector, "[data-z41-card]");
     return { evaluateAll: async () => {
       assert.ok(settled, "media-query change has not settled yet");
-      return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", inert: true, unsafe: false }));
+      if (++reads === 2) {
+        layoutChecks++;
+        return layoutErrors;
+      }
+      return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", soundOnly: [["Place audio only", false]], inert: true, unsafe: false }));
     } };
   } };
   await seedCheck.resized({ next, viewport: "1280x800" }, { expected });
+  assert.equal(layoutChecks, 1);
+  layoutErrors = ["Harbor: summary overlaps footer"];
+  await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /Z41 date, summary and chip geometry/);
+  assert.equal(layoutChecks, 2);
   actualVariant = "1024x768";
   await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /deep-equal/);
+  assert.equal(layoutChecks, 2, "stale card variant fails before geometry");
 });
 
 test("refresh only usage counts from saved document, never expand authorized catalog", async () => {
   const { refreshLibraryUses } = await import("../../packages/project-service-host/browser/next/z41-library-data.js");
   const catalog = { status: "available", projectId: a, cards: footageCatalogCards(a, [clip], savedLibraryUses(doc)) };
-  const next = structuredClone(doc);
+  const next = globalThis.structuredClone(doc);
   next.activeDraft.blocks.push(row(pin(a), "new"), row(pin(b, d), "other"));
   const refreshed = refreshLibraryUses(catalog, next);
   assert.deepEqual(refreshed.cards, [{ ...catalog.cards[0], scriptCount: 3 }]);
@@ -423,7 +570,23 @@ test("preview wiring binds only actual card and leaves nested actions unwired", 
   assert.equal(ownedLibraryCard(new Node("div")), undefined);
   assert.equal(root.attrs.tabindex, "0");
   for (const node of walk(root).filter(n => n.tag === "button")) {
-    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle");
+    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle") || Object.hasOwn(node.attrs, "data-fplace") || Object.hasOwn(node.attrs, "data-flabadd") || Object.hasOwn(node.attrs, "data-flabrm");
     assert.equal(Object.hasOwn(node.attrs, "data-z41-unwired"), !enabled);
+  }
+});
+
+test("imported footage renders durable plain-text mark at both sizes without origin navigation", () => {
+  const [card] = footageCatalogCards(a,[clip]);
+  for (const viewport of ["1280x800","1024x768"]) {
+    const native = renderFootageCard(document, viewport, card);
+    assert.equal(native.querySelector("[data-amark]"), null);
+    const imported = renderFootageCard(document, viewport, { ...card, importMark: { text: "From <Project> · Dana Pell · 9 Aug 2025" } });
+    const mark = imported.querySelector("[data-amark]");
+    assert.equal(content(mark), "From <Project> · Dana Pell · 9 Aug 2025");
+    assert.equal(mark.tag, "span");
+    assert.equal(mark.attrs.href, undefined);
+    assert.equal(imported.attrs["data-z41-card"], native.attrs["data-z41-card"]);
+    // r3: the mark takes the place of who logged it and when.
+    assert.equal(content(mark.parentElement ?? walk(imported).find(node => node.children?.includes(mark))), "2.2s · From <Project> · Dana Pell · 9 Aug 2025");
   }
 });

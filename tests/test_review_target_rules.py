@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from vera_timeline_agent import review_target_cli as cli
-from vera_timeline_agent.review_target_rules import Json, outbound_cards
+from vera_timeline_agent.review_target_rules import Json, outbound_cards, script_changes
 
 REPORT = {entry["id"]: entry for entry in cli.run(cli.DEFAULT_ROOT)}
 NOT_RUNNABLE = {"I07", "O01a", "O08", "O10"}
@@ -183,3 +183,87 @@ def test_only_changed_open_cards_offer_update() -> None:
     latest["id"] = "another-script"
     with pytest.raises(ValueError, match="another project or document"):
         outbound_cards(case, {}, latest_document=latest)
+
+
+def test_unedited_sound_tracks_show_no_changes_in_either_direction() -> None:
+    """Ambience spans both rows, so its length must not stretch the first row."""
+    from vera_timeline_agent.review_target_rules import resolve_changes
+
+    def clip(event: str, kind: str, row: str, start: int, end: int) -> Json:
+        bed = _music_bed(event, row, "r2")
+        bed.update(kind=kind, recordRange={"startFrame": start, "endFrame": end})
+        if kind == "narration":
+            del bed["music"]
+        else:
+            bed["music"]["requestedEndFrame"] = end
+        return bed
+
+    events = [
+        clip("n1", "narration", "r1", 0, 48),
+        clip("n2", "narration", "r2", 48, 96),
+        clip("ambience", "row_audio", "r1", 12, 90),
+        clip("effect", "row_audio", "r2", 50, 56),
+    ]
+    lanes = {"n1": 1, "n2": 1, "ambience": 6, "effect": 7}
+    rows = [
+        {
+            "rowId": row,
+            "startFrame": start,
+            "items": [
+                {
+                    "resolveItemId": f"native-{event['eventId']}",
+                    "eventId": event["eventId"],
+                    "trackKind": "audio",
+                    "trackIndex": lanes[event["eventId"]],
+                    "startFrame": event["recordRange"]["startFrame"],
+                    "durationFrames": event["recordRange"]["endFrame"]
+                    - event["recordRange"]["startFrame"],
+                    "status": ["unchanged"],
+                }
+                for event in events
+                if event["provenance"]["blockId"] == row
+            ],
+        }
+        for row, start in (("r1", 0), ("r2", 48))
+    ]
+    fixture = _outbound_fixture(["r1", "r2"], events, events)
+    fixture["baselineDocument"] = fixture["currentDocument"]
+    fixture["baselineMap"] = {"rows": rows}
+    fixture["observation"] = {"rows": rows}
+    assert outbound_cards(fixture, {})[0] == []
+    seen = resolve_changes(fixture, {})
+    assert (seen["edited"], seen["music"], seen["added"]) == ({}, {}, [])
+    assert seen["moved"] == seen["removed"] == []
+    assert seen["starts"] == {"r1": 0, "r2": 48}
+
+
+def test_changes_to_a_page_composite_are_script_changes() -> None:
+    """#165: otherwise accepting Resolve's trim would drop the page unseen."""
+
+    def manifest(**extra: object) -> Json:
+        clip = {
+            "eventId": "clip",
+            "kind": "primary_visual",
+            "trackId": "v1",
+            "recordRange": {"startFrame": 0, "endFrame": 10},
+            "sourceRange": {"startFrame": 0, "endFrame": 10},
+            "provenance": {"blockId": "r1", "deliveredSourceHash": "media"},
+        }
+        return {"events": [{**clip, **extra}]}
+
+    document = {"activeDraft": {"blocks": [{"id": "r1", "type": "narration"}]}}
+    case = {
+        "baselineDocument": document,
+        "currentDocument": document,
+        "baselineManifest": manifest(),
+        "currentManifest": manifest(),
+    }
+    assert script_changes(case)["changed"] == {}
+    case["currentManifest"] = manifest(youtubePageComposite={"version": 1})
+    assert script_changes(case)["changed"] == {"r1": {"clip"}}
+
+    case["baselineManifest"] = manifest(pageSpotlight={"cues": [{"frame": 1}]})
+    case["currentManifest"] = manifest(pageSpotlight={"cues": [{"frame": 1}]})
+    assert script_changes(case)["changed"] == {}
+    case["currentManifest"] = manifest(pageSpotlight={"cues": [{"frame": 2}]})
+    assert script_changes(case)["changed"] == {"r1": {"clip"}}

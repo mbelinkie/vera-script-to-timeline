@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   selectionRun, toggleSelection, extendSelection, rowIdsForHandle,
   moveRowGaps, moveRowsCommand, moveSectionGaps, moveSectionCommand,
+  stashRunOrigin, stashRowsCommand, rootStashGap,
 } from "../../packages/project-service-host/browser/next/z56-sort-actions.js";
 import { sortingView } from "../../packages/project-service-host/browser/next/z56-sort-model.js";
 
@@ -124,4 +125,31 @@ test("current model includes excluded rows, empty headings and unsectioned ident
   ids.pop();
   destination.beforeRowId = "tampered";
   assert.deepEqual(emitted, { kind: "move_rows", rowIds: ["a", "b"], destination: gap("S", "d", "e") });
+});
+
+
+test("outgoing stash intent is an ordered run at the exact unsectioned root gap", () => {
+  const destination = rootStashGap({ stashOutline: [
+    { rowId: "root", sectionId: null, parentRowId: null },
+    { rowId: "child", sectionId: null, parentRowId: "root" },
+    { rowId: "other", sectionId: "section", parentRowId: null },
+  ] });
+  assert.deepEqual(destination, { sectionId: null, parentRowId: null, afterRowId: "root", beforeRowId: null });
+  assert.deepEqual(rootStashGap({ stash: [{ rows: rows("root", "other") }], stashSections: [{ rowIds: ["other"] }] }), destination);
+  assert.deepEqual(rootStashGap({}), { ...destination, afterRowId: null });
+  const ids = ["b", "c"];
+  const command = stashRowsCommand(sections, ids, "bundle", destination);
+  const origin = stashRunOrigin(sections, ids);
+  ids.reverse();
+  destination.afterRowId = "changed";
+  assert.deepEqual(command, { kind: "stash_rows", rowIds: ["b", "c"], bundleId: "bundle",
+    destination: { ...destination, afterRowId: "root" } });
+  assert.deepEqual(origin, { sectionId: null, rowIds: ["b", "c"], before: ["a"], after: ["d"] });
+  for (const bad of [[], ["b", "d"], ["c", "b"], ["b", "b"], ["d", "e"], ["S"]]) {
+    assert.equal(stashRowsCommand(sections, bad, "bundle", destination), null);
+    assert.equal(stashRunOrigin(sections, bad), null);
+  }
+  assert.equal(stashRowsCommand(sections, ["b"], "", destination), null);
+  assert.equal(stashRowsCommand(sections, ["b"], "bundle", { ...destination, parentRowId: "root" }), null);
+  assert.equal(stashRowsCommand(sections, ["b"], "bundle", { ...destination, extra: true }), null);
 });

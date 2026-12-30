@@ -1,4 +1,4 @@
-/* global document, getComputedStyle */
+/* global document */
 import assert from "node:assert/strict";
 import { measureRegions } from "./seed-measure.mjs";
 
@@ -43,13 +43,17 @@ async function assertRegions(next, saved, viewport, projectId) {
   assert.equal(await footer.locator("[data-r34rt-sub]").innerText(), sub);
   assert.equal(await footer.locator("button[data-r34rt]").getAttribute("aria-label"),
     main + ". " + sub + ". Opens Project settings, Narration pace.");
-  assert.equal(await footer.locator("button").count(), 1);
+  // The runtime estimate, and #1921's Preview button to its right.
+  assert.equal(await footer.locator("button").count(), 2);
+  assert.equal(await footer.locator('[data-zone="5"] > button[data-preview-toggle][aria-expanded="false"]').innerText(), "▶ Preview");
   assert.equal(await scroller.locator("#next-script-change").getAttribute("data-change"), projectId);
   assert.equal(await scroller.locator("#next-script-change").getAttribute("aria-label"), saved.document.title + " — Draft");
   assert.equal(await scroller.locator("#next-script-panel").getAttribute("aria-labelledby"), "next-script-change");
   assert.equal(await scroller.locator("#next-doc-body").count(), 1);
-  // Rows belong to separate drafts; this shell clones no prototype rows. Only the saved-project Z20 mount lives here.
-  assert.deepEqual(await scroller.locator("#next-doc-body").evaluate((el) => [...el.children].map((child) => child.id)), ["z20-script"]);
+  // Rows belong to separate drafts; this shell clones no prototype rows. Only the saved-project Z20 mount lives here,
+  // with + Add row below it while a script has no rows at all (#2034).
+  assert.deepEqual(await scroller.locator("#next-doc-body").evaluate((el) => [...el.children].map((child) => child.id)),
+    rows.length ? ["z20-script"] : ["z20-script", "z20-first-row"]);
   assert.equal(await next.locator("#next-status").innerText(), "");
   // The locked default: the scroller, a splitter and an empty side panel shell share one flex row.
   const row = next.locator("#next-body-row");
@@ -83,37 +87,31 @@ export default {
       const entry = inputs.regions.regions.find((item) => item.id === id);
       assert.ok(entry, id);
       assert.equal(entry.status, status, id);
-      assert.equal(entry.state, region.state);
-      assert.deepEqual(entry.reference, region.reference);
+      // The footer is r36 with the approved Preview button (#1921); the scroller is r36 itself.
+      const footer = id === "s03.dfz-footer.default";
+      assert.equal(entry.state, footer ? "s03.1921-preview-button" : region.state);
+      assert.deepEqual(entry.reference, footer ? { ...region.reference, design: "s03-r36-1921-preview-button" } : region.reference);
       return entry;
     });
     return { draftRegions };
   },
-  async afterLoad({ next, saved, viewport, projectId, requests, url }) {
+  async afterLoad({ next, saved, viewport, projectId, url }) {
     await assertRegions(next, saved, viewport, projectId);
     const footer = next.locator("#next-footer");
     // Pinned independently of the formula: r36 shows 52 because it stores s11 as three
     // main-level cards, while the seed saves s11 as a cutaway with a return.
     assert.equal(await footer.locator("#next-picture-count").innerText(), "50 picture changes · 0 transitions");
-    const beforeClick = requests.length;
+    // The verified session has settings, so the runtime button opens Narration pace.
     const runtime = footer.locator("button[data-r34rt]");
-    const note = () => runtime.evaluate((el) => {
-      const style = getComputedStyle(el, "::after");
-      return style.display === "none" ? null : style.content;
-    });
-    assert.equal(await note(), null, "no note until hover or focus");
-    await runtime.hover();
-    assert.equal(await note(), '"Not available yet"', "hover says the control is not available yet");
+    assert.equal(await runtime.getAttribute("data-next-unwired"), null);
     await runtime.click();
+    const settings = next.locator("#highlight-appearance-dialog");
+    await settings.locator('[data-sub="pace"][data-phase="ready"]').waitFor();
+    assert.equal(await settings.locator('[data-sub="pace"]').evaluate(el => el === document.activeElement), true);
     assert.equal(next.url(), url);
-    assert.equal(requests.length, beforeClick, "runtime control makes no requests");
-    await next.mouse.move(0, 0);
-    await next.evaluate(() => document.activeElement?.blur());
-    assert.equal(await note(), null);
-    await runtime.focus();
-    await next.keyboard.press("Shift+Tab");
-    await next.keyboard.press("Tab");
-    assert.equal(await note(), '"Not available yet"', "keyboard focus says the control is not available yet");
+    await next.keyboard.press("Escape");
+    assert.equal(await settings.count(), 0);
+    assert.equal(await runtime.evaluate(el => el === document.activeElement), true, "focus returns to the runtime button");
     await next.evaluate(() => document.activeElement?.blur());
   },
 

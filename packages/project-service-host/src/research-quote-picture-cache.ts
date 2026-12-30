@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, open, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, open, unlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ResearchQuotePictureV2 } from "@vera/contracts/v2";
 
 function retainedPath(picture: ResearchQuotePictureV2, home: string) {
@@ -21,22 +21,38 @@ function retainedPath(picture: ResearchQuotePictureV2, home: string) {
 export async function retainResearchQuotePicture(
   picture: ResearchQuotePictureV2, bytes: Uint8Array, home = homedir(),
 ): Promise<void> {
+  home = resolve(home);
   const { directory, file } = retainedPath(picture, home);
   if (!matches(bytes, picture)) throw new Error("Invalid retained quote picture.");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const staging = join(directory, `.${randomUUID()}`);
-  await writeFile(staging, bytes, { flag: "wx", mode: 0o600 });
+  const staged = await open(staging, "wx", 0o600);
   try {
-    await link(staging, file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    // Atomic publication means an existing object must already be complete.
-    if (!await readRetainedResearchQuotePicture(picture, home)) {
-      throw new Error("Retained quote picture differs from its pin.", { cause: error });
+    try {
+      await staged.writeFile(bytes);
+      await staged.sync();
+    } finally { await staged.close(); }
+    try {
+      await link(staging, file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // Atomic publication means an existing object must already be complete.
+      if (!await readRetainedResearchQuotePicture(picture, home)) {
+        throw new Error("Retained quote picture differs from its pin.", { cause: error });
+      }
     }
   } finally {
     await unlink(staging);
   }
+  // Persist the published name and directory hierarchy before acknowledging
+  // a kept pin. A DB backup cannot recreate a lost original picture.
+  for (let current = directory; current !== home; current = dirname(current)) {
+    const parent = await open(current, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try { await parent.sync(); } finally { await parent.close(); }
+    if (dirname(current) === current) throw new Error("Invalid retained picture root");
+  }
+  const homeHandle = await open(home, constants.O_RDONLY | constants.O_DIRECTORY);
+  try { await homeHandle.sync(); } finally { await homeHandle.close(); }
 }
 
 export async function readRetainedResearchQuotePicture(picture: ResearchQuotePictureV2, home = homedir()) {

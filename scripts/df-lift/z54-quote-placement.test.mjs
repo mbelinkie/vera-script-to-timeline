@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity } from "../../packages/project-service-host/browser/next/z54-quote-placement-model.js";
+import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, quoteTargetFromSelection } from "../../packages/project-service-host/browser/next/z54-quote-placement-model.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const row = { id: id(3), type: "narration", state: "active", text: "First line. Next line!",
@@ -21,6 +21,30 @@ test("only exact sentence boundaries (including whitespace) are insertion target
   direction.activeDraft.blocks[0].tokens[2].spoken = false;
   assert.equal(captureQuoteTarget(direction,at(12)),null);
 });
+
+for (const ending of ["…", "—", "…”", "—’", "…]", "—}", "…”)"]) {
+  test("ellipsis and em dash sentence boundaries: " + ending, () => {
+    const first = "First" + ending, text = first + " Next.";
+    const candidate = { ...row, text, tokens: [
+      { id: id(10), value: first, startOffset: 0, endOffset: first.length },
+      { id: id(11), value: "Next.", startOffset: first.length + 1, endOffset: text.length },
+    ] };
+    const doc = { ...model, activeDraft: { ...model.activeDraft, blocks: [candidate] } };
+    for (const offset of [first.length, first.length + 1]) {
+      const target = { rowId: row.id, text, selection: { start: offset, end: offset } };
+      assert.deepEqual(resolveQuoteTarget(doc, captureQuoteTarget(doc, target)), {
+        kind: "insert", rowId: row.id, expectedRowVersion: 3, expectedSequenceVersion: 5, beforeTokenId: id(11),
+      });
+    }
+    const last = { ...candidate, text: first, tokens: candidate.tokens.slice(0, 1) };
+    const lastDoc = { ...doc, activeDraft: { ...doc.activeDraft, blocks: [last] } };
+    const end = { rowId: row.id, text: first, selection: { start: first.length, end: first.length } };
+    assert.deepEqual(resolveQuoteTarget(lastDoc, captureQuoteTarget(lastDoc, end)), {
+      kind: "insert", rowId: row.id, expectedRowVersion: 3, expectedSequenceVersion: 5, beforeTokenId: null,
+    });
+    assert.equal(captureQuoteTarget(doc, { ...end, text, selection: { start: 2, end: 2 } }), null);
+  });
+}
 
 test("selected words retain exact spoken identities; stale scope, sequence or token refuses", () => {
   const snapshot = captureQuoteTarget(model, at(1,10));
@@ -115,18 +139,24 @@ import { mountQuotePlacement, quoteGapAt, quoteDialogPosition, quoteTargetRects,
 
 function domFixture() {
   const rect = { left: 20, top: 80, right: 300, bottom: 100, width: 280, height: 20 };
-  const listeners = new Map(), viewListeners = new Map();
+  const listeners = new Map(), viewListeners = new Map(), frames = new Map();
+  let frameId = 0;
+  const viewport = { left: 0, top: 20, right: 320, bottom: 220, width: 320, height: 200 };
   let selection = null, current = true, writable = true, currentModel = model, captured = [], writes = [], holds = 0, closed = 0;
   const doc = {
     activeElement: null, getSelection: () => selection,
     addEventListener(k, fn) { listeners.set(k, fn); },
     removeEventListener(k, fn) { if (listeners.get(k) === fn) listeners.delete(k); },
+    dispatchEvent() {}, querySelector: () => ({ getBoundingClientRect: () => rect }),
     defaultView: {
+      location: { href: "http://localhost/next/" }, CustomEvent: class {},
       addEventListener(k, fn) { viewListeners.set(k, fn); },
       removeEventListener(k) { viewListeners.delete(k); },
+      requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId; },
+      cancelAnimationFrame(id) { frames.delete(id); },
     },
     createElement(tag) { return new Node(tag); },
-    getElementById: () => null,
+    getElementById: id => id === "next-page-scroller" ? scroller : null,
     createTreeWalker(prose) {
       let node = { length: row.text.length, parentElement: prose };
       return { nextNode() { const next = node; node = null; return next; } };
@@ -159,14 +189,26 @@ function domFixture() {
     focus(options) { doc.activeElement = this; this.focusOptions = options; }
     getBoundingClientRect() { return rect; }
     cloneNode() { return fragment(row.text); }
-    setPointerCapture() {}
-    releasePointerCapture() {}
+    setPointerCapture(id) { this.capturedPointer = id; }
+    releasePointerCapture(id) { assert.equal(this.capturedPointer, id); this.capturedPointer = null; }
   }
   doc.body = new Node("body");
-  const root = new Node("main"), band = new Node("div"), prose = new Node("p"), cardRoot = new Node("article"), button = new Node("button");
+  const scroller = new Node("div"), root = new Node("main"), band = new Node("div"), prose = new Node("p"), cardRoot = new Node("article"), button = new Node("button");
   band.setAttribute("data-rowband", row.id); prose.setAttribute("data-prose", row.id);
   cardRoot.setAttribute("data-z42-card", id(7)); button.setAttribute("data-q30place", "");
-  doc.body.append(root, cardRoot); root.append(band); band.append(prose); cardRoot.append(button);
+  scroller.id = "next-page-scroller";
+  scroller.getBoundingClientRect = () => viewport;
+  Object.assign(scroller, { clientWidth: viewport.width, clientHeight: viewport.height, scrollHeight: 600, clientTop: 0, clientLeft: 0 });
+  let scrollTop = 50;
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set(value) {
+      const next = Math.max(0, Math.min(value, scroller.scrollHeight - scroller.clientHeight));
+      rect.top -= next - scrollTop; rect.bottom -= next - scrollTop;
+      scrollTop = next;
+    },
+  });
+  doc.body.append(scroller, cardRoot); scroller.append(root); root.append(band); band.append(prose); cardRoot.append(button);
   const card = { projectId: id(6), itemId: id(7), sourceId: id(8), itemVersion: 1, text: "Preview", speaker: "Speaker" };
   const edits = {
     get writable() { return writable; },
@@ -175,12 +217,13 @@ function domFixture() {
     holdBlurRefresh() { holds++; return () => { holds--; }; },
     async placeQuote(card, snapshot, opts) { writes.push({ card, snapshot, opts, current: opts.current() }); return { ok: true }; },
   };
-  const controller = mountQuotePlacement({root,frame:doc.body,edits,closeOthers:()=>{closed++;}});
+  const controller = mountQuotePlacement({root,frame:doc.body,scroller,edits,closeOthers:()=>{closed++;}});
   controller.bind(cardRoot,button,card,"missing",()=>current);
   const fire = (node, type, props = {}) => {
     const event = { target: node, button: 0, pointerId: 1, clientX: 40, clientY: 10,
-      preventDefault(){},stopPropagation(){},stopImmediatePropagation(){},...props };
-    (node === doc ? listeners : node.listeners).get(type)?.(event);
+      defaultPrevented:false,preventDefault(){this.defaultPrevented=true;},stopPropagation(){},stopImmediatePropagation(){},...props };
+    (node === doc ? listeners : node === doc.defaultView ? viewListeners : node.listeners).get(type)?.(event);
+    return event;
   };
   function choose(start,end=start) {
     const range = { startContainer: prose, endContainer: prose, startOffset:start,endOffset:end,
@@ -190,7 +233,16 @@ function domFixture() {
   }
   const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
   const click = async node => { fire(node,"click"); await tick(); };
-  return { doc, root, prose, cardRoot, button, controller, fire, choose, click, tick, captured, writes,
+  return { doc, root, prose, band, scroller, cardRoot, button, card, controller, edits, fire, choose, click, tick, captured, writes,
+    moveBand(top) { Object.assign(rect, { top, bottom: top + rect.height }); },
+    caretAt(offset) {
+      doc.elementFromPoint = () => prose;
+      doc.caretRangeFromPoint = () => ({ startContainer: prose, endContainer: prose,
+        startOffset: offset, endOffset: offset, getBoundingClientRect: () => rect });
+    },
+    get queuedFrames() { return [...frames.values()]; },
+    stepFrame() { const pending = [...frames]; for (const [id, fn] of pending) if (frames.delete(id)) fn(16); },
+    get pendingFrames(){return frames.size;},
     get holds(){return holds;}, get closed(){return closed;}, stale(){current=false;}, readOnly(){writable=false;},
     change(){currentModel=globalThis.structuredClone(model);currentModel.activeDraft.blocks[0].version++;},
     get listeners(){return listeners.size+viewListeners.size;} };
@@ -222,6 +274,46 @@ test("a queued side-panel scroll closes the dialog only if its card moved", asyn
   f.controller.dispose();
 });
 
+test("dialog uses the design heading and destination IDREFs in every target state", async () => {
+  for (const [selection, action, destination, description] of [
+    [[12], "Insert quote", "Insert quote", /Adds the quote before/u],
+    [[1, 10], "Attach quote", "Attach quote · narration unchanged", /Adds a Need to Find background and a quote box on/u],
+    [[2], null, "No place chosen in the script", /caret is inside a sentence/u],
+    [null, null, "No place chosen in the script", /Click a sentence boundary/u],
+  ]) {
+    const f = domFixture();
+    if (selection) f.choose(...selection);
+    await f.click(f.button);
+    const dialog = f.doc.body.querySelector("[data-q30dlg]");
+    assert.equal(dialog.getAttribute("role"), "dialog");
+    assert.equal(dialog.getAttribute("aria-modal"), "false");
+    assert.equal(dialog.getAttribute("aria-label"), null);
+    const heading = dialog.querySelector("[data-z54-header]").children[0];
+    const desc = dialog.querySelector("[data-z54-destination]");
+    assert.equal(heading.tag, "span");
+    assert.equal(heading.textContent, "Place in script");
+    assert.equal(heading.getAttribute("id"), "q30dlg-h");
+    assert.equal(dialog.getAttribute("aria-labelledby"), heading.getAttribute("id"));
+    assert.equal(desc.getAttribute("id"), "q30dlg-d");
+    assert.equal(dialog.getAttribute("aria-describedby"), desc.getAttribute("id"));
+    assert.equal(desc.children[0].tag, "span");
+    assert.equal(desc.children[0].textContent, destination);
+    assert.match(desc.children[1].textContent, description);
+    assert.equal(dialog.querySelector("[data-z54-header]").children[1].textContent, "“Preview” · Speaker");
+    const go = dialog.querySelector("[data-q30go]"), cancel = dialog.querySelector("[data-q30cancel]");
+    assert.equal(go?.textContent ?? null, action);
+    assert.equal(f.doc.activeElement, go ?? cancel);
+    assert.deepEqual(f.doc.activeElement.focusOptions, { preventScroll: true });
+    assert.equal(f.writes.length, 0);
+    await f.click(cancel);
+    assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+    assert.equal(f.doc.activeElement, f.button);
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.holds, 0);
+    f.controller.dispose();
+  }
+});
+
 test("native caret confirms once, holds blur, then releases the overlay and focus", async () => {
   const f=domFixture(); f.choose(12);
   await f.click(f.button);
@@ -230,9 +322,66 @@ test("native caret confirms once, holds blur, then releases the overlay and focu
   assert.equal(f.doc.activeElement,go); assert.equal(f.holds,1); assert.equal(f.closed,1);
   assert.ok(f.doc.body.querySelector("[data-z54-caret]"));
   f.fire(go,"click"); f.fire(go,"click"); await f.tick();
-  assert.equal(f.writes.length,1); assert.equal(f.writes[0].snapshot.beforeTokenId,id(12)); assert.equal(f.writes[0].current,true);
+  assert.equal(f.writes.length,1); assert.equal(f.writes[0].card,f.card); assert.equal(f.writes[0].snapshot.beforeTokenId,id(12)); assert.equal(f.writes[0].current,true);
   assert.equal(f.holds,0); assert.equal(f.doc.activeElement,f.button); assert.equal(f.controller.owns(),false);
   f.controller.dispose(); assert.equal(f.listeners,0);
+});
+
+test("native range confirmation writes the original card once and restores focus", async () => {
+  const f = domFixture(); f.choose(1, 10); await f.click(f.button);
+  const go = f.doc.body.querySelector("[data-q30go]");
+  assert.equal(go.textContent, "Attach quote");
+  f.fire(go, "click"); f.fire(go, "click"); await f.tick();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].card, f.card);
+  assert.equal(f.writes[0].snapshot.kind, "selected_words");
+  assert.equal(f.writes[0].current, true);
+  assert.equal(f.doc.activeElement, f.button);
+  assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+  assert.equal(f.holds, 0);
+  f.controller.dispose();
+});
+
+test("primary pointer press inside dialog retains focus and native action clicks", async () => {
+  const f = domFixture();
+  for (const action of ["[data-q30cancel]", "[data-q30go]"]) {
+    f.choose(12); await f.click(f.button);
+    const dlg = f.doc.body.querySelector("[data-q30dlg]");
+    const go = dlg.querySelector("[data-q30go]");
+    for (const target of [dlg.querySelector("[data-z54-header]").children[0],
+      dlg.querySelector("[data-z54-destination]").children[1], dlg.querySelector(action)]) {
+      const event = f.fire(f.doc, "pointerdown", { target });
+      // Fake events do not propagate or perform browser default focusing.
+      // Reproduce the null-relatedTarget blur if the press was not prevented.
+      if (!event.defaultPrevented) f.fire(f.doc, "focusout", { target: go, relatedTarget: null });
+      assert.equal(f.doc.body.querySelector("[data-q30dlg]"), dlg, "internal primary press must not dismiss");
+      assert.equal(event.defaultPrevented, true);
+      assert.equal(f.doc.activeElement, go);
+      assert.equal(f.holds, 1);
+      assert.ok(f.doc.body.querySelector("[data-z54-caret]"));
+    }
+    await f.click(dlg.querySelector(action));
+    assert.equal(f.controller.owns(), false);
+    assert.equal(f.holds, 0);
+    assert.equal(f.writes.length, action === "[data-q30go]" ? 1 : 0);
+  }
+  assert.equal(f.writes[0].snapshot.beforeTokenId, id(12));
+  f.controller.dispose();
+});
+
+test("outside focus and outside pointer press still cancel without writes", async () => {
+  for (const leave of ["focusout", "pointerdown", "null-focusout"]) {
+    const f = domFixture(); f.choose(12); await f.click(f.button);
+    const dlg = f.doc.body.querySelector("[data-q30dlg]");
+    const right = f.fire(f.doc, "pointerdown", { target: dlg, button: 2 });
+    assert.equal(right.defaultPrevented, false);
+    if (leave === "pointerdown") f.fire(f.doc, "pointerdown", { target: f.prose });
+    else f.fire(f.doc, "focusout", { target: dlg.querySelector("[data-q30go]"), relatedTarget: leave === "null-focusout" ? null : f.prose });
+    assert.equal(f.controller.owns(), false);
+    assert.equal(f.writes.length, 0);
+    assert.equal(f.holds, 0);
+    f.controller.dispose();
+  }
 });
 
 test("native range attachment, cancel and latest invalid caret never reuse old valid target", async () => {
@@ -274,6 +423,188 @@ test("drag requires a matching preview and release; pointercancel and unmatched 
   }
 });
 
+test("script scroll during drag updates stationary pointer to exact new gap", async () => {
+  const f = domFixture();
+  f.fire(f.cardRoot, "pointerdown");
+  f.fire(f.cardRoot, "pointermove", { clientY: 100 });
+  assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
+  assert.equal(quoteGapAt(f.root, model.activeDraft.blocks, 40, 100).target.destination.afterRowId, row.id);
+  f.scroller.scrollTop -= 20;
+  f.fire(f.doc, "scroll", { target: f.scroller });
+  assert.equal(f.controller.owns(), true, "script scroll must preserve active drag");
+  assert.equal(f.holds, 1);
+  assert.equal(f.cardRoot.capturedPointer, 1);
+  assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
+  f.fire(f.cardRoot, "pointerup", { clientY: 100 });
+  await f.tick();
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(f.writes[0].snapshot.destination, { sectionId: null, afterRowId: null, beforeRowId: row.id });
+  assert.equal(f.holds, 0);
+  f.controller.dispose();
+});
+
+
+const dragMove = (f, clientY, clientX = 40) => {
+  f.fire(f.cardRoot, "pointerdown");
+  f.fire(f.cardRoot, "pointermove", { clientX, clientY });
+};
+const scriptScroll = f => f.fire(f.doc, "scroll", { target: f.scroller });
+const assertCleanDrag = f => {
+  assert.equal(f.controller.owns(), false);
+  assert.equal(f.holds, 0);
+  assert.equal(f.pendingFrames, 0);
+  assert.equal(f.cardRoot.capturedPointer, null);
+  for (const attr of ["data-z54-gap", "data-z54-ghost", "data-z54-caret", "data-z54-range", "data-z54-tag", "data-z54-dragging"])
+    assert.equal(f.doc.body.querySelector("[" + attr + "]"), undefined, attr);
+};
+
+test("scroll clears invalid previews and can recover without a pointermove", async () => {
+  const f = domFixture();
+  dragMove(f, 100);
+  f.scroller.scrollTop += 70; scriptScroll(f);
+  assert.equal(f.doc.body.querySelector("[data-z54-gap]"), undefined);
+  assert.match(f.doc.body.querySelector("[data-z54-ghost]").children[0].textContent, /Choose/u);
+  assert.equal(f.controller.owns(), true);
+  f.scroller.scrollTop -= 90; scriptScroll(f);
+  assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
+  assert.equal(f.doc.body.querySelector("[data-z54-gap]").style.top, "100px");
+  f.fire(f.cardRoot, "pointerup", { clientY: 100 }); await f.tick();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].snapshot.destination.beforeRowId, row.id);
+  assertCleanDrag(f);
+  f.controller.dispose();
+});
+
+test("clipped gaps, pointer outside script and obscuring chrome cannot be drop destinations", async () => {
+  for (const [top, y, x, obscured] of [[-10, 19, 40, false], [222, 215, 40, false], [80, 100, 321, false], [80, 100, 40, true]]) {
+    const f = domFixture(); f.moveBand(top);
+    if (obscured) f.doc.elementFromPoint = () => f.cardRoot;
+    dragMove(f, y, x);
+    assert.equal(f.doc.body.querySelector("[data-z54-gap]"), undefined);
+    assert.equal(f.controller.owns(), true);
+    f.fire(f.cardRoot, "pointerup", { clientY: y, clientX: x });
+    await f.tick(); assert.equal(f.writes.length, 0); assertCleanDrag(f); f.controller.dispose();
+  }
+});
+
+test("a newly valid or changed gap before scroll delivery cannot be dropped unpreviewed", async () => {
+  for (const initiallyValid of [true, false]) {
+    const f = domFixture(); if (!initiallyValid) f.moveBand(140);
+    dragMove(f, 100);
+    assert.equal(!!f.doc.body.querySelector("[data-z54-gap]"), initiallyValid);
+    f.moveBand(100); // layout changed but its scroll event has not arrived
+    f.fire(f.cardRoot, "pointerup", { clientY: 100 });
+    await f.tick(); assert.equal(f.writes.length, 0); assertCleanDrag(f); f.controller.dispose();
+  }
+});
+
+test("caret preview refresh uses the latest exact token boundary, invalid interiors and stale versions fail closed", async () => {
+  for (const mode of ["updated", "invalid", "stale"]) {
+    const f = domFixture(); f.caretAt(12); dragMove(f, 90, 140);
+    assert.ok(f.doc.body.querySelector("[data-z54-caret]"));
+    if (mode === "stale") f.change();
+    else {
+      f.caretAt(mode === "updated" ? 22 : 15);
+      f.scroller.scrollTop += 5; scriptScroll(f);
+      assert.equal(!!f.doc.body.querySelector("[data-z54-caret]"), mode === "updated");
+      assert.equal(f.doc.body.querySelector("[data-z54-gap]"), undefined, "invalid interiors must not fall back to a gap");
+    }
+    f.fire(f.cardRoot, "pointerup", { clientX: 140, clientY: 90 });
+    await f.tick();
+    assert.equal(f.writes.length, mode === "updated" ? 1 : 0);
+    if (mode === "updated") assert.equal(f.writes[0].snapshot.beforeTokenId, null);
+    assertCleanDrag(f); f.controller.dispose();
+  }
+});
+
+test("selected words clipped above the viewport cannot be dropped even within hit padding", async () => {
+  const f = domFixture(); f.choose(1, 10); await f.tick();
+  dragMove(f, 90); await f.tick();
+  f.fire(f.cardRoot, "pointermove", { clientY: 90, clientX: 50 });
+  assert.ok(f.doc.body.querySelector("[data-z54-range]"));
+  f.moveBand(-1); scriptScroll(f);
+  f.fire(f.cardRoot, "pointermove", { clientY: 20, clientX: 50 });
+  assert.equal(f.doc.body.querySelector("[data-z54-range]"), undefined);
+  f.fire(f.cardRoot, "pointerup", { clientY: 20, clientX: 50 });
+  await f.tick(); assert.equal(f.writes.length, 0); assertCleanDrag(f); f.controller.dispose();
+});
+
+test("edge frames scroll in both directions, refresh preview, clamp at bounds and stop outside", async () => {
+  const f = domFixture(); f.moveBand(229);
+  dragMove(f, 215);
+  assert.equal(f.doc.body.querySelector("[data-z54-gap]"), undefined);
+  assert.equal(f.pendingFrames, 1);
+  f.stepFrame();
+  assert.ok(f.scroller.scrollTop > 50 && f.scroller.scrollTop <= 68);
+  assert.ok(f.doc.body.querySelector("[data-z54-gap]"), "frame alone paints the newly visible gap");
+  assert.equal(f.pendingFrames, 1);
+  scriptScroll(f); scriptScroll(f);
+  assert.equal(f.pendingFrames, 1, "scroll events cannot stack edge loops");
+  f.fire(f.cardRoot, "pointermove", { clientY: 100 });
+  assert.equal(f.pendingFrames, 0);
+  f.fire(f.cardRoot, "pointermove", { clientY: 25 });
+  const before = f.scroller.scrollTop;
+  f.stepFrame(); assert.ok(f.scroller.scrollTop < before);
+  f.scroller.scrollTop = 2; f.stepFrame();
+  assert.equal(f.scroller.scrollTop, 0); assert.equal(f.pendingFrames, 0);
+  f.fire(f.cardRoot, "pointermove", { clientY: 215 });
+  f.scroller.scrollTop = 398; f.stepFrame();
+  assert.equal(f.scroller.scrollTop, 400); assert.equal(f.pendingFrames, 0);
+  f.scroller.scrollTop = 200; scriptScroll(f);
+  assert.equal(f.pendingFrames, 1);
+  f.fire(f.cardRoot, "pointermove", { clientY: 215, clientX: 321 });
+  assert.equal(f.pendingFrames, 0);
+  f.stepFrame(); assert.equal(f.scroller.scrollTop, 200);
+  f.fire(f.cardRoot, "pointercancel"); assertCleanDrag(f); f.controller.dispose();
+});
+
+test("successful edge drop cancels its frame before releasing capture", async () => {
+  const f = domFixture(); f.moveBand(229);
+  dragMove(f, 215); f.stepFrame();
+  assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
+  assert.equal(f.pendingFrames, 1);
+  const late = f.queuedFrames[0], scroll = f.scroller.scrollTop;
+  f.fire(f.cardRoot, "pointerup", { clientY: 215 }); await f.tick();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].snapshot.destination.beforeRowId, row.id);
+  assertCleanDrag(f); late(); assert.equal(f.scroller.scrollTop, scroll);
+  assertCleanDrag(f); f.controller.dispose();
+});
+
+test("cancel, blur, unrelated scroll, stale current and disposal release capture, cues, frame and lease", async () => {
+  const cases = [
+    f => f.fire(f.cardRoot, "pointercancel"),
+    f => f.fire(f.cardRoot, "lostpointercapture"),
+    f => f.fire(f.doc, "keydown", { key: "Escape" }),
+    f => f.fire(f.doc.defaultView, "blur"),
+    f => f.fire(f.doc, "scroll", { target: { id: "next-side-panel" } }),
+    f => { f.stale(); scriptScroll(f); },
+    f => { f.readOnly(); f.stepFrame(); },
+    f => { f.scroller.remove(); f.stepFrame(); },
+    f => f.controller.dispose(),
+  ];
+  for (const cancel of cases) {
+    const f = domFixture(); dragMove(f, 215);
+    assert.equal(f.pendingFrames, 1);
+    // Unrelated pointer cancellation must not steal the active pointer.
+    f.fire(f.cardRoot, "pointercancel", { pointerId: 2 });
+    assert.equal(f.controller.owns(), true);
+    const late = f.queuedFrames[0], scroll = f.scroller.scrollTop;
+    cancel(f); await f.tick(); assertCleanDrag(f);
+    late(); f.stepFrame(); assert.equal(f.scroller.scrollTop, scroll);
+    assertCleanDrag(f); assert.equal(f.writes.length, 0); f.controller.dispose();
+  }
+});
+
+test("nonmoving gesture and active dialog still cancel on script scroll", async () => {
+  const f = domFixture();
+  f.fire(f.cardRoot, "pointerdown"); scriptScroll(f); assertCleanDrag(f);
+  f.choose(12); await f.click(f.button);
+  assert.ok(f.doc.body.querySelector("[data-q30dlg]"));
+  scriptScroll(f); assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+  assert.equal(f.holds, 0); assert.equal(f.writes.length, 0); f.controller.dispose();
+});
+
 test("dialog positions below the card when possible, beside when constrained", () => {
   assert.deepEqual(quoteDialogPosition({top:100,bottom:150},{top:0,bottom:700,left:900,right:1250,width:350},{top:0,bottom:800,left:0},100),
     {width:334,left:908,top:158});
@@ -298,4 +629,110 @@ test("confirmation describes the exact committed destination without internal id
   assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(11))), "before “Next line!…”");
   assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(22))), "at the end of “First line. Next…”");
   assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(1, 10))), "on “First line.” (2 words)");
+});
+
+test("#2249 menu picker freezes exact selected words, never re-captures a different caret", async () => {
+  const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
+  const { beginVisualPicker, currentVisualPicker, cancelVisualPicker } =
+    await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  let doc = structuredClone(model);
+  const edits = { writable: true, state: () => ({ document: doc }) };
+  const document = { defaultView: { location: { href: "http://localhost/next/" }, CustomEvent: class {} },
+    dispatchEvent() {}, querySelector() { return { getBoundingClientRect: () => ({ left: 10, top: 20 }) }; } };
+  const ctx = { edits, document, savedProject: {} };
+  const selected = captureSelection(doc, at(1,10));
+  assert.ok(selected);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, { ...selected, startTokenId: id(99) }), false);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, captureSelection(doc, at(12))), false);
+  assert.equal(beginVisualPicker(ctx, "quote", id(99), selected), false);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, selected), true);
+  const pick = currentVisualPicker(edits);
+  assert.deepEqual(pick.target, quoteTargetFromSelection(doc, selected));
+  assert.deepEqual(resolveQuoteTarget(doc, pick.target), {
+    kind: "selected_words", rowId: row.id, expectedRowVersion: 3, expectedSequenceVersion: 5,
+    startTokenId: id(10), endTokenId: id(11),
+  });
+  doc.activeDraft.blocks[0].version++;
+  assert.equal(quoteTargetFromSelection(doc, selected), null);
+  assert.equal(resolveQuoteTarget(doc, pick.target), null);
+  assert.equal(currentVisualPicker(edits), pick, "stale intent must not silently fall back to the latest caret");
+  cancelVisualPicker(edits, document);
+  assert.equal(currentVisualPicker(edits), null);
+  doc = structuredClone(model);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, selected), true);
+  edits.writable = false;
+  assert.equal(currentVisualPicker(edits), null);
+  assert.equal(beginVisualPicker(ctx, "quote", row.id, selected), false);
+  edits.writable = true;
+  assert.equal(currentVisualPicker(edits), null);
+});
+
+test("#2249 the real placement controller confirms only the menu picker anchors or refuses a stale picker", async () => {
+  const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
+  const { beginVisualPicker, currentVisualPicker, cancelVisualPicker } = await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  for (const scenario of ["attach", "cancel", "stale", "cancel-before-confirm", "role-revoked"]) {
+    const f = domFixture();
+    const ctx = { edits: f.edits, document: f.doc, savedProject: {} };
+    assert.equal(beginVisualPicker(ctx, "quote", row.id, captureSelection(model, at(1,10))), true);
+    const pick = currentVisualPicker(f.edits);
+    f.choose(12);
+    if (scenario === "stale") f.change();
+    f.fire(f.button, "pointerdown");
+    await f.click(f.button);
+    const dialog = f.doc.body.querySelector("[data-q30dlg]");
+    const go = dialog.querySelector("[data-q30go]");
+    if (scenario === "stale") {
+      assert.equal(go, undefined);
+      assert.match(dialog.querySelector("[data-z54-destination]").children[1].textContent, /selected words changed/u);
+    } else {
+      assert.equal(go.textContent, "Attach quote");
+    }
+    if (scenario === "cancel-before-confirm") cancelVisualPicker(f.edits, f.doc);
+    if (scenario === "role-revoked") f.readOnly();
+    await f.click(["attach", "cancel-before-confirm", "role-revoked"].includes(scenario) ? go : dialog.querySelector("[data-q30cancel]"));
+    assert.equal(f.writes.length, scenario === "attach" ? 1 : 0);
+    if (scenario === "attach") {
+      assert.deepEqual(f.writes[0].snapshot, pick.target);
+      assert.equal(f.writes[0].current, true);
+    }
+    assert.equal(currentVisualPicker(f.edits), null);
+    assert.equal(f.holds, 0);
+    f.controller.dispose();
+  }
+});
+
+test("#2249 dismissing or refusing a confirmation keeps the picker's words; cancelling or a committed placement lets them go", async () => {
+  const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
+  const { beginVisualPicker, currentVisualPicker } = await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  const go = f => f.click(f.doc.body.querySelector("[data-q30go]"));
+  const answer = result => f => { f.edits.placeQuote = async () => result; return go(f); };
+  const keeps = [
+    f => f.fire(f.doc, "pointerdown", { target: f.prose }),
+    f => f.fire(f.doc.defaultView, "blur"),
+    f => scriptScroll(f),
+    f => f.controller.close(false),
+    answer({ ok: false }),
+  ];
+  const releases = [
+    f => f.fire(f.doc, "keydown", { key: "Escape" }),
+    f => f.click(f.doc.body.querySelector("[data-q30cancel]")),
+    answer({ ok: true }),
+    // Saved in this page, but the host has not answered yet: placing again would duplicate it.
+    answer({ ok: false, committed: true }),
+  ];
+  for (const leave of [...keeps, ...releases]) {
+    const f = domFixture();
+    assert.equal(beginVisualPicker({ edits: f.edits, document: f.doc, savedProject: {} }, "quote", row.id,
+      captureSelection(model, at(1, 10))), true);
+    const pick = currentVisualPicker(f.edits);
+    f.choose(12); // the caret is now at another place
+    await f.click(f.button);
+    await leave(f); await f.tick();
+    assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+    assert.equal(f.holds, 0);
+    assert.equal(currentVisualPicker(f.edits), keeps.includes(leave) ? pick : null);
+    await f.click(f.button);
+    assert.equal(f.doc.body.querySelector("[data-q30go]").textContent, keeps.includes(leave) ? "Attach quote" : "Insert quote");
+    f.controller.dispose();
+  }
 });

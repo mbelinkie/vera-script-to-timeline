@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_COMMENT_BODY_BYTES, MAX_COMMENT_MENTIONS, trustedCommentOperation,
 } from "../src/comment-input.js";
+import { ProjectDocumentInputError } from "../src/model.js";
 
 const ids = () => ({ actor: randomUUID(), mutation: randomUUID(), thread: randomUUID(), message: randomUUID() });
 const anchors = () => [
@@ -36,6 +37,26 @@ describe("trusted client comment operations", () => {
         kind, id: mutation, actorId: actor, threadId: thread,
       });
     }
+  });
+
+  it("accepts a known type on create only and stores ordinary as the untyped legacy shape", () => {
+    const { actor, mutation, thread, message } = ids();
+    const input = { threadId: thread, messageId: message, body: "x", mentionActorIds: [] };
+    const create = { ...input, kind: "create", anchor: anchors()[2] };
+    for (const type of ["citation", "productionNote"]) {
+      expect(trustedCommentOperation(actor, mutation, { ...create, type }))
+        .toEqual({ ...create, id: mutation, actorId: actor, type });
+    }
+    expect(JSON.stringify(trustedCommentOperation(actor, mutation, { ...create, type: "ordinary" })))
+      .toBe(JSON.stringify(trustedCommentOperation(actor, mutation, create)));
+    expect(trustedCommentOperation(actor, mutation, create)).not.toHaveProperty("type");
+    for (const raw of [
+      ...["note", "CITATION", "", null, undefined, 1, ["citation"]].map((type) => ({ ...create, type })),
+      { ...input, kind: "reply", type: "citation" },
+      { kind: "resolve", threadId: thread, type: "citation" },
+      { kind: "reopen", threadId: thread, type: "citation" },
+      { kind: "reattach", threadId: thread, anchor: anchors()[2], type: "citation" },
+    ]) expect(() => trustedCommentOperation(actor, mutation, raw)).toThrow(ProjectDocumentInputError);
   });
 
   it("rejects forged attribution, internal replacements, missing and extra fields", () => {
@@ -131,4 +152,15 @@ describe("trusted client comment operations", () => {
       expect(() => trustedCommentOperation(actor, mutation, raw)).toThrow();
     }
   });
+});
+
+it("admits only a directional original-event reference, never an attachment preimage", () => {
+  const { actor, mutation, thread } = ids();
+  const input = { kind: "reattach_history", threadId: thread, originalOperationId: randomUUID(), direction: "undo" };
+  expect(trustedCommentOperation(actor, mutation, input)).toEqual({ ...input, id: mutation, actorId: actor });
+  for (const forged of [{ ...input, direction: "replace" }, { ...input, originalOperationId: "not-uuid" },
+    { ...input, actorId: randomUUID() }, { ...input, anchor: anchors()[0] }, { ...input, reattachHistory: {} },
+    { kind: "reattach", threadId: thread, anchor: anchors()[0], reattachHistory: {} }]) {
+    expect(() => trustedCommentOperation(actor, mutation, forged)).toThrow(ProjectDocumentInputError);
+  }
 });

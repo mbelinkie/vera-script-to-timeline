@@ -153,6 +153,19 @@ class ResearchPageRevisionSourceV2(TypedDict):
     height: PositiveSafeInteger
 
 
+class ResearchSavedPageSourceV2(TypedDict):
+    kind: Literal["research_saved_page"]
+    researchProjectId: EntityId
+    sourceId: EntityId
+    savedPageId: EntityId
+    savedPageDigest: ContentHash
+    pictureWidth: PositiveSafeInteger
+    pictureHeight: PositiveSafeInteger
+    rasterDigest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
 class PagePlacementPinV2(TypedDict):
     schema: Literal["vera.page-placement-pin.v1"]
     placementId: EntityId
@@ -242,6 +255,46 @@ class ImageMotionV14(TypedDict):
 type ImageMotionV1 = ImageMotionV13 | ImageMotionV14
 
 
+class ArticlePresentationCropV2(TypedDict):
+    x: float
+    y: float
+    width: float
+
+
+class ArticlePresentationBoxV2(TypedDict):
+    id: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class ArticlePresentationHighlightV2(TypedDict):
+    id: EntityId
+    on: WordInpointAnchor
+    off: NotRequired[WordInpointAnchor]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[ArticlePresentationBoxV2]
+
+
+class YouTubePresentationPlayerRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class YouTubePresentationCommentRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+    textRight: NotRequired[float]
+
+
 class YouTubePresentationCapturePinV2(TypedDict):
     captureId: EntityId
     revisionId: EntityId
@@ -278,6 +331,7 @@ class YouTubePresentationFrameV2(TypedDict):
     last: YouTubePresentationWordV2
     crop: YouTubePresentationCropV2
     outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["whole_player", "video", "details", "top_comment"]]
 
 
 class YouTubePresentationBoxV2(TypedDict):
@@ -306,6 +360,7 @@ class PrimaryVisualPayload1(TypedDict):
     kind: Literal["on_camera"]
     presenterChoiceId: EntityId | None
     framing: NotRequired[Literal["wide", "tight"]]
+    framingBy: NotRequired[Literal["vera"]]
 
 
 class PrimaryVisualPayload2(TypedDict):
@@ -453,6 +508,79 @@ class ResolveClipV2(TypedDict):
     framing: NotRequired[str | dict[str, float | bool]]
 
 
+type PresenterWordMarksV2 = str
+
+
+PresenterReadingWordsV2 = TypedDict(
+    "PresenterReadingWordsV2",
+    {
+        "startTokenId": EntityId,
+        "endTokenId": EntityId,
+        "from": NonNegativeSafeInteger,
+        "to": NonNegativeSafeInteger,
+        "wordMarks": PresenterWordMarksV2,
+    },
+)
+
+
+class PresenterReadingChoiceV2(TypedDict):
+    id: EntityId
+    readingId: EntityId
+    words: PresenterReadingWordsV2
+    chosenBy: Literal["editor", "suggestion"]
+    timingAccepted: NotRequired[Literal[True]]
+
+
+class Words(TypedDict):
+    startTokenId: EntityId
+    endTokenId: EntityId
+    wordMarks: PresenterWordMarksV2
+
+
+class PresenterPickupV2(TypedDict):
+    id: EntityId
+    words: Words
+    note: str
+
+
+class At(TypedDict):
+    tokenId: EntityId
+    fromReadingId: EntityId | None
+    toReadingId: EntityId | None
+
+
+class Flag(TypedDict):
+    note: str
+    clearedTiming: bool
+
+
+class PresenterCutV2(TypedDict):
+    id: EntityId
+    at: At
+    flag: NotRequired[Flag]
+    keptJumpCut: NotRequired[Literal[True]]
+    coverPayloadId: NotRequired[EntityId]
+
+
+class PresenterShortlistedTakeV2(TypedDict):
+    id: EntityId
+
+
+class Place(TypedDict):
+    afterTokenId: EntityId | None
+    beforeTokenId: EntityId | None
+
+
+class PresenterRemovedSentenceV2(TypedDict):
+    id: EntityId
+    text: str | None
+    wordMarks: PresenterWordMarksV2
+    place: Place
+    readings: list[PresenterReadingChoiceV2]
+    pickups: NotRequired[list[PresenterPickupV2]]
+    cuts: NotRequired[list[PresenterCutV2]]
+
+
 class PlacementDuration(TypedDict):
     numerator: PositiveSafeInteger
     denominator: PositiveSafeInteger
@@ -495,6 +623,20 @@ class RowGapV2(TypedDict):
     sectionId: EntityId | None
     afterRowId: EntityId | None
     beforeRowId: EntityId | None
+
+
+class CameraCutaway(TypedDict):
+    startTokenId: EntityId
+    endTokenId: EntityId
+
+
+class OriginalVisualCueV2(TypedDict):
+    rowId: EntityId
+    sectionId: EntityId | None
+    startTokenId: EntityId
+    endTokenId: EntityId
+    tokenIds: list[EntityId]
+    cameraCutaways: NotRequired[list[CameraCutaway]]
 
 
 class OriginalFollowingSection(TypedDict):
@@ -629,6 +771,34 @@ class ResearchStillProvenanceV2(TypedDict):
     inputSha256: str
 
 
+class LocalFile(TypedDict):
+    sha256: str
+    byteSize: PositiveSafeInteger
+
+
+class Source(TypedDict):
+    title: NotRequired[str]
+    url: NotRequired[str]
+    youtubeVideoId: NotRequired[str]
+    localFile: NotRequired[LocalFile]
+
+
+class ResearchPlainClipSnapshotV2(TypedDict):
+    form: Literal["library_item", "player_range"]
+    transcriptEvidence: Literal["none"]
+    researchProjectId: EntityId
+    clipId: EntityId
+    clipVersion: PositiveSafeInteger
+    sourceId: EntityId
+    source: Source
+    startMs: NonNegativeSafeInteger
+    endMs: PositiveSafeInteger
+    title: NotRequired[str]
+    text: NotRequired[str]
+    originalText: NotRequired[str]
+    speaker: NotRequired[str]
+
+
 class Video(TypedDict):
     youtubeVideoId: str
     canonicalUrl: str
@@ -760,12 +930,20 @@ class CaptureRevisionSource(TypedDict):
     identity: NotRequired[LocalPageCaptureIdentityV2]
 
 
-class YouTubePresentationV2(TypedDict):
-    enabled: bool
-    capture: YouTubePresentationCapturePinV2
-    template: YouTubePresentationTemplatePinV2
-    frames: list[YouTubePresentationFrameV2]
-    groups: list[YouTubePresentationHighlightV2]
+class ArticlePresentationFrameV2(TypedDict):
+    id: EntityId
+    first: WordInpointAnchor
+    last: WordInpointAnchor
+    crop: ArticlePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["wide", "top_center"]]
+    automatic: NotRequired[bool]
+    matchedGroupIds: NotRequired[list[EntityId]]
+
+
+class YouTubePresentationPlayerV2(TypedDict):
+    measured: NotRequired[YouTubePresentationPlayerRectV2]
+    correction: NotRequired[YouTubePresentationPlayerRectV2]
 
 
 class ReturnSlot(TypedDict):
@@ -836,6 +1014,7 @@ type SupportingItemPlacement = (
 class ResolveCutV2(TypedDict):
     narrationFrames: NotRequired[int]
     narrationSourceStartFrame: NotRequired[int]
+    narrationAudioHash: NotRequired[ContentHash]
     clips: list[ResolveClipV2]
     fulfilsRequest: NotRequired[bool]
 
@@ -956,11 +1135,30 @@ type SourceReference = (
     MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
     | UrlSource
 )
+
+
+class ArticlePresentationV2(TypedDict):
+    captureId: EntityId
+    captureVersion: str
+    rasterDigest: ContentHash
+    frames: list[ArticlePresentationFrameV2]
+    groups: list[ArticlePresentationHighlightV2]
+
+
+class YouTubePresentationV2(TypedDict):
+    enabled: bool
+    capture: YouTubePresentationCapturePinV2
+    template: YouTubePresentationTemplatePinV2
+    player: NotRequired[YouTubePresentationPlayerV2]
+    topComment: NotRequired[YouTubePresentationCommentRectV2]
+    frames: list[YouTubePresentationFrameV2]
+    groups: list[YouTubePresentationHighlightV2]
 
 
 class NarratedVisualPayloadV2(TypedDict):
@@ -982,9 +1180,10 @@ class NarratedVisualPayloadV2(TypedDict):
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]
     pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
-    researchClip: NotRequired[ResearchClipSnapshotV2]
+    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
     researchStill: NotRequired[ResearchStillSnapshotV2]
     showResearchStillCredit: NotRequired[bool]
     researchQuotePicture: NotRequired[ResearchQuotePictureV2]
@@ -1081,6 +1280,7 @@ class StandaloneVisualPayloadV2(TypedDict):
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]
     pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
 
@@ -1088,7 +1288,7 @@ class StandaloneVisualPayloadV2(TypedDict):
 class VisualOnlyAdditionalV2(TypedDict):
     payload: StandaloneVisualPayloadV2
     visualOnlyTiming: VisualOnlyTimingV2
-    researchClip: NotRequired[ResearchClipSnapshotV2]
+    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
     frameBinding: NotRequired[ResearchFrameBindingV2]
 
 
@@ -1125,7 +1325,7 @@ class VisualOnlyBlockV2(TypedDict):
     stashChecklist: NotRequired[StashChecklistV2]
     stashOrigin: NotRequired[StashOriginV2]
     version: EntityVersion
-    researchClip: NotRequired[ResearchClipSnapshotV2]
+    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
     frameBinding: NotRequired[ResearchFrameBindingV2]
 
 
@@ -1153,6 +1353,11 @@ class NarrationBlockV2(TypedDict):
     version: EntityVersion
     attachedFootage: NotRequired[AttachedFootageV2]
     unattachedVisuals: NotRequired[list[UnattachedVisualV2]]
+    presenterReadings: NotRequired[list[PresenterReadingChoiceV2]]
+    presenterPickups: NotRequired[list[PresenterPickupV2]]
+    presenterCuts: NotRequired[list[PresenterCutV2]]
+    presenterShortlist: NotRequired[list[PresenterShortlistedTakeV2]]
+    presenterRemoved: NotRequired[list[PresenterRemovedSentenceV2]]
 
 
 type StashedRowV2 = (
@@ -1165,6 +1370,7 @@ class RowStashBundleV2(TypedDict):
     rows: list[StashedRowV2]
     supportingItems: list[SupportingItemV2]
     originalGap: NotRequired[RowGapV2]
+    originalVisualCue: NotRequired[OriginalVisualCueV2]
     originalFollowingSection: NotRequired[OriginalFollowingSection]
 
 

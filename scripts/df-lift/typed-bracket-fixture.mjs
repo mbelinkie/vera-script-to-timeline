@@ -34,7 +34,7 @@ export async function openTypedCopy({ next, page, origin, saved }, size) {
 // Use the saved text's UTF-16 offsets only before editing, and the actual
 // writer-returned offsets after editing. A real native caret/input is required.
 export async function typeInside(next, prose, row, token) {
-  assert.match(token.value, /^[a-z]{3,}$/iu);
+  assert.match(token.value, /^[a-z]{3,}[.,;:!?]?$/iu);
   const handle = await prose.elementHandle();
   const before = await next.evaluate(async () => (await import("/next/app.js")).currentEdits().revision);
   await prose.scrollIntoViewIfNeeded();

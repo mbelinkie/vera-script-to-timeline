@@ -6,8 +6,15 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
+from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
+from threading import Thread
+from time import sleep
 from typing import Any, cast
+from urllib.request import Request
+from urllib.response import addinfourl
 
 import pytest
 from vera_timeline_agent.build_agent_service import (
@@ -35,6 +42,9 @@ from vera_timeline_agent.build_submission_inputs import (
     checked_compiler_dependencies,
     video_format_timeline,
 )
+from vera_timeline_agent.update_plan_job import UpdateBaselines, UpdatePlanJob
+from vera_timeline_agent.v2_package import _compiler_hash
+from vera_timeline_agent.wall_countdown import countdown_digest
 
 PROJECT = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -48,8 +58,6 @@ def digest(raw: str) -> str:
 
 
 def manifest(mode: str = "free") -> dict[str, Any]:
-    from vera_timeline_agent.v2_package import _compiler_hash
-
     document_data = {"projectId": PROJECT, "id": JOB}
     document = json.dumps(
         {**document_data, "liveContentHash": _compiler_hash(document_data)}
@@ -685,3 +693,414 @@ def test_loopback_bar_results_uses_scoped_route(
             report,
         )
     ]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "first_response", [503, 200], ids=["unavailable", "short-body"]
+)
+def test_loopback_retries_one_slow_large_frozen_page(first_response: int) -> None:
+    lease = f"/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1"
+    page_route = f"{lease}/page-inputs/{TARGET}"
+    page = {
+        "snapshotDigest": SNAPSHOT,
+        "pageInputs": {"handoff": {"captures": ["x" * (2_200_000)]}},
+    }
+    frozen = manifest()
+    calls: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(
+            self, status: int, value: dict[str, Any], *, truncate: bool = False
+        ) -> None:
+            raw = json.dumps(value).encode()
+            self.send_response(status)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw[: len(raw) // 2] if truncate else raw)
+
+        def do_POST(self) -> None:
+            calls.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.reply(202, {"eventId": "renewed"})
+
+        def do_GET(self) -> None:
+            calls.append(self.path)
+            if self.path == f"{lease}/frozen":
+                self.reply(200, frozen)
+            elif self.path == page_route and calls.count(page_route) == 2:
+                if first_response == 503:
+                    sleep(8.3)
+                self.reply(200, page)
+            elif self.path == page_route and first_response == 200:
+                self.reply(200, page, truncate=True)
+            else:
+                self.reply(503, {})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            transport = LoopbackBuildTransport(
+                f"http://127.0.0.1:{server.server_port}",
+                AgentCredentials(PROJECT, "sttag_" + "A" * 43),
+            )
+            assert transport.frozen(JOB, 1) == frozen
+            assert transport.frozen_page_inputs(JOB, 1, TARGET) == page
+            assert transport.frozen(JOB, 1) == frozen
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+    assert calls == [
+        f"{lease}/frozen",
+        f"{lease}/progress",
+        page_route,
+        f"{lease}/progress",
+        page_route,
+        f"{lease}/frozen",
+    ]
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_agent_downloads_only_verified_countdown_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrupt: bool
+) -> None:
+    transport, port = FakeTransport(), FakePort()
+    document = json.loads(transport.data["documentJson"])
+    document.pop("liveContentHash")
+    document["activeDraft"] = {
+        "blocks": [{"type": "visual_only", "payload": {"pictureKind": "wall_of_text"}}]
+    }
+    document["liveContentHash"] = _compiler_hash(document)
+    filename = "0000000000000001.png"
+    frame = b"synthetic frame bytes"
+    descriptor = {"assetId": TARGET, "frameCount": 1, "width": 16, "height": 9}
+    sequence = json.dumps(
+        {
+            **descriptor,
+            "projectId": PROJECT,
+            "frames": [
+                {
+                    "file": filename,
+                    "length": len(frame),
+                    "hash": countdown_digest(frame),
+                }
+            ],
+        }
+    ).encode()
+    document_json = json.dumps(document)
+    settings_json = json.dumps(
+        {
+            **json.loads(transport.data["settingsJson"]),
+            "wallOfTextCountdown": {
+                **descriptor,
+                "contentHash": countdown_digest(sequence),
+            },
+        }
+    )
+    transport.data.update(
+        documentJson=document_json,
+        documentDigest=digest(document_json),
+        settingsJson=settings_json,
+        settingsDigest=digest(settings_json),
+    )
+
+    origin = "http://127.0.0.1:4500"
+    token = "sttag_" + "A" * 43
+    loopback = LoopbackBuildTransport(origin, AgentCredentials(PROJECT, token, 3))
+    calls: list[str] = []
+
+    def open_bytes(request: Request, *, timeout: float) -> addinfourl:
+        assert timeout == 8
+        assert request.get_method() == "GET"
+        assert request.get_header("Authorization") == f"Bearer {token}"
+        assert request.get_header("X-agent-credential-version") == "3"
+        calls.append(request.full_url)
+        first = len(calls) == 1
+        headers = Message()
+        headers["Cache-Control"] = "no-store"
+        headers["Content-Type"] = "application/json" if first else "image/png"
+        supplied = sequence if first else (b"X" + frame[1:] if corrupt else frame)
+        return addinfourl(BytesIO(supplied), headers, request.full_url, 200)
+
+    monkeypatch.setattr(loopback._opener, "open", open_bytes)
+    monkeypatch.setattr(
+        transport, "countdown_bytes", loopback.countdown_bytes, raising=False
+    )
+    agent = service(tmp_path, transport, port)
+    inputs = agent.root / "inputs" / JOB
+    downloaded = inputs / f"countdown-{filename}"
+    if corrupt:
+        with pytest.raises(
+            AgentTransportRefusal, match="could not be retrieved and verified"
+        ):
+            agent.run_one(JOB)
+        assert transport.reports[-1] == (
+            "transport",
+            "needs_action",
+            None,
+            "countdown_unavailable",
+        )
+        assert not downloaded.exists()
+        assert port.calls == 0
+    else:
+        assert agent.run_one(JOB) == "queued"
+        assert downloaded.read_bytes() == frame
+        assert port.calls == 1
+    assert (inputs / "countdown-manifest.json").read_bytes() == sequence
+    root = f"{origin}/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1/countdown"
+    assert calls == [f"{root}/0", f"{root}/1"]
+
+
+def test_update_plan_transport_fetches_a_frozen_countdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = LoopbackBuildTransport(
+        "http://127.0.0.1:4500", AgentCredentials(PROJECT, "sttag_" + "A" * 43)
+    )
+    frozen = {**manifest("studio"), "jobKind": "update_plan"}
+    payloads = {
+        "frozen": ("application/json", json.dumps(frozen).encode()),
+        "countdown/0": ("application/json", b'{"frames":[]}'),
+        "countdown/1": ("image/png", b"synthetic frame"),
+    }
+    lease = f"http://127.0.0.1:4500/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1/"
+
+    def open_response(request: Request, *, timeout: float) -> addinfourl:
+        assert timeout > 0 and request.full_url.startswith(lease)
+        media_type, body = payloads[request.full_url.removeprefix(lease)]
+        headers = Message()
+        headers["Cache-Control"] = "no-store"
+        headers["Content-Type"] = media_type
+        status = 200 if request.get_header("X-agent-update-plan") == "v1" else 409
+        return addinfourl(BytesIO(body), headers, request.full_url, status)
+
+    monkeypatch.setattr(transport._opener, "open", open_response)
+    assert transport.frozen(JOB, 1) == frozen
+    assert transport.countdown_bytes(JOB, 1, 0, 1024) == payloads["countdown/0"][1]
+    assert transport.countdown_bytes(JOB, 1, 1, 1024) == payloads["countdown/1"][1]
+
+
+def test_agent_refreshes_no_earlier_build_after_restart(tmp_path: Path) -> None:
+    class Transport(FakeTransport):
+        observation: dict[str, Any] | None = None
+        report: dict[str, Any] | None = None
+
+        def observe_update_plan_target(self, observation: dict[str, Any]) -> None:
+            self.observation = observation
+
+        def report_update_plan(
+            self, job_id: str, epoch: int, report: dict[str, Any]
+        ) -> None:
+            assert (job_id, epoch) == (JOB, 1)
+            self.report = report
+
+    transport = Transport({**manifest("studio"), "jobKind": "update_plan"})
+
+    def agent() -> LocalBuildAgentService:
+        def resolve() -> Any:
+            pytest.fail("no baseline means no Resolve read")
+
+        return LocalBuildAgentService(
+            tmp_path / "agent",
+            PROJECT,
+            transport,
+            update_plans=UpdatePlanJob(
+                UpdateBaselines(tmp_path / "baselines"), resolve_factory=resolve
+            ),
+        )
+
+    assert agent().run_one(JOB) == "refused"
+    assert transport.report == {
+        "baseline": None,
+        "timelineDigest": None,
+        "refusal": "no_earlier_build",
+        "rows": [],
+    }
+    assert transport.observation == {
+        "documentId": JOB,
+        "baseline": None,
+        "timelineDigest": None,
+    }
+
+    transport.observation = None  # The next poll must send a new observation.
+    assert agent().poll() == [JOB]
+    assert transport.observation == {
+        "documentId": JOB,
+        "baseline": None,
+        "timelineDigest": None,
+    }
+
+
+def visual_only_submission(
+    tmp_path: Path,
+) -> tuple[dict[str, Any], dict[str, Any], AcceptedSourceFile]:
+    from fractions import Fraction
+
+    from PIL import Image
+    from test_issue603_still_preparation import _descriptor
+    from vera_timeline_agent.local_media_import import FFmpegDecoder
+
+    fixture = json.loads(
+        (
+            FIXTURE.parent
+            / "issue_173/compiler"
+            / "visual-only-image-still-ntsc-default.input.golden.json"
+        ).read_bytes()
+    )
+    document, deps = fixture["document"], fixture["dependencies"]
+    document["projectId"] = PROJECT
+    del document["liveContentHash"]
+    document["liveContentHash"] = _compiler_hash(document)
+    script = json.dumps(document)
+    frozen = manifest("studio")
+    frozen.update(documentJson=script, documentDigest=digest(script))
+    deps["build"].update(buildId=JOB, buildClass="preview")
+    deps["document"].update(
+        projectId=PROJECT,
+        revision=frozen["documentRevision"],
+        settingsHash=frozen["settingsDigest"],
+        contentHash=document["liveContentHash"],
+    )
+    deps["authoringDefaults"]["settingsHash"] = frozen["settingsDigest"]
+    deps["preparedMedia"] = []
+    source = tmp_path / "synthetic.png"
+    Image.new("RGB", (32, 24), "blue").save(source)
+    with source.open("rb") as file:
+        picture = FFmpegDecoder().decode(file.fileno(), "image")
+    (occurrence,) = deps["occurrenceResolutions"]
+    descriptor = _descriptor(source, picture, Fraction(24000, 1001))
+    descriptor.update(
+        payloadId=occurrence["payloadId"],
+        owner=occurrence["owner"],
+        mediaReferenceId=occurrence["mediaReferenceId"],
+    )
+    deps["occurrenceResolutions"] = [descriptor]
+    source_id = descriptor["mediaReferenceId"]
+    source_digest = descriptor["sourceSnapshot"]["contentHash"]
+    frozen["selectedSources"] = [
+        {"sourceId": source_id, "revision": "synthetic", "sha256": source_digest}
+    ]
+    return (
+        frozen,
+        deps,
+        AcceptedSourceFile(PROJECT, source_id, "synthetic", source_digest, source),
+    )
+
+
+@pytest.mark.slow
+def test_agent_remembers_a_studio_build_only_after_native_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from test_build_studio_stage import FakeConnectedStudio
+    from test_build_timeline_cli import _verified_native_map
+    from vera_timeline_agent import prep_media_inputs
+    from vera_timeline_agent.build_agent_service import QualifiedStagePipeline
+    from vera_timeline_agent.build_media_stage import (
+        MediaStageAuthorization,
+        MediaStagePort,
+    )
+    from vera_timeline_agent.build_narration_stage import NarrationStagePort
+    from vera_timeline_agent.build_package_stage import PackageStagePort
+    from vera_timeline_agent.build_stage_receipt import hash_file
+    from vera_timeline_agent.build_studio_stage import (
+        BuildStudioStagePort,
+        NativeAuthorization,
+        VerifyStudioStagePort,
+    )
+    from vera_timeline_agent.media_preparation import (
+        MediaTools,
+        PreparationAuthorization,
+    )
+    from vera_timeline_agent.narration.models import identity_hash
+    from vera_timeline_agent.narration.service import NarrationService
+
+    root = tmp_path / "agent"
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    frozen, deps, source = visual_only_submission(tmp_path)
+    transport = FakeTransport(frozen)
+    authority = FakeInputAuthority(transport, deps, {source.source_id: source})
+    document_id = deps["document"]["documentId"]
+    registry = UpdateBaselines(tmp_path / "baselines")
+    narration = NarrationStagePort(
+        cast(
+            NarrationService,
+            SimpleNamespace(provider=SimpleNamespace(adapter_version="synthetic/v1")),
+        )
+    )
+    preparation = PreparationAuthorization(
+        "synthetic",
+        (root / "inputs",),
+        root / "outputs",
+        identity_hash(MediaTools().fingerprint()),
+        minimum_free_bytes=0,
+    )
+
+    class Studio(FakeConnectedStudio):
+        def start(
+            self, attestation: Path, digest: str, request_id: str
+        ) -> dict[str, Any]:
+            result = super().start(attestation, digest, request_id)
+            return {
+                **result,
+                "rowTimelineMap": _verified_native_map(attestation, digest),
+            }
+
+    active = Studio({}, "0" * 64)
+
+    def agent(snapshot_id: str) -> LocalBuildAgentService:
+        permission = NativeAuthorization(
+            PROJECT,
+            snapshot_id,
+            active.digest,
+            "synthetic-build",
+            approved_nonproduction=True,
+            job_id=JOB,
+            target_id=TARGET,
+        )
+        return LocalBuildAgentService(
+            root,
+            PROJECT,
+            transport,
+            input_authority=authority,
+            accepted_source_roots=(source.path.parent,),
+            pipeline=QualifiedStagePipeline(
+                narration,
+                MediaStagePort(
+                    MediaStageAuthorization(PROJECT, snapshot_id, preparation, {})
+                ),
+                PackageStagePort(),
+                BuildStudioStagePort(permission, active, host_state=tmp_path / "host"),
+                VerifyStudioStagePort(permission, active, host_state=tmp_path / "host"),
+            ),
+            update_plans=UpdatePlanJob(registry),
+        )
+
+    assert agent("0" * 64).run_one(JOB) == "needs_action"
+    (snapshot,) = (root / "snapshots").glob("*.json")
+    preparing = agent(snapshot.stem)
+    for _ in CORE_STAGES:
+        assert (
+            preparing.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "queued"
+        )
+    folder = root / "outputs" / _job(preparing)
+    attestation = folder / "v2-attestation.json"
+    active.target = json.loads(attestation.read_bytes())
+    active.digest = hash_file(attestation)
+    authorized = agent(snapshot.stem)
+    assert authorized.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "queued"
+    assert registry.get(PROJECT, document_id) is None
+    assert (
+        authorized.run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT) == "complete"
+    )
+    assert active.starts == 1 and active.readbacks > 0
+    assert transport.inspections[-1][0] == "verifying_timeline"
+    remembered = UpdateBaselines(registry.root).get(PROJECT, document_id)
+    assert remembered is not None
+    assert remembered.folder == folder
+    assert remembered.timeline_name == active.target["timelineName"]
+    assert remembered.timeline_uid == "reopened-timeline-uid"

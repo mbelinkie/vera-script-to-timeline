@@ -404,7 +404,8 @@ The sparse ten-second Quiet fixture initially refused non-vacuity; the accepted
 fixture adds a separate Full reference, not looser thresholds.
 
 **Reuse/delta:** projection preserves selected PCM unchanged and adds only the
-terminal frame remainder, less than half a frame, for a complete prepared
+terminal frame remainder, less than one timeline frame (#1964; Studio has only
+rendered the two remainders above, both under half a frame), for a complete prepared
 interval with exact native start and authored rounded duration. Other fractional
 source ranges retain refusal. Recheck a changed source/interval/projection with
 the same-MOV edge/gain/zero-tail delta. This is source sound, not a spanning bed,
@@ -1071,7 +1072,7 @@ timeline points fixed, Resolve reopened A5 with source `[72,192)` and timeline
 matched the gain and fades, and a separate SDK readback confirmed both ranges
 and the cut. Save, close, and reopen took 9.35 seconds. This qualifies the
 bounded music route on that build with moving picture. Mixed still treatments
-and other music rates keep their existing gates.
+and other music rates keep their existing gates (#658 adds the matched-still rates below).
 
 **#576 short music on 21.2.** Studio **21.2.0 build 6** with Local
 scripting saved, closed, and reopened a disposable 24 fps timeline with
@@ -1090,8 +1091,56 @@ Fill/Dynamic Zoom and one generated mono PCM16 WAV on A5. Both clips occupied
 record frames `[0,96)` and A5 retained source frames `[24,120)` with verified
 gain and fades. This measures the mixed still/music route on that build and
 rate. [Native result](https://github.com/mbelinkie/vera-script-to-timeline/issues/586#issuecomment-6998102361).
-[Other standard music rates](https://github.com/mbelinkie/vera-script-to-timeline/issues/658)
-require separate native verification.
+
+**#658 music rate delta, Studio 21.2.0 build 6, Local scripting.** One normal
+Build per rate (`--resolve-app`, new project, fresh generated media) saved,
+closed and reopened a matched still and A5 music at exact **24000/1001, 25/1
+and 30/1**, with a fresh 24 fps control on the same fixture. The fixture is one
+generated 1600×900 RGB PNG (default Fill/Dynamic Zoom) and one generated mono
+48 kHz PCM16 WAV (six seconds) trimmed to source frames `[24,120)` and pinned
+at timeline frame 12 before the match moved it. At every rate the reopened V1
+still and A5 cue occupied record frames `[0,96)`, A5 read `GetSourceStartFrame`
+24 and `GetSourceEndFrame` 120 (the exclusive end, as at 24 fps in #576),
+source start/end times were the exact rational `24·d/n` and `120·d/n` seconds
+(1.001/5.005, 0.96/4.8, 0.8/4.0, and 1.0/5.0 at 24 fps), speed was 100%, gain
+−12 dB and fades 6/6 frames. Timeline rate settings read 23.976, 25.0, 30.0
+and 24.0. No markers were expected or found. The disposable projects were
+deleted afterwards. The verifier accepts the exclusive source end only when the
+independent source times match that exact rational mapping, at 100% speed.
+
+**Admitted:** `workflow_v2._native_music_rate_qualified` admits 23.976, 25 and
+30 fps music only beside prepared stills (no video, credit or other graphic) on Studio **21.2.0
+build 6**; 24 fps keeps its earlier #574/#576 profile. **Not measured, so
+refused before any write:** those rates with moving picture or other build, 29.97
+(also refused by #597's normal-Build gate), existing projects, stereo, looping
+and renders. Only a 96-frame matched hold (inside the #508/#603 recipes) and
+the default-zoom PNG were run per rate; the count of whole source frames is
+`floor(samples·n / (48000·d))` (2002, 2000, 1920, 1600 samples per frame),
+covered offline by exact-boundary tests. Rendered audio was not decoded.
+
+**Resolve can hold audio between frames and hide it.** On 2026-12-21, in
+Studio 21.2.0 build 6 at 23.976, 25 and 30 fps, a WAV appended at record frame
+200.25 still sat there after save, close and reopen. `GetStart()` and
+`GetStart(False)` returned 200; `GetStart(True)` returned 200.25. VERA now
+checks A5 start and length with `True`, before the gain and fade writes and
+after reopen. On those saved timelines the check refused the shifted cue and
+accepted the aligned `[0,96)` cue at each rate.
+
+The three full Builds were then repeated with this check, on the same build
+and fixture recipe. Each passed, and a separate readback after another reopen
+matched the figures above at every rate: V1 and A5 `[0.0,96.0)` below frame
+precision, source frames 24 to 120, exact source seconds, −12 dB and 6/6
+fades. Resolve had to be on the Edit page first: a freshly started Resolve
+opens on the Media page, where the Build stops before creating anything.
+
+**#646 ambience, effects and speech on A6–A8: code only, not proven in
+Resolve.** The A5 import, gain, fade and reopened-readback route also serves A6
+ambience, A7 effects and A8 speech, only for a new 24 fps project on Studio
+21.2.0 build 6. Unproven until check A runs: any clip on A6–A8, 24-frame fades,
+12-frame fades on A6, `SetFades` with 0, and A1 with A8 sounding together. Run
+`scripts/issue646_sound_tracks_case.py --resolve-app <app>` and record the
+readings here. Every other rate, build, existing project and in-place update is
+refused before any write.
 
 [#307 / PR #308](https://github.com/mbelinkie/vera-script-to-timeline/pull/308)
 and [#310 / PR #315](https://github.com/mbelinkie/vera-script-to-timeline/pull/315)
@@ -1184,6 +1233,8 @@ but rendered black. Direct start/end/background properties refused. Opaque
 key labels are not frame coordinates; normalized focus, safe arbitrary geometry,
 reverse direction, contain/background composition, nonlinear easing, native
 in-place trimming and Free import remain unqualified.
+
+**2026-12-18 #1509:** An explicitly imported Fusion graph in Studio 21.2.1 build 7 produced the eased and linear moves, cut, animated inset and overlapping feathered text highlights over two tall page densities. On the denser timeline, reopening shifted MediaIn one frame earlier while timeline trim readback stayed stable. A nearest-frame source binding compensated for that observed normalization. The corrected run reproduced all 50 sampled PNGs exactly after reopen. Keep the fit, source In and frame-rate envelope bounded to the [investigation](investigations/issue-1509-moving-page.md). A 1920×4320 nested control accepted linear Dynamic Zoom and refused explicit start/end property writes.
 
 **Reuse/delta:** #336 should reuse this motion/None/duration/persistence evidence
 and qualify only focus/output mapping and demonstrated composition/ease gaps
@@ -1420,6 +1471,21 @@ shape. #327 regenerated its fixture against that revision and passed the
 normal build, save/close/reopen and full verification on November 13. The
 eight-second timeline took 69.51 seconds and published its two-row map.
 
+**The same clip reads differently in 21.2.0 and 21.2.1.** In
+[#1553](investigations/issue-1403/inbound-readback.md), full 48-frame WAV
+clips reported source `0,47` in Studio **21.2.0 build 6** and `0,48` in
+**21.2.1 build 7**, on the same saved timeline. Once trimmed, 21.2.0 also
+reported the exclusive end (`0,36`). Compare the frames used, not the raw
+end, when a project may be reopened in another version.
+
+**Audio that ends inside its last frame reads two frames short in 21.2.0.**
+Measured on 144 generated 48 kHz WAV clips at 23.976, 24, 25 and 30 fps. A
+47.25-frame file placed as 48 frames reported `0,46` in 21.2.0 and `0,48` in
+21.2.1, on the same saved timeline. At 24 fps an exact 452-frame file also
+read two short. Trimming the head keeps the short end; trimming the tail by
+even one frame makes it exact. 21.2.1 was exact on every clip. The source
+times agreed between versions.
+
 ### RK-47 — Take replacement kept the dissolve that delete and reappend removed
 
 **Measured on Studio 21.1.1 build 10, Local scripting.**
@@ -1601,6 +1667,34 @@ effect and level. A Cross Dissolve added outside the script on the cut that
 had to open made the command refuse in its plan, before any write. A placed
 audio clip arrived with a Green clip colour that the command clears.
 
+**#593 slice 1 delta: one changed row at a time.** Measured on Studio **21.2.0
+build 6**, Local scripting (`--resolve-app`), Intel Mac, December 2, 2026, two
+disposable projects built by the normal CLI from generated 24 fps media (three
+rows of 48 frames; the script makes row A 72 frames and row C 24). Hand work
+was set by script, not in the GUI: an Orange clip colour and 1.3 zoom on row
+B's picture and one clip on V2. The update command now plans each changed row
+against the live timeline and shows which can be chosen alone.
+
+- **Choose A only.** Row A grew to `[0,72)`, its new narration replaced the old
+  clip, and rows B and C only moved (to 72 and 120) with their clip IDs, B's
+  colour and zoom, and the V2 clip (moved to 72 with B) unchanged. C kept its
+  old 48 frames. The archive read back at its original `[0,144)` geometry
+  with the original colour and zoom, and the reopened original read back
+  at 168 frames.
+- **Chain.** The folder of that update is a `mixed` baseline (`timeline-update.json`
+  with `mode: "mixed"` and the chosen rows). Running the same script from it
+  showed only row C as pending; applying it shrank C to 24 frames (the last
+  row: the timeline end followed the last clip, reopened at 144) and the
+  folder was then a normal `full` baseline.
+- **Refusal before any write.** A V2 clip over the A|B cut (frames 40-56)
+  made row A, whose growth would move B but not A, refuse in the plan ("a clip
+  you added ... sits over rows that move by different amounts"); `--rows 1`
+  exited 2 with the timeline unchanged and no archive, while `--all-safe-rows`
+  applied row C alone, left A out of sync and read back `[0,120)`.
+- Not covered by this slice: added, removed or reordered rows, clips moved or
+  trimmed by hand in Resolve, and the transition and music-bed run through
+  the production build on 21.2. Hand changes here were made by script.
+
 ### RK-52 — Presenter takes cut into a normal build from a graded compound
 
 **Measured on Studio 21.1.1 build 10, Local scripting, November 16, 2026**
@@ -1631,6 +1725,34 @@ Three things the normal build needed for this:
 Not tested: a real grade inside the compound (a script cannot make one),
 29.97 fps, music beds, and 21.2, where the normal build's own check refuses
 these inputs' stills and slates before the presenter step is reached.
+
+### RK-53 — `describe_timeline` is a quick look, not delivery proof
+
+**Measured on 2026-12-21 through the 21.2.1 MCP server, on generated
+timelines ([#1426](https://github.com/mbelinkie/vera-script-to-timeline/issues/1426)).**
+It returns clip IDs, tracks, frame ranges, markers, fades, transitions and
+titles in one call. It omits audio level, zoom, scaling and media identity.
+It does not mark offline clips, and it reads audio at frame 200.25 as 200.
+Keep VERA's reader for delivery checks.
+
+With the app at **21.2.0 build 6**, three more fields were wrong. Tracks of a
+timeline that is not open read as disabled, as they do in the scripting API.
+Looking up such a timeline by ID failed, though its name worked. Uncut audio
+ended one frame short. All three were right with **21.2.1 build 7**. Calling
+it from `run_script` with `mcp_tool()` failed on both versions.
+
+### RK-54 — Only saved render presets export, and the export path is a folder
+
+Measured 2026-12-27 on Studio 21.2.1 build 7 through external scripting (#1317;
+[verification note](verification/issue-1317.md)).
+
+- `ExportRenderPreset` returned `False` for all 37 of Resolve's own presets.
+- For a saved preset it returns `True`, treats the path as a folder and writes
+  `<preset name>.xml` inside, even when the path ends in `.xml`. Two exports of
+  an unchanged preset in one session were byte-identical.
+- A render test (`LoadRenderPreset`, render job, render) left Resolve on the
+  Deliver page. Restore the page before a step that needs Edit, Cut or Fusion.
+- After `CloseProject`, Resolve showed an empty, unsaved "Untitled Project".
 
 ## #318 action crosswalk
 

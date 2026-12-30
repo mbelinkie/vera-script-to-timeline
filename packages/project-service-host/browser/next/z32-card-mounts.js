@@ -1,21 +1,10 @@
 import { insertCard } from "./z20-card-order.js";
 import { z32Rows } from "./z32-card-model.js";
 import { createZ32Card } from "./z32-card-renderer.js";
-import * as reselect from "./z32-reselect.generated.js";
+import { pagePayload, mountPageCapture } from "./z32-page-capture.js";
+import { mountReselectHover } from "./z51-reselect-hover.js";
 
-// r36 shows "Reselect range" on the narrated Still card the pointer is over or that has focus
-// (r19Hov, set from pointerover and focusin anywhere; r19CanRe; editors only). Not wired yet.
-function reselectButton(document, card, viewport) {
-  const button = reselect.instantiate(document, viewport, {
-    "0:data-reselect": card.occurrenceId,
-    "0:aria-label": "Reselect the words this footage covers in “" + card.rowName + "”",
-    "0.0.0:text": "Reselect range",
-  });
-  button.setAttribute("data-z32-unwired", "");
-  return button;
-}
-
-export function mountZ32Cards(root, savedDocument, viewport, role) {
+export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor", edits, frame) {
   const rows = z32Rows(savedDocument);
   const expected = new Map(rows.map(row => [row.id, row]));
   if (root.id !== "z20-script" || root.querySelector("[data-z32-occurrence]")) {
@@ -49,42 +38,35 @@ export function mountZ32Cards(root, savedDocument, viewport, role) {
 
   // Construct every root off-DOM first, then publish only our owned children.
   const mounts = rows.flatMap(row => row.cards.map(card => ({
-    right: joined.get(row.id), card, element: createZ32Card(root.ownerDocument, card, viewport, role),
+    right: joined.get(row.id), card, element: createZ32Card(root.ownerDocument, card, viewport, role, writable ? edits : null),
   })));
-  const editor = role === "producer" || role === "editor";
-  const reselectable = new Map(mounts.filter(({ card }) => editor && card.kind === "still" &&
-    card.placement === "content" && card.rowWords).map(mount => [mount.element, mount]));
-  let size = viewport, shown = null;
-  const hover = event => {
-    const target = event.target?.closest?.("[data-slot]") ?? null;
-    if (shown?.card === target) return;
-    shown?.button.remove();
-    const mount = reselectable.get(target);
-    shown = mount ? { card: target, button: reselectButton(root.ownerDocument, mount.card, size) } : null;
-    shown?.card.insertBefore(shown.button, shown.card.children[1]);
-  };
-  const events = ["pointerover", "focusin"];
+  const hover = mountReselectHover(root, savedDocument, mounts.map(({ element, card }) => ({
+    element, rowId: card.rowId, slotId: card.occurrenceId, kind: "still image",
+  })), viewport, writable && (role === "producer" || role === "editor"));
+  const pageDisposers = [];
   const dispose = () => {
-    for (const type of events) root.ownerDocument.removeEventListener(type, hover);
-    shown?.button.remove();
-    shown = null;
+    for (const disposePage of pageDisposers) disposePage();
+    hover.dispose();
     for (const { element } of mounts) element.remove();
   };
   try {
-    for (const { right, card, element } of mounts) insertCard(right, savedDocument, "z32", card.occurrenceId, element);
+    for (const { right, card, element } of mounts) {
+      insertCard(right, savedDocument, "z32", card.occurrenceId, element);
+      const payload = pagePayload(savedDocument, card);
+      if (payload && (payload.source.kind !== "unresolved_visual" || writable))
+        pageDisposers.push(mountPageCapture(element, payload, writable ? edits ?? null : null, card, frame));
+    }
   } catch (error) {
     dispose();
     throw error;
   }
-  for (const type of events) root.ownerDocument.addEventListener(type, hover);
   return {
     dispose,
     resize(next) {
       if (!["1280x800", "1024x768"].includes(next)) throw Error("Unsupported Z32 viewport");
       // Captured tree and binding schemas are identical across both sizes.
       for (const { element } of mounts) element.setAttribute("data-df-variant", next);
-      shown?.button.setAttribute("data-df-variant", next);
-      size = next;
+      hover.resize(next);
     },
   };
 }

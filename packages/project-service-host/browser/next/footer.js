@@ -1,6 +1,8 @@
+import { markUnavailable, condition } from "./unavailable-control.js";
 import { instantiate } from "./dfz-footer.generated.js";
 
-import { selectedRange, selectedSeconds } from "./z31-footage-model.js";
+import { localVideoId, localVideoSeconds, selectedRange, selectedSeconds } from "./z31-footage-model.js";
+import { localFileStore } from "./z46-local-files-store.js";
 
 const nf = (n) => n.toLocaleString("en-US");
 const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
@@ -16,7 +18,7 @@ export function spokenWordCount(document) {
 }
 
 // The rows in the cut: active narration and visual-only rows (sections are dividers).
-function cutRows(document) {
+export function cutRows(document) {
   return document.activeDraft.blocks.filter((block) =>
     block.type === "visual_only" || (block.type === "narration" && block.state === "active"));
 }
@@ -69,7 +71,7 @@ export async function readRuntimePace(get, projectId) {
   return null;
 }
 
-function visualSeconds(visual) {
+function visualSeconds(visual, localFiles) {
   const timing = visual.visualOnlyTiming;
   if (!timing || !visual.payload || timing.matchAudioDuration || visual.payload.pictureKind === "unresolved_visual") return null;
   if (timing.placementDuration) {
@@ -78,6 +80,8 @@ function visualSeconds(visual) {
   }
   if (timing.selectedSourceRange) {
     const pin = visual.researchClip, binding = visual.frameBinding;
+    const fileId = localVideoId(visual);
+    if (fileId) return localVideoSeconds(localFiles?.file(fileId), timing.selectedSourceRange);
     if (!pin || !binding || !Number.isSafeInteger(pin.loggedSelection?.exportStartMs) ||
         !Number.isSafeInteger(pin.loggedSelection?.exportEndMs) || pin.loggedSelection.exportStartMs < 0) return null;
     return selectedSeconds(selectedRange(visual.payload, pin, binding, timing.selectedSourceRange), pin, binding);
@@ -85,7 +89,8 @@ function visualSeconds(visual) {
   return positive(timing.durationOverrideMs) ? timing.durationOverrideMs / 1000 : null;
 }
 
-export function runtimeText(document, pace) {
+/** The script's spoken words, timed visual-only seconds and rows with no length yet. */
+export function runtimeParts(document, localFiles) {
   const words = spokenWordCount(document);
   let seconds = 0, untimed = 0;
   for (const row of cutRows(document)) {
@@ -100,16 +105,28 @@ export function runtimeText(document, pace) {
               (slot.payload?.kind === "on_camera" && slot.payload.presenterChoiceId != null)))) untimed++;
       continue;
     }
-    const durations = [row, ...(row.additionalVisuals ?? [])].map(visualSeconds);
+    const durations = [row, ...(row.additionalVisuals ?? [])].map(visual => visualSeconds(visual, localFiles));
     if (durations.some(n => !Number.isFinite(n) || n <= 0)) untimed++;
     else seconds += durations.reduce((a, b) => a + b, 0);
   }
+  return { words, seconds, untimed };
+}
+
+/** The estimated runtime of runtimeParts in seconds, null without a narration pace. */
+export function runtimeSeconds({ words, seconds }, pace) {
+  const usable = validWpm(pace?.wpm) && ["manual", "measured"].includes(pace.source);
+  return usable ? words * 60 / pace.wpm + seconds : null;
+}
+
+export function runtimeText(document, pace, localFiles) {
+  const parts = runtimeParts(document, localFiles), { words, seconds, untimed } = parts;
+  const total = runtimeSeconds(parts, pace);
   const fmt = n => {
     const s = Math.round(n);
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   };
-  const usable = validWpm(pace?.wpm) && ["manual", "measured"].includes(pace.source);
-  const main = usable ? "Est. " + fmt(words * 60 / pace.wpm + seconds) +
+  const usable = total !== null;
+  const main = usable ? "Est. " + fmt(total) +
     (untimed ? " · excludes " + plural(untimed, "untimed row") : "") :
     "Runtime not estimated · no narration pace set";
   const sub = nf(words) + " spoken words · " + (usable ? pace.wpm + " wpm " + pace.source : "no pace set") +
@@ -117,8 +134,8 @@ export function runtimeText(document, pace) {
   return { main, sub, aria: main + ". " + sub + ". Opens Project settings, Narration pace." };
 }
 
-export function footerBindings(document, pace) {
-  const { main, sub, aria } = runtimeText(document, pace);
+export function footerBindings(document, pace, localFiles) {
+  const { main, sub, aria } = runtimeText(document, pace, localFiles);
   return {
     "0:data-product-footer": "1",
     "0.0:data-zone": "1",
@@ -132,8 +149,8 @@ export function footerBindings(document, pace) {
     "0.3.0.0.0.0:text": plural(pictureChangeCount(document), "picture change") + " · " +
       plural(transitionCount(document), "transition"),
     "0.3.1:data-r34rt": "1",
-    // r36's label. The button looks and reads as designed; until Project settings
-    // exist in /next/ it does nothing and says "Not available yet" on hover or focus.
+    // r36's label. Without a verified role there are no settings to open: the button
+    // then does nothing and says "Not available yet" on hover or focus.
     "0.3.1:aria-label": aria,
     "0.3.1:title": "",
     "0.3.1.0:data-r34rt-main": "1",
@@ -141,12 +158,20 @@ export function footerBindings(document, pace) {
     "0.3.1.1:data-r34rt-sub": "1",
     "0.3.1.1.0.0:text": sub,
     "0.4:data-zone": "5",
+    "0.4.0:data-preview-toggle": "1",
+    "0.4.0.0:text": "▶ Preview",
   };
 }
 
-export function createFooter(document, viewport, savedProject) {
-  const footer = instantiate(document, viewport, footerBindings(savedProject.head.document, savedProject.runtimePace));
+export function createFooter(document, viewport, savedProject, settings = () => savedProject.projectSettings) {
+  const footer = instantiate(document, viewport,
+    footerBindings(savedProject.head.document, savedProject.runtimePace, localFileStore(savedProject)));
   footer.id = "next-footer";
-  footer.querySelector("[data-r34rt]").setAttribute("data-next-unwired", "");
+  const button = footer.querySelector("[data-r34rt]");
+  // Read at the click: a failed page load clears the settings.
+  const hasSettings = !!settings();
+  button.setAttribute("data-audit-controller", String(hasSettings));
+  if (hasSettings) button.addEventListener("click", () => settings()?.show("script", "pace"));
+  else markUnavailable(button, "data-next-unwired", condition("footer.pace.no-settings"));
   return footer;
 }

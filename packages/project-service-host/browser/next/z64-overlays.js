@@ -10,6 +10,9 @@ export function claimOverlay(document, close) {
   active.set(document, close);
 }
 
+/** #1979: a collaborator's change waits while a menu is open. */
+export const overlayOpen = document => active.has(document);
+
 export function releaseOverlay(document, close) {
   if (active.get(document) === close) active.delete(document);
 }

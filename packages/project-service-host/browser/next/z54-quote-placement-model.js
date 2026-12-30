@@ -2,7 +2,7 @@
 // text, picture resolution, provenance and the actual document mutation.
 import { captureSelection } from "./z51-selection-model.js";
 import { selectedDropPlacement } from "../visual-selection.js";
-import { rowGaps } from "../rows-editor.js";
+import { rowGaps } from "../row-model.js";
 import { validId } from "./z42-quote-model.js";
 
 const version = value => Number.isSafeInteger(value) && value > 0 && value < Number.MAX_SAFE_INTEGER;
@@ -20,7 +20,7 @@ function caretBoundary(row, offset) {
   const end = before?.startOffset ?? row.text.length;
   if (row.text.slice(offset, end).trim()) return null;
   const prefix = row.text.slice(0, offset).trimEnd();
-  if (prefix && !/[.!?][”"’)]*$/u.test(prefix)) return null;
+  if (prefix && !/[.!?…—][”"’')\]}]*$/u.test(prefix)) return null;
   return { beforeTokenId: before?.id ?? null };
 }
 
@@ -50,6 +50,13 @@ export function captureQuoteTarget(model, target) {
   return boundary ? Object.freeze({ ...scope, kind: "insert", rowId: row.id, text: row.text,
     rowVersion: row.version, sequenceVersion: row.primaryVisualSequence.version, sequenceId,
     selection: Object.freeze({ start, end }), ...boundary }) : null;
+}
+
+/** Convert an already captured selection, never a new native caret or range. */
+export function quoteTargetFromSelection(model, snapshot) {
+  if (!selectedDropPlacement(model, snapshot)) return null;
+  const target = captureQuoteTarget(model, snapshot);
+  return target?.kind === "selected_words" ? target : null;
 }
 
 /** Resolve at queue turn, not by nearby word or row index. */

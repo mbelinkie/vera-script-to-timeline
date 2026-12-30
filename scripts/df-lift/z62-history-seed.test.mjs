@@ -7,7 +7,31 @@ import { discoverStateHooks, resolveState, selectPairs } from "./measure-region.
 import { loadSeedChecks } from "./seed-dispatch.mjs";
 import { historyRegionId, historySelector, darkSelectors } from "./z62-history.measure-state.mjs";
 import { seedHistoryCheckpoints } from "../seed-design-script.mjs";
-import { checkpointOracle, historyOracle, fetchRestoreForLostResponse, verifySeedCheckpoints, withHeldHistorySave } from "./97-z62-history.seed-check.mjs";
+import { checkpointOracle, historyOracle, fetchRestoreForLostResponse, verifySeedCheckpoints, withHeldHistorySave,
+  waitForHistorySave, waitForHistoryRemount } from "./97-z62-history.seed-check.mjs";
+
+test("Z62 save and remount wait for resolved async readiness, not the first Promise", async () => {
+  for (const [wait, expected] of [
+    [waitForHistorySave, { rowId: "row", text: "Original third", revision: 127 }],
+    [waitForHistoryRemount, 126],
+  ]) {
+    let polls = 0, delays = 0;
+    const probe = async (predicate, arg) => {
+      assert.deepEqual(arg, expected);
+      assert.equal(predicate.constructor.name, "AsyncFunction");
+      return ++polls === 3;
+    };
+    const page = {
+      // Model Playwright's first-predicate Promise being truthy before it resolves.
+      waitForFunction: async (predicate, arg) => probe(predicate, arg),
+      evaluate: probe,
+      waitForTimeout: async () => { delays++; },
+    };
+    await wait(page, expected);
+    assert.equal(polls, 3, "a false async readiness result must not release the persistence assertion");
+    assert.equal(delays, 2);
+  }
+});
 
 test("Z62 owns the complete locked History region and the exact selected measure plan", async () => {
   const inputs = await loadFidelityInputs();
@@ -141,6 +165,20 @@ test("seed oracle proves all bounded History continuation pages and their order"
   const cpURL = url.replace("history", "checkpoints");
   assert.deepEqual(await checkpointOracle([response({ projectId, checkpoints: [], nextBeforeCheckpointId: null }, 200, cpURL)], cpURL,
     { ...head, document: { id: projectId } }), { rows: [], nextBeforeCheckpointId: null });
+});
+
+test("seed oracles accept one read of the rest of the opening, and no other page size", async () => {
+  const head = { ...saved, revision: 120, document: { id: projectId } };
+  const sized = (limit, cursor) => url.replace("limit=20", "limit=" + limit) + (cursor ? "&beforeRevision=" + cursor : "");
+  const page = (top, n) => ({ projectId, nextBeforeRevision: top - n + 1, revisions: Array.from({ length: n }, (_, i) => row(top - i)) });
+  const read = pages => historyOracle(pages.map(([limit, cursor, body]) => response(body, 200, sized(limit, cursor))), url, head);
+  const actual = await read([[20, 0, page(120, 20)], [80, 101, page(100, 80)]]);
+  assert.deepEqual([actual.status, actual.rows.length, actual.nextBeforeRevision], ["available", 100, 21]);
+  assert.equal((await read(Array.from({ length: 5 }, (_, i) => [20, i ? 121 - i * 20 : 0, page(120 - i * 20, 20)]))).rows.length, 100);
+  await assert.rejects(read([[100, 0, page(120, 100)]]), /20 rows or the rest/);
+  await assert.rejects(read([[20, 0, page(120, 20)], [100, 101, page(100, 100)]]), /20 rows or the rest/);
+  assert.equal((await read([[20, 0, page(120, 20)], [80, 101, page(100, 79)]])).reason, "Invalid history cursor");
+  await assert.rejects(read([[20, 0, page(120, 20)], [20, 101, page(100, 20)]]), /continuation pages/);
 });
 
 test("disposable History seed passes the actual project creation document gate", () => {
@@ -285,18 +323,18 @@ test("checkpoint oracle independently proves both real fixture approvals and nam
   const rows = [
     { checkpointId: "ffffffff-ffff-ffff-ffff-ffffffffffff", name: "Cut for Dana",
       sourceRevision: 1, sourceDigest: digest, documentId: projectId, createdBy: "opaque-jonah",
-      createdByDisplayName: "Jonah Reyes", createdAt: "2026-12-09T12:00:00Z", approval: null },
+      createdByDisplayName: "Jonah", createdAt: "2026-12-09T12:00:00Z", approval: null },
     { checkpointId: projectId, name: "Approved review cut", sourceRevision: 0, sourceDigest: digest,
-      documentId: projectId, createdBy: "opaque-dana", createdByDisplayName: "Dana Pell",
-      createdAt: "2026-12-09T11:00:00Z", approval: { approvedBy: "opaque-dana", approvedAt: "2026-12-09T13:00:00Z" },
-      approvedByDisplayName: "Dana Pell" },
+      documentId: projectId, createdBy: "opaque-dana", createdByDisplayName: "Dana",
+      createdAt: "2026-12-09T04:59:00Z", approval: { approvedBy: "opaque-dana", approvedAt: "2026-12-09T13:00:00Z" },
+      approvedByDisplayName: "Dana" },
   ];
   const read = async () => (await checkpointOracle([response({ projectId, checkpoints: rows, nextBeforeCheckpointId: null }, 200, cpURL)],
-    cpURL, { ...saved, document: { id: projectId } })).rows;
+    cpURL, { ...saved, document: { id: projectId } }, undefined, new Date("2026-12-09T15:00:00Z"))).rows;
   const actual = await read();
   assert.deepEqual(actual.map(row => [row.name, row.attribution, row.approval]), [
-    ["Cut for Dana", "Revision 1 · Jonah Reyes · 07:00", "Not approved"],
-    ["Approved review cut", "Revision 0 · Dana Pell · 06:00", "Approved by Dana Pell"],
+    ["Cut for Dana", "Revision 1 · named by Jonah · Today, 07:00", "Not approved"],
+    ["Approved review cut", "Revision 0 · named by Dana · 23:59", "Approved by Dana"],
   ]);
   verifySeedCheckpoints(actual);
   const receipts = rows.map(({ checkpointId, sourceRevision, sourceDigest, createdBy, approval }) =>
@@ -308,7 +346,7 @@ test("checkpoint oracle independently proves both real fixture approvals and nam
     /matches immutable seed receipts/);
   assert.throws(() => verifySeedCheckpoints(actual.slice(0, 1)), /two real checkpoint/);
   delete rows[1].approvedByDisplayName;
-  assert.throws(() => verifySeedCheckpoints(actual.map((row, i) => i ? { ...row, approval: "Approved by Unknown author" } : row)), /Dana Pell/);
+  assert.throws(() => verifySeedCheckpoints(actual.map((row, i) => i ? { ...row, approval: "Approved by Unknown author" } : row)), /Approved by Dana/);
   assert.equal((await read())[1].approval, "Approved by Unknown author");
 });
 

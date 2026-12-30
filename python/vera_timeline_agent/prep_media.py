@@ -11,12 +11,16 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
-from .build_compiler_bridge import invoke_bridge
+from .build_compiler_bridge import BlockedMediaNeeds, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
 from .media_preparation import MediaPreparationError, MediaTools
-from .music_input import resolve_music_bindings
+from .music_input import (
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    freeze_row_audio_treatment,
+    resolve_music_bindings,
+)
 from .narration.cache import NarrationCache
 from .narration.cli import _validate_script
 from .narration.configuration import DEFAULT_PROFILE_ID, provider_for
@@ -24,14 +28,21 @@ from .narration.models import identity_hash, sha256_bytes
 from .narration.normalize import Normalizer
 from .narration.service import VOICE_PROFILES, NarrationService
 from .narration.stage_directions import is_direction_only
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from .placeholder_slate import render_placeholder_slate
 from .prep_media_inputs import (
     compiler_media_needs,
+    frozen_still_background,
     prepare_cut_inputs,
     prepare_still_inputs,
     read_json_object,
-    refuse_blurred_background,
 )
+from .prep_media_pages import (
+    HANDOFF_FILE,
+    page_occurrences,
+    prepare_page_captures,
+)
+from .prep_media_research import refuse_plain_research_clips
 from .prep_media_research_still import (
     KeptStillReader,
     ResearchStillError,
@@ -50,6 +61,7 @@ from .research_cut_binding import (
 from .research_music import locate_research_music
 from .still_credit import freeze_still_credit_inputs
 from .v2_package import _compiler_hash
+from .wall_countdown import MAX_MANIFEST_BYTES, countdown_frames, has_wall_of_text
 
 Json = dict[str, Any]
 
@@ -59,6 +71,56 @@ def _plain(path: Path) -> Path:
     if ".." in path.parts or any(part.is_symlink() for part in (path, *path.parents)):
         raise ValueError("Prep Media paths must be local and cannot use symlinks")
     return path
+
+
+def _bind_countdown(
+    document: Json, settings: Json | None, dependencies: Json, media_paths: Json
+) -> None:
+    if not has_wall_of_text(document):
+        return
+    if settings is not None:
+        if (
+            settings.get("schemaVersion") != "authoring-project-settings/v2"
+            or settings.get("projectId") != document["projectId"]
+            or settings.get("settingsHash") != dependencies["document"]["settingsHash"]
+        ):
+            raise ValueError("Countdown settings belong to a different frozen project")
+        descriptor = settings.get("wallOfTextCountdown")
+        if descriptor is None:
+            dependencies.pop("wallOfTextCountdown", None)
+            return
+    else:
+        descriptor = dependencies.get("wallOfTextCountdown")
+        if descriptor is None:
+            return
+
+    def locator(name: str, default: Path | None = None) -> Path:
+        value = media_paths.get(f"countdown:{name}", default)
+        if not isinstance(value, (str, Path)) or not Path(value).is_absolute():
+            raise ValueError(f"Prep Media requires a local countdown path for {name}")
+        path = _plain(Path(value))
+        if not path.is_file():
+            raise ValueError(f"Prep Media could not find countdown file {name}")
+        return path
+
+    try:
+        manifest_path = locator("manifest.json")
+        with manifest_path.open("rb") as manifest:
+            frames = countdown_frames(
+                manifest.read(MAX_MANIFEST_BYTES + 1), descriptor, document["projectId"]
+            )
+        for name, length, digest in frames:
+            frame = locator(name, manifest_path.with_name(name))
+            if frame.stat().st_size != length or "sha256:" + hash_file(frame) != digest:
+                raise ValueError(
+                    f"Countdown frame {name} differs from its frozen manifest"
+                )
+            media_paths[f"countdown:{name}"] = str(frame)
+        dependencies["wallOfTextCountdown"] = {
+            key: descriptor[key] for key in ("assetId", "contentHash", "frameCount")
+        }
+    except (KeyError, TypeError, OSError) as error:
+        raise ValueError(f"Invalid frozen countdown inputs: {error}") from error
 
 
 def _label(snapshot: Json) -> str:
@@ -152,19 +214,49 @@ def _reuse_handoff(
     return None
 
 
+def _awaits_first_binding(payload: Json) -> bool:
+    """A saved Update (or new placement) pins a clip but holds no old media claim."""
+    return (
+        payload.get("pictureKind") == "unresolved_visual"
+        and payload.get("frameBinding") is None
+        and payload.get("selectedSourceRange") is None
+        and payload.get("sourceUsage") is None
+    )
+
+
+def _attachment_mirrors(row: Json, payload: Json) -> bool:
+    """Whether this slot is the compiled copy of the row's unbound attached clip."""
+    clip = (row.get("attachedFootage") or {}).get("clip")
+    if clip is None or clip.get("researchClip") is None:
+        return False
+    slots = (row.get("primaryVisualSequence") or {}).get("slots", [])
+    return (
+        len(slots) == 1
+        and slots[0].get("payload") is payload
+        and clip["researchClip"] == payload.get("researchClip")
+        and clip.get("frameBinding") is None
+        and clip["visualOnlyTiming"].get("selectedSourceRange") is None
+        and _awaits_first_binding(payload)
+    )
+
+
 def _check_narrated_research(document: Json) -> None:
     for row in document["activeDraft"]["blocks"]:
         if row["type"] != "narration" or row["state"] != "active":
             continue
         attached = (row.get("attachedFootage") or {}).get("clip", {})
         sequence = row.get("primaryVisualSequence") or {}
-        visuals = [
-            attached,
-            *(slot.get("payload", {}) for slot in sequence.get("slots", [])),
-        ]
-        for visual in visuals:
+        payloads = [slot.get("payload", {}) for slot in sequence.get("slots", [])]
+        for visual in (attached, *payloads):
             snapshot = visual.get("researchClip")
-            if snapshot and not visual.get("frameBinding"):
+            if not snapshot or visual.get("frameBinding"):
+                continue
+            bindable = (
+                any(_attachment_mirrors(row, payload) for payload in payloads)
+                if visual is attached
+                else _awaits_first_binding(visual)
+            )
+            if not bindable:
                 raise ValueError(
                     f"RESEARCH_MEDIA_UNRESOLVED: {_label(snapshot)} on narration "
                     f"row {row['id']} needs a verified source binding"
@@ -188,6 +280,56 @@ def _narrated_research_occurrences(document: Json) -> list[tuple[Json, Json]]:
         for slot in sequence["slots"]
         if slot["kind"] == "content" and slot["payload"].get("researchClip")
     ]
+
+
+def _shorter_than_narration(document: Json, error: BlockedMediaNeeds) -> str | None:
+    """Name the narrated clips when their length is the only thing refused."""
+    clips = {
+        payload["frameBinding"]["mediaReferenceId"]: _label(payload["researchClip"])
+        for payload, _ in _narrated_research_occurrences(document)
+    }
+    names = []
+    for item in error.diagnostics:
+        name = clips.get(item.get("entityId"))
+        if item.get("code") != "SOURCE_INSUFFICIENT" or name is None:
+            return None
+        names.append(f'"{name}"')
+    if not names:
+        return None
+    return (
+        f"SOURCE_INSUFFICIENT: The range used from {', '.join(dict.fromkeys(names))} "
+        "is shorter than the narration it covers. "
+        "Use a longer range or shorten the narration."
+    )
+
+
+def _bind_updated_narration(
+    document: Json, payload: Json, folder: Path, tools: MediaTools
+) -> None:
+    """Give an unbound narration use its whole verified cut, in both saved copies.
+
+    The row, slot and boundary stay as authored. Only this build's copy of the
+    script changes, exactly as for a standalone clip.
+    """
+    row = next(
+        block
+        for block in document["activeDraft"]["blocks"]
+        if any(
+            slot.get("payload") is payload
+            for slot in (block.get("primaryVisualSequence") or {}).get("slots", [])
+        )
+    )
+    owners: list[Json] = [{"id": row["id"], "payload": payload, "visualOnlyTiming": {}}]
+    if _attachment_mirrors(row, payload):
+        owners.append(row["attachedFootage"]["clip"])
+    for owner in owners:
+        owner["researchClip"] = payload["researchClip"]
+        bind_research_cut(owner, folder, tools)
+    payload["frameBinding"] = owners[0]["frameBinding"]
+    payload["selectedSourceRange"] = owners[0]["visualOnlyTiming"][
+        "selectedSourceRange"
+    ]
+    payload["sourceUsage"] = {"sourceInFrame": 0}
 
 
 def _research_still_occurrences(document: Json) -> list[tuple[Json, Json]]:
@@ -356,12 +498,15 @@ def prepare_project(
     dependencies = read_json_object(dependency_path)
     if dependencies.get("schemaVersion") != "compiler-dependencies/v2":
         raise ValueError("Prep Media requires v2 compiler settings")
-    refuse_blurred_background(dependencies)
     if speech_cuts and dependencies["compiler"]["version"] == "compiler/v2":
         dependencies["compiler"]["version"] = "compiler/v2-speech-cuts"
     # Builds frozen here retain readable citation text in their report. Builds
     # frozen earlier carry no marker and keep their original report rules.
     dependencies["compiler"].setdefault("reportCitationText", "report-citation-text/v1")
+    # The sound rules work the same way: inputs prepared earlier carry none, so
+    # building them again gives the same fades.
+    if raw_document.get("rowAudioSpans"):
+        freeze_row_audio_treatment(dependencies, DEFAULT_ROW_AUDIO_TREATMENT)
     frozen = dependencies["document"]
     for document_key, frozen_key in (
         ("id", "documentId"),
@@ -371,6 +516,7 @@ def prepare_project(
     ):
         if raw_document[document_key] != frozen[frozen_key]:
             raise ValueError("Compiler inputs belong to a different frozen script")
+    refuse_plain_research_clips(raw_document)
     authored_digest = _compiler_hash(raw_document)
     freeze_quote_box_inputs(raw_document, dependencies)
     freeze_lower_third_inputs(raw_document, dependencies)
@@ -396,10 +542,16 @@ def prepare_project(
 
     preparations = companion("preparation-paths.json")
     media_paths = companion("media-paths.json")
+    settings_path = _companion(input_root, "settings.json")
+    settings = read_json_object(settings_path) if settings_path is not None else None
+    _bind_countdown(raw_document, settings, dependencies, media_paths)
+    verify_ordinary_pdf_artifacts(dependencies, media_paths, (media_root,))
     kept_stills = _research_still_occurrences(raw_document)
+    page_handoff = _companion(input_root, HANDOFF_FILE)
+    has_pages = page_handoff is not None or bool(page_occurrences(raw_document))
     document = (
         validated_document()
-        if kept_stills or raw_document.get("rowAudioSpans")
+        if kept_stills or has_pages or raw_document.get("rowAudioSpans")
         else None
     )
     if document is not None and (
@@ -423,16 +575,30 @@ def prepare_project(
             research_origin=catalog_origin,
             reader=research_still_reader,
         )
+    pages: list[Json] = []
+    if has_pages:
+        pages = prepare_page_captures(
+            raw_document,
+            dependencies,
+            media_paths,
+            media_root,
+            page_handoff,
+            tools=tools,
+        )
+        if pages:
+            raw_document.pop("liveContentHash")
+            raw_document["liveContentHash"] = _compiler_hash(raw_document)
+            frozen["contentHash"] = raw_document["liveContentHash"]
+        for page in pages:
+            detail = f" ({page['reason']}); labelled slate" if page["reason"] else ""
+            report(f"Webpage {page['payloadId']}: {page['status']}{detail}")
     root = _plain(media_root / "Build Inputs")
     root.mkdir(exist_ok=True)
     key = identity_hash(
         {
             "version": (
                 5
-                if dependencies.get("authoringDefaults", {})
-                .get("imageBackground", {})
-                .get("mode")
-                == "solid"
+                if frozen_still_background(dependencies) is not None
                 else 4
                 if _narrated_research_occurrences(raw_document)
                 else 3
@@ -499,21 +665,31 @@ def prepare_project(
         item_start = monotonic()
         snapshot = payload["researchClip"]
         payload_id = payload["payloadId"]
-        cut = find_cached_research_cut(
-            research_clip_folder(media_root, snapshot), snapshot
-        )
+        directory = research_clip_folder(media_root, snapshot)
+        cut = find_cached_research_cut(directory, snapshot)
+        status = "reused"
+        unbound = _awaits_first_binding(payload)
+        if cut is None and unbound:
+            # Fetch the exact pinned revision or nothing: a narration use never
+            # gets a slate or an earlier range in its place.
+            candidate = acquire(snapshot)
+            if candidate is not None:
+                cut = copy_cut(candidate, snapshot, directory, require_revision=True)
+                status = "copied"
         if cut is None:
             raise ValueError(
                 f"RESEARCH_MEDIA_UNRESOLVED: {_label(snapshot)} "
                 "needs its verified project cut"
             )
+        if unbound:
+            _bind_updated_narration(document, payload, cut, tools)
         path, _, descriptor = bind_narrated_research_cut(payload, owner, cut, tools)
         mappings[:] = [entry for entry in mappings if entry["payloadId"] != payload_id]
         mappings.append(descriptor)
         cut_sources[payload_id] = path
-        clip_times[payload_id] = (_label(snapshot), "reused", monotonic() - item_start)
+        clip_times[payload_id] = (_label(snapshot), status, monotonic() - item_start)
         ready += 1
-        reused += 1
+        reused += status == "reused"
 
     if cut_sources or failed:
         document.pop("liveContentHash")
@@ -531,7 +707,12 @@ def prepare_project(
         prepared_script = stage / "script.json"
         prepared_script.write_bytes(canonical_json(document))
         narration(prepared_script, dependencies, media_paths, media_root)
-        needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        try:
+            needs = compiler_media_needs(prepared_script, dependencies, media_root)
+        except BlockedMediaNeeds as error:
+            if short := _shorter_than_narration(document, error):
+                raise ValueError(short) from error
+            raise
         dependencies["timeline"]["durationFrames"] = needs["durationFrames"]
         still_delivery = prepare_still_inputs(
             needs,
@@ -621,6 +802,7 @@ def prepare_project(
                     "reusable": not failed,
                     "authoredDocumentDigest": authored_digest,
                     "preparedScriptSha256": hash_file(prepared_script),
+                    **({"pageCaptures": pages} if pages else {}),
                     "assets": {
                         path: hash_file(_plain(Path(path))) for path in sorted(assets)
                     },

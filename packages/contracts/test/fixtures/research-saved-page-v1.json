@@ -1,0 +1,62 @@
+{
+ "note": "Made by Research's own prepareSavedPage and SavedPageSchema at b99620b. Synthetic page; regenerate only if Research publishes a new format version.",
+ "details": {
+  "version": 1,
+  "id": "00000000-0000-4000-8000-000000000003",
+  "projectId": "00000000-0000-4000-8000-000000000001",
+  "sourceId": "00000000-0000-4000-8000-000000000002",
+  "captureId": "00000000-0000-4000-8000-000000000004",
+  "savedAt": "2026-12-25T00:00:00.000Z",
+  "sha256": "32ab00e21fff50c82bd5748621ba618c2a82654e3741c5b281502813f4d18d9e",
+  "viewportWidth": 120,
+  "documentHeight": 4000.5,
+  "scale": 1.25,
+  "raster": {
+   "width": 150,
+   "height": 150
+  },
+  "captured": {
+   "width": 120,
+   "height": 120
+  },
+  "strips": [
+   {
+    "index": 0,
+    "top": 0,
+    "height": 90,
+    "width": 150,
+    "mimeType": "image/jpeg",
+    "sha256": "2039d3cf306e18f2dc10acbe71913fbcbdac543633d677524abb98ef59b06b6d",
+    "byteCount": 1197
+   },
+   {
+    "index": 1,
+    "top": 90,
+    "height": 60,
+    "width": 150,
+    "mimeType": "image/png",
+    "sha256": "5faab49374cf2a8e5265a6ea9081d2effb524eb410440961c765636970b3b6ee",
+    "byteCount": 512
+   }
+  ],
+  "words": {
+   "count": 6,
+   "sha256": "d789bb7659b78ca9d8540c29011d355b1a089bb9d81dc1f10e7902f2a8bcccf3",
+   "byteCount": 665
+  },
+  "warnings": [
+   {
+    "code": "page_longer_than_capture",
+    "y": 120
+   },
+   {
+    "code": "page_covered"
+   }
+  ]
+ },
+ "words": "{\"version\":1,\"paragraphs\":[{\"rtl\":false},{\"rtl\":true}],\"words\":[{\"text\":\"Café\",\"x\":10,\"y\":50,\"width\":30.25,\"height\":12.5,\"before\":\"\",\"paragraph\":0,\"rtl\":false},{\"text\":\"crosses\",\"x\":45.5,\"y\":50,\"width\":30.25,\"height\":12.5,\"before\":\" \",\"paragraph\":0,\"rtl\":false},{\"text\":\"the\",\"x\":10,\"y\":66,\"width\":30.25,\"height\":12.5,\"before\":\"\\n\",\"paragraph\":0,\"rtl\":false},{\"text\":\"join\",\"x\":45.5,\"y\":66,\"width\":30.25,\"height\":12.5,\"before\":\" \",\"paragraph\":0,\"rtl\":false},{\"text\":\"שלום\",\"x\":80,\"y\":100,\"width\":30.25,\"height\":12.5,\"before\":\"\\n\\n\",\"paragraph\":1,\"rtl\":true},{\"text\":\"עולם\",\"x\":40,\"y\":100,\"width\":30.25,\"height\":12.5,\"before\":\" \",\"paragraph\":1,\"rtl\":true}]}",
+ "strips": [
+  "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"
+ ]
+}

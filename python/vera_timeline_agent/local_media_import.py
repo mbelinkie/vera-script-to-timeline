@@ -7,7 +7,6 @@ access. Only regular files below descriptor-pinned, no-symlink roots are read.
 
 from __future__ import annotations
 
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -19,16 +18,18 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol, cast
+from typing import BinaryIO, Protocol, cast
 
+from .atomic_rename import rename_no_replace
 from .local_media_import_model import (
     CompletedMode,
     DecodedMediaFacts,
     ImportModelError,
     LocalImportApproval,
+    LocalRelinkApproval,
     MediaKind,
     PortableImportResult,
 )
@@ -246,7 +247,7 @@ FreeBytes = Callable[[int], int]
 
 @dataclass(frozen=True)
 class ImportExecution:
-    status: str  # completed | duplicate | recovered
+    status: str  # completed | duplicate | recovered | relinked
     result: PortableImportResult
 
     def to_portable_dict(self) -> dict[str, object]:
@@ -405,35 +406,14 @@ def _platform_clone(source: int, target: int) -> bool:
 
 
 def _rename_exclusive(directory: int, source: str, target: str) -> None:
-    """Atomic no-replace rename; NEVER fall back to overwriting os.rename."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    src, dst = os.fsencode(source), os.fsencode(target)
-    if sys.platform == "linux":
-        function = getattr(libc, "renameat2", None)
-        flag = 1  # RENAME_NOREPLACE
-    elif sys.platform == "darwin":
-        function = getattr(libc, "renameatx_np", None)
-        flag = 4  # RENAME_EXCL
-    else:
-        function = None
-        flag = 0
-    if function is None:
-        raise ImportModelError("unsafe_filesystem")
-    function.argtypes = [
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_uint,
-    ]
-    function.restype = ctypes.c_int
-    if function(directory, src, directory, dst, flag) != 0:
-        code = ctypes.get_errno()
-        if code in (errno.EEXIST, errno.ENOTEMPTY):
-            raise ImportModelError("publication_conflict")
-        if code in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
-            raise ImportModelError("unsafe_filesystem")
-        raise OSError(code, "exclusive publication failed")
+    try:
+        rename_no_replace(directory, source, target)
+    except OSError as error:
+        if error.errno in (errno.EEXIST, errno.ENOTEMPTY):
+            raise ImportModelError("publication_conflict") from error
+        if error.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+            raise ImportModelError("unsafe_filesystem") from error
+        raise
     os.fsync(directory)
 
 
@@ -523,13 +503,54 @@ def _decoded(
     return value
 
 
+def _published_identity(fd: int) -> list[int]:
+    """Inode, size and mtime; the SHA-256 is always checked as well.
+
+    Publishing changes ctime, and remounting a drive can change its device.
+    """
+    return list(_identity(fd)[1:4])
+
+
+def _relink_suffix(identity: list[int]) -> str:
+    encoded = json.dumps(identity, separators=(",", ":")).encode()
+    return f".{hashlib.sha256(encoded).hexdigest()[:32]}.json"
+
+
+def _is_relinked_copy(
+    private_fd: int, receipt: dict[str, object], import_id: str, fd: int
+) -> bool:
+    """True when a #945 relink of this receipt recorded exactly this file."""
+    identity = _published_identity(fd)
+    with ExitStack() as stack:
+        try:
+            relinks = _child_dir(private_fd, "relinks", stack, create=False)
+        except FileNotFoundError:
+            return False
+        for name in os.listdir(relinks):
+            if not (
+                name.startswith(import_id + ".")
+                and name.endswith(_relink_suffix(identity))
+            ):
+                continue
+            record = _read_record(relinks, name)
+            if (
+                record is not None
+                and record.get("importId") == import_id
+                and record.get("receiptFingerprint") == receipt.get("fingerprint")
+                and record.get("publishedIdentity") == identity
+            ):
+                return True
+    return False
+
+
 def _read_and_validate_receipt(
     approval: LocalImportApproval,
     receipt_fd: int,
     asset_fd: int,
     decoder: Decoder,
     stack: ExitStack,
-) -> PortableImportResult:
+    private_fd: int,
+) -> tuple[PortableImportResult, int]:
     record = _read_record(receipt_fd, approval.import_id + ".json")
     if record is None:
         raise ImportModelError("incomplete_attempt")
@@ -540,15 +561,19 @@ def _read_and_validate_receipt(
         raise ImportModelError("needs_inspection")
     fd = _read_final(asset_fd, approval.display_name, stack)
     _verify_target(fd, approval)
-    if record.get("destinationIdentity") != list(_identity(fd)):
+    pinned = list(_identity(fd))
+    if record.get("destinationIdentity") != pinned and not _is_relinked_copy(
+        private_fd, record, approval.import_id, fd
+    ):
         # Same bytes at a different inode or with altered file metadata is
-        # a replacement, not a trusted replay of the original publication.
+        # a replacement, not a trusted replay of the original publication,
+        # unless a relink (#945) recorded exactly this file.
         raise ImportModelError("needs_inspection")
     decoded = _decoded(decoder, fd, approval)
     # Decoder work is allowed to take time; a concurrent writer must not
     # mutate the project-owned target after the initial hash/receipt check.
     _verify_target(fd, approval)
-    if record.get("destinationIdentity") != list(_identity(fd)):
+    if list(_identity(fd)) != pinned:
         raise ImportModelError("needs_inspection")
     completed_mode = existing.get("completedMode")
     if completed_mode not in ("clone", "copy"):
@@ -566,8 +591,11 @@ def _read_and_validate_receipt(
         raise ImportModelError("needs_inspection")
     try:
         verified_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        return PortableImportResult.from_verified(
-            approval, completed_mode, decoded, verified_at
+        return (
+            PortableImportResult.from_verified(
+                approval, completed_mode, decoded, verified_at
+            ),
+            fd,
         )
     except (ValueError, TypeError, ImportModelError) as error:
         raise ImportModelError("needs_inspection") from error
@@ -575,7 +603,9 @@ def _read_and_validate_receipt(
 
 @contextmanager
 def _guarded_roots(
-    approval: LocalImportApproval, state_root: Path
+    approval: LocalImportApproval,
+    state_root: Path,
+    precheck: Callable[[int, int, int], object] | None = None,
 ) -> Iterator[tuple[int, int, int, int, int]]:
     if not isinstance(approval, LocalImportApproval):
         raise ImportModelError("approval_required")
@@ -598,6 +628,9 @@ def _guarded_roots(
         p = os.fstat(private)
         if p.st_mode & 0o077 or p.st_uid != os.getuid():
             raise ImportModelError("permission_denied")
+        if precheck is not None:
+            # A relink refusal must not even create the project lock file.
+            precheck(src, project, private)
         # A project-level OS lock is shared even if two workers supply
         # different private-state paths. It never authorizes the operation.
         # macOS can return ENOENT for racing non-exclusive creates.
@@ -630,6 +663,68 @@ def _guarded_roots(
         yield src, project, attempts, receipts, private
 
 
+def _refusal(error: Exception) -> ImportModelError:
+    if isinstance(error, OSError):
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            return ImportModelError("source_unsafe")
+        if error.errno == errno.ENOENT:
+            return ImportModelError("source_unavailable")
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            return ImportModelError("insufficient_space")
+        if error.errno in (errno.EACCES, errno.EPERM):
+            return ImportModelError("permission_denied")
+    return ImportModelError("io_failure")
+
+
+def _require_free_space(
+    project: int, approval: LocalImportApproval, free_bytes: FreeBytes | None
+) -> None:
+    available = (
+        free_bytes or (lambda fd: os.statvfs(fd).f_bavail * os.statvfs(fd).f_frsize)
+    )(project)
+    if available < approval.expected_size_bytes + approval.minimum_free_bytes:
+        raise ImportModelError("insufficient_space")
+
+
+def _staged_copy(
+    approval: LocalImportApproval,
+    source_root: int,
+    source: int,
+    source_identity: tuple[int, int, int, int, int],
+    asset_fd: int,
+    decoder: Decoder,
+    clone: Clone | None,
+    stack: ExitStack,
+) -> tuple[str, int, bool, DecodedMediaFacts]:
+    """Copy, verify and decode privately; the caller publishes the stage."""
+    stage_name = f".{approval.import_id}.{uuid.uuid4().hex}.partial"
+    stage = os.open(stage_name, os.O_RDWR | _NEW, 0o600, dir_fd=asset_fd)
+    stack.callback(_close, stage)
+    impl = clone or _platform_clone
+    try:
+        cloned = impl(source, stage)
+    except OSError as error:
+        if error.errno not in _UNSUPPORTED_CLONE:
+            raise
+        cloned = False
+    if not cloned:
+        os.ftruncate(stage, 0)
+        os.lseek(stage, 0, os.SEEK_SET)
+        _copy(source, stage, approval.max_size_bytes)
+    os.fsync(stage)
+    _check_source_locator(source_root, approval, source, source_identity)
+    _verify_target(stage, approval)
+    if _identity(stage)[:2] == source_identity[:2]:
+        raise ImportModelError("unsafe_filesystem")
+    decoded = _decoded(decoder, stage, approval)
+    if _verified_source(source, approval) != source_identity:
+        raise ImportModelError("source_changed")
+    _check_source_locator(source_root, approval, source, source_identity)
+    # Check again immediately before publication, after decode.
+    _verify_target(stage, approval)
+    return stage_name, stage, cloned, decoded
+
+
 def _run(
     approval: LocalImportApproval | None,
     *,
@@ -659,7 +754,7 @@ def _run(
                 project,
                 attempts,
                 receipts,
-                _,
+                private,
             ),
             ExitStack() as stack,
         ):
@@ -673,8 +768,8 @@ def _run(
                 if attempt is None:
                     raise ImportModelError("needs_inspection")
                 asset_fd = _asset_directory(project, approval, stack, create=False)
-                result = _read_and_validate_receipt(
-                    approval, receipts, asset_fd, decoder, stack
+                result, _ = _read_and_validate_receipt(
+                    approval, receipts, asset_fd, decoder, stack, private
                 )
                 return ImportExecution("duplicate", result)
             if attempt is not None and not inspected_recovery:
@@ -706,11 +801,7 @@ def _run(
                 if mode not in ("clone", "copy"):
                     raise ImportModelError("needs_inspection")
             else:
-                if (
-                    free_bytes
-                    or (lambda fd: os.statvfs(fd).f_bavail * os.statvfs(fd).f_frsize)
-                )(project) < approval.expected_size_bytes + approval.minimum_free_bytes:
-                    raise ImportModelError("insufficient_space")
+                _require_free_space(project, approval, free_bytes)
                 _write_once(
                     attempts,
                     approval.import_id + ".json",
@@ -731,31 +822,16 @@ def _run(
                 else:
                     os.close(existing)
                     raise ImportModelError("publication_conflict")
-                stage_name = f".{approval.import_id}.{uuid.uuid4().hex}.partial"
-                stage = os.open(stage_name, os.O_RDWR | _NEW, 0o600, dir_fd=asset_fd)
-                stack.callback(_close, stage)
-                impl = clone or _platform_clone
-                try:
-                    cloned = impl(source, stage)
-                except OSError as error:
-                    if error.errno not in _UNSUPPORTED_CLONE:
-                        raise
-                    cloned = False
-                if not cloned:
-                    os.ftruncate(stage, 0)
-                    os.lseek(stage, 0, os.SEEK_SET)
-                    _copy(source, stage, approval.max_size_bytes)
-                os.fsync(stage)
-                _check_source_locator(source_root, approval, source, source_identity)
-                _verify_target(stage, approval)
-                if _identity(stage)[:2] == source_identity[:2]:
-                    raise ImportModelError("unsafe_filesystem")
-                decoded = _decoded(decoder, stage, approval)
-                if _verified_source(source, approval) != source_identity:
-                    raise ImportModelError("source_changed")
-                _check_source_locator(source_root, approval, source, source_identity)
-                # Check again immediately before publication, after decode.
-                _verify_target(stage, approval)
+                stage_name, stage, cloned, decoded = _staged_copy(
+                    approval,
+                    source_root,
+                    source,
+                    source_identity,
+                    asset_fd,
+                    decoder,
+                    clone,
+                    stack,
+                )
                 mode = "clone" if cloned else "copy"
                 _write_once(
                     attempts,
@@ -782,6 +858,7 @@ def _run(
                     "fingerprint": approval.request_fingerprint(),
                     "result": result.to_portable_dict(),
                     "destinationIdentity": list(_identity(recorded_fd)),
+                    "projectRootInode": _identity(project)[1],
                 },
             )
             return ImportExecution(
@@ -790,16 +867,7 @@ def _run(
     except ImportModelError:
         raise
     except (OSError, TypeError, ValueError) as error:
-        if isinstance(error, OSError):
-            if error.errno in (errno.ELOOP, errno.ENOTDIR):
-                raise ImportModelError("source_unsafe") from error
-            if error.errno in (errno.ENOENT,):
-                raise ImportModelError("source_unavailable") from error
-            if error.errno in (errno.ENOSPC, errno.EDQUOT):
-                raise ImportModelError("insufficient_space") from error
-            if error.errno in (errno.EACCES, errno.EPERM):
-                raise ImportModelError("permission_denied") from error
-        raise ImportModelError("io_failure") from error
+        raise _refusal(error) from error
 
 
 def import_local_media(
@@ -850,6 +918,274 @@ def reconcile_inspected_import(
     )
 
 
+@dataclass(frozen=True)
+class _RelinkBasis:
+    receipt: dict[str, object]
+    target_name: str
+    completed_mode: CompletedMode
+
+
+def _relink_basis(
+    approval: LocalImportApproval, source_root: int, project: int, private: int
+) -> _RelinkBasis:
+    """Every relink refusal that depends on the pick; reads only."""
+    with ExitStack() as stack:
+        try:
+            attempts = _child_dir(private, "attempts", stack, create=False)
+            receipts = _child_dir(private, "receipts", stack, create=False)
+        except FileNotFoundError as error:
+            raise ImportModelError("incomplete_attempt") from error
+        receipt = _read_record(receipts, approval.import_id + ".json")
+        attempt = _read_record(attempts, approval.import_id + ".json")
+        if receipt is None or attempt is None:
+            raise ImportModelError("incomplete_attempt")
+        saved = receipt.get("result")
+        if not isinstance(saved, dict) or attempt.get("fingerprint") != receipt.get(
+            "fingerprint"
+        ):
+            raise ImportModelError("needs_inspection")
+        use = approval.clip_use
+        if (
+            saved.get("projectId") != approval.project_id
+            or saved.get("importId") != approval.import_id
+            or saved.get("assetId") != approval.asset_id
+            or saved.get("mediaReferenceId") != approval.media_reference_id
+            or saved.get("kind") != approval.kind
+            or saved.get("requestedClipUse")
+            != (
+                None
+                if use is None
+                else {
+                    "startFrame": use.start_frame,
+                    "endFrame": use.end_frame,
+                    "handleBeforeFrames": use.handle_before_frames,
+                    "handleAfterFrames": use.handle_after_frames,
+                }
+            )
+        ):
+            raise ImportModelError("import_conflict")
+        name, mode = saved.get("displayName"), saved.get("completedMode")
+        category = "Local Images" if approval.kind == "image" else "Local Clips"
+        if (
+            not isinstance(name, str)
+            or mode not in ("clone", "copy")
+            or saved.get("projectRelativeLocator")
+            != f"Media/{category}/{approval.asset_id}/{name}"
+        ):
+            raise ImportModelError("needs_inspection")
+        # The destination must be the project this was imported into: either the
+        # recorded root, or (receipts older than that record, or a project
+        # folder that was itself moved) one still holding this import's folder.
+        if receipt.get("projectRootInode") != _identity(project)[1]:
+            try:
+                _asset_directory(project, approval, stack, create=False)
+            except FileNotFoundError as error:
+                raise ImportModelError("wrong_project") from error
+        # Content is the only identity: the receipt's SHA-256 and size.
+        source = _source_fd(source_root, approval.source_segments, stack)
+        if (
+            saved.get("contentHash") != approval.expected_content_hash
+            or saved.get("sizeBytes") != approval.expected_size_bytes
+            or os.fstat(source).st_size != approval.expected_size_bytes
+        ):
+            raise ImportModelError("content_mismatch")
+        _verified_source(source, approval)
+        return _RelinkBasis(receipt, name, cast(CompletedMode, mode))
+
+
+def _named(approval: LocalRelinkApproval, name: str) -> LocalImportApproval:
+    """The same grant under the receipt's filename, not the picked one."""
+    values = {f.name: getattr(approval, f.name) for f in fields(approval)}
+    return LocalImportApproval(**{**values, "source_segments": (name,)})
+
+
+def _journaled_stage(
+    asset_fd: int,
+    private_fd: int,
+    receipt: dict[str, object],
+    approval: LocalImportApproval,
+    stack: ExitStack,
+) -> tuple[str, int] | None:
+    """A verified copy an interrupted relink recorded but never published (#1016).
+
+    Anything unrecorded, changed or unreadable is left alone, not published.
+    """
+    for name in sorted(os.listdir(asset_fd)):
+        if not (
+            name.startswith(f".{approval.import_id}.") and name.endswith(".partial")
+        ):
+            continue
+        with ExitStack() as attempt:
+            try:
+                stage = os.open(name, _READ, dir_fd=asset_fd)
+                attempt.callback(_close, stage)
+                if not _is_relinked_copy(
+                    private_fd, receipt, approval.import_id, stage
+                ):
+                    continue
+                _verify_target(stage, approval)
+            except (OSError, ImportModelError):
+                continue
+            stack.push(attempt.pop_all())
+            return name, stage
+    return None
+
+
+def _check_published_locator(
+    project: int, approval: LocalImportApproval, name: str, published: int
+) -> None:
+    """The receipt's locator, walked again from the project, names this file.
+
+    A folder renamed during decoding keeps its pinned descriptor valid (#1016).
+    """
+    try:
+        with ExitStack() as stack:
+            asset_fd = _asset_directory(project, approval, stack, create=False)
+            current = _read_final(asset_fd, name, stack)
+            if _identity(current) != _identity(published):
+                raise ImportModelError("needs_inspection")
+    except OSError as error:
+        raise ImportModelError("needs_inspection") from error
+
+
+def relink_local_file(
+    approval: LocalRelinkApproval | None,
+    *,
+    relink_id: str,
+    state_root: Path,
+    authorize: Authorize,
+    decoder: Decoder,
+    clone: Clone | None = None,
+    free_bytes: FreeBytes | None = None,
+) -> ImportExecution:
+    """Restore a missing project copy from the file the writer picked (#945).
+
+    ``approval`` grants the picked file with the import's own IDs, kind, clip
+    use, SHA-256 and size. Only content identifies it: its name and location
+    are neither trusted nor recorded, and the copy returns to the receipt's own
+    locator. ``relink_id`` is the client mutation ID of the document edit, so
+    that edit can prove this pick succeeded: use a new one for every pick, and
+    reuse it only to retry that same pick. A present copy is never
+    overwritten; nothing is moved or deleted; receipts stay unchanged.
+    """
+    if (
+        not isinstance(approval, LocalRelinkApproval)
+        or not callable(authorize)
+        or not callable(getattr(decoder, "decode", None))
+    ):
+        raise ImportModelError("approval_required")
+    try:
+        if str(uuid.UUID(relink_id)) != relink_id:
+            raise ValueError("non-canonical relink ID")
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ImportModelError("invalid_approval") from error
+    try:
+        permitted = authorize(approval)
+    except Exception as error:
+        raise ImportModelError("permission_denied") from error
+    if permitted is not True:
+        raise ImportModelError("permission_denied")
+
+    def precheck(source_root: int, project: int, private: int) -> _RelinkBasis:
+        return _relink_basis(approval, source_root, project, private)
+
+    try:
+        with (
+            _guarded_roots(approval, state_root, precheck) as (
+                source_root,
+                project,
+                _attempts,
+                _receipts,
+                private,
+            ),
+            ExitStack() as stack,
+        ):
+            basis = precheck(source_root, project, private)  # again, under the lock
+            present: int | None = None
+            journaled: tuple[str, int] | None = None
+            try:
+                asset_fd = _asset_directory(project, approval, stack, create=False)
+                try:
+                    present = os.open(basis.target_name, _READ, dir_fd=asset_fd)
+                    stack.callback(_close, present)
+                except FileNotFoundError:
+                    journaled = _journaled_stage(
+                        asset_fd, private, basis.receipt, approval, stack
+                    )
+            except FileNotFoundError:
+                pass  # the asset folder itself is missing
+            if present is None and journaled is None:
+                _require_free_space(project, approval, free_bytes)
+
+            def record_relink(copy: int) -> None:
+                relinks = _child_dir(private, "relinks", stack, create=True)
+                identity = _published_identity(copy)
+                name = f"{approval.import_id}.{relink_id}{_relink_suffix(identity)}"
+                if _read_record(relinks, name) is None:
+                    _write_once(
+                        relinks,
+                        name,
+                        {
+                            "importId": approval.import_id,
+                            "relinkId": relink_id,
+                            "receiptFingerprint": basis.receipt.get("fingerprint"),
+                            "publishedIdentity": identity,
+                        },
+                    )
+
+            if present is not None:
+                # Reuse only a copy an earlier relink published (a retry, or
+                # another clip using this file). Anything else is left alone.
+                if not _is_relinked_copy(
+                    private, basis.receipt, approval.import_id, present
+                ):
+                    raise ImportModelError("publication_conflict")
+                _verify_target(present, approval)
+                decoded = _decoded(decoder, present, approval)
+                _verify_target(present, approval)
+                record_relink(present)
+                published = present
+            else:
+                if journaled is not None:
+                    stage_name, stage = journaled
+                    decoded = _decoded(decoder, stage, approval)
+                    _verify_target(stage, approval)
+                else:
+                    source = _source_fd(source_root, approval.source_segments, stack)
+                    source_identity = _verified_source(source, approval)
+                    asset_fd = _asset_directory(project, approval, stack, create=True)
+                    stage_name, stage, _cloned, decoded = _staged_copy(
+                        approval,
+                        source_root,
+                        source,
+                        source_identity,
+                        asset_fd,
+                        decoder,
+                        clone,
+                        stack,
+                    )
+                # Recorded before publication, so a crash in between can never
+                # leave a published copy that no record vouches for.
+                record_relink(stage)
+                _rename_exclusive(asset_fd, stage_name, basis.target_name)
+                published = _read_final(asset_fd, basis.target_name, stack)
+                _verify_target(published, approval)
+                if _published_identity(published) != _published_identity(stage):
+                    raise ImportModelError("needs_inspection")
+            _check_published_locator(project, approval, basis.target_name, published)
+            result = PortableImportResult.from_verified(
+                _named(approval, basis.target_name),
+                basis.completed_mode,
+                decoded,
+                datetime.now(UTC),
+            )
+            return ImportExecution("relinked", result)
+    except ImportModelError:
+        raise
+    except (OSError, TypeError, ValueError) as error:
+        raise _refusal(error) from error
+
+
 def reverify_materialized_source(
     approval: LocalImportApproval | None,
     *,
@@ -864,6 +1200,37 @@ def reverify_materialized_source(
     The downstream frozen build still must bind its own exact source/probe and
     prepared artifacts at consumption time. No source original is needed.
     """
+    with ExitStack() as stack:
+        result, _ = _open_verified_materialized_source(
+            approval, state_root, authorize, decoder, stack
+        )
+        return result
+
+
+def copy_verified_materialized_source(
+    approval: LocalImportApproval,
+    destination: BinaryIO,
+    *,
+    state_root: Path,
+    authorize: Authorize,
+    decoder: Decoder,
+) -> None:
+    """Copy into a new, caller-owned staging file opened for reading and writing."""
+    with ExitStack() as stack:
+        result, source = _open_verified_materialized_source(
+            approval, state_root, authorize, decoder, stack
+        )
+        _copy(source, destination.fileno(), result.size_bytes)
+        _verified_source(destination.fileno(), approval)
+
+
+def _open_verified_materialized_source(
+    approval: LocalImportApproval | None,
+    state_root: Path,
+    authorize: Authorize,
+    decoder: Decoder,
+    stack: ExitStack,
+) -> tuple[PortableImportResult, int]:
     if (
         not isinstance(approval, LocalImportApproval)
         or not callable(authorize)
@@ -877,30 +1244,31 @@ def reverify_materialized_source(
     if permitted is not True:
         raise ImportModelError("permission_denied")
     try:
-        with ExitStack() as stack:
-            project, project_ids = _open_root(approval.project_root, stack)
-            private, private_ids = _open_root(state_root, stack)
-            if (
-                _identity(project)[:2] in private_ids
-                or _identity(private)[:2] in project_ids
-            ):
-                raise ImportModelError("root_overlap")
-            state_info = os.fstat(private)
-            if state_info.st_uid != os.getuid() or state_info.st_mode & 0o077:
+        project, project_ids = _open_root(approval.project_root, stack)
+        private, private_ids = _open_root(state_root, stack)
+        if (
+            _identity(project)[:2] in private_ids
+            or _identity(private)[:2] in project_ids
+        ):
+            raise ImportModelError("root_overlap")
+        state_info = os.fstat(private)
+        if state_info.st_uid != os.getuid() or state_info.st_mode & 0o077:
+            raise ImportModelError("permission_denied")
+        attempts = _child_dir(private, "attempts", stack, create=False)
+        receipts = _child_dir(private, "receipts", stack, create=False)
+        for directory in (attempts, receipts):
+            info = os.fstat(directory)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise ImportModelError("permission_denied")
-            attempts = _child_dir(private, "attempts", stack, create=False)
-            receipts = _child_dir(private, "receipts", stack, create=False)
-            for directory in (attempts, receipts):
-                info = os.fstat(directory)
-                if info.st_uid != os.getuid() or info.st_mode & 0o077:
-                    raise ImportModelError("permission_denied")
-            attempt = _read_record(attempts, approval.import_id + ".json")
-            if attempt is None:
-                raise ImportModelError("incomplete_attempt")
-            if attempt.get("fingerprint") != approval.request_fingerprint():
-                raise ImportModelError("import_conflict")
-            asset = _asset_directory(project, approval, stack, create=False)
-            return _read_and_validate_receipt(approval, receipts, asset, decoder, stack)
+        attempt = _read_record(attempts, approval.import_id + ".json")
+        if attempt is None:
+            raise ImportModelError("incomplete_attempt")
+        if attempt.get("fingerprint") != approval.request_fingerprint():
+            raise ImportModelError("import_conflict")
+        asset = _asset_directory(project, approval, stack, create=False)
+        return _read_and_validate_receipt(
+            approval, receipts, asset, decoder, stack, private
+        )
     except ImportModelError:
         raise
     except (OSError, ValueError, TypeError) as error:

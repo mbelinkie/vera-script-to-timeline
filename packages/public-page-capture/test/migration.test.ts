@@ -2,8 +2,10 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  applyPdfRepresentationMigration,
   applyPublicCaptureMigration,
   DatabaseMigrationError,
+  PDF_REPRESENTATION_MIGRATION_NAME,
   PUBLIC_CAPTURE_MIGRATION_CHECKSUM,
   PUBLIC_CAPTURE_MIGRATION_NAME,
   SingleClientCaptureDatabase,
@@ -193,6 +195,19 @@ describe("public_page_capture_v1_expand", () => {
     await expect(applyPublicCaptureMigration(db)).rejects.toBeInstanceOf(
       DatabaseMigrationError,
     );
+  }, 30_000);
+
+  it("adds the opt-in PDF representation once, keeps v1 verifiable, and refuses rollback or changed bytes", async () => {
+    const db = await database();
+    const first = await applyPublicCaptureMigration(db);
+    await applyPdfRepresentationMigration(db);
+    await applyPdfRepresentationMigration(db);
+    expect((await applyPublicCaptureMigration(db)).checksum).toBe(first.checksum);
+    await expect(revertEmptyPublicCaptureMigration(db))
+      .rejects.toMatchObject({ code: "rollback_data_exists" });
+    await db.query("UPDATE vera_schema_migrations SET checksum = decode(repeat('00', 32), 'hex') WHERE migration_name = $1",
+      [PDF_REPRESENTATION_MIGRATION_NAME]);
+    await expect(applyPdfRepresentationMigration(db)).rejects.toMatchObject({ code: "migration_checksum_mismatch" });
   }, 30_000);
 
   it("rolls a failed service transaction back without partial state", async () => {

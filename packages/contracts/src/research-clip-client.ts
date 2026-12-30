@@ -10,7 +10,7 @@ import {
   snapshotResearchCandidateV2,
   type ResearchLoggedCandidateInputV2,
 } from "./authoring-v2-research-snapshot.js";
-import { readResearchLibraryItem, readResearchLibrarySource, type ResearchLibraryItemKind } from "./research-library-records.js";
+import { readResearchImportProvenance, readResearchLibraryItem, readResearchLibrarySource, type ResearchImportProvenance, type ResearchLibraryItemKind } from "./research-library-records.js";
 import {
   MAX_RESEARCH_AUDIO_BYTES, readAudioAsset, readAudioSelection, readMusicAsset, readMusicSelection,
   type AudioSelection, type ResearchAudioChoice,
@@ -24,6 +24,11 @@ import {
 
 import { exactResearchPage, latestResearchPage, pageRevisionPath, MAX_PAGE_RASTER_BYTES,
   MAX_PAGE_PIXELS, type ResearchPageKey } from "./research-page-records.js";
+import { PDF_PAGE_MAX_BYTES, readResearchPdfPagePin, verifyResearchPdfPageManifest,
+  verifyResearchPdfPageBytes, type ResearchPdfPagePinV1 } from "./pdf-page-representation.js";
+import { SAVED_PAGE_LIMITS, savedPagePath, verifySavedPage, verifySavedPageStrip, verifySavedPageWords,
+  type SavedPagePinV1 } from "./saved-page.js";
+export { readResearchImportProvenance, type ResearchImportProvenance } from "./research-library-records.js";
 export { pageSource, type ResearchPageKey } from "./research-page-records.js";
 
 export type { ResearchAudioChoice, ResearchAudioRole, AudioSelection, VerifiedAudioSelection } from "./research-music-records.js";
@@ -50,6 +55,78 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function validId(value: unknown): value is string {
   return typeof value === "string" && UUID.test(value);
+}
+
+const nonnegativeMs = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const positiveInt = (value: unknown): value is number => nonnegativeMs(value) && value > 0;
+const nonblank = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+const timingPrecisions = ["word", "cue", "estimated"];
+
+function validResearchTimestamp(value: unknown): boolean {
+  return typeof value === "string" &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+function validNoSpeechAttestation(value: unknown): boolean {
+  if (!record(value) || value.schemaVersion !== 1 ||
+      Object.keys(value).some(key => !["schemaVersion", "actor", "attestedAt"].includes(key)) ||
+      !record(value.actor) ||
+      Object.keys(value.actor).some(key => !["id", "handle", "displayName"].includes(key)) ||
+      !validId(value.actor.id) || typeof value.actor.handle !== "string" ||
+      !nonblank(value.actor.displayName) || value.actor.displayName.trim().length > 160 ||
+      !validResearchTimestamp(value.attestedAt)) return false;
+  // Research normalizes handles before applying its ASCII identifier rule.
+  const handle = value.actor.handle.trim();
+  return handle.length >= 3 && handle.length <= 33 &&
+    /^[a-z][a-z0-9_]{2,31}$/.test(handle.replace(/^@/u, "").normalize("NFKC").toLocaleLowerCase("en-US"));
+}
+
+function validPlayerSelection(selection: Record<string, unknown>): boolean {
+  const { sourceStartMs, sourceEndMs, exportStartMs, exportEndMs, speechStatus } = selection;
+  if (!nonnegativeMs(sourceStartMs) || !positiveInt(sourceEndMs) ||
+      !nonnegativeMs(exportStartMs) || !positiveInt(exportEndMs) ||
+      sourceEndMs <= sourceStartMs || exportStartMs > sourceStartMs || exportEndMs < sourceEndMs ||
+      selection.origin !== "manual_player" ||
+      !["speech", "no_speech", "transcript_unavailable"].some(status => status === speechStatus)) return false;
+  // Research's player selection is strict: transcript-only fields are never valid here.
+  const keys = ["selectionType", "sourceStartMs", "sourceEndMs", "exportStartMs", "exportEndMs",
+    "origin", "speechStatus", "transcriptAttachment", "noSpeechAttestation"];
+  if (Object.keys(selection).some(key => !keys.includes(key))) return false;
+  if (speechStatus === "no_speech" ? !validNoSpeechAttestation(selection.noSpeechAttestation) :
+      selection.noSpeechAttestation !== undefined) return false;
+  const t = selection.transcriptAttachment;
+  if (t !== undefined && (speechStatus !== "speech" || !record(t) ||
+      (t.selectionType !== undefined && t.selectionType !== "transcript_range") ||
+      !validId(t.trackId) || !positiveInt(t.transcriptVersion) ||
+      !validId(t.firstSegmentId) || !validId(t.lastSegmentId) ||
+      (t.firstTokenId !== undefined && !validId(t.firstTokenId)) ||
+      (t.lastTokenId !== undefined && !validId(t.lastTokenId)) ||
+      !nonnegativeMs(t.transcriptStartMs) || !positiveInt(t.transcriptEndMs) ||
+      t.transcriptStartMs < sourceStartMs || t.transcriptEndMs > sourceEndMs ||
+      t.transcriptEndMs <= t.transcriptStartMs ||
+      t.exportStartMs !== exportStartMs || t.exportEndMs !== exportEndMs ||
+      !nonblank(t.text) || !timingPrecisions.some(precision => precision === t.timingPrecision) ||
+      (t.endTiming !== undefined && (t.endTiming !== "derived" ||
+        t.timingPrecision !== "estimated" || !validId(t.firstTokenId) || !validId(t.lastTokenId))))) return false;
+  return true;
+}
+
+function validPlayerEnvelope(item: Record<string, unknown>): boolean {
+  const video = item.video;
+  return validId(item.catalogVideoId) && record(video) &&
+    nonblank(video.youtubeVideoId) && video.youtubeVideoId.length <= 64 &&
+    typeof video.canonicalUrl === "string" && URL.canParse(video.canonicalUrl) &&
+    nonblank(video.title) && video.title.trim().length <= 500 &&
+    (video.channel === undefined || (nonblank(video.channel) && video.channel.trim().length <= 300)) &&
+    (video.sourceLanguage === undefined || nonblank(video.sourceLanguage)) &&
+    (item.createdBy === undefined || validId(item.createdBy)) &&
+    (item.createdAt === undefined || validResearchTimestamp(item.createdAt)) &&
+    (item.updatedAt === undefined || validResearchTimestamp(item.updatedAt)) &&
+    (item.rangeRevision === undefined || positiveInt(item.rangeRevision)) &&
+    (item.englishText === undefined || (typeof item.englishText === "string" && item.englishText.length > 0)) &&
+    (item.originalText === undefined || (typeof item.originalText === "string" && item.originalText.length > 0));
 }
 
 export interface ResearchMemberName {
@@ -125,7 +202,31 @@ export class ResearchReadError extends Error {
   }
 }
 
-type LibraryUpdate = { expectedVersion: number } & ({ content: object } | { latestDisplayText: string });
+type LibraryUpdate = { expectedVersion: number } & ({ content: object } | { latestDisplayText: string } | { notes: string; tags: string[] });
+
+export type ResearchLabelAction = "add" | "remove";
+export interface ResearchLabelReceipt {
+  version: number;
+  label: string;
+}
+const labelKey = (value: string) => value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
+export function validResearchLabel(value: unknown): value is string {
+  return typeof value === "string" && value === value.trim() && value.length > 0 && value.length <= 80 &&
+    !/[\p{Cc}\p{Surrogate}]/u.test(value);
+}
+function canonicalClipMetadata(candidate: ResearchLoggedCandidateInputV2) {
+  const { notes, tags } = candidate as ResearchLoggedCandidateInputV2 & { notes?: unknown; tags?: unknown };
+  // Do not reconstruct metadata from the bounded Library projection. If a
+  // legacy response is incomplete or cannot round-trip, refuse the write.
+  if (typeof notes !== "string" || notes !== notes.trim() || notes.length > 20_000 ||
+      !Array.isArray(tags) || tags.length > 50 || !tags.every(tag =>
+        typeof tag === "string" && tag === tag.trim() && tag.length > 0 && tag.length <= 80 &&
+        !Array.from(tag).some(char => char.charCodeAt(0) <= 31 || char.charCodeAt(0) === 127)) ||
+      new Set(tags.map(labelKey)).size !== tags.length) {
+    throw new ResearchReadError(422, "Research clip metadata cannot be safely edited.");
+  }
+  return { notes, tags: tags as string[] };
+}
 
 export function isResearchId(value: string): boolean {
   return UUID.test(value);
@@ -191,18 +292,21 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export function createResearchClient(options: {
-  bearer: string | undefined;
+  bearer: string | (() => Promise<string>) | undefined;
   url?: string;
   request?: typeof fetch;
 }) {
   const origin = researchOrigin(options.url);
   const bearer = options.bearer;
-  if (!bearer?.trim() || /[\r\n]/.test(bearer)) {
+  if (typeof bearer !== "function" && (!bearer?.trim() || /[\r\n]/.test(bearer))) {
     throw new Error("Set VERA_RESEARCH_BEARER before accessing Research.");
   }
   const request = options.request ?? fetch;
 
   async function send(path: string, accept: string, update?: LibraryUpdate, timeoutMs = 10_000, signal?: AbortSignal): Promise<Response> {
+    const clipEdit = update && "tags" in update;
+    signal?.throwIfAborted();
+    const token = typeof bearer === "function" ? await bearer() : bearer;
     let response: Response;
     try {
       signal?.throwIfAborted();
@@ -211,7 +315,7 @@ export function createResearchClient(options: {
         method: update ? "PATCH" : "GET",
         redirect: "manual",
         headers: {
-          Accept: accept, Authorization: `Bearer ${bearer}`,
+          Accept: accept, Authorization: `Bearer ${token}`,
           ...(update ? { "Content-Type": "application/json" } : {}),
         },
         ...(update ? { body: JSON.stringify(update) } : {}),
@@ -224,7 +328,8 @@ export function createResearchClient(options: {
       response = signal ? await abortable(pending, stop) : await pending;
     } catch {
       // Fetch errors may embed the full request URL or headers, including secrets.
-      throw new Error(update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
+      throw new Error(clipEdit ? "Research could not confirm the label edit. Reload the clip to check its current version."
+        : update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
         : "Research is unavailable on this Mac.");
     }
     if (response.status >= 300 && response.status < 400 || response.redirected) {
@@ -235,30 +340,35 @@ export function createResearchClient(options: {
       throw new ResearchReadError(response.status, "Research refused the credential or project access.");
     }
     if (response.status === 404) {
-      throw new ResearchReadError(404, path.includes("/clips") ? "Research project or clip was not found."
+      throw new ResearchReadError(404, (path.includes("/clips") || path.includes("/clip-catalog")) ? "Research project or clip was not found."
         : "Research project or record was not found.");
     }
     if (update && response.status === 409) {
-      throw new ResearchReadError(409, "Research quote changed before the edit was saved. Reload the quote and retry.");
+      throw new ResearchReadError(409, clipEdit ? "Research clip changed before the label edit was saved." :
+        "Research quote changed before the edit was saved. Reload the quote and retry.");
     }
     if (!response.ok) {
-      throw new Error(update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
-        : "Research could not complete this read-only request.");
+      throw new Error(clipEdit ? "Research could not confirm the label edit. Reload the clip to check its current version."
+        : update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
+        : "Research could not complete this read-only request.", { cause: response.status });
     }
     return response;
   }
 
-  async function requestJson(path: string, update?: LibraryUpdate, signal?: AbortSignal): Promise<unknown> {
+  async function requestJson(path: string, update?: LibraryUpdate, signal?: AbortSignal, maxBytes?: number): Promise<unknown> {
     const response = await send(path, "application/json", update, 10_000, signal);
     try {
       if (!signal) return await response.json() as unknown;
       const reader = response.body?.getReader();
       if (!reader) throw new Error("Missing Research JSON.");
       const chunks: Uint8Array[] = [];
+      let size = 0;
       try {
         for (;;) {
           const part = await abortable(reader.read(), signal);
           if (part.done) break;
+          size += part.value.byteLength;
+          if (maxBytes !== undefined && size > maxBytes) throw new Error("Research JSON exceeds its read limit.");
           chunks.push(part.value);
         }
         signal.throwIfAborted();
@@ -320,6 +430,41 @@ export function createResearchClient(options: {
     }
     // The public-page-capture adapter performs strict PNG decoding before use.
     return { revision, bytes };
+  }
+  /** Explicit versioned read: legacy clients never request these routes. A
+   * missing/denied representation is not permission to read a newer Page. */
+  async function exactPagePdf(expected: ResearchPdfPagePinV1, signal?: AbortSignal) {
+    const pin = readResearchPdfPagePin(expected);
+    const [path, query] = pageRevisionPath(pin.source).split("?");
+    const scope = `${query}&manifestDigest=${encodeURIComponent(pin.manifestDigest)}`;
+    const { revision, bytes } = await exactPageRaster(pin.source, signal);
+    const manifest = verifyResearchPdfPageManifest(parsePageJson(await boundedPageBody(
+      `${path}/pdf-representation?${scope}`, "application/json", 64 * 1024, signal)), pin);
+    // The opaque artifact ID comes from an independently pinned manifest; do
+    // not follow object URLs, redirects, or an ID from an unverified envelope.
+    const pdfBytes = await boundedPageBody(`${path}/pdf-representation/artifacts/${pin.pdfArtifactId}?${scope}`,
+      "application/pdf", PDF_PAGE_MAX_BYTES, signal);
+    verifyResearchPdfPageBytes(manifest, pin, bytes, pdfBytes);
+    return { revision, bytes, manifest, pdfBytes };
+  }
+  /** One saved page at its pinned version. A missing, denied or different page
+   * is refused; no newer save is ever read in its place. */
+  async function exactSavedPage(pin: SavedPagePinV1, signal?: AbortSignal) {
+    return verifySavedPage(parsePageJson(await boundedPageBody(savedPagePath(pin), "application/json",
+      SAVED_PAGE_LIMITS.detailsBytes, signal)), pin);
+  }
+  async function exactSavedPageWords(pin: SavedPagePinV1, signal?: AbortSignal) {
+    const page = await exactSavedPage(pin, signal);
+    const bytes = await boundedPageBody(savedPagePath(pin, "/words"), "application/json", page.words.byteCount, signal);
+    return { page, text: verifySavedPageWords(bytes, page), bytes };
+  }
+  async function exactSavedPageStrip(pin: SavedPagePinV1, index: number, signal?: AbortSignal) {
+    const page = await exactSavedPage(pin, signal);
+    const strip = page.strips[index];
+    if (!strip) throw new ResearchReadError(422, "The saved page has no such strip.");
+    const bytes = await boundedPageBody(savedPagePath(pin, `/strips/${index}`), strip.mimeType, strip.byteCount, signal);
+    verifySavedPageStrip(bytes, page, index);
+    return { page, strip, bytes };
   }
   async function latestPage(projectId: string, sourceId: string, signal?: AbortSignal) {
     if (!UUID.test(projectId) || !UUID.test(sourceId)) throw new Error("Invalid Research Page source.");
@@ -403,14 +548,91 @@ export function createResearchClient(options: {
       { status: "candidate", selection: { ...asset.selection, role: selection.role } };
   }
 
-  function validatedCandidate(input: unknown): ResearchLoggedCandidateInputV2 {
+  function validatedCandidate(input: unknown): ResearchCatalogCandidate {
     try {
-      snapshotResearchCandidateV2(input as ResearchLoggedCandidateInputV2);
-      return input as ResearchLoggedCandidateInputV2;
+      // Snapshot validation is shape-based; an explicit incompatible discriminator
+      // must never masquerade as a transcript candidate, including on detail reads.
+      if (!record(input) || !record(input.selection) ||
+          (input.selection.selectionType !== undefined && input.selection.selectionType !== "transcript_range")) {
+        throw new Error("Invalid transcript selection");
+      }
+      snapshotResearchCandidateV2(input as unknown as ResearchLoggedCandidateInputV2);
+      const { importProvenance: rawProvenance, ...candidate } = input;
+      const clip = candidate as unknown as ResearchLoggedCandidateInputV2;
+      const importProvenance = readResearchImportProvenance(rawProvenance, clip.projectId, clip.id);
+      return { ...clip, ...(importProvenance === undefined ? {} : { importProvenance }) };
     } catch {
       // Never forward upstream data or validation errors to CLI stderr.
       throw new Error("Research returned an invalid logged clip.");
     }
+  }
+
+  // Preserve the #1832 classifier for both complete catalog projections.
+  function classifyClipCandidate(item: unknown, projectId: string): ResearchCountCandidate {
+    let entry: ResearchCountCandidate;
+    if (record(item) && record(item.selection) && item.selection.selectionType === "player_time_range") {
+      if (!validId(item.id) || !validId(item.projectId) ||
+          item.projectId.toLowerCase() !== projectId.toLowerCase() || !positiveInt(item.version) ||
+          !validPlayerEnvelope(item) || !validPlayerSelection(item.selection)) {
+        throw new Error("Research returned an invalid player-marked clip.");
+      }
+      entry = { kind: "unsupported", clipId: item.id, clipVersion: item.version };
+    } else {
+      const clip = validatedCandidate(item);
+      if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
+        throw new Error("Research returned a clip from another project.");
+      }
+      entry = { kind: "transcript", candidate: clip };
+    }
+    return entry;
+  }
+
+  async function readClipCandidates(projectId: string, signal?: AbortSignal): Promise<ResearchCountCandidate[]> {
+    if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
+    const expected = projectId.toLowerCase();
+    const limit = 50;
+    const out: ResearchCountCandidate[] = [];
+    const seen = new Set<string>();
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    let basis: string | undefined;
+    const deadline = AbortSignal.timeout(60_000);
+    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    for (let page = 0; page < 2000; page++) {
+      stop.throwIfAborted();
+      const params = new URLSearchParams({ limit: String(limit) });
+      if (cursor !== null) params.set("cursor", cursor);
+      const pageStop = AbortSignal.any([stop, AbortSignal.timeout(10_000)]);
+      const result = await requestJson(`/api/authoring/projects/${expected}/clip-catalog?${params}`,
+        undefined, pageStop, 32 * 1024 * 1024);
+      pageStop.throwIfAborted();
+      if (!record(result) || Object.keys(result).some(key => !["projectId", "clips", "nextCursor", "syncCursor"].includes(key)) ||
+          !validId(result.projectId) || result.projectId.toLowerCase() !== expected ||
+          !Array.isArray(result.clips) || result.clips.length > limit ||
+          (cursor !== null && result.clips.length === 0) ||
+          typeof result.syncCursor !== "string" || !/^(0|[1-9][0-9]*)$/u.test(result.syncCursor) ||
+          (basis !== undefined && basis !== result.syncCursor) ||
+          !(result.nextCursor === null ||
+            (typeof result.nextCursor === "string" && /^[A-Za-z0-9_-]{10,1024}$/u.test(result.nextCursor) &&
+              result.clips.length === limit && !cursors.has(result.nextCursor)))) {
+        throw new Error("Research returned an invalid clip list.");
+      }
+      basis = result.syncCursor;
+      for (const row of result.clips as unknown[]) {
+        const entry = classifyClipCandidate(row, expected);
+        const id = (entry.kind === "transcript" ? entry.candidate.id : entry.clipId).toLowerCase();
+        if (seen.has(id)) throw new Error("Research returned a duplicate clip identity.");
+        seen.add(id);
+        out.push(entry);
+      }
+      stop.throwIfAborted();
+      // Exact sub-millisecond keyset ordering is enforced by Research; its
+      // wire timestamps are rounded, so do not infer UUID tie order here.
+      if (result.nextCursor === null) return out;
+      cursors.add(result.nextCursor);
+      cursor = result.nextCursor;
+    }
+    throw new Error("Research clip catalog exceeded the read limit.");
   }
 
   async function item(projectId: string, itemId: string, kind: ResearchLibraryItemKind) {
@@ -418,16 +640,29 @@ export function createResearchClient(options: {
     return readResearchLibraryItem(await get(path), projectId, itemId, kind);
   }
 
-  // Active published workspace only; no acquisition, historical read, or
-  // guessed word timing. Keep the response bounded before parsing JSON.
-  async function readClipTranscript(pin: ResearchClipSnapshotV2, signal?: AbortSignal): Promise<unknown> {
+  // The video's current workspace, or the exact version a cut was made from; no
+  // acquisition or guessed word timing. Bound the response before parsing JSON.
+  async function readClipTranscript(pin: ResearchClipSnapshotV2, signal?: AbortSignal,
+    transcriptVersionId?: string): Promise<unknown> {
     if (!UUID.test(pin.researchProjectId) || !UUID.test(pin.catalogVideoId)) return null;
     const timeout = AbortSignal.timeout(10_000);
     const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const response = await send(
-      `/api/projects/${pin.researchProjectId}/videos/${pin.catalogVideoId}/transcript?preferredLanguage=en`,
+    const read = (query: string) => send(
+      `/api/projects/${pin.researchProjectId}/videos/${pin.catalogVideoId}/transcript?preferredLanguage=en${query}`,
       "application/json", undefined, 10_000, stop,
     );
+    let response: Response;
+    if (transcriptVersionId === undefined || !UUID.test(transcriptVersionId)) response = await read("");
+    else {
+      try { response = await read(`&transcriptVersionId=${transcriptVersionId}`); }
+      catch (error) {
+        // An older Research refuses the parameter, and a version can be gone. The current
+        // transcript may still be the cut's own; the caller matches its version and track.
+        const status = error instanceof ResearchReadError ? error.status : error instanceof Error ? error.cause : undefined;
+        if (status !== 400 && status !== 404) throw error;
+        response = await read("");
+      }
+    }
     const reader = response.body?.getReader();
     if (!reader) return null;
     const chunks: Uint8Array[] = [];
@@ -459,7 +694,7 @@ export function createResearchClient(options: {
   }
 
   async function matchedCutTranscript(pin: ResearchClipSnapshotV2, clock: ResearchCutTranscriptClock, signal?: AbortSignal) {
-    return matchingResearchCutTranscript(await readClipTranscript(pin, signal), pin, clock);
+    return matchingResearchCutTranscript(await readClipTranscript(pin, signal, clock.transcriptVersionId), pin, clock);
   }
 
   async function source(projectId: string, sourceId: string, signal?: AbortSignal) {
@@ -572,12 +807,22 @@ export function createResearchClient(options: {
   }
 
   return {
-    exactPageRevision, exactPageRaster, latestPage,
+    exactPageRevision, exactPageRaster, exactPagePdf, latestPage,
+    exactSavedPage, exactSavedPageWords, exactSavedPageStrip,
     item,
     matchedClipCues,
     matchedCutTranscript,
     source,
     readQuotePicture: quotePicture,
+
+    async myRoleChangedBy(projectId: string, membershipVersion: number): Promise<unknown> {
+      if (!UUID.test(projectId) || !Number.isInteger(membershipVersion) || membershipVersion < 1 ||
+          membershipVersion > 2_147_483_647) throw new Error("Invalid Research membership.");
+      const result = await requestJson(
+        `/api/authoring/projects/${projectId}/my-role-changed-by?membershipVersion=${membershipVersion}`,
+        undefined, AbortSignal.timeout(3_000), 4096);
+      return object(result) ? result.roleChangedBy : undefined;
+    },
 
     async quotes(projectId: string, offset: number): Promise<{ quotes: ResearchQuoteRecord[]; nextOffset: number | null }> {
       if (!UUID.test(projectId) || !Number.isSafeInteger(offset) || offset < 0 || offset > MAX_LIBRARY_OFFSET) {
@@ -600,7 +845,7 @@ export function createResearchClient(options: {
       return describeResearchQuote(quote, await source(projectId, quote.sourceId, signal));
     },
 
-    async setQuoteDisplayText(projectId: string, quoteId: string, expectedVersion: number, latestDisplayText: string) {
+    async setQuoteDisplayText(this: void, projectId: string, quoteId: string, expectedVersion: number, latestDisplayText: string) {
       if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
           typeof latestDisplayText !== "string" || latestDisplayText.length > 20_000 ||
           /[\0\p{Surrogate}]/u.test(latestDisplayText)) {
@@ -659,46 +904,15 @@ export function createResearchClient(options: {
       return readResearchMemberNames(body, projectId);
     },
 
-    async clips(projectId: string): Promise<ResearchLoggedCandidateInputV2[]> {
-      if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
-      const result = await get(`/api/projects/${projectId}/clips`);
-      if (!Array.isArray(result)) throw new Error("Research returned an invalid clip list.");
-      return result.map((item: unknown) => {
-        const clip = validatedCandidate(item);
-        if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
-          throw new Error("Research returned a clip from another project.");
-        }
-        return clip;
-      });
+    async clips(projectId: string, signal?: AbortSignal): Promise<ResearchCatalogCandidate[]> {
+      const entries = await readClipCandidates(projectId, signal);
+      return entries.flatMap(entry => entry.kind === "transcript" ? [entry.candidate] : []);
     },
 
-    /**
-     * Read-only catalog read for usage counts. Research also serves player-marked clips, which carry
-     * no transcript fields and can never be a saved Timeline pin. They are reported as unsupported
-     * for that one clip, so they cannot suppress the counts of every other clip in the project.
-     */
-    async countCandidates(projectId: string): Promise<ResearchCountCandidate[]> {
-      if (!UUID.test(projectId)) throw new Error("Research project ID must be a UUID.");
-      const result = await get(`/api/projects/${projectId}/clips`);
-      if (!Array.isArray(result)) throw new Error("Research returned an invalid clip list.");
-      return result.map((item: unknown): ResearchCountCandidate => {
-        if (object(item) && object(item.selection) && item.selection.selectionType === "player_time_range") {
-          if (typeof item.id !== "string" || !UUID.test(item.id) || typeof item.projectId !== "string" ||
-              item.projectId.toLowerCase() !== projectId.toLowerCase() ||
-              !Number.isSafeInteger(item.version) || (item.version as number) < 1) {
-            throw new Error("Research returned an invalid player-marked clip.");
-          }
-          return { kind: "unsupported", clipId: item.id, clipVersion: item.version as number };
-        }
-        const clip = validatedCandidate(item);
-        if (clip.projectId.toLowerCase() !== projectId.toLowerCase()) {
-          throw new Error("Research returned a clip from another project.");
-        }
-        return { kind: "transcript", candidate: clip };
-      });
-    },
+    /** Preserve explicit unsupported identities for read-only overlap counts. */
+    countCandidates: readClipCandidates,
 
-    async clip(projectId: string, clipId: string): Promise<ResearchLoggedCandidateInputV2> {
+    async clip(projectId: string, clipId: string): Promise<ResearchCatalogCandidate> {
       if (!UUID.test(projectId) || !UUID.test(clipId)) {
         throw new Error("Research project and clip IDs must be UUIDs.");
       }
@@ -710,13 +924,62 @@ export function createResearchClient(options: {
       return clip;
     },
 
+    /** A narrow edit under this client's credential; never retry a lost PATCH. */
+    async setClipLabel(projectId: string, clipId: string, expectedVersion: number,
+      action: ResearchLabelAction, label: string, beforeWrite?: () => Promise<void>): Promise<ResearchLabelReceipt> {
+      if (!UUID.test(projectId) || !UUID.test(clipId) || !Number.isSafeInteger(expectedVersion) ||
+          expectedVersion < 1 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
+          (action !== "add" && action !== "remove") || !validResearchLabel(label)) {
+        throw new ResearchReadError(400, "Invalid Research label edit.");
+      }
+      const path = `/api/projects/${projectId}/clips/${clipId}`;
+      const read = (value: unknown) => {
+        const candidate = validatedCandidate(value);
+        if (candidate.projectId.toLowerCase() !== projectId.toLowerCase() ||
+            candidate.id.toLowerCase() !== clipId.toLowerCase()) {
+          throw new ResearchReadError(409, "Research returned a different clip identity.");
+        }
+        return candidate;
+      };
+      const current = read(await get(path));
+      if (current.version !== expectedVersion) throw new ResearchReadError(409, "Research clip changed.");
+      const { notes, tags } = canonicalClipMetadata(current);
+      const normalized = labelKey(label);
+      const prior = tags.find(tag => labelKey(tag) === normalized);
+      if (action === "add" ? prior !== undefined || tags.length === 50 : prior !== label) {
+        throw new ResearchReadError(409, "Research label changed or limit reached.");
+      }
+      const retained = tags.filter(tag => labelKey(tag) !== normalized);
+      const desired = action === "add" ? [...tags, label] : retained;
+      // Past the write, a surprise means unconfirmed, never "nothing changed".
+      const confirm = (saved: ResearchLoggedCandidateInputV2) => {
+        const metadata = canonicalClipMetadata(saved);
+        const added = metadata.tags.find(tag => labelKey(tag) === normalized);
+        if (saved.version !== expectedVersion + 1 || metadata.notes !== notes ||
+            metadata.tags.length !== desired.length ||
+            retained.some(tag => !metadata.tags.includes(tag)) ||
+            (action === "add" ? added === undefined || !validResearchLabel(added) : added !== undefined)) {
+          throw new Error("Research could not confirm the exact label edit.");
+        }
+        return { version: saved.version, label: action === "add" ? added! : label };
+      };
+      await beforeWrite?.();
+      const receipt = confirm(read(await requestJson(path, { expectedVersion, notes, tags: desired })));
+      const checked = confirm(read(await get(path)));
+      if (checked.label !== receipt.label) throw new Error("Research could not confirm the exact label edit.");
+      return checked;
+    },
+
     async audioSelection(projectId: string, itemId: string, expectedVersion?: number,
       { verifyUnassignedPlayback = false } = {}): Promise<ResearchAudioChoice> {
-      const selection = readAudioSelection(await get(libraryPath(projectId, "items", itemId)), projectId, itemId);
+      const raw = await get(libraryPath(projectId, "items", itemId));
+      const selection = readAudioSelection(raw, projectId, itemId);
       if (!selection || expectedVersion !== undefined && selection.itemVersion !== expectedVersion) {
         throw new ResearchReadError(409, "The saved Audio selection changed.");
       }
-      return verifiedAudioChoice(selection, verifyUnassignedPlayback);
+      const importProvenance = record(raw) ? readResearchImportProvenance(raw.importProvenance, projectId, itemId) : undefined;
+      return { ...await verifiedAudioChoice(selection, verifyUnassignedPlayback),
+        ...(importProvenance === undefined ? {} : { importProvenance }) };
     },
 
     // Host-only preparation read. The occurrence role is chosen separately;
@@ -753,11 +1016,13 @@ export function createResearchClient(options: {
           continue;
         }
         if (!selection) continue;
+        const importProvenance = readResearchImportProvenance(entry.importProvenance, projectId, entry.id);
+        const display = importProvenance === undefined ? {} : { importProvenance };
         try {
-          audio.push(await verifiedAudioChoice(selection));
+          audio.push({ ...await verifiedAudioChoice(selection), ...display });
         } catch (error) {
           if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
-          audio.push({ status: "unavailable", selection });
+          audio.push({ status: "unavailable", selection, ...display });
         }
       }
       const more = offset + MUSIC_PAGE_SIZE;
@@ -916,9 +1181,12 @@ export function matchingResearchClipCues(value: unknown, pin: ResearchClipSnapsh
   return cues.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
 }
 
+/** Optional catalog metadata, outside the generated immutable clip snapshot. */
+export type ResearchCatalogCandidate = ResearchLoggedCandidateInputV2 & { importProvenance?: ResearchImportProvenance };
+
 /** One catalog clip as a usage count sees it: a transcript clip, or one this reader cannot count. */
 export type ResearchCountCandidate =
-  | { kind: "transcript"; candidate: ResearchLoggedCandidateInputV2 }
+  | { kind: "transcript"; candidate: ResearchCatalogCandidate }
   | { kind: "unsupported"; clipId: string; clipVersion: number };
 
 export interface ResearchCutTranscriptClock {

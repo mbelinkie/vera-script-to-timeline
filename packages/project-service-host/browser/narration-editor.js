@@ -1,5 +1,6 @@
-import { createBlankNarrationRow, rowGaps } from "./rows-editor.js";
+import { createBlankNarrationRow, rowGaps } from "./row-model.js";
 import { moveVisualBracket, proposeVisualRange, stepVisualBracket } from "./range-proposal.js";
+import { soundCrowdMessage, soundCrowds } from "./next/z23-music-model.js";
 import { ADD_VISUAL_TYPES, selectedSpokenWords } from "./visual-selection.js";
 
 const FOCUS_HINT = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -776,7 +777,6 @@ export function mountMusicBrackets(root, model, command) {
     }
     return best;
   }
-  const audioRoleName = role => ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[role];
   // Sort a copy by the same document-order targets used by the markers, not
   // by the order in which the writer happened to place the sounds.
   const pointOrder = (point, rowId) => {
@@ -802,8 +802,39 @@ export function mountMusicBrackets(root, model, command) {
   const audioNames = new Map();
   const labelCounts = new Map();
   const controls = element(doc, "div", "row-audio-controls");
+  const levelControl = (span, panel) => {
+    const group = element(doc, "fieldset", "row-audio-level");
+    group.append(element(doc, "legend", "", "Audio level"));
+    const saved = span.settings.level ?? "full";
+    for (const [level, text] of [["full", "Full"], ["low", "Low"]]) {
+      const label = element(doc, "label", "");
+      const input = element(doc, "input", "");
+      input.type = "radio"; input.name = `audio-level-${span.id}`; input.value = level;
+      input.checked = saved === level;
+      input.addEventListener("change", async () => {
+        group.disabled = true;
+        const accepted = await command({ kind: "edit_saved_row_audio", cueId: span.id,
+          expectedRevision: model.rowEditRevision ?? 0, edit: { kind: "level", level } }, "Audio level " + text);
+        // An accepted edit redraws this panel; a refused one shows the saved level again.
+        if (accepted) return;
+        group.disabled = false;
+        for (const other of group.querySelectorAll("input")) other.checked = other.value === saved;
+      });
+      label.append(input, ` ${text}`);
+      group.append(label);
+    }
+    panel.append(group);
+  };
+  const musicName = span => musicSpans.length === 1 ? "Sound" : `Sound ${musicSpans.indexOf(span) + 1}`;
+  for (const span of musicSpans) {
+    const panel = element(doc, "section", "row-audio-control");
+    panel.dataset.audioOccurrence = span.id;
+    panel.append(element(doc, "strong", "", `${musicName(span)}: ${span.source.researchSelection?.title ?? "Saved sound"}`));
+    levelControl(span, panel);
+    controls.append(panel);
+  }
   for (const span of placedAudio) {
-    const role = audioRoleName(span.role);
+    const role = "Sound";
     const source = span.source.researchSelection?.title || span.source.researchClipAudio?.snapshot.video.title;
     const start = anchorLabel(span.timing?.timelineIn);
     const end = anchorLabel(span.timing?.timelineOut);
@@ -843,8 +874,7 @@ export function mountMusicBrackets(root, model, command) {
       });
       panel.append(form);
     }
-    editForm(role + " gain", [{ name: "Gain (dB)", value: span.settings.gainDb ?? (span.role === "ambience" ? -18 : span.role === "dialogue" ? -6 : -12), min: -60, max: 0, step: "any" }],
-      ([gainDb]) => ({ kind: "gain", gainDb }));
+    levelControl(span, panel);
     if ((span.role === "effects" || span.role === "dialogue") && Number.isSafeInteger(span.timing?.sourceInFrame) && Number.isSafeInteger(span.timing?.sourceOutFrame)) {
       const start = span.timing.sourceInFrame, end = span.timing.sourceOutFrame;
       editForm(role + " trim", [{ name: "Source in (frame)", value: start, min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 },
@@ -869,8 +899,7 @@ export function mountMusicBrackets(root, model, command) {
   spans.forEach(span => {
     // Keep the existing Music names and selectors independent of other roles.
     const music = (span.role ?? "music") === "music";
-    const role = audioRoleName(span.role);
-    const name = music ? (musicSpans.length === 1 ? "Music cue" : `Music cue ${musicSpans.indexOf(span) + 1}`) : audioNames.get(span.id);
+    const name = music ? musicName(span) : audioNames.get(span.id);
     const timing = span.timing ?? (music ? { timelineIn: { kind: "row_edge", blockId: span.startRowId, edge: "start" },
       timelineOut: { kind: "row_edge", blockId: span.endRowId, edge: "end" } } : {});
     for (const endpoint of ["timelineIn", "timelineOut"]) {
@@ -881,7 +910,7 @@ export function mountMusicBrackets(root, model, command) {
         review.append(element(doc, "p", "", `${name}: ${endpoint === "timelineIn" ? "start" : "end"} anchor needs review; the saved position is no longer current.`));
         continue;
       }
-      const button = element(doc, "button", `music-bracket music-bracket--${endpoint}`, music ? (endpoint === "timelineIn" ? "⌈♪" : "♪⌋") : (endpoint === "timelineIn" ? "⌈" + role[0] : role[0] + "⌋"));
+      const button = element(doc, "button", `music-bracket music-bracket--${endpoint}`, endpoint === "timelineIn" ? "⌈♪" : "♪⌋");
       button.type = "button";
       if (music) {
         button.dataset.musicCue = span.id;
@@ -937,6 +966,11 @@ export function mountMusicBrackets(root, model, command) {
       button.addEventListener("blur", () => { if (!handle.drag) reset(handle); });
     }
   });
+  for (const crowd of soundCrowds(model)) {
+    const note = element(doc, "p", "", soundCrowdMessage(crowd));
+    note.dataset.soundCrowd = crowd.rowId;
+    review.append(note);
+  }
   if (review.childElementCount) root.append(review);
   if (controls.childElementCount) root.append(controls);
   root.append(overlay);
@@ -1229,7 +1263,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   const row = narrationRow(scriptDocument, root);
   if (!row) return () => undefined;
   const { compositionChange, requestRender, projection, visualCommand, reselect, cancelReselect, commitReselect, previewReselect,
-    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText, commentWords } =
+    attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText, commentWords,
+    textRefused } =
     options && typeof options === "object" ? options : {};
   const document = root.ownerDocument;
   const editor = element(document, "p", "narration-text narration-editor");
@@ -1237,7 +1272,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   editor.contentEditable = "true";
   editor.setAttribute("role", "textbox");
   editor.setAttribute("aria-multiline", "true");
-  editor.spellcheck = true;
+  editor.spellcheck = false;
+  editor.dataset.veraSpelling = "narration";
   renderEditor(editor, row);
 
   const hint = element(document, "p", "narration-focus-hint", FOCUS_HINT);
@@ -1334,6 +1370,14 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   let savedSelection = null;
   let selectionGuard = false;
   let editingBlocked = false;
+  // A refused edit blocks every command, but its words live only in this
+  // editor. Typing continues in that unsaved draft instead of being swallowed.
+  let refusedDraft = false;
+  const textBlocked = () => editingBlocked && !refusedDraft;
+  // The browser cannot cancel an IME composition, so one can begin while a paste
+  // or split is pending. A refusal then waits until the composed words are final.
+  let blockedComposition = false;
+  let afterComposition = null;
   let pendingSplit = null;
   let mounted = true;
   const typingSession = newId();
@@ -1477,16 +1521,40 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       // serialization and the document-wide refusal/render policy.
       result = command(payload, label, { expectedRow: expectedRow(rowSnapshot), ...meta });
     } catch {
-      editingBlocked = true;
+      blockRefusedText();
       return Promise.resolve(false);
     }
     return Promise.resolve(result).then((accepted) => {
-      if (accepted === false && !meta.structural) editingBlocked = true;
+      if (accepted === false && !meta.structural) blockRefusedText();
       return accepted === true;
     }, () => {
-      if (!meta.structural) editingBlocked = true;
+      if (!meta.structural) blockRefusedText();
       return false;
     });
+  }
+
+  function blockRefusedText() {
+    editingBlocked = true;
+    // Only while the app holds this text for copy or discard: a redraw would
+    // silently drop a draft that the app does not know about.
+    if (!textRefused?.()) return;
+    if (blockedComposition) afterComposition = adoptRefusedDraft;
+    else adoptRefusedDraft();
+  }
+
+  function adoptRefusedDraft() {
+    if (!mounted) return;
+    refusedDraft = true;
+    // Words composed while the edit was pending are only on screen so far.
+    const shown = editor.textContent ?? "";
+    if (composing || shown === knownText) return;
+    const edit = changedRange(knownText, shown);
+    localRow = localTextEdit(localRow, edit.startOffset, edit.endOffset, edit.insertedText);
+    knownText = localRow.text;
+    if (knownText === shown) return;
+    const focused = document.activeElement === editor;
+    renderEditor(editor, localRow);
+    if (focused) setCaret(editor, Math.min(edit.startOffset + edit.insertedText.length, knownText.length));
   }
 
   function replaceText(startOffset, endOffset, insertedText, label = "Edit narration", {
@@ -1594,7 +1662,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function fallbackInput(event) {
-    if (composing || editingBlocked) return;
+    if (composing || textBlocked()) return;
     const nextText = editor.textContent ?? "";
     if (nextText === knownText) return;
     const oldText = knownText;
@@ -1619,7 +1687,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function paragraphBreak(range) {
-    if (!range || editingBlocked) return;
+    if (!range || textBlocked()) return;
     let { startOffset, endOffset } = range;
     if (startOffset === endOffset) {
       startOffset = endOffset = paragraphBreakOffset(localRow, startOffset);
@@ -1630,7 +1698,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function pastePlainText(text) {
-    if (editingBlocked || composing || !text) return;
+    if (textBlocked() || composing || !text) return;
     const range = targetRange({}, editor);
     if (!range) return;
     const blocks = pasteParagraphBlocks(text);
@@ -1688,6 +1756,11 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     editingBlocked = true;
     void pending.then((accepted) => {
       if (!accepted && pendingSplit === handoff) {
+        // An earlier edit was refused, so the inputs typed after Tab never ran.
+        if (textRefused?.()) {
+          showRefusedSplitDraft(handoff, { draft: handoff.original, offset: handoff.originalOffset }, [handoff.originalOffset]);
+          return;
+        }
         pendingSplit = null;
         editingBlocked = false;
       }
@@ -1738,22 +1811,33 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       offset: Math.min(normalized.startOffset + normalized.insertedText.length, draft.text.length) };
   }
 
-  function showRefusedSplitDraft(handoff, edit) {
+  function showRefusedSplitDraft(handoff, edit, splits = []) {
     // Keep the rejected draft copyable, including typing already queued
     // behind this failed edit, just as the ordinary optimistic editor does.
     if (!mounted) return;
+    if (blockedComposition) {
+      afterComposition = () => showRefusedSplitDraft(handoff, edit, splits);
+      return;
+    }
     let draft = edit.draft, caret = edit.offset;
+    // Offsets of the Tabs that made no row. Backspace there takes back the Tab,
+    // never the letter before it.
+    const tabs = [...splits];
     for (const later of handoff.inputs) {
-      if (later.kind === "split" || later.kind === "backspace" && caret === 0) break;
+      if (later.kind === "split") { tabs.push(caret); continue; }
+      if (later.kind === "backspace" && tabs.at(-1) === caret) { tabs.pop(); continue; }
       const next = splitTextEdit(draft, caret, later);
       if (next) { draft = next.draft; caret = next.offset; }
     }
     pendingSplit = null;
     editingBlocked = true;
+    refusedDraft = true;
     localRow = draft;
     knownText = draft.text;
+    // The writer may already be typing in another row.
+    const focused = document.activeElement === editor;
     renderEditor(editor, draft);
-    setCaret(editor, caret);
+    if (focused) setCaret(editor, caret);
   }
 
   function queueSplitInput(input) {
@@ -1771,7 +1855,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
         const edit = ["text", "paste"].includes(input.kind) ? splitTextEdit(before, offset, input) : null;
         if (!edit) throw new Error(handoff.failure);
         return { command: () => { throw new Error(handoff.failure); }, label: edit.label,
-          options: { expectedRow: expectedRow(before), onSplitRefused: () => showRefusedSplitDraft(handoff, edit) } };
+          options: { expectedRow: expectedRow(before),
+            onSplitRefused: () => showRefusedSplitDraft(handoff, edit, handoff.target ? [] : [offset]) } };
       }
       const before = handoff.target;
       if (!before) return null;
@@ -1832,6 +1917,9 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       if (kind) { event.preventDefault(); queueSplitInput({ kind }); }
       return;
     }
+    // A refused draft cannot split, but the words typed after Tab still belong to it.
+    if (refusedDraft && event.key === "Tab" && !event.shiftKey && !event.isComposing &&
+        !event.altKey && !event.metaKey && !event.ctrlKey) { event.preventDefault(); return; }
     if (editingBlocked || composing || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
     if (event.key === "Enter") {
       event.preventDefault();
@@ -1869,12 +1957,12 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       else if (type === "insertParagraph" || type === "insertLineBreak") queueSplitInput({ kind: "paragraph" });
       return;
     }
-    if (editingBlocked) {
+    const type = event.inputType || "";
+    if (textBlocked() || refusedDraft && type.startsWith("history")) {
       event.preventDefault();
       return;
     }
     if (composing || event.isComposing) return;
-    const type = event.inputType || "";
     if (type !== "insertText") pendingEdgeSpace = null;
     if (type === "insertLineBreak" || type === "insertParagraph") {
       event.preventDefault();
@@ -1883,7 +1971,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     }
     if (type === "insertFromPaste" || type === "insertFromDrop") {
       event.preventDefault();
-      if (type === "insertFromPaste" && !editingBlocked) {
+      if (type === "insertFromPaste") {
         const plain = event.dataTransfer?.getData?.("text/plain");
         if (typeof plain === "string" && plain) pastePlainText(plain);
       }
@@ -1914,7 +2002,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   }
 
   function onCompositionStart() {
-    if (editingBlocked) return;
+    if (textBlocked()) { blockedComposition = true; return; }
     typingBoundary += 1;
     composing = true;
     compositionText = knownText;
@@ -1922,10 +2010,28 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     if (typeof compositionChange === "function") compositionChange(row.id, true);
   }
 
+  function finishBlockedComposition() {
+    blockedComposition = false;
+    if (pendingSplit) {
+      // Like every other key after Tab, the composed words go to the new row.
+      const { insertedText: text } = changedRange(knownText, editor.textContent ?? "");
+      // Leaving the row also ends a composition; do not pull the caret back.
+      const focused = document.activeElement === editor;
+      renderEditor(editor, localRow);
+      if (focused) setCaret(editor, Math.min(pendingSplit.originalOffset, localRow.text.length));
+      if (text) queueSplitInput({ kind: "text", text });
+    }
+    const settle = afterComposition;
+    afterComposition = null;
+    settle?.();
+    if (!pendingSplit) fallbackInput({});
+  }
+
   function onCompositionEnd() {
+    if (blockedComposition) { finishBlockedComposition(); return; }
     const wasComposing = composing;
     composing = false;
-    if (editingBlocked) {
+    if (textBlocked()) {
       if (wasComposing && typeof compositionChange === "function") compositionChange(row.id, false);
       return;
     }
@@ -2068,12 +2174,13 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     hint.hidden = false;
   }
 
+  let spellingHold = 0;
   function onBlur() {
     pendingEdgeSpace = null;
     hint.hidden = true;
     const rowElement = root.closest("[data-row-id]");
     const requestIfExternal = () => {
-      if (!mounted || rowElement?.contains(document.activeElement)) return;
+      if (!mounted || spellingHold || rowElement?.contains(document.activeElement)) return;
       savedSelection = null;
       updateActions();
       if (typeof requestRender === "function") requestRender();
@@ -2112,6 +2219,27 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     typingBoundary += 1;
   }
 
+  function prepareSpelling(event) {
+    const hit = event.detail?.hit;
+    if (hit?.field !== editor || event.detail.adapter) return;
+    const valid = () => mounted && editor.isConnected && editor.isContentEditable &&
+      !editingBlocked && !refusedDraft && !reselect && !pendingSplit && !composing &&
+      editor.textContent === hit.text && localRow.text === hit.text && knownText === hit.text;
+    if (!valid()) return;
+    spellingHold++;
+    event.detail.adapter = { valid, release() {
+      spellingHold--;
+      if (!spellingHold && document.activeElement !== editor) onBlur();
+    }, replace(edit) {
+      if (!valid()) return false;
+      typingBoundary++;
+      // A spelling correction is deliberately not grouped with adjacent typing.
+      void replaceText(edit.start, edit.end, edit.text, "Correct spelling", { sourceText: hit.text, mayRebase: false });
+      typingBoundary++;
+      return true;
+    } };
+  }
+  editor.addEventListener("vera-spelling-prepare", prepareSpelling);
   editor.addEventListener("beforeinput", onBeforeInput);
   editor.addEventListener("input", fallbackInput);
   editor.addEventListener("compositionstart", onCompositionStart);
@@ -2185,6 +2313,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       reselectEditor.cleanup();
     }
     closeVisualMenu();
+    editor.removeEventListener("vera-spelling-prepare", prepareSpelling);
     editor.removeEventListener("beforeinput", onBeforeInput);
     editor.removeEventListener("input", fallbackInput);
     editor.removeEventListener("compositionstart", onCompositionStart);

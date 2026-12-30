@@ -4,6 +4,23 @@ import { CollaborationClient, connectCollaborationSocket } from "@vera/project-c
 import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
 
+it("still requires a write session for binding and other non-frame media POSTs (#2291)", async () => {
+  const h = await accountFixture();
+  try {
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    for (const action of ["bind", "describe"]) {
+      const response = await h.request("/authoring/research-media", "owner", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, timelineProjectId: h.projectId, clipRowId: randomUUID(),
+          expectedRevision: before.revision, expectedDigest: before.digest,
+          expectedRowEditRevision: before.document.rowEditRevision ?? 0 }),
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "write_session_required" });
+    }
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("admits large account saves only with a verified session and CSRF, without bypassing edit authorization", async () => {
   const h = await accountFixture();
   try {
@@ -93,6 +110,24 @@ it("fails closed when account mode has no provider, without falling back to QA",
   } finally { await h.stop(); }
 }, 90_000);
 
+
+it("serves the Resolve inventory to members only and routes the agent's report to its own login", async () => {
+  const h = await accountFixture();
+  try {
+    const path = `/authoring/projects/${h.projectId}/resolve-inventory`;
+    const response = await h.request(path, "viewer");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ computers: [] });
+    expect((await h.request(path, "outsider")).status).toBe(403);
+    expect((await h.request(path, "owner", { method: "POST" })).status).toBe(403);
+    // Being signed in as a person is not a way to report for a computer.
+    const agent = `/v1/agent/projects/${h.projectId}/resolve-inventory`;
+    const body = JSON.stringify({ schemaVersion: "vera-resolve-inventory/v1", checkId: randomUUID(),
+      checkedAt: "2026-12-01T16:00:00.000Z", outcome: "not_running", resolve: null, lists: null, items: null });
+    expect((await h.request(agent, "owner", { method: "POST", body,
+      headers: { "content-type": "application/json" } })).status).toBe(401);
+  } finally { await h.stop(); }
+}, 90_000);
 
 it("checks current account membership on every passive build display read", async () => {
   const h = await accountFixture();

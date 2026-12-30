@@ -1,6 +1,7 @@
 // Read-only projection of the authorized saved document. No active draft or
 // prototype content is a source of Stash entries.
 import { savedStashCount } from "./z11-row2-data.js";
+import { hasApproximateTimes } from "./approximate-times.js";
 
 const validId = id => typeof id === "string" && id.length > 0;
 const clipTitleText = (...values) => values.find(value => typeof value === "string" && value.trim().length > 0);
@@ -19,8 +20,20 @@ export function clipPresentation(row) {
     title: clipTitleText(row?.payload?.displayName, snapshot?.video?.title, row?.title) ?? "Saved clip",
     duration: Number.isFinite(start) && Number.isFinite(end) && end >= start
       ? clock(end - start) + " · logged " + clock(start) + "–" + clock(end) : "Logged range unavailable",
+    approximateTimes: hasApproximateTimes(range),
   };
 }
+
+/** A Research still set aside by Stash (stashedResearchStillV2): the one picture of an empty plain note. */
+export function stashedStill(row) {
+  const slots = row?.type === "narration" && row.plainDirection && row.text === "" ? row.primaryVisualSequence?.slots : null;
+  const payload = slots?.length === 1 ? slots[0].payload : null;
+  return payload?.kind === "visual" && payload.researchStill ? payload : null;
+}
+const stillTitle = row => {
+  const still = stashedStill(row);
+  return still ? clipTitleText(still.displayName, still.researchStill.title) : undefined;
+};
 
 // Only a saved, versioned Research pin can address the authorized picture route.
 export function stashPictureRequest(row, timelineProjectId) {
@@ -39,7 +52,7 @@ function researchPresentation(item) {
     detail: [item.quote?.speakerName, item.quote?.speakerTitle, item.quote?.citationText].filter(Boolean).join(" · "), type: "Quote" };
   if (item.kind === "still") return { label: item.still?.title, detail: item.still?.credit, type: "Still image" };
   if (item.kind === "audio") return { label: item.source?.researchSelection?.title ?? item.source?.researchClipAudio?.snapshot?.video?.title,
-    type: { music: "Music", ambience: "Ambience", effects: "Sound effect", dialogue: "Dialogue" }[item.role] ?? "Audio" };
+    type: "Audio" };
   return null;
 }
 
@@ -55,8 +68,21 @@ function uniqueName(words, others, fallback) {
     while (i < words.length && i < other.length && other[i] === words[i]) i++;
     k = Math.max(k, i);
   }
-  if (k < 5 || k >= words.length) return opening(words, fallback);
-  return joined(words.slice(0, 3)) + "… " + joined(words.slice(k, k + 5)) + (words.length > k + 5 ? "…" : "");
+  if (k < 5 || k >= words.length) return { label: opening(words, fallback) };
+  const start = joined(words.slice(0, 3)), toldApartBy = joined(words.slice(k, k + 5)) + (words.length > k + 5 ? "…" : "");
+  return { label: start + "… " + toldApartBy, start, toldApartBy };
+}
+
+const cutTo = (value, max) => {
+  const characters = Array.from(value);
+  return characters.length > max ? characters.slice(0, max - 1).join("").trimEnd() + "…" : value;
+};
+// A long name gives up its shared opening first: the words after it are what tell two rows apart.
+function rowName({ label, start, toldApartBy }, max) {
+  if (!toldApartBy || Array.from(label).length <= max) return cutTo(label, max);
+  const room = Math.max(8, max - 2 - Array.from(toldApartBy).length);
+  const head = Array.from(start).slice(0, room).join("").trimEnd() + "… ";
+  return head + cutTo(toldApartBy, max - Array.from(head).length);
 }
 
 export function projectZ44(document) {
@@ -98,7 +124,7 @@ export function projectZ44(document) {
     if (attachment) attachedIds.add(attachment.id);
     const entry = { ...item, row, depth: 0, hasChildren: false, research: [],
       label: item.kind === "clip" ? clipPresentation(row).title :
-        text(row.text, row.title, row.payload?.displayName, row.researchClip?.video?.title) ?? "Saved row",
+        text(row.text, row.title, row.payload?.displayName, row.researchClip?.video?.title, stillTitle(row)) ?? "Saved row",
       completed: item.kind === "note" && row.stashChecklist?.completed === true,
       attachment: attachment ? { row: attachment, ...clipPresentation(attachment) } : null };
     entries.set(item.rowId, entry);
@@ -110,8 +136,8 @@ export function projectZ44(document) {
   // r36 stName for a saved row: cmUniqueName, told apart from the other saved rows.
   const rowWords = [...entries.values()].filter(entry => entry.kind === "row").map(entry => [entry, tokens(entry.row.text)]);
   for (const [entry, words] of rowWords) {
-    entry.label = uniqueName(words, rowWords.filter(([other]) => other !== entry).map(([, other]) => other),
-      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title) ?? "Saved row");
+    Object.assign(entry, uniqueName(words, rowWords.filter(([other]) => other !== entry).map(([, other]) => other),
+      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title, stillTitle(entry.row)) ?? "Saved row"));
   }
   for (const entry of entries.values()) {
     const seen = new Set([entry.rowId]);
@@ -172,6 +198,18 @@ export function projectZ44(document) {
   return { sections, counts, count };
 }
 
+// Filter a section's validated preorder, keeping the folded note itself.
+// Use true outline depth, not the capped visual indentation.
+export function visibleZ44Entries(entries, foldedNotes) {
+  let hiddenBelow = null;
+  return entries.filter(entry => {
+    if (hiddenBelow !== null && entry.depth > hiddenBelow) return false;
+    hiddenBelow = entry.kind === "note" && entry.hasChildren && foldedNotes?.has(entry.rowId)
+      ? entry.depth : null;
+    return true;
+  });
+}
+
 // r36 stBreak; VERA's saved Research items, which r36 does not draw, follow it.
 export function stashBreakdown(projection) {
   const { counts: c } = projection;
@@ -189,5 +227,6 @@ export function stashName(entry, max = 60) {
   const cut = value => value.length > max ? value.slice(0, max - 1).trimEnd() + "…" : value;
   if (entry.kind === "note") return cut(String(entry.row?.text ?? "").replace(/\s+/gu, " ").trim() || "Blank note");
   if (entry.kind === "clip") return "Clip · " + clipPresentation(entry.row).title;
+  if (entry.kind === "row") return rowName(entry, max);
   return entry.label;
 }

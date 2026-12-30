@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { resolveUnattachedDrop } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { mountCardDrag, crossedThreshold, insertionBefore } from "../../packages/project-service-host/browser/next/z53-card-drag.js";
 
 const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
@@ -153,4 +154,76 @@ test("a drag straight after typing holds the redraw and drops against the writer
   queued.forEach(task => task());
   assert.equal(released, 1);
   f.mounted.dispose();
+});
+
+function libraryFixture(selection = null) {
+  const document = new Events(), view = new Events(), body = new Node("body"), frame = new Node();
+  view.setTimeout = () => 1; view.clearTimeout = () => {};
+  Object.assign(document, { body, defaultView: view, createElement: tag => new Node(tag),
+    getSelection: () => selection, elementFromPoint: () => document.hit });
+  frame.ownerDocument = document; body.append(frame);
+  const root = new Node("div", { id: "z20-script" }); frame.append(root);
+  const band = new Node("div", { "data-rowband": "row" }, box(0, 0, 300, 160));
+  const right = new Node("div", { "data-rowid": "row" }, box(160, 0, 140, 160));
+  const prose = new Node("div", { "data-prose": "row" }, box(0, 20, 150, 40));
+  const word = new Node("span", {}, box(20, 20, 40, 20));
+  prose.textContent = "alpha";
+  word.textContent = "alpha";
+  root.append(band); band.append(prose); prose.append(word); band.append(right);
+  const item = { projectId: "aaaaaaaa-bbbb-4ccc-8ddd-000000000001",
+    clipId: "aaaaaaaa-bbbb-4ccc-8ddd-000000000002", clipVersion: 3 };
+  const card = new Node("div", { "data-z41-card": item.clipId, "data-z41-project": item.projectId,
+    "data-z41-version": item.clipVersion, "data-z53-library": "" }, box(400, 20, 140, 100));
+  frame.append(card);
+  const doc = { id: "document", projectId: "project", activeDraft: { blocks: [
+    { id: "row", type: "narration", state: "active", version: 4, text: "alpha",
+      tokens: [{ id: "token", startOffset: 0, endOffset: 5 }],
+      primaryVisualSequence: { id: "sequence", version: 7, slots: [] } },
+  ] } };
+  const catalog = { status: "available", projectId: item.projectId, cards: [item] };
+  const intents = [], edits = { writable: true, drag(intent) { intents.push(intent); } };
+  const mounted = mountCardDrag(frame, { head: { document: doc }, libraryFootage: catalog }, edits);
+  const start = () => document.fire("pointerdown", { target: card, clientX: 450, clientY: 60 });
+  const move = (hit, x, y) => {
+    document.hit = hit;
+    document.fire("pointermove", { target: card, clientX: x, clientY: y });
+  };
+  const end = (x, y) => document.fire("pointerup", { target: card, clientX: x, clientY: y });
+  return { doc, catalog, item, card, right, word, intents, mounted, start, move, end,
+    decorations: () => body.children.filter(node => node !== frame) };
+}
+
+test("Library card dropped on narrated row body queues one exact unattached placement", () => {
+  const f = libraryFixture();
+  f.start(); f.move(f.right, 200, 60);
+  assert.equal(f.intents.length, 0);
+  assert.equal(f.decorations().filter(node => node.hasAttribute("data-z53-line")).length, 1);
+  assert.equal(f.decorations().filter(node => node.hasAttribute("data-z53-words")).length, 0);
+  f.end(200, 60); f.end(200, 60);
+  assert.equal(f.intents.length, 1);
+  const [intent] = f.intents;
+  assert.deepEqual(intent, { kind: "library-unattached",
+    source: { timelineProjectId: "project", documentId: "document", ...f.item },
+    target: { projectId: "project", documentId: "document", rowId: "row", type: "narration",
+      rowVersion: 4, sequenceId: "sequence", sequenceVersion: 7 }, beforePayloadId: null });
+  assert.deepEqual(resolveUnattachedDrop(f.doc, intent.target), {
+    kind: "unattached", rowId: "row", expectedRowVersion: 4, expectedSequenceVersion: 7 });
+  assert.deepEqual(f.catalog.cards, [f.item]);
+  assert.equal(f.decorations().length, 0);
+  assert.equal(f.card.hasAttribute("data-z53-source"), false);
+  f.mounted.dispose();
+});
+
+test("Library drop directly onto one word without a selection never guesses an attachment", () => {
+  for (const selection of [null, { isCollapsed: true, rangeCount: 1 }]) {
+    const f = libraryFixture(selection);
+    f.start(); f.move(f.word, 40, 30);
+    assert.equal(f.decorations().filter(node => node.hasAttribute("data-z53-ghost")).length, 1);
+    assert.equal(f.decorations().filter(node => node.hasAttribute("data-z53-words") || node.hasAttribute("data-z53-line")).length, 0);
+    f.end(40, 30);
+    assert.deepEqual(f.intents, []);
+    assert.equal(f.decorations().length, 0);
+    assert.equal(f.card.hasAttribute("data-z53-source"), false);
+    f.mounted.dispose();
+  }
 });

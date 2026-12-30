@@ -23,17 +23,46 @@ from itertools import pairwise
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import Any, TypeGuard, cast
+from typing import Any, TypedDict, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
+from .music_input import SOUND_LANES, highest_sound_lane
+from .ordinary_pdf_package import (
+    NATIVE_REFUSAL,
+    PICTURES_KIND,
+    PdfPackageError,
+    check_pdf_events,
+    fill_paths,
+    is_pdf_event,
+    pdf_files,
+    pictures_bytes,
+    pictures_path,
+    shows_pdf_pictures,
+)
 from .presenter_still_crop import crop_transform, valid_crop
+from .production_notes import STAMP_KEY, is_note_event
 from .quote_template_registry import (
     QuoteRegistryError,
     QuoteTemplateRegistry,
     ev24_profile,
     local_quote_template_registry,
 )
+from .resolve_studio_versions import (
+    BAR_REMOVAL_IDENTITIES,
+    BUILD_IDENTITIES,
+    CROSS_DISSOLVE_IDENTITIES,
+    EDGE_WIPE_IDENTITIES,
+    EXPANDED_STILL_OTIO_IDENTITIES,
+    IMAGE_MOTION_IDENTITIES,
+    OPENING_FADE_IDENTITIES,
+    RESTRICTED_TRANSITION_IDENTITIES,
+    ROW_AUDIO_IDENTITIES,
+    SOURCE_AUDIO_IDENTITIES,
+    STILL_WITH_MUSIC_IDENTITIES,
+    unsupported_resolve_message,
+)
 from .row_timeline_map import make_row_timeline_map, observe_item_details
+from .studio_graphics_runtime import BadgeBuildCopy
 from .studio_spike import _project_settings, _still_source_frame_duration
 from .transition_delivery_v2 import (
     TransitionRefusal,
@@ -45,9 +74,6 @@ from .transition_delivery_v2 import (
     verify_edge_wipe_otio,
 )
 from .workflow_delivery import (
-    SUPPORTED_IDENTITIES,
-)
-from .workflow_delivery import (
     PublicResolveAdapter as AcceptedDeliveryAdapter,
 )
 from .workflow_package import SOURCE_PINS
@@ -56,10 +82,6 @@ ATTESTATION_SCHEMA_V2 = "vera-injected-delivery-attestation/v2"
 VIEW_SCHEMA_V2 = "resolve-native-view/v2"
 RECEIPT_SCHEMA_V2 = "v2-package-verification/v1"
 DELIVERY_VERSION = "2"
-SUPPORTED_V2_IDENTITIES = SUPPORTED_IDENTITIES | {("21.2.0", "6")}
-# Qualified native/simple Cross Dissolve builds (#292, #590, #769).
-NATIVE_CROSS_DISSOLVE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
-NATIVE_OPENING_FADE_IDENTITIES = frozenset({("21.1.1", "10"), ("21.2.0", "6")})
 BUILD_FILE_NAMES = (
     "timeline-manifest.json",
     "build-report.json",
@@ -117,7 +139,36 @@ _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 _TARGET_SUFFIX = re.compile(r"[0-9a-f]{12}\Z")
 _SUPPORTED_INTEGER_RATES = {(24, 1), (25, 1), (30, 1)}
 _QUALIFIED_FRACTIONAL_RATE = (24000, 1001)
-_SUPPORTED_PACKAGE_RATES = {*_SUPPORTED_INTEGER_RATES, _QUALIFIED_FRACTIONAL_RATE}
+_UNVERIFIED_2997_RATE = (30000, 1001)
+_SUPPORTED_PACKAGE_RATES = {
+    *_SUPPORTED_INTEGER_RATES,
+    _QUALIFIED_FRACTIONAL_RATE,
+    _UNVERIFIED_2997_RATE,
+}
+_UNVERIFIED_2997_REFUSAL = (
+    "Native 29.97 fps builds have not been checked in Resolve. "
+    "Use --allow-unverified-2997 with --existing-project only for the Resolve check."
+)
+# #574/#576 measured 24 fps A5 music (with moving picture). #658 measured A5
+# music beside a matched, prepared still at the other rates on Studio 21.2.0
+# build 6; other music/picture combinations at those rates stay refused.
+_NATIVE_STILL_MUSIC_RATES = frozenset({(24000, 1001), (25, 1), (30, 1)})
+_NATIVE_MUSIC_RATES = frozenset({(24, 1), *_NATIVE_STILL_MUSIC_RATES})
+# A sound plays on its role's lane, or on another free one when it overlaps (#1194).
+# #646 admits A6-A8 and every non-music sound only at exact 24 fps, in a new
+# project, on Studio 21.2.0 build 6; music on A5 keeps its own profiles.
+_SOUND_KINDS = frozenset({"music", "row_audio"})
+_ROW_AUDIO_RATE_REFUSAL = (
+    "sounds that need audio tracks A6 to A8 can be built only at 24 fps"
+)
+_ROW_AUDIO_PROJECT_REFUSAL = (
+    "sounds that need audio tracks A6 to A8 can be built only into a new project"
+)
+_ROW_AUDIO_BUILD_REFUSAL = (
+    "sounds that need audio tracks A6 to A8 need Resolve Studio 21.2.0 build 6"
+)
+# Read the reopened timeline's rate for these routes as well as the project's.
+_REOPENED_RATE_CHECKED = frozenset({"23.976", "25", "29.97", "30", "25.000", "30.000"})
 _MARKER_COLORS = {
     "BLUE": "Blue",
     "CYAN": "Cyan",
@@ -143,6 +194,8 @@ class VerifiedPackageV2:
     prepared_motion_sources: frozenset[str] = frozenset()
     quote_project_id: str = ""
     quote_bindings: list[dict[str, Any]] = field(default_factory=list)
+    lower_third_badge_hashes: dict[str, str] = field(default_factory=dict)
+    lower_third_badges: dict[str, BadgeBuildCopy] = field(default_factory=dict)
 
 
 def _digest(payload: bytes) -> str:
@@ -458,8 +511,19 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     return value, root
 
 
-def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackageV2:
-    """Load a closed v2 handoff after independently rehashing all package bytes."""
+SPOTLIGHT_REFUSAL = "a page's timed highlights await the #169 check in Resolve"
+PAGE_REFUSAL = "a clip inside its YouTube page awaits the #165 check in Resolve"
+
+
+def load_verified_package_v2(
+    path: Path, expected_sha256: str, *, allow_missing_media: bool = False
+) -> VerifiedPackageV2:
+    """Load a closed v2 handoff after independently rehashing all package bytes.
+
+    Reporting an edit never reads media bytes, so it may pass
+    ``allow_missing_media`` to tolerate attested files absent from ``Media/``.
+    Changed, extra or other missing files are always refused.
+    """
     attestation_path = Path(path)
     attestation, root = _load_attestation(attestation_path, expected_sha256)
     build_id = cast(str, attestation["buildId"])
@@ -477,9 +541,19 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
         _raw_hash(digest, "attested package file hash")
 
     inventory = _inventory(root)
-    if attestation["packageFiles"] != inventory:
+    attested = attestation["packageFiles"]
+    expected_inventory = attested
+    if allow_missing_media and isinstance(attested, list):
+        present = {entry["path"] for entry in inventory}
+        expected_inventory = [
+            entry
+            for entry in attested
+            if entry["path"] in present or not entry["path"].startswith("Media/")
+        ]
+    if expected_inventory != inventory:
         raise WorkflowV2Error("package inventory changed after verification")
-    inventory_by_path = {entry["path"]: entry for entry in inventory}
+    # A missing file keeps its attested hash, which the receipt must also match.
+    inventory_by_path = {entry["path"]: entry for entry in attested}
     receipt_rel = f"{build_relative}/package-verification.json"
     for filename in expected_file_map:
         relative = f"{build_relative}/{filename}"
@@ -495,6 +569,20 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
     )
     view = _read_package_json(root, f"{build_relative}/delivery-view.json")
     receipt = _read_package_json(root, receipt_rel)
+    # Every reader comes through here, and each would show the clip without its page.
+    if any("youtubePageComposite" in event for event in manifest["events"]):
+        raise WorkflowV2Error(PAGE_REFUSAL)
+    if any("pageSpotlight" in event for event in manifest["events"]):
+        raise WorkflowV2Error(SPOTLIGHT_REFUSAL)
+    if any("articleFrameComposite" in event for event in manifest["events"]):
+        raise WorkflowV2Error(
+            "Article frame sequences await exact-clock native qualification"
+        )
+    if any(
+        isinstance(event.get("music"), Mapping) and "levelPoints" in event["music"]
+        for event in manifest["events"]
+    ):
+        raise WorkflowV2Error("Resolve delivery does not yet support audio ducking.")
     bars_enabled = (
         isinstance(dependencies.get("authoringDefaults"), Mapping)
         and dependencies["authoringDefaults"].get("hideEncodedBars") is True
@@ -508,7 +596,11 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
         if bars_enabled
         else None
     )
-    _closed(receipt, RECEIPT_KEYS, "package receipt")
+    _closed(
+        receipt,
+        RECEIPT_KEYS | (receipt.keys() & {"lowerThirdBadgeHashes"}),
+        "package receipt",
+    )
     if (
         manifest.get("schemaVersion") != "timeline-manifest/v2"
         or report.get("schemaVersion") != "build-report/v2"
@@ -553,8 +645,19 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
         raise WorkflowV2Error(
             "delivery view does not preserve manifest settings and topology"
         )
+    try:
+        check_pdf_events(manifest, dependencies)
+    except (PdfPackageError, KeyError, TypeError) as error:
+        raise WorkflowV2Error(f"ordinary PDF pictures refused: {error}") from error
     _validate_view(view, manifest, root, inventory_by_path, bar_evidence)
     _validate_receipt(receipt, manifest, view, inventory_by_path, receipt_rel)
+    badge_hashes = receipt.get("lowerThirdBadgeHashes", {})
+    try:
+        badges = lower_third_native.verify_packaged_badges(
+            root / build_relative, manifest["events"], badge_hashes
+        )
+    except lower_third_native.StudioGraphicError as error:
+        raise WorkflowV2Error(str(error)) from error
 
     outer_counts = attestation["verification"]
     expected_outer = {
@@ -599,6 +702,8 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
         prepared_motion_sources,
         document.get("projectId", ""),
         dependencies.get("quoteBoxTemplateBindings", []),
+        badge_hashes,
+        badges,
     )
 
 
@@ -719,6 +824,15 @@ def _validate_view(
     manifest_events_value = manifest.get("events")
     manifest_sources_value = manifest.get("sources")
     tracks_value = view.get("tracks")
+    # An attested source must not silently become a bare still or an ordinary
+    # PDF sequence. No article image-sequence native route is qualified yet.
+    if isinstance(manifest_events_value, list) and any(
+        isinstance(event, Mapping) and "articleFrameComposite" in event
+        for event in manifest_events_value
+    ):
+        raise WorkflowV2Error(
+            "Article frame sequences await exact-clock native qualification"
+        )
     if not all(
         isinstance(value, list)
         for value in (
@@ -743,6 +857,7 @@ def _validate_view(
                 "quote_box",
                 "lower_third",
                 "still_credit",
+                "wall_of_text",
             }:
                 event_id = event.get("eventId")
                 if isinstance(event_id, str):
@@ -759,6 +874,11 @@ def _validate_view(
         ):
             renamed_still_source_ids.add(cast(str, provenance["sourceId"]))
 
+    pdf_events = {
+        event.get("eventId"): event
+        for event in cast(list[Any], manifest_events_value)
+        if isinstance(event, Mapping) and is_pdf_event(event)
+    }
     source_by_id: dict[str, Mapping[str, Any]] = {}
     for source_value in cast(list[Any], sources_value):
         source = _closed(
@@ -768,6 +888,10 @@ def _validate_view(
         if not isinstance(source_id, str) or not source_id or source_id in source_by_id:
             raise WorkflowV2Error("delivery source identities are invalid or repeated")
         kind = source["kind"]
+        if source_id in pdf_events:
+            _validate_pdf_source(source, pdf_events[source_id], inventory_by_path)
+            source_by_id[source_id] = source
+            continue
         if kind not in {"video", "audio", "still"}:
             raise WorkflowV2Error("delivery source kind is unsupported")
         relative = _safe_relative(source["path"], "delivery source path")
@@ -775,7 +899,7 @@ def _validate_view(
         expected_area = "Narration" if kind == "audio" else "Resolved"
         source_basename = PurePosixPath(parts[2]).name if len(parts) == 3 else ""
         # Preserve the attested legacy names. Newly derived stills with motion
-        # or a solid background use an alphabet-only UUID stem, since Resolve
+        # or a baked background use an alphabet-only UUID stem, since Resolve
         # treats ANY decimal run in a PNG filename as a numbered sequence.
         safe_name = source_basename.startswith(source_id + ".") or (
             (
@@ -1046,15 +1170,12 @@ def _validate_view(
             )
             pinned = frozen.get("source") if isinstance(frozen, Mapping) else None
             role = original.get("trackRole")
-            admitted = (
-                {"music": 5}
-                if event_kind == "music"
-                else {"ambience": 6, "effects": 7, "dialogue": 8}
-            )
             if (
                 track_kind != "audio"
-                or role not in admitted
-                or track.get("index") != admitted[role]
+                or role not in SOUND_LANES
+                or (role == "music") is not (event_kind == "music")
+                or track.get("index") not in SOUND_LANES.values()
+                or track_id != original.get("trackId")
                 or delivery_source.get("kind") != "audio"
                 or picture is not None
                 or not isinstance(music, Mapping)
@@ -1068,9 +1189,7 @@ def _validate_view(
                 or original["provenance"].get("sourceId") != source_id
             ):
                 raise WorkflowV2Error(
-                    "music must be bound exclusively to signed audio A5"
-                    if event_kind == "music"
-                    else "row audio must be bound exclusively to its signed role lane"
+                    "a sound must be bound exclusively to signed audio A5-A8"
                 )
         elif event_kind == "source_audio":
             if "musicTreatment" in event:
@@ -1117,15 +1236,18 @@ def _validate_view(
                         raise WorkflowV2Error(
                             "placeholder bytes differ from the authored reference"
                         )
-            elif event_kind == "still_credit":
+            elif event_kind in {"still_credit", "wall_of_text"}:
+                field = "wallOfText" if event_kind == "wall_of_text" else "stillCredit"
                 if (
                     source_id != event_id
                     or delivery_source.get("kind") != "still"
-                    or not isinstance(original.get("stillCredit"), Mapping)
+                    or not isinstance(original.get(field), Mapping)
                     or not isinstance(provenance, Mapping)
                     or provenance.get("sourceId") is not None
                 ):
-                    raise WorkflowV2Error("still credit identity or values are invalid")
+                    raise WorkflowV2Error(
+                        "generated still carrier identity or values are invalid"
+                    )
             elif event_kind in {"quote_box", "lower_third"}:
                 field = "quoteBox" if event_kind == "quote_box" else "lowerThird"
                 title = original.get(field)
@@ -1139,6 +1261,14 @@ def _validate_view(
                     raise WorkflowV2Error(
                         f"{event_kind} identity or values are invalid"
                     )
+            elif is_pdf_event(original):
+                if source_id != event_id or _frame_range(
+                    event["sourceRange"], "PDF source range"
+                ) != (
+                    0,
+                    record_duration,
+                ):
+                    raise WorkflowV2Error("PDF pictures do not cover their own event")
             elif provenance_source is not None:
                 if (
                     source_id != provenance_source
@@ -1196,10 +1326,10 @@ def _validate_view(
                     raise WorkflowV2Error(
                         "source audio range differs from safe timeline counters"
                     )
-            elif event_kind == "still_credit":
+            elif event_kind in {"still_credit", "wall_of_text"}:
                 if source_start != 0 or source_duration != record_duration:
                     raise WorkflowV2Error(
-                        "still credit hold differs from its record duration"
+                        "generated still carrier hold differs from its record duration"
                     )
             elif isinstance(picture, Mapping) and picture.get("kind") == "still_frame":
                 if source_duration != record_duration:
@@ -1217,6 +1347,7 @@ def _validate_view(
             "quote_box",
             "lower_third",
             "still_credit",
+            "wall_of_text",
             "music",
             "row_audio",
         }:
@@ -1287,12 +1418,47 @@ def _validate_view(
     _validate_composition(manifest, view, track_by_id)
 
 
+def _validate_pdf_source(
+    source: Mapping[str, Any],
+    event: Mapping[str, Any],
+    inventory_by_path: Mapping[str, Mapping[str, Any]],
+) -> None:
+    """The picture list is this event's own, and every file it names is attested."""
+
+    def attested(path: str) -> str:
+        item = inventory_by_path.get(path)
+        if item is None:
+            raise WorkflowV2Error("a PDF picture or mask is missing from the package")
+        return "sha256:" + cast(str, item["sha256"])
+
+    try:
+        files = pdf_files(event)
+        fills = [attested(path) for path in fill_paths(event)]
+        path = pictures_path(event)
+        listed = pictures_bytes(event, fills[0] if fills else "")
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise WorkflowV2Error("PDF event pictures are malformed") from error
+    content_hash = "sha256:" + _digest(listed)
+    if (
+        source["kind"] != PICTURES_KIND
+        or source["path"] != path
+        or source["contentHash"] != content_hash
+        or attested(path) != content_hash
+        or len(set(fills)) > 1
+        or any(attested(relative) != digest for digest, relative in files.values())
+    ):
+        raise WorkflowV2Error("PDF event pictures differ from its frozen delivery")
+
+
 def _picture_supported(event_kind: object, picture: object, source_kind: str) -> bool:
+    if source_kind == PICTURES_KIND:
+        return event_kind in {"primary_visual", "overlay_visual"}
     if picture is None:
         return event_kind != "placeholder" and (
             source_kind in {"video", "audio"}
             or (
-                event_kind in {"quote_box", "lower_third", "still_credit"}
+                event_kind
+                in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
                 and source_kind == "still"
             )
         )
@@ -1333,6 +1499,8 @@ def _native_treatment_supported(
     event: Mapping[str, Any], source: Mapping[str, Any]
 ) -> bool:
     """Whether the current Resolve writer can realize this treatment."""
+    if source.get("kind") == PICTURES_KIND:
+        return False
     picture = event.get("pictureTreatment")
     if not isinstance(picture, Mapping):
         return True
@@ -1366,7 +1534,7 @@ def _native_treatment_supported(
 def _requires_native_otio(view: Mapping[str, Any]) -> bool:
     # Quote graphics can use direct placement when picture and audio allow it.
     return any(
-        event.get("kind") == "music"
+        event.get("kind") in _SOUND_KINDS
         or (
             isinstance(event.get("pictureTreatment"), Mapping)
             and "imageMotion" in event["pictureTreatment"]
@@ -1451,24 +1619,14 @@ def _native_source_audio_profile_qualified(
 
 
 def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Derive required empty OTIO lanes for sparse V4/A5 native imports."""
+    """Derive required empty OTIO lanes for sparse V4/A5-A8 native imports."""
     tracks = [dict(track) for track in view["tracks"]]
     ids = {track["id"] for track in tracks}
     kinds = {event.get("kind") for event in view["events"]}
+    highest_sound = highest_sound_lane(view)
     for event_kind, kind, prefix, target in (
-        ("music", "audio", "A", 5),
-        (
-            "row_audio",
-            "audio",
-            "A",
-            8
-            if any(
-                event.get("kind") == "row_audio"
-                and event.get("v2Event", {}).get("trackRole") == "dialogue"
-                for event in view["events"]
-            )
-            else 7,
-        ),
+        ("music", "audio", "A", max(5, highest_sound)),
+        ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
         (
@@ -1565,6 +1723,12 @@ def _otio_start(value: object, label: str) -> int:
     return round(number)
 
 
+def _refuse_pdf_pictures(view: Mapping[str, Any]) -> None:
+    """One PDF shot is several clips. No native route has measured that yet."""
+    if shows_pdf_pictures(view):
+        raise WorkflowV2Error(NATIVE_REFUSAL)
+
+
 def _verify_native_otio_plan(package: VerifiedPackageV2) -> Path:
     """Reject surprising tracks, effects, sources or gaps before touching Resolve.
 
@@ -1573,6 +1737,7 @@ def _verify_native_otio_plan(package: VerifiedPackageV2) -> Path:
     or substituted timeline. A failed import is not retried with Append.
     """
     manifest, view, root = package.manifest, package.view, package.root
+    _refuse_pdf_pictures(view)
     path = _package_path(
         root, f"Builds/{manifest['buildId']}/timeline.otio", "native OTIO"
     )
@@ -1738,7 +1903,7 @@ def _verify_native_otio_plan(package: VerifiedPackageV2) -> Path:
             raise WorkflowV2Error("native OTIO missing end gap or event")
     if seen_tracks != set(expected_tracks) or seen_events != set(expected_events):
         raise WorkflowV2Error("native OTIO has missing tracks or events")
-    if any(event["kind"] == "music" for event in view["events"]):
+    if any(event["kind"] in _SOUND_KINDS for event in view["events"]):
         kind_order = {"video": 0, "audio": 1, "subtitle": 2}
         expected_order = [
             track["id"]
@@ -1748,7 +1913,7 @@ def _verify_native_otio_plan(package: VerifiedPackageV2) -> Path:
             )
         ]
         if observed_track_order != expected_order:
-            raise WorkflowV2Error("native OTIO A5 track order differs")
+            raise WorkflowV2Error("native OTIO sound track order differs")
     markers = tracks.get("markers")
     if not isinstance(markers, list) or len(markers) != len(view["markers"]):
         raise WorkflowV2Error("native OTIO marker inventory differs")
@@ -2077,20 +2242,6 @@ def _native_rate_supported(
     )
 
 
-def _native_settings(
-    timeline: Mapping[str, Any],
-    *,
-    preflight: bool,
-    allow_fractional_native: bool = False,
-) -> dict[str, str]:
-    settings = _project_settings(timeline)
-    if preflight and not _native_rate_supported(
-        timeline, allow_fractional_native=allow_fractional_native
-    ):
-        settings.pop("timelineFrameRate", None)
-    return settings
-
-
 def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
@@ -2102,8 +2253,15 @@ def _stamp(event: Mapping[str, Any]) -> str:
 
 
 def _marker_stamp(marker: Mapping[str, Any]) -> str:
-    digest = _digest(_canonical_json(marker["provenance"]).encode("utf-8"))
-    return _canonical_json({"v2EventId": marker["id"], "v2EventSha256": digest})
+    event = marker["provenance"]
+    stamp = {
+        "v2EventId": marker["id"],
+        "v2EventSha256": _digest(_canonical_json(event).encode("utf-8")),
+    }
+    # Only a production note says what it is, so an update can find it by itself.
+    return _canonical_json(
+        {**stamp, STAMP_KEY: True} if is_note_event(event) else stamp
+    )
 
 
 def _current_readback_target(
@@ -2202,6 +2360,7 @@ def observe_current_timeline_v2(
     VERA event stamp, not time order or media name (both can be ambiguous).
     This is a structural check; it is not the full build-time media verifier.
     """
+    _refuse_pdf_pictures(view)
     manager, timeline, actual_project_uid, actual_timeline_uid = (
         _current_readback_target(
             resolve,
@@ -2465,6 +2624,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             tuple[str | None, str], quote_box_native.InstalledQuoteTemplate
         ] = {}
         self.lower_third_setting_path: Path | None = None
+        self.lower_third_badge_hashes: Mapping[str, str] = {}
+        self.lower_third_badges: Mapping[str, BadgeBuildCopy] = {}
         self.expected_fades: dict[str, dict[str, int]] = {}
         self.expected_source_ranges: dict[str, tuple[int, int]] = {}
         self.timeline_marker_stamps: dict[int, str] = {}
@@ -2655,7 +2816,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self._bind_imported_media(view)
         self._check_imported_items(view)
         for event in view["events"]:
-            if event["kind"] == "music":
+            if event["kind"] in _SOUND_KINDS:
                 self._configure_native_music(event)
             elif event["kind"] in {"quote_box", "lower_third"}:
                 track = next(
@@ -2723,9 +2884,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     "DynamicZoomEnabled": motion.get("mode") == "native_dynamic_zoom",
                     "Scaling": _native_otio_scaling(framing),
                 }
-            elif event["kind"] == "music":
+            elif event["kind"] in _SOUND_KINDS:
                 # _configure_native_music wrote and read back these exact
-                # values on the independently checked A5 item above.
+                # values on the independently checked A5-A8 item above.
                 if event_id not in self.expected_properties:
                     raise WorkflowV2Error("native music was not configured")
             else:
@@ -2761,12 +2922,20 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 "EV24 Lower Third is missing its verified setting or values"
             )
         try:
-            if configure:
-                lower_third_native.configure_lower_third(item, setting, snapshot)
-            else:
-                lower_third_native.verify_lower_third(
-                    item, setting, lower_third_native.lower_third_controls(snapshot)
-                )
+            asset_id = snapshot["values"]["badgeOverrideAssetId"]
+            digest = self.lower_third_badge_hashes.get(asset_id)
+            native = (
+                lower_third_native.configure_lower_third
+                if configure
+                else lower_third_native.verify_lower_third
+            )
+            native(
+                item,
+                setting,
+                snapshot,
+                badge=self.lower_third_badges.get(asset_id),
+                badge_pin=(asset_id, digest) if digest is not None else None,
+            )
         except lower_third_native.StudioGraphicError as error:
             raise WorkflowV2Error(str(error)) from error
 
@@ -2920,7 +3089,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         )
 
     def _configure_native_music(self, event: Mapping[str, Any]) -> None:
-        """Set exactly the signed A5 occurrence; never infer it from a clip name."""
+        """Set exactly the signed A5-A8 occurrence; never infer it from a name."""
         self.assert_current_target()
         track = next(
             (track for track in self._v2_tracks if track["id"] == event["trackId"]),
@@ -2930,19 +3099,28 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         source = self._v2_sources.get(source_id)
         record, source_range = event["recordRange"], event["sourceRange"]
         treatment = event.get("musicTreatment")
+        # The signed track's index, never its name, is the only lane this may touch.
+        role = (
+            "music"
+            if event["kind"] == "music"
+            else event.get("v2Event", {}).get("trackRole")
+        )
+        lane = 0 if track is None else cast(int, track["index"])
         if (
-            event["kind"] != "music"
+            event["kind"] not in _SOUND_KINDS
+            or (event["kind"] == "row_audio" and role == "music")
+            or role not in SOUND_LANES
             or track is None
             or track["kind"] != "audio"
-            or track["index"] != 5
+            or lane not in SOUND_LANES.values()
             or source is None
             or source["kind"] != "audio"
             or not isinstance(treatment, Mapping)
             or event["gainDb"] != treatment.get("gainDb")
             or not isinstance(source_range, Mapping)
         ):
-            raise WorkflowV2Error("native music A5 binding is invalid")
-        items = self.timeline.GetItemListInTrack("audio", 5)
+            raise WorkflowV2Error("native music lane binding is invalid")
+        items = self.timeline.GetItemListInTrack("audio", lane)
         if not isinstance(items, (list, tuple)):
             raise WorkflowV2Error("native music track is unreadable")
         matching = [
@@ -2955,20 +3133,21 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             == self.media_id_by_source.get(source_id)
         ]
         if len(matching) != 1:
-            raise WorkflowV2Error("native music has no unique source-bound A5 item")
+            raise WorkflowV2Error(
+                f"native music has no unique source-bound A{lane} item"
+            )
         item = matching[0]
+        if not _music_record_matches(item, record):
+            raise WorkflowV2Error("native music sits between frames before writes")
         start = source_range["startFrame"]
         end = start + source_range["durationFrames"] - 1
-        actual_start = item.GetSourceStartFrame()
-        actual_end = item.GetSourceEndFrame()
-        if actual_start != start or (
-            actual_end != end
-            and (
-                actual_end != end + 1
-                or not _music_exclusive_end_matches(
-                    item, _frame_rate(self._v2_timeline), start, end + 1, actual_end
-                )
-            )
+        if _music_source_discrepancies(
+            item,
+            _frame_rate(self._v2_timeline),
+            start,
+            end,
+            item.GetSourceStartFrame(),
+            item.GetSourceEndFrame(),
         ):
             raise WorkflowV2Error("native music source trim differs before writes")
         properties = {"AudioVolumeEnabled": True, "AudioVolume": treatment["gainDb"]}
@@ -2978,10 +3157,10 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         }
         self.assert_current_target()
         if item.SetProperties(properties) is not True:
-            raise WorkflowV2Error("Resolve rejected signed music gain on A5")
+            raise WorkflowV2Error(f"Resolve rejected signed music gain on A{lane}")
         self.assert_current_target()
         if item.SetFades(fades) is not True:
-            raise WorkflowV2Error("Resolve rejected signed music fades on A5")
+            raise WorkflowV2Error(f"Resolve rejected signed music fades on A{lane}")
         actual_properties = item.GetProperties()
         actual_fades = item.GetFades()
         if (
@@ -3000,7 +3179,12 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_properties[event_id] = properties
         self.expected_fades[event_id] = fades
 
-    def place_event(self, event: Mapping[str, Any]) -> None:
+    def place_event(
+        self,
+        event: Mapping[str, Any],
+        *,
+        before_append: Callable[[], None] | None = None,
+    ) -> None:
         self.assert_current_target()
         source_id = cast(str, event["sourceId"])
         media = self.media_by_source.get(source_id)
@@ -3082,6 +3266,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     "recordFrame": record_range["startFrame"],
                 }
             ]
+            if before_append is not None:
+                before_append()
             placed = self.pool.AppendToTimeline(infos)
         finally:
             if marked and not media.ClearMarkInOut("video"):
@@ -3261,7 +3447,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     discrepancies.append("project-settings")
                     break
             expected_rate = self.expected_settings.get("timelineFrameRate")
-            if expected_rate == "23.976" and not _setting_matches(
+            if expected_rate in _REOPENED_RATE_CHECKED and not _setting_matches(
                 "timelineFrameRate",
                 expected_rate,
                 str(self.timeline.GetSetting("timelineFrameRate")),
@@ -3329,6 +3515,10 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         if (
                             item.GetStart(False) != record["startFrame"]
                             or item.GetDuration(False) != record["durationFrames"]
+                            or (
+                                event["kind"] in _SOUND_KINDS
+                                and not _music_record_matches(item, record)
+                            )
                         ):
                             discrepancies.append("event-record-range")
                         source_range = event.get("sourceRange")
@@ -3506,22 +3696,22 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                     if not source_range_matches:
                                         discrepancies.append("event-source-range")
                                 else:
-                                    if actual_start != expected_source_range[0]:
-                                        discrepancies.append("event-source-start")
-                                    music_exclusive_end_matches = (
-                                        event["kind"] == "music"
-                                        and actual_start == expected_source_range[0]
-                                        and _music_exclusive_end_matches(
-                                            item,
-                                            source_clock_rate,
-                                            expected_source_range[0],
-                                            expected_source_range[1] + 1,
-                                            actual_end,
+                                    if event["kind"] in _SOUND_KINDS:
+                                        discrepancies.extend(
+                                            _music_source_discrepancies(
+                                                item,
+                                                source_clock_rate,
+                                                expected_source_range[0],
+                                                expected_source_range[1],
+                                                actual_start,
+                                                actual_end,
+                                            )
                                         )
-                                    )
+                                    elif actual_start != expected_source_range[0]:
+                                        discrepancies.append("event-source-start")
                                     if (
-                                        actual_end != expected_source_range[1]
-                                        and not music_exclusive_end_matches
+                                        event["kind"] not in _SOUND_KINDS
+                                        and actual_end != expected_source_range[1]
                                         and not (
                                             source_clock_rate
                                             == _QUALIFIED_FRACTIONAL_RATE
@@ -3766,6 +3956,37 @@ def _fractional_audio_edges_match(item: Any, frames: int) -> bool:
     return _audio_edges_match(item, Fraction(0), Fraction(frames * 1001, 24_000))
 
 
+def _native_music_rate_qualified(
+    rate: tuple[int, int],
+    view: Mapping[str, Any],
+    prepared_stills: frozenset[str],
+) -> bool:
+    """Admit only the rate/picture pairs a native Studio check measured."""
+    if rate == (24, 1):
+        return True
+    sources = {source["id"]: source for source in view["sources"]}
+    # Every picture must be a prepared still: no video, credit or other graphic.
+    unmeasured_picture = any(
+        kind != "audio"
+        and (kind != "still" or event["sourceId"] not in prepared_stills)
+        for event in cast(list[Mapping[str, Any]], view["events"])
+        if "sourceId" in event
+        for kind in [sources.get(event["sourceId"], {}).get("kind")]
+    )
+    return (
+        rate in _NATIVE_STILL_MUSIC_RATES
+        and bool(prepared_stills)
+        and not unmeasured_picture
+    )
+
+
+def _native_music_build_qualified(
+    rate: tuple[int, int], identity: tuple[object, object]
+) -> bool:
+    """Only the measured Studio build may create music beyond the 24 fps route."""
+    return rate == (24, 1) or identity in STILL_WITH_MUSIC_IDENTITIES
+
+
 def _music_exclusive_end_matches(
     item: Any,
     rate: tuple[int, int] | None,
@@ -3776,26 +3997,99 @@ def _music_exclusive_end_matches(
     # Studio 21.2 reports an exclusive frame at interior source cuts. Accept
     # it only when the independent source times and speed verify the range.
     return (
-        rate == (24, 1)
+        rate in _NATIVE_MUSIC_RATES
         and type(actual_end) is int
         and actual_end == end
-        and _audio_edges_match(item, Fraction(start, 24), Fraction(end, 24))
+        and _audio_edges_match(
+            item,
+            Fraction(start * rate[1], rate[0]),
+            Fraction(end * rate[1], rate[0]),
+        )
     )
 
 
-def _audio_edges_match(item: Any, start: Fraction, end: Fraction) -> bool:
-    for name, expected in (
-        ("GetSourceStartTime", start),
-        ("GetSourceEndTime", end),
-    ):
-        getter = getattr(item, name, None)
-        error = (
-            _source_time_error_samples(getter(), expected) if callable(getter) else None
+def _music_record_matches(item: Any, record: Mapping[str, int]) -> bool:
+    """Check a placed sound's start and length below frame precision.
+
+    Resolve can hold audio between frames, and its default getters round that
+    away: a cue at 200.25 reads 200. The tolerance is far below one 48 kHz
+    sample, which is about 0.0005 frames.
+    """
+    return all(
+        type(value) in (int, float) and abs(value - expected) < 1e-4
+        for value, expected in (
+            (item.GetStart(True), record["startFrame"]),
+            (item.GetDuration(True), record["durationFrames"]),
         )
-        if error is None or abs(error) > 1:
-            return False
+    )
+
+
+def _music_source_discrepancies(
+    item: Any,
+    rate: tuple[int, int] | None,
+    start: int,
+    end: int,
+    actual_start: object,
+    actual_end: object,
+) -> list[str]:
+    """Check a placed cue's source frames against the signed inclusive [start, end].
+
+    24 fps keeps the #574/#576 rule: the inclusive end, or Studio 21.2's exclusive
+    end when the independent source times and speed verify it. At the other
+    measured rates (#658) both end conventions need the exact rational source
+    times (`frames * d / n` seconds) and 100% speed, so a cue read back with the
+    wrong clock cannot pass on frame numbers alone.
+    """
+    found: list[str] = []
+    if type(actual_start) is not int or actual_start != start:
+        found.append("event-source-start")
+    if rate == (24, 1):
+        if actual_end != end and not _music_exclusive_end_matches(
+            item, rate, start, end + 1, actual_end
+        ):
+            found.append("event-source-end")
+        return found
+    if rate not in _NATIVE_MUSIC_RATES:
+        return [*found, "event-source-end"]
+    numerator, denominator = rate
+    if type(actual_end) is not int or actual_end not in (end, end + 1):
+        found.append("event-source-end")
+    if not _audio_time_is_nearest_sample(
+        item, "GetSourceStartTime", Fraction(start * denominator, numerator)
+    ):
+        found.append("event-source-start")
+    if not _audio_time_is_nearest_sample(
+        item, "GetSourceEndTime", Fraction((end + 1) * denominator, numerator)
+    ) or not _audio_speed_matches(item):
+        found.append("event-source-end")
+    return found
+
+
+def _audio_time_matches(item: Any, name: str, expected: Fraction) -> bool:
+    getter = getattr(item, name, None)
+    error = _source_time_error_samples(getter(), expected) if callable(getter) else None
+    return error is not None and abs(error) <= 1
+
+
+def _audio_time_is_nearest_sample(item: Any, name: str, expected: Fraction) -> bool:
+    getter = getattr(item, name, None)
+    error = _source_time_error_samples(getter(), expected) if callable(getter) else None
+    # The reported seconds are a rounded float; the signed edge must be the
+    # nearest 48 kHz sample, so one sample off (|error| >= 0.5) is refused.
+    return error is not None and abs(error) < Fraction(1, 2)
+
+
+def _audio_speed_matches(item: Any) -> bool:
     speed = getattr(item, "GetSpeed", None)
     return callable(speed) and _native_speed_matches(speed(), 100)
+
+
+def _audio_edges_match(item: Any, start: Fraction, end: Fraction) -> bool:
+    return (
+        _audio_time_matches(item, "GetSourceStartTime", start)
+        and _audio_time_matches(item, "GetSourceEndTime", end)
+        and _audio_speed_matches(item)
+    )
 
 
 def _native_speed_matches(speed: object, expected_percent: int) -> bool:
@@ -4285,20 +4579,25 @@ def _require_native_transition_build(
     messages are fixed text, never SDK data.
     """
     applied = [plan for plan in plans if plan.get("disposition") == "apply"]
+    if applied and _frame_rate(timeline) == _UNVERIFIED_2997_RATE:
+        raise WorkflowV2Error("native Cross Dissolve is unqualified at 29.97 fps")
     if (
         any("outgoingEventId" not in plan for plan in applied)
-        and identity not in NATIVE_OPENING_FADE_IDENTITIES
+        and identity not in OPENING_FADE_IDENTITIES
     ):
         raise WorkflowV2Error(
             "Opening fades at frame zero require "
             "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6."
         )
-    if identity not in NATIVE_CROSS_DISSOLVE_IDENTITIES:
+    if (
+        any("outgoingEventId" in plan for plan in applied)
+        and identity not in CROSS_DISSOLVE_IDENTITIES
+    ):
         raise WorkflowV2Error(
             "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
             "or 21.2.0 build 6"
         )
-    if identity != ("21.2.0", "6"):
+    if identity not in RESTRICTED_TRANSITION_IDENTITIES:
         return
     if _frame_rate(timeline) != (24, 1):
         raise WorkflowV2Error(
@@ -4348,13 +4647,21 @@ _FIXED_GUARD_REFUSALS = frozenset(
         "a picture treatment lacks a qualified native mapping",
         "direct native transitions cannot mix with whole-timeline OTIO import",
         "native OTIO mixed plain-still composition is unqualified",
-        "native music requires measured 24 fps Studio qualification",
+        _ROW_AUDIO_RATE_REFUSAL,
+        _ROW_AUDIO_PROJECT_REFUSAL,
+        _ROW_AUDIO_BUILD_REFUSAL,
+        "native music at this frame rate needs measured Studio 21.2 build 6",
+        "native music at this frame rate requires a measured Studio profile",
         "this image motion profile requires the measured Studio 21.2 build",
         "72-frame image motion requires the measured Studio 21.2 build",
         "native OTIO treatment lacks qualification on this Studio build",
-        "unsupported connected Resolve edition or build",
     }
 )
+
+
+class DeliveryTargetKwargs(TypedDict, total=False):
+    assembly_recovery: Mapping[str, Any]
+    expected_project_id: str
 
 
 def run_workflow_delivery_v2(
@@ -4367,10 +4674,13 @@ def run_workflow_delivery_v2(
     external_scripting: str | None = None,
     adapter_factory: Callable[[Any], Any] | None = None,
     allow_fractional_native: bool = False,
+    allow_unverified_2997: bool = False,
     stage_observer: Callable[[str, float, bool], None] | None = None,
     existing_project: str | None = None,
     qualified_route: object | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
+    assembly_recovery: Mapping[str, Any] | None = None,
+    expected_project_id: str | None = None,
 ) -> dict[str, Any]:
     """Preflight/build one new target, optionally in the named open project."""
     result: dict[str, Any] = {
@@ -4400,6 +4710,10 @@ def run_workflow_delivery_v2(
         observed_at = now
 
     try:
+        if assembly_recovery is not None and existing_project is None:
+            raise WorkflowV2Error("assembly recovery requires an existing project")
+        if expected_project_id is not None and existing_project is None:
+            raise WorkflowV2Error("a pinned project ID requires an existing project")
         if action not in {"preflight", "build"}:
             raise WorkflowV2Error("action must be preflight or build")
         if action == "build" and (
@@ -4413,13 +4727,32 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        timeline = cast(Mapping[str, Any], manifest["timeline"])
+        rate = _frame_rate(timeline)
+        is_2997 = rate == _UNVERIFIED_2997_RATE
+        if allow_unverified_2997 is True and not is_2997:
+            result["nativeRateQualified"] = False
+            result["refusal"] = "--allow-unverified-2997 requires a 30000/1001 package."
+            raise WorkflowV2Error(result["refusal"])
         if action == "build" and any(
-            event.get("kind") == "row_audio" for event in view["events"]
+            event["kind"] == "wall_of_text" for event in view["events"]
         ):
             result["refusal"] = (
-                "native row-audio lanes await separate #646 qualification"
+                "Wall of Text needs native Text+ and countdown placement on the Mac."
             )
             raise WorkflowV2Error(result["refusal"])
+        if action == "build" and shows_pdf_pictures(view):
+            result["refusal"] = NATIVE_REFUSAL
+            raise WorkflowV2Error(NATIVE_REFUSAL)
+        has_row_audio = (
+            any(event.get("kind") == "row_audio" for event in view["events"])
+            or highest_sound_lane(view) > SOUND_LANES["music"]
+        )
+        if has_row_audio:
+            if _frame_rate(cast(Mapping[str, Any], manifest["timeline"])) != (24, 1):
+                raise WorkflowV2Error(_ROW_AUDIO_RATE_REFUSAL)
+            if existing_project is not None:
+                raise WorkflowV2Error(_ROW_AUDIO_PROJECT_REFUSAL)
         has_quote_boxes = any(
             event.get("kind") == "quote_box" for event in view["events"]
         )
@@ -4434,10 +4767,16 @@ def run_workflow_delivery_v2(
         lower_third_setting: Path | None = None
         if action == "build" and has_lower_thirds:
             try:
-                lower_third_setting = lower_third_native.verify_installed_lower_third()
+                lower_third_setting = (
+                    package.root
+                    / "Builds"
+                    / attestation["buildId"]
+                    / lower_third_native.SETTING_REL
+                    if package.lower_third_badges
+                    else lower_third_native.verify_installed_lower_third()
+                )
             except lower_third_native.StudioGraphicError as error:
                 raise WorkflowV2Error(str(error)) from error
-        timeline = cast(Mapping[str, Any], manifest["timeline"])
         bar_removal_opt_in = any(
             isinstance(event, Mapping) and "encodedBars" in event
             for event in manifest.get("events", [])
@@ -4457,10 +4796,18 @@ def run_workflow_delivery_v2(
                 "packageVerifiedAt": attestation["verifiedAt"],
                 "nativeRateQualified": _native_rate_supported(
                     timeline, allow_fractional_native=allow_fractional_native
+                )
+                or (
+                    is_2997
+                    and existing_project is not None
+                    and allow_unverified_2997 is True
                 ),
             }
         )
         if not result["nativeRateQualified"] and action == "build":
+            if is_2997:
+                result["refusal"] = _UNVERIFIED_2997_REFUSAL
+                raise WorkflowV2Error(_UNVERIFIED_2997_REFUSAL)
             raise WorkflowV2Error(
                 "fractional-rate native creation awaits separate qualification"
             )
@@ -4485,10 +4832,13 @@ def run_workflow_delivery_v2(
             raise WorkflowV2Error(
                 "native source-audio requires a full 24000/1001 new-project pair"
             )
-        has_music = any(event.get("kind") == "music" for event in view["events"])
-        result["nativeMusicRateQualified"] = not has_music or _frame_rate(timeline) == (
-            24,
-            1,
+        # Every placed sound shares the music gates; A6-A8 have narrower ones too.
+        has_music = any(event.get("kind") in _SOUND_KINDS for event in view["events"])
+        result["nativeMusicRateQualified"] = (
+            not has_music
+            or _native_music_rate_qualified(
+                _frame_rate(timeline), view, package.prepared_motion_sources
+            )
         )
         has_subtitle_tracks = any(
             track.get("kind") == "subtitle" for track in view["tracks"]
@@ -4575,15 +4925,17 @@ def run_workflow_delivery_v2(
             )
         if not result["nativeMusicRateQualified"] and action == "build":
             raise WorkflowV2Error(
-                "native music requires measured 24 fps Studio qualification"
+                "native music at this frame rate requires a measured Studio profile"
             )
         if resolve is None:
             raise WorkflowV2Error("Resolve did not inject an API object")
-        settings = _native_settings(
-            timeline,
-            preflight=(action == "preflight"),
-            allow_fractional_native=allow_fractional_native,
-        )
+        settings = _project_settings(timeline)
+        # The decimal setting is only Resolve's API label. Keep the rational
+        # clock for all timing, and check the open project's label in preflight.
+        if not result["nativeRateQualified"] and not (
+            is_2997 and existing_project is not None
+        ):
+            settings.pop("timelineFrameRate", None)
         factory = adapter_factory or PublicResolveAdapter
         stage = "Resolve connection preflight"
         adapter = factory(resolve)
@@ -4593,17 +4945,24 @@ def run_workflow_delivery_v2(
             if hasattr(connected, "__dataclass_fields__")
             else connected
         )
-        connected_identity = (
-            getattr(connected, "version", None),
-            getattr(connected, "build", None),
-        )
+        edition = getattr(connected, "edition", None)
+        version = getattr(connected, "version", None)
+        build = getattr(connected, "build", None)
+        connected_identity = (version, build)
+        if (
+            edition != "studio"
+            or not getattr(connected, "scripting_available", False)
+            or getattr(connected, "suffix", "")
+            or connected_identity not in BUILD_IDENTITIES
+        ):
+            result["refusal"] = unsupported_resolve_message(
+                edition, version, build, BUILD_IDENTITIES
+            )
+            raise WorkflowV2Error(result["refusal"])
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
-            connected_identity != ("21.2.0", "6")
-            or getattr(connected, "edition", None) != "studio"
-            or not getattr(connected, "scripting_available", False)
-            or getattr(connected, "suffix", "")
+            connected_identity not in EDGE_WIPE_IDENTITIES
             or existing_project is not None
             or external_scripting != "Local"
             or qualified_route is not QUALIFIED_CLI_ROUTE
@@ -4621,18 +4980,11 @@ def run_workflow_delivery_v2(
                     "Build. Change Edge Wipe to Cut to build."
                 )
             raise WorkflowV2Error(result["refusal"])
-        if (
-            getattr(connected, "edition", None) != "studio"
-            or not getattr(connected, "scripting_available", False)
-            or getattr(connected, "suffix", "")
-            or connected_identity not in SUPPORTED_V2_IDENTITIES
-        ):
-            raise WorkflowV2Error("unsupported connected Resolve edition or build")
         bar_removal_runtime_reason: str | None = None
         if has_bar_removal_candidate:
             if native_otio:
                 bar_removal_runtime_reason = "native_otio_route_unproven"
-            elif connected_identity != ("21.2.0", "6"):
+            elif connected_identity not in BAR_REMOVAL_IDENTITIES:
                 bar_removal_runtime_reason = "resolve_build_unproven"
             elif existing_project is not None:
                 result["barRemovalProjectScaling"] = "existing_project_readback"
@@ -4640,15 +4992,33 @@ def run_workflow_delivery_v2(
         result["barRemovalNativeQualified"] = (
             has_bar_removal_candidate and bar_removal_runtime_reason is None
         )
+        if has_row_audio and connected_identity not in ROW_AUDIO_IDENTITIES:
+            raise WorkflowV2Error(_ROW_AUDIO_BUILD_REFUSAL)
+        if (
+            action == "build"
+            and has_music
+            and not _native_music_build_qualified(
+                _frame_rate(timeline), connected_identity
+            )
+        ):
+            raise WorkflowV2Error(
+                "native music at this frame rate needs measured Studio 21.2 build 6"
+            )
         if has_source_audio:
             result["sourceAudioNativeQualified"] = (
-                source_audio_profile_qualified and connected_identity == ("21.2.0", "6")
+                source_audio_profile_qualified
+                and connected_identity in SOURCE_AUDIO_IDENTITIES
             )
             if action == "build" and not result["sourceAudioNativeQualified"]:
                 raise WorkflowV2Error(
                     "native source-audio requires measured Studio 21.2.0 build 6"
                 )
-        if native_otio and not applied_wipes and connected_identity == ("21.1.1", "10"):
+        if (
+            native_otio
+            and not applied_wipes
+            and connected_identity in IMAGE_MOTION_IDENTITIES
+            and connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
+        ):
             if package.prepared_motion_sources or (
                 _frame_rate(timeline) != (24, 1)
                 and any(
@@ -4678,7 +5048,8 @@ def run_workflow_delivery_v2(
                 and "imageMotion" in picture
             ]
             if (
-                connected_identity != ("21.2.0", "6")
+                connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
+                or (stills and connected_identity not in IMAGE_MOTION_IDENTITIES)
                 or (
                     has_music
                     and (
@@ -4721,8 +5092,16 @@ def run_workflow_delivery_v2(
         if existing_project is None:
             adapter.check_project_name_available(attestation["projectName"])
         else:
+            target_kwargs: DeliveryTargetKwargs = {}
+            if expected_project_id is not None:
+                target_kwargs["expected_project_id"] = expected_project_id
+            if assembly_recovery is not None:
+                target_kwargs["assembly_recovery"] = assembly_recovery
             adapter.preflight_existing_project(
-                existing_project, settings, attestation["timelineName"]
+                existing_project,
+                settings,
+                attestation["timelineName"],
+                **target_kwargs,
             )
             result["projectName"] = existing_project
             if has_bar_removal_candidate and bar_removal_runtime_reason is None:
@@ -4750,7 +5129,11 @@ def run_workflow_delivery_v2(
             if has_bar_removal_candidate and bar_removal_runtime_reason is not None:
                 result["barRemovalSkipReason"] = bar_removal_runtime_reason
             if not result["nativeRateQualified"]:
-                result["nativeRateLimitation"] = "24000/1001 is not natively qualified."
+                result["nativeRateLimitation"] = (
+                    _UNVERIFIED_2997_REFUSAL
+                    if is_2997
+                    else "24000/1001 is not natively qualified."
+                )
             return result
 
         native_bound_path: Path | None = None
@@ -4779,6 +5162,11 @@ def run_workflow_delivery_v2(
         }
         cast(Any, adapter).quote_templates = quote_templates
         cast(Any, adapter).lower_third_setting_path = lower_third_setting
+        if lower_third_setting is not None:
+            cast(
+                Any, adapter
+            ).lower_third_badge_hashes = package.lower_third_badge_hashes
+            cast(Any, adapter).lower_third_badges = package.lower_third_badges
         cast(Any, adapter)._v2_transition_plans = transition_plans
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:
@@ -4893,6 +5281,10 @@ def run_workflow_delivery_v2(
             ):
                 raise WorkflowV2Error("native OTIO changed during one-shot import")
         else:
+            if assembly_recovery is not None:
+                mutate(
+                    adapter.recover_failed_assembly, label="recover failed assembly bin"
+                )
             mutate(
                 adapter.create_bin,
                 "VERA Studio Assembly"
@@ -4986,11 +5378,16 @@ def run_workflow_delivery_v2(
                 "existing project has ambiguous timeline identities",
                 "named existing project must be uniquely listed and open",
                 "named existing project has no unique identity",
+                "the open Resolve project differs from the pinned project",
                 "existing project setting is unavailable",
                 "existing project rate or settings differ from script",
                 "new timeline name collides with an existing timeline",
                 "existing project has no available media pool",
                 "new VERA media bin name already exists",
+                "failed assembly recovery is not safely verified",
+                "media bin identity is unavailable",
+                "media bin inventory is unavailable",
+                "media bin clip identities are unavailable",
                 "current project changed; refusing native mutation",
                 "existing project timeline inventory changed",
                 "whole-timeline native OTIO is unsafe inside an existing project",
@@ -5000,6 +5397,15 @@ def run_workflow_delivery_v2(
                 result["refusal"] = str(error)
         if not mutation_started and str(error) in _FIXED_GUARD_REFUSALS:
             result.setdefault("refusal", str(error))
+        if existing_project is not None and stage == "import package media":
+            try:
+                recovery = adapter.failed_assembly_receipt()
+                if recovery is not None:
+                    result["failedAssemblyRecovery"] = recovery
+            except Exception:
+                # Unknown identity or changed inventory: retain the partial
+                # target, but do not authorize a later recovery.
+                pass
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
         result["failureType"] = type(error).__name__

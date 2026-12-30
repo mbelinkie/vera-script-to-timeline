@@ -21,7 +21,15 @@ test("unchanged Z11 fidelity gate reports every full region and viewport", { tim
   console.log("Z11 unchanged gate report:", raw);
   const report = JSON.parse(raw);
   for (const region of regions) for (const viewport of viewports) {
-    assert.equal(report.results.filter((item) => item.region === region && item.viewport === viewport).length, 1);
+    const matches = report.results.filter((item) => item.region === region && item.viewport === viewport);
+    assert.equal(matches.length, 1);
+    if (region === "s03.dfz-z11-header-row2.role-viewer") {
+      const result = matches[0];
+      assert.equal(result.selfCheck.pass, true);
+      assert.equal(result.app.measured, true, result.app.reason);
+      assert.notEqual(result.app.captureFailed, true);
+      if (result.status === "locked") assert.equal(result.app.pass, true, result.app.summary);
+    }
   }
   assert.equal(run.status, 0, "unchanged gate must pass");
   assert.equal(report.pass, true);

@@ -97,12 +97,13 @@
         "projectId": { "$ref": "#/$defs/EntityId" },
         "role": {
           "type": "string",
-          "enum": ["producer", "editor", "viewer", "service"]
+          "enum": ["producer", "editor", "researcher", "viewer", "service"]
         },
         "membershipVersion": {
           "type": "integer",
           "minimum": 1
         },
+        "admissionGeneration": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,18})$" },
         "decidedAt": { "$ref": "#/$defs/UtcTimestamp" },
         "recheckMode": {
           "type": "string",

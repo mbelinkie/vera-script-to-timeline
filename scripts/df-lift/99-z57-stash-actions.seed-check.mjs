@@ -1,6 +1,10 @@
 /* global document */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { withViewerSession } from "./measure-seed.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
+import { playedRange } from "../../packages/project-service-host/browser/next/z36-range-model.js";
 
 const frame = "#next-frame";
 
@@ -18,7 +22,7 @@ export async function fixture(page, pathname, method = "GET", body) {
 }
 
 const menuItems = next => next.locator("#next-page-scroller [data-cmt-rm] [data-cmt-rm-item]").evaluateAll(items =>
-  items.map(item => [item.getAttribute("data-cmt-rm-item"), item.children[0].textContent, item.children[1].textContent,
+  items.map(item => [item.getAttribute("data-cmt-rm-item"), item.children[0].textContent, item.children[1]?.textContent ?? "",
     item.hasAttribute("data-z57-unwired")]));
 const focused = next => next.evaluate(() => document.activeElement?.getAttribute("data-cmt-rm-item") ??
   document.activeElement?.id ?? document.activeElement?.getAttribute("data-undo"));
@@ -29,6 +33,37 @@ export async function savedAfter(next, from) {
     return state.message || state.save === "saved" && state.revision > from;
   }, from, { timeout: 15_000 });
   assert.equal(await next.evaluate(() => globalThis.z57Edits().message), "");
+}
+
+// Read the saved state in a reloaded second tab, leaving the original
+// writer's one-step Undo history intact.
+async function reopenedReceipt(next, expected, label) {
+  const probe = await next.context().newPage();
+  try {
+    await probe.setViewportSize(next.viewportSize());
+    await probe.goto(next.url());
+    await probe.reload({ waitUntil: "commit" });
+    await probe.locator(frame + '[data-state="ready"]').waitFor();
+    assert.deepEqual(await probe.evaluate(async () => (await import("/next/app.js")).currentProject().head), expected);
+    console.log("TL2229 reload PASS: " + label);
+  } finally { await probe.close(); }
+}
+
+// #1876: a redraw that restyles the page once per bracketed word (about 190 times
+// for this script) holds it for seconds, and the save receipt goes unread. A
+// count, not a time, so it does not depend on the runner's speed. A healthy Stash
+// measures 79 or 80 in CI, so the limit sits between that and the defect's 190+.
+async function countRestyles(next) {
+  const cdp = await next.context().newCDPSession(next);
+  await cdp.send("Performance.enable");
+  const read = async () => (await cdp.send("Performance.getMetrics")).metrics.find(metric => metric.name === "RecalcStyleCount").value;
+  const before = await read();
+  return async label => {
+    const count = await read() - before;
+    await cdp.detach();
+    console.log("Z57 " + label + " redraw restyles:", count);
+    assert.ok(count < 120, label + " restyled the page " + count + " times");
+  };
 }
 
 export default {
@@ -42,9 +77,11 @@ export default {
   // Stashing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
   async afterStates(ctx) {
     for (const [width, height] of [[1280, 800], [1024, 768]]) {
+      await runDeleteRangeActions(ctx, { width, height });
       await runSavedActions(ctx, { width, height });
       await runNoteClipActions(ctx, { width, height });
       await assertAccountReadOnly(ctx, { width, height });
+      await assertViewerReadOnly(ctx, { width, height });
     }
   },
   async empty({ next, origin, emptyId, emptySaved }) {
@@ -77,6 +114,259 @@ export async function createSavedCopy(page, seed) {
   return { copyId, original };
 }
 
+// Independent synthetic rows with no references, plus a separate section.
+async function runDeleteRangeActions({ next, page, origin, saved: seed, evidence }, size) {
+  const copyId = randomUUID();
+  const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+  copy.id = randomUUID();
+  const heading = title => ({ type: "section", id: randomUUID(), orderKey: randomUUID(), title, version: 1 });
+  const row = text => ({ type: "narration", id: randomUUID(), orderKey: randomUUID(), text, version: 1,
+    tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0],
+      startOffset: match.index, endOffset: match.index + match[0].length })),
+    primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+      id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+      boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
+      playoutPolicy: "match_structural_interval",
+    }] }, overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [] });
+  const [blank, a, b, c, outside] = ["", "Range first", "Range second", "Range third", "Outside section"].map(row);
+  const otherHeading = heading("Z57 other section");
+  copy.activeDraft.blocks.push(heading("Z57 range fixture"), blank, a, b, c, otherHeading, outside);
+  // Preserve a real saved restore boundary so deletion of this otherwise
+  // ordinary outside row must be refused by the existing contract.
+  const protectedStash = row("Protected saved row");
+  assert.ok(Array.isArray(copy.stash) && Array.isArray(copy.stashOutline));
+  copy.stash.push({ id: randomUUID(), rows: [protectedStash], supportingItems: [],
+    originalGap: { sectionId: otherHeading.id, afterRowId: null, beforeRowId: outside.id } });
+  copy.stashOutline.push({ rowId: protectedStash.id, kind: "row", sectionId: null, parentRowId: null });
+  await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+    clientRequestId: randomUUID(), document: copy });
+  const url = origin + "/next/?project=" + copyId + "&panel=stash";
+  const read = () => fixture(page, "/authoring/projects/" + copyId + "/document");
+  const original = await read();
+  const writes = [];
+  const traffic = req => {
+    const pathname = new URL(req.url()).pathname;
+    if (req.method() === "POST" && pathname === "/authoring/command")
+      writes.push(JSON.parse(req.postData()).command);
+    if (req.method() === "PUT" && pathname === "/authoring/projects/" + copyId + "/document")
+      writes.push("save");
+  };
+  next.on("request", traffic);
+  const open = async () => {
+    await next.goto(url);
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
+  };
+  const button = row => next.locator('[data-rowmenu="' + row.id + '"]');
+  const menu = async (row, key) => {
+    await button(row).click();
+    await next.locator('[data-cmt-rm-item="' + key + '"]').click();
+  };
+  const toolbar = next.locator("[data-z57-range]");
+  const action = key => toolbar.locator('[data-z57-range-action="' + key + '"]');
+  const selected = () => next.locator("[data-z57-range-selected]").evaluateAll(nodes =>
+    nodes.map(node => node.getAttribute("data-rowband")));
+  const unchanged = async (head, count) => {
+    assert.deepEqual(await read(), head);
+    assert.equal(writes.length, count);
+  };
+  const dialog = async (click, accept, message) => {
+    const pending = next.waitForEvent("dialog");
+    const clicking = click();
+    const prompt = await pending;
+    assert.equal(prompt.type(), "confirm");
+    assert.equal(prompt.message(), message);
+    await (accept ? prompt.accept() : prompt.dismiss());
+    await clicking;
+  };
+  const history = () => next.evaluate(() => ({ undo: globalThis.z57Edits().undo, redo: globalThis.z57Edits().redo }));
+  const saved = async (before, ids, kind) => {
+    await savedAfter(next, before.revision);
+    const head = await read();
+    assert.equal(head.revision, before.revision + 1);
+    assert.deepEqual(writes.slice(-2).map(item => item === "save" ? item : item.kind), [kind, "save"]);
+    assert.deepEqual(writes.at(-2).rowIds, ids);
+    assert.deepEqual(head.document.activeDraft.blocks.map(block => block.id),
+      before.document.activeDraft.blocks.filter(block => !ids.includes(block.id)).map(block => block.id));
+    for (const id of ids) await next.locator('[data-rowband="' + id + '"]').waitFor({ state: "detached" });
+    return head;
+  };
+  const undo = async (before, fromKeyboard = false) => {
+    if (fromKeyboard) await next.keyboard.press("ControlOrMeta+z");
+    else await next.locator("#next-z11-row2 [data-undo]").click();
+    await savedAfter(next, before.revision);
+    const head = await read();
+    assert.deepEqual(head.document, original.document);
+    if (!fromKeyboard) await next.waitForFunction(() =>
+      document.activeElement?.matches("#next-z11-row2 [data-undo]"));
+    return head;
+  };
+  const redo = async (before, expected) => {
+    await next.keyboard.press("ControlOrMeta+Shift+z");
+    await savedAfter(next, before.revision);
+    const head = await read();
+    assert.deepEqual(head.document, expected.document);
+    return head;
+  };
+  try {
+    await next.setViewportSize(size);
+    await open();
+    await button(blank).click();
+    assert.deepEqual((await menuItems(next)).find(item => item[0] === "delete"),
+      ["delete", "Delete row", "Empty row. Undo stays available.", false]);
+    await next.screenshot({ path: path.join(evidence, "z57-row-menu-" + size.width + ".png") });
+    await next.locator('[data-cmt-rm-item="delete"]').click();
+    const deletedBlank = await saved(original, [blank.id], "delete_rows");
+    assert.deepEqual((await history()).undo, [{ label: "Delete row" }]);
+    assert.equal(writes.length, 2);
+    assert.deepEqual(deletedBlank.document.stash, original.document.stash);
+    // Keyboard Undo returns to the restored row; toolbar Undo deliberately
+    // retains toolbar focus (including for repeated Undo).
+    let head = await undo(deletedBlank, true);
+    await next.waitForFunction(id => document.activeElement?.id === "rm-" + id, blank.id);
+    const redone = await redo(head, deletedBlank);
+    await next.waitForFunction(() => document.activeElement?.matches("#next-z11-row2 [data-undo]"));
+    head = await undo(redone);
+
+    const beforeCancel = writes.length;
+    await button(a).click();
+    await dialog(() => next.locator('[data-cmt-rm-item="delete"]').click(), false, "Delete this row?");
+    await unchanged(head, beforeCancel);
+    assert.equal(await focused(next), "rm-" + a.id);
+    await button(a).click();
+    await dialog(() => next.locator('[data-cmt-rm-item="delete"]').click(), true, "Delete this row?");
+    const deletedA = await saved(head, [a.id], "delete_rows");
+    assert.deepEqual((await history()).undo, [{ label: "Delete row" }]);
+    head = await undo(deletedA);
+
+    const beforeRefusal = writes.length;
+    const historyBeforeRefusal = await history();
+    await button(outside).click();
+    await dialog(() => next.locator('[data-cmt-rm-item="delete"]').click(), true, "Delete this row?");
+    await next.waitForFunction(() => /restore boundary/u.test(globalThis.z57Edits().message));
+    assert.deepEqual(writes.slice(beforeRefusal), [{ kind: "delete_rows", rowIds: [outside.id] }]);
+    assert.deepEqual(await read(), head);
+    assert.deepEqual(await history(), historyBeforeRefusal);
+    await button(outside).waitFor();
+
+    const start = async row => { await menu(row, "range"); await toolbar.waitFor(); };
+    const count = writes.length;
+    await start(a);
+    assert.deepEqual(await selected(), [a.id]);
+    assert.ok(await action("delete").isDisabled());
+    await button(outside).click();
+    assert.match(await toolbar.locator('[role="status"]').innerText(), /one section/);
+    assert.deepEqual(await selected(), [a.id]);
+    assert.ok(await action("delete").isDisabled());
+    await button(c).click();
+    assert.deepEqual(await selected(), [a.id, b.id, c.id]);
+    assert.match(await toolbar.locator('[role="status"]').innerText(), /3 rows selected/);
+    assert.equal(await action("delete").innerText(), "Delete group");
+    assert.ok(await action("stash-group").isEnabled());
+    const toolbarBox = await toolbar.boundingBox();
+    assert.ok(toolbarBox && toolbarBox.x >= 0 && toolbarBox.y >= 0 &&
+      toolbarBox.x + toolbarBox.width <= size.width && toolbarBox.y + toolbarBox.height <= size.height,
+      "range toolbar must be within viewport");
+    for (const key of ["delete", "stash-group", "cancel"]) {
+      const box = await action(key).boundingBox();
+      assert.ok(box && box.x >= 0 && box.y >= 0 &&
+        box.x + box.width <= size.width && box.y + box.height <= size.height, "visible range action " + key);
+    }
+    await next.screenshot({ path: path.join(evidence, "z57-active-range-" + size.width + ".png") });
+    await next.keyboard.press("Escape");
+    await toolbar.waitFor({ state: "detached" });
+    await unchanged(head, count);
+    await start(a);
+    // Row 2's structural wrapper is display: contents, so it has no
+    // pointer target. Click the visible, non-action project title instead.
+    await next.locator("[data-toptitle]").click();
+    await toolbar.waitFor({ state: "detached" });
+    assert.deepEqual(await selected(), []);
+    await unchanged(head, count);
+
+    await start(c);
+    await next.keyboard.press("ArrowUp");
+    await next.keyboard.press("ArrowUp");
+    await next.keyboard.press("Enter");
+    assert.deepEqual(await selected(), [a.id, b.id, c.id]);
+    await dialog(() => action("delete").click(), false, "Delete 3 selected rows?");
+    await unchanged(head, count);
+    await start(a);
+    await button(c).click();
+    await dialog(() => action("delete").click(), true, "Delete 3 selected rows?");
+    const deletedGroup = await saved(head, [a.id, b.id, c.id], "delete_rows");
+    assert.deepEqual((await history()).undo, [{ label: "Delete group" }]);
+    head = await undo(deletedGroup);
+    const groupRedone = await redo(head, deletedGroup);
+    head = await undo(groupRedone);
+
+    await start(a);
+    await button(c).click();
+    await action("stash-group").click();
+    const stashed = await saved(head, [a.id, b.id, c.id], "stash_group_rows");
+    const groupCommand = writes.at(-2);
+    assert.notEqual(groupCommand.bundleId, groupCommand.groupId);
+    assert.deepEqual(stashed.document.stash.find(item => item.id === groupCommand.bundleId)?.rows.map(row => row.id),
+      [a.id, b.id, c.id]);
+    assert.deepEqual(stashed.document.stashGroups.find(group => group.id === groupCommand.groupId)?.rowIds,
+      [a.id, b.id, c.id]);
+    await next.locator('[data-z44-group="' + groupCommand.groupId + '"]').waitFor();
+    const fold = next.locator('[data-z44-group-fold="' + groupCommand.groupId + '"]');
+    const members = next.locator('[data-z44-group-id="' + groupCommand.groupId + '"]');
+    assert.equal(await members.count(), 3);
+    await fold.click();
+    assert.equal(await fold.getAttribute("aria-expanded"), "false");
+    assert.equal(await members.count(), 1);
+    await fold.press("Enter");
+    assert.equal(await members.count(), 3);
+    assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), stashed);
+    assert.deepEqual((await history()).undo, [{ label: "Stash group" }]);
+    head = await undo(stashed);
+    await start(a);
+    await button(a).click();
+    assert.ok(await action("stash-group").isDisabled());
+    await action("cancel").click();
+    await toolbar.waitFor({ state: "detached" });
+
+    // Reload proves the acknowledged head, independently of session-local Undo.
+    await button(blank).click();
+    await next.locator('[data-cmt-rm-item="delete"]').click();
+    const final = await saved(head, [blank.id], "delete_rows");
+    await next.reload();
+    await next.locator(frame + '[data-state="ready"]').waitFor();
+    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), final);
+    assert.deepEqual(await read(), final);
+    assert.equal(await button(blank).count(), 0);
+    console.log("Z57 #1855 delete/range/Undo/Redo/reopen " + size.width + "x" + size.height +
+      " synthetic project " + copyId + " revision " + final.revision);
+  } finally {
+    next.off("request", traffic);
+    await next.goto(origin + "/next/?project=" + seed.document.projectId);
+    await next.locator(frame + '[data-state="ready"]').waitFor();
+  }
+}
+
+async function assertViewerReadOnly({ browser, viewer, origin, projectId, saved }, size) {
+  await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
+    const next = await session.context.newPage();
+    try {
+      const writes = [];
+      next.on("request", req => {
+        const pathname = new URL(req.url()).pathname;
+        if (pathname === "/authoring/command" || req.method() === "PUT") writes.push(req.method());
+      });
+      await next.setViewportSize(size);
+      await next.goto(session.origin + "/next/?project=" + projectId);
+      await next.locator(frame + '[data-state="ready"]').waitFor();
+      const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+      assert.equal(receipt.headerContext.role, "viewer");
+      assert.deepEqual(receipt.head, saved);
+      assert.equal(await next.locator("[data-rowmenu], [data-cmt-rm], [data-z57-range]").count(), 0);
+      assert.deepEqual(writes, []);
+    } finally { await next.close(); }
+  });
+}
+
 async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const { copyId, original } = await createSavedCopy(page, seed);
     const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
@@ -87,15 +377,15 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const button = next.locator(`#z20-script [data-rowmenu="${row.id}"]`);
     const rowMenuId = "rm-" + row.id.replace(/[^A-Za-z0-9_-]/gu, "_");
 
-    // The ⋯ opens r36's menu: Stash first and focused; the rest not wired yet.
+    // The ⋯ opens r36's menu with Stash first and focused.
     await button.focus();
     await next.keyboard.press("Enter");
     assert.equal(await button.getAttribute("aria-expanded"), "true");
     assert.deepEqual(await menuItems(next), [
       ["stash", "Stash", "Leaves the script and build. Returns as a row (edited).", false],
-      ["music", "Add audio bed starting in this row", "", true],
-      ["delete", "Delete row", "Asks first.", true],
-      ["range", "Select range", "This row starts the range; the next row you choose in this section ends it.", true],
+      ["music", "Add audio bed starting in this row", "", false],
+      ["delete", "Delete row", "Asks first.", false],
+      ["range", "Select range", "This row starts the range; the next row you choose in this section ends it.", false],
     ]);
     assert.equal(await focused(next), "stash");
     await next.keyboard.press("ArrowUp");
@@ -103,9 +393,24 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     await next.keyboard.press("ArrowDown");
     assert.equal(await focused(next), "stash");
 
-    // An unwired action does nothing; Escape closes and puts focus back on the ⋯.
-    await next.locator('[data-cmt-rm-item="delete"]').click();
-    assert.equal(await next.locator("[data-cmt-rm]").count(), 1);
+    // Keyboard and pointer both open the picker. Cancelling restores the row trigger.
+    const picker = next.getByRole("dialog", { name: /Add audio bed at the start of/u });
+    const audio = next.getByRole("menuitem", { name: /Add audio bed starting in this row/u });
+    for (const activation of ["Enter", "Space", "pointer"]) {
+      if (activation !== "Enter") await button.click();
+      await next.keyboard.press("ArrowDown");
+      assert.equal(await focused(next), "music");
+      assert.equal(await audio.count(), 1);
+      if (activation === "pointer") await audio.click();
+      else await next.keyboard.press(activation);
+      await picker.waitFor();
+      assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
+      await next.keyboard.press("Escape");
+      await picker.waitFor({ state: "detached" });
+      assert.equal(await focused(next), rowMenuId);
+    }
+    assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), original);
+    await button.click();
     await next.keyboard.press("Escape");
     assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
     assert.equal(await button.getAttribute("aria-expanded"), "false");
@@ -133,9 +438,11 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     // Stash: the row leaves the script for Stash, saved as one Undo step.
     const from = await next.evaluate(() => globalThis.z57Edits().revision);
     await button.click();
+    const restyles = await countRestyles(next);
     await next.locator('[data-cmt-rm-item="stash"]').click();
     await savedAfter(next, from);
-    const head = await fixture(page, `/authoring/projects/${copyId}/document`);
+    await restyles("Stash");
+    let head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.ok(!head.document.activeDraft.blocks.some(block => block.id === row.id));
     assert.ok(head.document.stash.some(bundle => bundle.rows.some(saved => saved.id === row.id)));
     await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).waitFor({ state: "detached" });
@@ -146,21 +453,76 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
 
     // All return actions use this synthetic copy, never the common seed.
     const trigger = next.locator(`[data-cmt-stash] [data-more="${row.id}"]`);
+    const edit = async () => {
+      await trigger.click();
+      await next.locator('[data-smenu] [data-sact="edit"]').click();
+      const modal = next.locator("dialog.stash-row-editor");
+      await modal.waitFor();
+      await next.waitForFunction(() => {
+        const save = document.querySelector("dialog.stash-row-editor .stash-row-editor__save");
+        return save && !save.disabled;
+      });
+      const prose = modal.locator("[data-narration-editor]").first();
+      await prose.waitFor();
+      await prose.press("End");
+      await next.keyboard.type(" extra words");
+      return modal;
+    };
+    let editor = await edit();
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await editor.waitFor({ state: "detached" });
+    assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), head);
+    // The footer Cancel discards immediately; closing a dirty editor prompts.
+    editor = await edit();
+    await editor.getByRole("button", { name: "Close saved row editor", exact: true }).click();
+    await editor.getByRole("button", { name: "Don’t save", exact: true }).click();
+    await editor.waitFor({ state: "detached" });
+    assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), head);
+    editor = await edit();
+    await editor.locator(".stash-row-editor__save").click();
+    await savedAfter(next, head.revision);
+    const edited = await fixture(page, "/authoring/projects/" + copyId + "/document");
+    const changedRow = edited.document.stash.flatMap(bundle => bundle.rows).find(saved => saved.id === row.id);
+    assert.ok(changedRow.text.includes(" extra words"));
+    assert.deepEqual(edited.document.activeDraft, head.document.activeDraft);
+    await reopenedReceipt(next, edited, "Edit row");
+    await next.locator("#next-z11-row2 [data-undo]").click();
+    await savedAfter(next, edited.revision);
+    const editUndone = await fixture(page, "/authoring/projects/" + copyId + "/document");
+    assert.deepEqual(editUndone.document, head.document);
+    head = editUndone;
     const dialog = next.locator("[data-place]");
     const openChooser = async action => {
-      await trigger.click();
-      await next.locator(`[data-smenu] [data-sact="${action}"]`).click();
+      await trigger.focus();
+      await next.keyboard.press("Enter");
+      const item = next.locator(`[data-smenu] [data-sact="${action}"]`);
+      assert.equal(await item.and(next.getByRole("menuitem")).count(), 1);
+      await item.focus();
+      await next.keyboard.press("Enter");
       await dialog.waitFor();
       assert.equal(await dialog.getAttribute("aria-modal"), "true");
     };
     await openChooser("place");
+    assert.equal(await dialog.and(next.getByRole("dialog", { name: "Place in script", exact: true })).count(), 1);
+    const checked = dialog.getByRole("radio", { checked: true });
+    assert.equal(await checked.evaluate(el => el === document.activeElement), true);
+    await next.keyboard.press("ArrowDown");
+    assert.equal(await dialog.getByRole("radio", { checked: true }).evaluate(el => el === document.activeElement), true);
+    const go = dialog.locator("[data-placego]");
+    const search = dialog.locator("[data-placeq]");
+    await go.focus();
+    await next.keyboard.press("Tab");
+    await assertNamedFocus(next, { locator: search, role: "searchbox", name: "Filter destinations by row or section text" },
+      "Stash chooser forward wrap");
+    await next.keyboard.press("Shift+Tab");
+    await assertNamedFocus(next, { locator: go, role: "button", name: "Place here" }, "Stash chooser reverse wrap");
     await dialog.locator("[data-placeq]").fill("zzzz-no-such-destination-1164");
     assert.equal(await dialog.locator("[data-placenone]").count(), 1);
     assert.ok(await dialog.locator("[data-placego]").isDisabled());
     await next.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     assert.ok(await trigger.evaluate(el => el === document.activeElement));
-    assert.deepEqual((await fixture(page, `/authoring/projects/${copyId}/document`)).document, head.document);
+    assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), head);
 
     // Restore a saved row through a real selectable gap and undo the restore.
     await openChooser("place");
@@ -370,11 +732,192 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     assert.deepEqual(restored.document, original.document);
     return restored;
   };
+  // #2429: use the measured seed's actual nested note/clip branch; the
+  // disposable copy must be unchanged by mouse and native keyboard disclosure.
+  const stashRoot = next.locator("[data-cmt-stash]");
+  const foldNote = id => stashRoot.locator('button[data-z44-note-fold="' + id + '"]');
+  const noteItem = id => stashRoot.locator('[data-sitem="' + id + '"]');
+  const visibleIds = () => stashRoot.locator("[data-sitem]").evaluateAll(nodes =>
+    nodes.map(node => node.getAttribute("data-sitem")));
+  const expandedIds = await visibleIds();
+  const descendants = id => new Set(outline.filter(entry => {
+    for (let ancestor = entry.parentRowId; ancestor; ancestor = outline.find(item => item.rowId === ancestor)?.parentRowId)
+      if (ancestor === id) return true;
+    return false;
+  }).map(entry => entry.rowId));
+  const without = (ids, hidden) => ids.filter(id => !hidden.has(id));
+  const parentDescendants = descendants(parent.id), childDescendants = descendants(child.rowId);
+  assert.ok(parentDescendants.has(grandchild.rowId) && parentDescendants.has(clip.rowId));
+  const breakdown = await stashRoot.locator("[data-breakdown]").innerText();
+  const checkFold = async (id, expanded) => {
+    const button = foldNote(id);
+    assert.equal(await button.count(), 1);
+    assert.equal(await button.getAttribute("data-z44-unwired"), null);
+    assert.equal(await button.getAttribute("data-unavailable-control"), null);
+    assert.equal(await button.getAttribute("aria-expanded"), String(expanded));
+    assert.equal(await noteItem(id).getAttribute("aria-expanded"), String(expanded));
+    assert.equal(await button.innerText(), expanded ? "▾" : "▸");
+    assert.match(await button.getAttribute("aria-label"), expanded ? /^Collapse items under /u : /^Expand items under /u);
+    assert.notEqual(await button.evaluate(node => getComputedStyle(node, "::after").content), '"Not available yet"');
+  };
+  await checkFold(parent.id, true);
+  await checkFold(child.rowId, true);
+  await foldNote(child.rowId).click();
+  await checkFold(child.rowId, false);
+  assert.deepEqual(await visibleIds(), without(expandedIds, childDescendants));
+  await foldNote(parent.id).click();
+  await checkFold(parent.id, false);
+  assert.deepEqual(await visibleIds(), without(expandedIds, parentDescendants));
+  assert.equal(await noteItem(parent.id).locator("[data-foot]").count(), 1);
+  assert.equal(await stashRoot.locator("[data-breakdown]").innerText(), breakdown);
+  assert.ok(await foldNote(parent.id).evaluate(node => node === document.activeElement));
+  await next.keyboard.press("Enter");
+  await checkFold(parent.id, true);
+  await checkFold(child.rowId, false);
+  assert.deepEqual(await visibleIds(), without(expandedIds, childDescendants));
+  await next.keyboard.press("Space");
+  await checkFold(parent.id, false);
+  assert.deepEqual(await visibleIds(), without(expandedIds, parentDescendants));
+  await next.keyboard.press("Space");
+  await checkFold(parent.id, true);
+  await foldNote(child.rowId).focus();
+  await next.keyboard.press("Enter");
+  await checkFold(child.rowId, true);
+  assert.deepEqual(await visibleIds(), expandedIds);
+  assert.deepEqual(await fixture(page, path), original);
+  console.log("TL2429 note fold/unfold and saved receipt PASS " + size.width + "x" + size.height);
+  // #2229: the other Stash menu actions operate on the same disposable saved
+  // model, and cancellation and folding must not create a revision.
+  const menuAction = async (id, action) => {
+    await next.locator('[data-cmt-stash] [data-more="' + id + '"]').click();
+    await next.locator('[data-smenu] [data-sact="' + action + '"]').click();
+    const auxiliary = next.locator(action === "open" ? ".z55-player[data-z55-stash-player]" : "dialog.z57-stash-dialog");
+    await auxiliary.waitFor();
+    return auxiliary;
+  };
+  let auxiliary = await menuAction(parent.id, "detach");
+  await auxiliary.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(await fixture(page, path), original);
+  assert.ok(await next.locator('[data-more="' + parent.id + '"]').evaluate(el => el === document.activeElement));
+  auxiliary = await menuAction(parent.id, "detach");
+  await auxiliary.getByRole("button", { name: "Detach footage", exact: true }).click();
+  await savedAfter(next, original.revision);
+  const detached = await fixture(page, path);
+  assert.equal(rows(detached.document).get(parent.id).attachedFootage, undefined);
+  assert.ok(rows(detached.document).has(parent.attachedFootage.clip.id));
+  for (const id of [child.rowId, grandchild.rowId, clip.rowId]) assert.deepEqual(rows(detached.document).get(id), sourceRows.get(id));
+  await reopenedReceipt(next, detached, "Detach footage");
+  let commandHead = await undo(detached.revision);
+  const clipTitle = sourceRows.get(clip.rowId).payload?.displayName || sourceRows.get(clip.rowId).researchClip?.video?.title || sourceRows.get(clip.rowId).title;
+  assert.ok(clipTitle, "independent saved clip has a title");
+  const chooseClip = async (id, action, confirm) => {
+    const modal = await menuAction(id, action);
+    await modal.getByRole("radio", { name: clipTitle, exact: true }).check();
+    await modal.getByRole("button", { name: confirm, exact: true }).click();
+    await savedAfter(next, commandHead.revision);
+    return fixture(page, path);
+  };
+  const added = await chooseClip(grandchild.rowId, "footage", "Attach");
+  assert.equal(rows(added.document).get(grandchild.rowId).attachedFootage.clip.id, clip.rowId);
+  assert.ok(!rows(added.document).has(clip.rowId));
+  assert.deepEqual(added.document.activeDraft, original.document.activeDraft);
+  await reopenedReceipt(next, added, "Add footage");
+  commandHead = await undo(added.revision);
+  const replaced = await chooseClip(parent.id, "replace", "Replace");
+  assert.equal(rows(replaced.document).get(parent.id).attachedFootage.clip.id, clip.rowId);
+  assert.ok(rows(replaced.document).has(parent.attachedFootage.clip.id));
+  assert.deepEqual(replaced.document.activeDraft, original.document.activeDraft);
+  await reopenedReceipt(next, replaced, "Replace footage");
+  commandHead = await undo(replaced.revision);
+  const savedClip = sourceRows.get(clip.rowId);
+  const pin = savedClip.researchClip;
+  assert.ok(pin?.clipId && pin.clipVersion, "seed has a versioned Research clip");
+  const catalogURL = "/authoring/research/" + copyId + "/projects/" + pin.researchProjectId + "/clips/" + pin.clipId;
+  const catalogResponse = next.waitForResponse(response => new URL(response.url()).pathname === catalogURL);
+  auxiliary = await menuAction(clip.rowId, "open");
+  const response = await catalogResponse;
+  const source = response.ok() ? (await response.json()).clip : null;
+  if (source?.id === pin.clipId && source.projectId === pin.researchProjectId && source.version === pin.clipVersion) {
+    await auxiliary.locator("[data-footage-preview-title]").waitFor();
+    assert.equal(await auxiliary.locator("[data-footage-preview-title]").innerText(), "Preview: " + source.video.title);
+    const range = source.selection;
+    // The player plays this saved use's own trim, not always all that Research logged.
+    const played = playedRange({ pin, binding: savedClip.frameBinding ?? null,
+      range: savedClip.visualOnlyTiming?.selectedSourceRange ?? null });
+    if (/^[A-Za-z0-9_-]{11}$/u.test(source.video?.youtubeVideoId ?? "") &&
+        Number.isSafeInteger(range?.exportStartMs) && Number.isSafeInteger(range?.exportEndMs) &&
+        range.exportStartMs >= 0 && range.exportEndMs > range.exportStartMs && range.exportEndMs <= 86400000) {
+      assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(),
+        "Saved range: " + (played.startMs / 1000).toFixed(3) + "–" + (played.endMs / 1000).toFixed(3) + " s");
+      // Research media is configured for the original seed, so this saved
+      // copy can play its catalog range but cannot verify frames for a trim.
+      await auxiliary.getByText("Trim is unavailable without verified frames for this saved clip.", { exact: true }).waitFor();
+    } else {
+      assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(), "No supported YouTube video and saved export range.");
+      assert.equal(await auxiliary.locator("[data-footage-play]").isDisabled(), true);
+    }
+  } else {
+    await auxiliary.getByText(response.ok() ? "The saved clip version is unavailable from Research." : "Research could not load this saved clip.", { exact: true }).waitFor();
+    assert.equal(await auxiliary.locator("[data-footage-play]").isVisible(), false);
+  }
+  assert.equal(await auxiliary.getByRole("button", { name: /close/i }).count(), 1);
+  assert.equal(await auxiliary.getByRole("button", { name: /^(Set in|Set out|Clear out|Save trim)$/u }).count(), 0);
+  await auxiliary.getByRole("button", { name: "Close the clip player", exact: true }).click();
+  assert.deepEqual(await fixture(page, path), commandHead);
+  auxiliary = await menuAction(parent.id, "move");
+  const radios = auxiliary.getByRole("radio");
+  await radios.first().check();
+  await auxiliary.getByRole("button", { name: "Move", exact: true }).click();
+  await savedAfter(next, commandHead.revision);
+  const relocated = await fixture(page, path);
+  const newOutline = relocated.document.stashOutline;
+  const newParent = newOutline.find(entry => entry.rowId === parent.id);
+  assert.notEqual(newParent.sectionId, outline.find(entry => entry.rowId === parent.id).sectionId);
+  for (const id of [child.rowId, grandchild.rowId, clip.rowId]) {
+    const entry = newOutline.find(item => item.rowId === id);
+    assert.equal(entry.sectionId, newParent.sectionId);
+    assert.equal(entry.parentRowId, outline.find(item => item.rowId === id).parentRowId);
+  }
+  await reopenedReceipt(next, relocated, "Move to section");
+  commandHead = await undo(relocated.revision);
+  auxiliary = await menuAction(parent.id, "delete");
+  await auxiliary.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(await fixture(page, path), commandHead);
+  auxiliary = await menuAction(parent.id, "delete");
+  await auxiliary.getByRole("button", { name: "Delete", exact: true }).click();
+  await savedAfter(next, commandHead.revision);
+  const deleted = await fixture(page, path);
+  for (const id of [parent.id, child.rowId, clip.rowId, grandchild.rowId]) assert.ok(!rows(deleted.document).has(id));
+  assert.deepEqual(deleted.document.activeDraft, original.document.activeDraft);
+  await reopenedReceipt(next, deleted, "Delete");
+  commandHead = await undo(deleted.revision);
+  const group = original.document.stashGroups?.[0];
+  if (group) {
+    const fold = next.locator('[data-z44-group-fold="' + group.id + '"]');
+    const members = next.locator('[data-z44-group-id="' + group.id + '"]');
+    assert.equal(await members.count(), group.rowIds.length);
+    await fold.click();
+    assert.equal(await fold.getAttribute("aria-expanded"), "false");
+    assert.equal(await members.count(), 1);
+    assert.ok(await fold.evaluate(el => el === document.activeElement));
+    await fold.press("Enter");
+    assert.equal(await members.count(), group.rowIds.length);
+    assert.deepEqual(await fixture(page, path), commandHead);
+  }
+  const sectionFold = next.locator('[data-z44-section-fold="' + outline.find(entry => entry.rowId === parent.id).sectionId + '"]');
+  await sectionFold.click();
+  assert.equal(await sectionFold.getAttribute("aria-expanded"), "false");
+  assert.equal(await next.locator('[data-cmt-stash] [data-more="' + parent.id + '"]').count(), 0);
+  await sectionFold.click();
+  assert.equal(await sectionFold.getAttribute("aria-expanded"), "true");
+  await next.locator('[data-cmt-stash] [data-more="' + parent.id + '"]').waitFor();
+  assert.deepEqual(await fixture(page, path), commandHead);
+  console.log("TL2229 section fold/unfold PASS");
   await open(parent.id);
   assert.ok(await dialog.locator("[data-incl]").isChecked());
   await dialog.locator("[data-incl]").uncheck();
   await dialog.locator("[data-placego]").click();
-  await savedAfter(next, original.revision);
+  await savedAfter(next, commandHead.revision);
   const noteOnly = await fixture(page, path);
   const copied = noteOnly.document.activeDraft.blocks.filter(row => !existing.has(row.id));
   assert.equal(copied.length, 1);
@@ -404,6 +947,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.ok(afterBranch.get(grandchild.rowId).stashChecklist.completed);
   assert.deepEqual(afterBranch.get(child.rowId), sourceRows.get(child.rowId));
   assert.ok(!afterBranch.has(clip.rowId));
+  await reopenedReceipt(next, branch, "Place branch");
   const again = await undo(branch.revision);
   await open(clip.rowId);
   assert.equal(await dialog.locator("[data-incl]").count(), 0);

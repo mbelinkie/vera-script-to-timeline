@@ -1,71 +1,33 @@
 import { catalogJson, catalogResponse, retryLibraryRead } from "./library-read-retry.js";
+import { savedLibraryUses, matchesLibraryUse } from "./saved-research-uses.js";
+import { importMark } from "./library-import-provenance.js";
+export { loggedDate } from "./library-import-provenance.js";
+import { hasApproximateTimes } from "./approximate-times.js";
+export { savedLibraryUses } from "./saved-research-uses.js";
 
 // The catalog, not a saved placement or design fixture, authorizes each card.
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
 const key = value => value.toLowerCase();
 const text = value => typeof value === "string" ? value.trim() : "";
+// Optional catalog metadata is bounded independently of the core card identity.
+export function libraryLogger(id, name) {
+  const loggerId = validId(id) ? key(id) : null;
+  const clean = text(name);
+  return { loggerId, loggerName: loggerId && clean.length <= 80 && clean && !validId(clean) &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(name) ? clean : null };
+}
+export function libraryLabels(values, maxCount = 50, maxLength = 80) {
+  if (!Array.isArray(values) || values.length > maxCount || !values.every(value =>
+    text(value) && text(value).length <= maxLength && !/[\p{Cc}\p{Surrogate}]/u.test(value))) return [];
+  return [...new Set(values.map(text))];
+}
 const unavailable = () => ({ status: "unavailable", projectId: null, cards: null });
-const same = (a, b) => a === b || Boolean(a && b && typeof a === "object" && typeof b === "object" &&
-  Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length &&
-  Object.keys(a).every(k => Object.hasOwn(b, k) && same(a[k], b[k])));
-
-// Same structural owners as the saved Research usage index, including audio
-// and Stash. An attached owner is counted once if exactly mirrored in primary.
-function exactMirror(row) {
-  const clip = row.attachedFootage?.clip;
-  const slots = row.primaryVisualSequence?.slots;
-  const slot = slots?.length === 1 ? slots[0] : undefined;
-  if (!clip || slot?.kind !== "content" || slot.payload?.kind !== "visual") return false;
-  const p = slot.payload, c = clip.payload, range = clip.visualOnlyTiming?.selectedSourceRange;
-  return c && p.pictureKind === c.pictureKind && p.framingPolicy === c.framingPolicy &&
-    p.audioPolicy === (c.audioPolicy === "quiet" ? "quiet" : "mute") &&
-    same(p.source, c.source) && same(p.researchClip, clip.researchClip) &&
-    same(p.frameBinding, clip.frameBinding) && same(p.selectedSourceRange, range) &&
-    same(p.sourceUsage, range ? { sourceInFrame: range.startFrame } : null);
-}
-
-export function savedLibraryUses(document) {
-  const uses = [];
-  function add(pin, row, placement, surface) {
-    if (!pin) return;
-    uses.push({ projectId: pin.researchProjectId, clipId: pin.clipId, version: pin.clipVersion,
-      rowId: row.id, placementId: placement, surface });
-  }
-  function visit(row, surface) {
-    const visual = (owner, placement) => {
-      const p = owner.payload;
-      if (p && p.pictureKind !== "wall_of_text" && p.source?.kind !== "wall_of_text") {
-        add(owner.researchClip ?? p.researchClip, row, placement, surface);
-      }
-    };
-    if (row.type === "visual_only") {
-      visual(row, row.id);
-      for (const extra of row.additionalVisuals ?? []) visual(extra, extra.payload?.payloadId);
-    } else if (row.type === "narration") {
-      for (const slot of row.primaryVisualSequence?.slots ?? []) {
-        if (slot.kind === "content" && slot.payload?.kind === "visual") visual(slot, slot.id);
-      }
-      for (const overlay of row.overlayEvents ?? []) visual(overlay, overlay.id);
-      for (const loose of row.unattachedVisuals ?? []) visual(loose, loose.slotId);
-      if (row.attachedFootage?.clip && !exactMirror(row)) visual(row.attachedFootage.clip, row.attachedFootage.clip.id);
-    }
-  }
-  const rows = document.activeDraft.blocks;
-  for (const row of rows) visit(row, "script");
-  for (const bundle of document.stash ?? []) for (const row of bundle.rows ?? []) visit(row, "stash");
-  for (const span of document.rowAudioSpans ?? []) {
-    const row = rows.find(r => r.id === span.startRowId && r.type !== "section");
-    if (row) add(span.source?.researchClipAudio?.snapshot, row, span.id, "script");
-  }
-  return uses;
-}
-
 /** Refresh counts from the committed document without expanding catalog authorization. */
 export function refreshLibraryUses(catalog, document) {
   if (catalog?.status !== "available") return catalog;
   const uses = savedLibraryUses(document);
   return { ...catalog, cards: catalog.cards.map(card => {
-    const matching = uses.filter(use => validId(use.projectId) && validId(use.clipId) && key(use.projectId) === card.projectId && key(use.clipId) === card.clipId);
+    const matching = uses.filter(use => matchesLibraryUse(use, card));
     return { ...card, scriptCount: matching.filter(use => use.surface === "script").length,
       stashCount: matching.filter(use => use.surface === "stash").length };
   }) };
@@ -89,21 +51,22 @@ export function footageCatalogCards(projectId, clips, uses = []) {
         !Number.isSafeInteger(clip.version) || clip.version < 1 || seen.has(key(clip.id))) return null;
     const clipId = key(clip.id);
     seen.add(clipId);
-    const matching = uses.filter(u => validId(u.projectId) && validId(u.clipId) &&
-      key(u.projectId) === key(projectId) && key(u.clipId) === clipId);
+    const matching = uses.filter(u => matchesLibraryUse(u, { projectId, clipId }));
     const { exportStartMs: start, exportEndMs: end } = clip.selection ?? {};
     const created = typeof clip.createdAt === "string" ? Date.parse(clip.createdAt) : NaN;
     const validRange = Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end > start;
+    const provenance = importMark(clip.importProvenance, clip.importedByName, projectId, clipId);
     cards.push({
+      ...(provenance ? { importMark: provenance } : {}),
       projectId: key(projectId), clipId, clipVersion: clip.version,
       title: text(clip.notes) || text(clip.video?.title) || "Saved footage",
       transcript: text(clip.englishText) || text(clip.selection?.text) || "No saved transcript",
       startMs: validRange ? start : null, endMs: validRange ? end : null,
       loggedAt: Number.isFinite(created) ? new Date(created).toISOString() : null,
-      labels: Array.isArray(clip.tags) && clip.tags.every(tag => text(tag)) ? clip.tags.map(text) : [],
+      ...libraryLogger(clip.createdBy, clip.createdByName), labels: libraryLabels(clip.tags),
       scriptCount: matching.filter(u => u.surface === "script").length,
       stashCount: matching.filter(u => u.surface === "stash").length,
-      mediaUnavailable: true,
+      approximateTimes: hasApproximateTimes(clip.selection), mediaUnavailable: true,
     });
   }
   // Z40 displays newest logged first. Unknown dates sort last; ties use real identity.
@@ -125,13 +88,6 @@ export function labelColors(cards) {
   return colors;
 }
 
-// r36 R12_DATE ("12 Aug 2026"), on the UTC day the clip was logged.
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-export function loggedDate(iso) {
-  const at = typeof iso === "string" ? new Date(iso) : null;
-  return at && Number.isFinite(at.getTime()) ? at.getUTCDate() + " " + MONTHS[at.getUTCMonth()] + " " + at.getUTCFullYear() : null;
-}
-
 export async function readFootageCatalog(get, timelineId, document, current = () => true) {
   if (!validId(timelineId) || document?.projectId !== timelineId || !current()) return unavailable();
   const base = "/authoring/research/" + timelineId + "/projects";
@@ -145,8 +101,8 @@ export async function readFootageCatalog(get, timelineId, document, current = ()
     if (!projectId) return unavailable();
     const clipsResponse = await catalogResponse(get, base + "/" + projectId + "/clips", current);
     if (!clipsResponse.ok) return unavailable();
-    const { clips } = await catalogJson(clipsResponse, current);
+    const { clips, labelWrites } = await catalogJson(clipsResponse, current);
     const cards = footageCatalogCards(projectId, clips, uses);
-    return cards === null || !current() ? unavailable() : { status: "available", projectId, cards };
+    return cards === null || !current() ? unavailable() : { status: "available", projectId, cards, ...(labelWrites === true ? { labelWrites: true } : {}) };
   }, unavailable, current);
 }

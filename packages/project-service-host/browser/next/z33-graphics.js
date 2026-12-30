@@ -1,3 +1,7 @@
+import { condition, markUnavailable } from "./unavailable-control.js";
+import { markThumbnail } from "./view-thumbnails.js";
+import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
+import { createTableCard } from "./z73-table-card.js";
 import { insertCard } from "./z20-card-order.js";
 import { cardLabel, savedGraphics } from "./z33-graphics-data.js";
 export { cardLabel };
@@ -6,19 +10,30 @@ import * as viewerTemplate from "./z33-graphic-viewer.generated.js";
 
 // The viewer template follows only the real access role.
 export function graphicTemplate(receipt) {
-  return receipt?.headerContext?.role === "viewer" ? viewerTemplate : defaultTemplate;
+  return isAuthoringReadOnly(scriptPageRole(receipt)) ? viewerTemplate : defaultTemplate;
 }
 
-// The card (r36 opens its details) and its ⋯ look exactly as designed but are not wired yet.
-// Each says "Not available yet" on hover or keyboard focus (z33-graphics.css) and does nothing.
+// What a card that opens nothing says on hover or keyboard focus (z33-graphics.css).
+const NO_FIELDS = "This graphic has no fields to edit.";
+const READ_ONLY = "You can view this graphic but not edit it.";
+export function setGraphicNote(card, note) {
+  for (const name of ["data-z33-note", "aria-description"]) {
+    if (note) card.setAttribute(name, note); else card.removeAttribute(name);
+  }
+}
+
+// The lifted card and its ⋯ start inert. The Lower Third and Quote Box controllers and the
+// visual menu region take over their own controls; a graphic made elsewhere has no fields.
+// The separately designed Table card is wired by its own panel controller.
 export function createGraphicCard(document, graphic, viewport, template = defaultTemplate) {
+  if (graphic.table) return createTableCard(document, graphic, viewport, template === defaultTemplate);
   const values = {
     "0:data-slot": graphic.id,
     "0:aria-label": cardLabel(graphic),
     "0.0.0.0.0:text": graphic.number === null ? "" : String(graphic.number),
     "0.0.1.0.0:text": "Graphic",
     "0.1.0:aria-label": graphic.title,
-    "0.1.0.0.0.0:text": graphic.title,
+    "0.1.0.0.0.0:text": graphic.pictureText,
     "0.1.1.0.0.0:text": graphic.title,
   };
   if (template === defaultTemplate) Object.assign(values, {
@@ -28,10 +43,14 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
     "0.0.3.0:text": "⋯",
   });
   const card = template.instantiate(document, viewport, values);
+  markThumbnail(card, card.children[1], card.children[1].children[0], "design");
   card.setAttribute("data-z33-card", graphic.id);
   card.setAttribute("data-z33-payload", graphic.payloadId);
   card.setAttribute("data-z33-kind", graphic.kind);
-  for (const control of [card, ...card.querySelectorAll("[data-vmore]")]) control.setAttribute("data-z33-unwired", "");
+  if (graphic.cutaway) card.setAttribute("data-z33-cutaway", "true");
+  for (const menu of card.querySelectorAll("[data-vmore]")) markUnavailable(menu, "data-z33-unwired", condition("script.card.menu.not-editing"));
+  if (graphic.quoteBox) card.setAttribute("data-z33-quote", "");
+  setGraphicNote(card, template === defaultTemplate && !graphic.lowerThird && !graphic.quoteBox ? NO_FIELDS : READ_ONLY);
   if (graphic.source?.kind === "graphic_revision") {
     card.setAttribute("data-z33-graphic", graphic.source.graphicId);
     card.setAttribute("data-z33-revision", graphic.source.revisionId);

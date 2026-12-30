@@ -19,6 +19,7 @@ RELEASE_NAME = "vera-delivery-v2"
 LAUNCHER_NAME = "VERA Delivery v2.py"
 TI_RUNTIME_FILES = (
     "__init__.py",
+    "resolve_studio_versions.py",
     "studio_spike.py",
     "text_plus_template.py",
     "workflow_package.py",
@@ -29,6 +30,7 @@ TI_RUNTIME_FILES = (
     "transition_delivery_v2.py",
     "workflow_v2_launcher.py",
     "native_image_motion.py",
+    "ordinary_pdf_package.py",
     "presenter_still_crop.py",
     "resolve_native_owner.py",
     "workflow_v2_parent.py",
@@ -37,6 +39,10 @@ TI_RUNTIME_FILES = (
     "lower_third_native.py",
     "ev24_fusion_spike.py",
     "studio_graphics_runtime.py",
+    "music_input.py",
+    "build_jobs.py",
+    "presenter_warning_validation.py",
+    "production_notes.py",
 )
 REQUEST_KEYS = {
     "schemaVersion",

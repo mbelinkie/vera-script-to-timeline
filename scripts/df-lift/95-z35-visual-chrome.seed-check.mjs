@@ -152,6 +152,9 @@ export const labelFor = (block, card) => {
 // The seeded session is a producer, so the chrome is the editable default.
 async function assertChrome(next, saved, expected, viewport) {
   const variant = "default";
+  // The explicit words-only capture fixture uses r36's zero-thumbnail insertion
+  // zone (6 CSS px); all other states retain the normal 10 CSS px zone.
+  const expectedGapHeight = new URL(next.url()).searchParams.get("thumbs") === "0" ? 6 : 10;
   const actual = await next.locator('#z20-script > [data-z20-kind="row"] > [data-z20-mount="right"]').evaluateAll(cells =>
     cells.map(cell => {
       const direct = [...cell.children];
@@ -167,7 +170,7 @@ async function assertChrome(next, saved, expected, viewport) {
         popup: button.getAttribute("aria-haspopup"), frame: button.getAttribute("data-frame"),
         pressed: button.getAttribute("aria-pressed"), text: button.textContent.trim(),
         label: button.getAttribute("aria-label"), unwired: button.getAttribute("data-z35-unwired"),
-        note: getComputedStyle(button, "::after").display,
+        note: getComputedStyle(button, "::after").content,
       }));
       return {
         id: cell.getAttribute("data-rowid"),
@@ -199,8 +202,8 @@ async function assertChrome(next, saved, expected, viewport) {
           node.getAttribute("data-next-card-owner") !== "z35" ? [{
             slot: node.getAttribute("data-next-card-slot"),
             gap: direct[index - 1]?.getAttribute("data-z35-card-gap") ?? null,
-            // The gap is 10 CSS px; r36's document-body zoom (&text=small, DF-34)
-            // scales its rendered box, so divide that scale back out.
+            // r36's document-body zoom (&text=small, DF-34) scales the
+            // insertion zone's rendered box; divide that scale back out.
             height: direct[index - 1] ? Math.round(direct[index - 1].getBoundingClientRect().height /
               (direct[index - 1].currentCSSZoom || 1) * 1000) / 1000 : null,
           }] : []),
@@ -218,13 +221,13 @@ async function assertChrome(next, saved, expected, viewport) {
   assert.equal(await next.locator('[data-z20-mount="left"] :is([data-z35-return], [data-z35-addzone])').count(), 0);
   const keys = new Set();
   const editable = true;
-  // Not wired yet: r36's semantics and look, a note only on hover or focus.
-  const assertUnwired = buttons => {
+  // #2226: "OC resumes" Wide and Tight work in a writable session, so they say nothing about being unavailable.
+  const assertWired = buttons => {
     for (const button of buttons) {
       assert.equal(button.type, "button");
       assert.equal(button.disabled, null);
-      assert.equal(button.unwired, "");
-      assert.equal(button.note, "none", "the note is hidden at rest");
+      assert.equal(button.unwired, null);
+      assert.ok(["none", "normal"].includes(button.note), "no unavailable note: " + button.note);
     }
   };
   for (const row of actual) {
@@ -256,10 +259,10 @@ async function assertChrome(next, saved, expected, viewport) {
     }
     // DF-51 wires + Visual in a writable session (z51-visual-menus.js): no note, opens its menu.
     for (const control of zone.controls) assert.equal(control.unwired, null);
-    // r36 opens each card's slot with a 10 px insertion gap.
+    // Check the exact r36 insertion gap for the requested fixture state.
     for (const gap of row.gaps) {
       assert.equal(gap.gap, gap.slot, "insertion gap before card " + gap.slot);
-      assert.equal(gap.height, 10);
+      assert.equal(gap.height, expectedGapHeight, "insertion gap height before card " + gap.slot);
     }
     for (const [index, chip] of row.returns.entries()) {
       const card = reference.cards[index];
@@ -284,7 +287,7 @@ async function assertChrome(next, saved, expected, viewport) {
         if (anchor.start > chip.start) assert.ok(anchor.index > chip.order);
       }
       assert.equal(chip.controls.length, editable && card.kind === "on_camera" ? 2 : 0);
-      assertUnwired(chip.controls);
+      assertWired(chip.controls);
       if (chip.controls.length) {
         assert.equal(chip.group, "Camera framing for " + row.name +
           " On Camera resumes — picture only, the presenter recording and dialogue continue");
@@ -299,7 +302,7 @@ async function assertChrome(next, saved, expected, viewport) {
   }
 }
 
-// The note shows on hover and on keyboard focus, and + Visual comes to full strength.
+// Nothing here says it is unavailable, and + Visual comes to full strength.
 async function assertNotes(next) {
   const note = locator => locator.evaluate(node => [getComputedStyle(node, "::after").display,
     getComputedStyle(node, "::after").content, getComputedStyle(node).opacity]);
@@ -311,36 +314,93 @@ async function assertNotes(next) {
   assert.notEqual(content, '"Not available yet"');
   assert.equal(opacity, "1");
   await next.mouse.move(0, 0);
-  for (const selector of ["[data-z35-return] [data-frame]"]) {
-    const button = next.locator(selector).first();
-    await button.scrollIntoViewIfNeeded();
-    await button.hover();
-    assert.deepEqual(await note(button), ["block", '"Not available yet"', "1"], "hover note: " + selector);
-    await next.mouse.move(0, 0);
-    assert.equal((await note(button))[0], "none");
-    await next.keyboard.press("Shift");
-    await button.focus();
-    assert.deepEqual(await note(button), ["block", '"Not available yet"', "1"], "focus note: " + selector);
-    await button.blur();
-    assert.equal((await note(button))[0], "none");
-  }
+  // #2226: the "OC resumes" framing works too, so it says nothing on hover or keyboard focus.
+  const frame = next.locator("[data-z35-return] [data-frame]").first();
+  await frame.scrollIntoViewIfNeeded();
+  await frame.hover();
+  assert.notEqual((await note(frame))[1], '"Not available yet"', "hover");
+  await next.mouse.move(0, 0);
+  await next.keyboard.press("Shift");
+  await frame.focus();
+  assert.notEqual((await note(frame))[1], '"Not available yet"', "focus");
+  await frame.blur();
   assert.equal(await next.locator("[data-z35-addzone] [data-addvisual]").first().evaluate(node =>
     getComputedStyle(node).opacity), "0.24", "+ Visual rests at 24%");
 }
 
-async function assertInertClicks(next, requests) {
+// The actual pointer-opened menu leaves its trigger focused, not necessarily
+// focus-visible. Both input modalities must draw the r36 gold ring.
+async function assertAddVisualStates(next) {
+  const rows = "#z20-script [data-rowband]";
+  const standalone = ':has(> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"])';
+  const button = "[data-z35-addzone] [data-addvisual]";
+  const portal = next.locator('#next-frame > [data-menu-pop][aria-label="Add a visual"]');
+  const tint = row => row.evaluate(node => getComputedStyle(node).backgroundColor);
+  const appearance = add => add.evaluate(node => {
+    const style = getComputedStyle(node);
+    return { opacity: style.opacity, color: style.outlineColor, style: style.outlineStyle,
+      width: style.outlineWidth, offset: style.outlineOffset, focused: node === document.activeElement };
+  });
+  const gold = { opacity: "1", color: "rgb(196, 155, 80)", style: "solid",
+    width: "2px", offset: "2px", focused: true };
+  const assertRest = async add => {
+    const rest = await appearance(add);
+    assert.equal(rest.opacity, "0.24", "+ Visual rests at 24%");
+    assert.equal(rest.style, "none", "+ Visual has no resting outline");
+    assert.equal(rest.focused, false);
+  };
+  // Exercise real row hover both with and without a standalone footage card.
+  await next.evaluate(() => document.activeElement?.blur());
+  await next.mouse.move(0, 0);
+  for (const suffix of [":not(" + standalone + ")", standalone]) {
+    const row = next.locator(rows + suffix).filter({ has: next.locator(button) }).first();
+    const add = row.locator(button);
+    await add.scrollIntoViewIfNeeded();
+    await next.mouse.move(0, 0);
+    assert.equal(await tint(row), "rgba(0, 0, 0, 0)", "row is transparent at rest: " + suffix);
+    await add.hover();
+    assert.equal(await tint(row), "rgb(253, 253, 252)", "hovered row tint: " + suffix);
+    assert.equal((await appearance(add)).opacity, "1");
+    await next.mouse.move(0, 0);
+    assert.equal(await tint(row), "rgba(0, 0, 0, 0)", "row clears on pointer leave: " + suffix);
+    await assertRest(add);
+  }
+  const add = next.locator(rows + ":not(" + standalone + ")").filter({ has: next.locator(button) }).first().locator(button);
+  await add.scrollIntoViewIfNeeded();
+  await add.click();
+  await portal.waitFor({ state: "visible" });
+  assert.deepEqual(await appearance(add), gold, "real mouse click draws the focused gold ring");
+  await next.mouse.move(0, 0);
+  assert.deepEqual(await appearance(add), gold, "focus retains the ring and opacity without hover");
+  await next.keyboard.press("Escape");
+  await portal.waitFor({ state: "detached" });
+  await next.evaluate(() => document.activeElement?.blur());
+  await assertRest(add);
+
+  // Navigate away and back with the real keyboard; no synthetic focus event.
+  await add.focus();
+  await next.keyboard.press("Shift+Tab");
+  await next.keyboard.press("Tab");
+  assert.equal(await add.evaluate(node => node.matches(":focus-visible")), true, "keyboard focus");
+  assert.deepEqual(await appearance(add), gold, "keyboard focus matches mouse focus");
+  await add.blur();
+  await assertRest(add);
+}
+
+async function assertLiveFraming(next, requests) {
   const before = requests.length;
   const url = next.url();
-  // + Visual opens DF-51's menu in a writable session; only the return chip stays inert.
-  const controls = next.locator("[data-z35-return] button");
-  await controls.evaluateAll(nodes => nodes.forEach(node => node.click()));
-  // Exercise actual keyboard events on one of each rendered control type.
-  for (const selector of ["[data-z35-return] button"]) {
-    const button = next.locator(selector).first();
-    if (await button.count()) await button.press("Enter");
+  // This shared seed keeps its exact saved receipt: changing the framing, saving, reload and Undo are tested by
+  // next-card-actions.browser.test.ts. Here: the saved choice is the one tab stop, and pressing it again changes nothing.
+  for (const button of await next.locator('[data-z35-return] button[aria-pressed="true"]').all()) {
+    assert.equal(await button.isEnabled(), true);
+    assert.equal(await button.getAttribute("tabindex"), "0");
+    await button.focus();
+    assert.equal(await button.evaluate(node => node === document.activeElement && !node.hasAttribute("data-z35-unwired") &&
+      ["none", "normal"].includes(getComputedStyle(node, "::after").content)), true);
   }
   assert.equal(next.url(), url);
-  assert.equal(requests.length, before, "inert controls perform no request");
+  assert.equal(requests.length, before, "focusing the saved framing performs no request");
   assert.equal(await next.locator("[data-menu-pop], [data-addmenu]").count(), 0);
   // Pressing focused a control; leave nothing focused or hovered for what follows.
   await next.evaluate(() => document.activeElement?.blur());
@@ -367,9 +427,9 @@ export default {
     assert.deepEqual(regions.map(region => region.id), [
       "return.default", "addzone.default", "return.role-viewer", "addzone.role-viewer", "addzone.add-visual",
     ].map(id => z35RegionPrefix + id));
-    // Default chip and add zone, plus the measured Viewer spacer, are locked; Viewer chip (#1559) and menu stay pending.
+    // Both chips and both at-rest add zones are locked; the open menu stays pending.
     assert.deepEqual(regions.map(region => region.status),
-      ["locked", "locked", "pending", "locked", "pending"]);
+      ["locked", "locked", "locked", "locked", "pending"]);
     console.log("Z35 canonical saved all-row compact appearances:", JSON.stringify(expected));
     return { expected, cardOrder, regions, first: first.id };
   },
@@ -377,8 +437,9 @@ export default {
     assert.ok(["producer", "editor"].includes(receipt.headerContext.role));
     await assertChrome(next, saved, expected, viewport);
     await assertRightOrder(next, cardOrder, viewport);
-    await assertInertClicks(next, requests);
+    await assertLiveFraming(next, requests);
     await assertNotes(next);
+    await assertAddVisualStates(next);
     await assertChrome(next, saved, expected, viewport);
   },
   async beforeResize({ next }) {
@@ -422,7 +483,7 @@ export default {
           else await next.goto(target.href);
           await ready(next, frame);
           await assertChrome(next, saved, expected, viewport);
-          await assertInertClicks(next, requests);
+          await assertLiveFraming(next, requests);
           const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
           assert.deepEqual(receipt.head, saved);
         }

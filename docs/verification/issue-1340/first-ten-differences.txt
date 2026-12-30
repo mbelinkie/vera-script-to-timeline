@@ -1,0 +1,542 @@
+s03.dfz-z40-filters.default 1024x768: identical
+s03.dfz-z40-filters.default 1280x800: identical
+s03.dfz-z40-filters.library-footage 1024x768: identical
+s03.dfz-z40-filters.library-footage 1280x800: identical
+s03.dfz-z40-filters.library-quotes 1024x768: identical
+s03.dfz-z40-filters.library-quotes 1280x800: identical
+s03.dfz-z40-filters.library-unavailable 1024x768: identical
+s03.dfz-z40-filters.library-unavailable 1280x800: identical
+s03.dfz-z40-filters.quote-caret 1024x768: identical
+s03.dfz-z40-filters.quote-caret 1280x800: identical
+s03.dfz-z40-filters.quote-select 1024x768: identical
+s03.dfz-z40-filters.quote-select 1280x800: identical
+s03.dfz-z40-header.default 1024x768: identical
+s03.dfz-z40-header.default 1280x800: identical
+s03.dfz-z40-header.library-empty 1024x768: identical
+s03.dfz-z40-header.library-empty 1280x800: identical
+s03.dfz-z40-header.library-footage 1024x768: identical
+s03.dfz-z40-header.library-footage 1280x800: identical
+s03.dfz-z40-header.library-quotes 1024x768: identical
+s03.dfz-z40-header.library-quotes 1280x800: identical
+s03.dfz-z40-header.library-unavailable 1024x768: identical
+s03.dfz-z40-header.library-unavailable 1280x800: identical
+s03.dfz-z40-header.quote-caret 1024x768: identical
+s03.dfz-z40-header.quote-caret 1280x800: identical
+s03.dfz-z40-header.quote-select 1024x768: identical
+s03.dfz-z40-header.quote-select 1280x800: identical
+s03.dfz-z40-header.research-none 1024x768: identical
+s03.dfz-z40-header.research-none 1280x800: identical
+s03.dfz-z40-library.default 1024x768: 24663 px changed, 6103 structure differences
+  index -1 | element count | design 372 | app 352
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 3358.7 | app 3147.05
+  aside>div:1>div:0>div:3>select:0>option:1 | tag | design "option" | app "select"
+  aside>div:1>div:0>div:3>select:0>option:1 | aria.aria-label | design null | app "Label"
+  aside>div:1>div:0>div:3>select:0>option:1 | box.height | design 0 | app 26
+  aside>div:1>div:0>div:3>select:0>option:1 | box.width | design 0 | app 144
+  aside>div:1>div:0>div:3>select:0>option:1 | box.x | design 0 | app 126
+  aside>div:1>div:0>div:3>select:0>option:1 | box.y | design 0 | app 153.59
+  aside>div:1>div:0>div:3>select:0>option:1 | style.background-color | design "rgba(0, 0, 0, 0)" | app "rgb(255, 255, 255)"
+s03.dfz-z40-library.default 1280x800: 27095 px changed, 6101 structure differences
+  index -1 | element count | design 372 | app 352
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 2817.14 | app 2686.91
+  aside>div:1>div:0>div:3>select:0>option:1 | tag | design "option" | app "select"
+  aside>div:1>div:0>div:3>select:0>option:1 | aria.aria-label | design null | app "Label"
+  aside>div:1>div:0>div:3>select:0>option:1 | box.height | design 0 | app 26
+  aside>div:1>div:0>div:3>select:0>option:1 | box.width | design 0 | app 144
+  aside>div:1>div:0>div:3>select:0>option:1 | box.x | design 0 | app 126
+  aside>div:1>div:0>div:3>select:0>option:1 | box.y | design 0 | app 153.59
+  aside>div:1>div:0>div:3>select:0>option:1 | style.background-color | design "rgba(0, 0, 0, 0)" | app "rgb(255, 255, 255)"
+s03.dfz-z40-library.library-empty 1024x768: 1277 px changed, 14 structure differences
+  index -1 | element count | design 11 | app 53
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 145.72 | app 135.72
+  aside>div:1>div:1 | role | design "list" | app ""
+  aside>div:1>div:1 | aria.aria-label | design "Project footage" | app null
+  aside>div:1>div:1 | box.width | design 271 | app 0
+  aside>div:1>div:1 | box.x | design 15 | app -723
+  aside>div:1>div:1 | box.y | design 204.72 | app -134
+  aside>div:1>div:1 | style.border-bottom-color | design "rgb(231, 228, 221)" | app "rgb(223, 226, 230)"
+  aside>div:1>div:1 | style.border-bottom-style | design "none" | app "solid"
+s03.dfz-z40-library.library-empty 1280x800: 1379 px changed, 14 structure differences
+  index -1 | element count | design 11 | app 53
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 145.72 | app 135.72
+  aside>div:1>div:1 | role | design "list" | app ""
+  aside>div:1>div:1 | aria.aria-label | design "Project footage" | app null
+  aside>div:1>div:1 | box.width | design 311 | app 0
+  aside>div:1>div:1 | box.x | design 15 | app -939
+  aside>div:1>div:1 | box.y | design 204.72 | app -134
+  aside>div:1>div:1 | style.border-bottom-color | design "rgb(231, 228, 221)" | app "rgb(223, 226, 230)"
+  aside>div:1>div:1 | style.border-bottom-style | design "none" | app "solid"
+s03.dfz-z40-library.library-footage 1024x768: 31266 px changed, 5857 structure differences
+  index -1 | element count | design 295 | app 352
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 2422.41 | app 2279.97
+  aside>div:1>div:0>div:3>select:0>option:1 | tag | design "option" | app "select"
+  aside>div:1>div:0>div:3>select:0>option:1 | aria.aria-label | design null | app "Label"
+  aside>div:1>div:0>div:3>select:0>option:1 | box.height | design 0 | app 26
+  aside>div:1>div:0>div:3>select:0>option:1 | box.width | design 0 | app 144
+  aside>div:1>div:0>div:3>select:0>option:1 | box.x | design 0 | app 126
+  aside>div:1>div:0>div:3>select:0>option:1 | box.y | design 0 | app 153.59
+  aside>div:1>div:0>div:3>select:0>option:1 | style.background-color | design "rgba(0, 0, 0, 0)" | app "rgb(255, 255, 255)"
+s03.dfz-z40-library.library-footage 1280x800: 47176 px changed, 5861 structure differences
+  index -1 | element count | design 295 | app 352
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 2024.31 | app 1920.41
+  aside>div:1>div:0>div:3>select:0>option:1 | tag | design "option" | app "select"
+  aside>div:1>div:0>div:3>select:0>option:1 | aria.aria-label | design null | app "Label"
+  aside>div:1>div:0>div:3>select:0>option:1 | box.height | design 0 | app 26
+  aside>div:1>div:0>div:3>select:0>option:1 | box.width | design 0 | app 144
+  aside>div:1>div:0>div:3>select:0>option:1 | box.x | design 0 | app 126
+  aside>div:1>div:0>div:3>select:0>option:1 | box.y | design 0 | app 153.59
+  aside>div:1>div:0>div:3>select:0>option:1 | style.background-color | design "rgba(0, 0, 0, 0)" | app "rgb(255, 255, 255)"
+s03.dfz-z40-library.library-quotes 1024x768: 23432 px changed, 2071 structure differences
+  index -1 | element count | design 145 | app 352
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 1216.7 | app 1147.48
+  aside>div:1>div:0>div:3>select:0>option:1 | tag | design "option" | app "select"
+  aside>div:1>div:0>div:3>select:0>option:1 | aria.aria-label | design null | app "Label"
+  aside>div:1>div:0>div:3>select:0>option:1 | box.height | design 0 | app 26
+  aside>div:1>div:0>div:3>select:0>option:1 | box.width | design 0 | app 144
+  aside>div:1>div:0>div:3>select:0>option:1 | box.x | design 0 | app 126
+  aside>div:1>div:0>div:3>select:0>option:1 | box.y | design 0 | app 153.59
+  aside>div:1>div:0>div:3>select:0>option:1 | style.background-color | design "rgba(0, 0, 0, 0)" | app "rgb(255, 255, 255)"
+s03.dfz-z40-library.library-quotes 1280x800: 27279 px changed, 2063 structure differences
+  index -1 | element count | design 145 | app 352
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 1038.3 | app 1011.97
+  aside>div:1>div:0>div:3>select:0>option:1 | tag | design "option" | app "select"
+  aside>div:1>div:0>div:3>select:0>option:1 | aria.aria-label | design null | app "Label"
+  aside>div:1>div:0>div:3>select:0>option:1 | box.height | design 0 | app 26
+  aside>div:1>div:0>div:3>select:0>option:1 | box.width | design 0 | app 144
+  aside>div:1>div:0>div:3>select:0>option:1 | box.x | design 0 | app 126
+  aside>div:1>div:0>div:3>select:0>option:1 | box.y | design 0 | app 153.59
+  aside>div:1>div:0>div:3>select:0>option:1 | style.background-color | design "rgba(0, 0, 0, 0)" | app "rgb(255, 255, 255)"
+s03.dfz-z40-library.library-unavailable 1024x768: 9527 px changed, 6096 structure differences
+  index -1 | element count | design 375 | app 355
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 3485.59 | app 3229.41
+  aside>div:1>div:1>div:3>select:0>option:1 | tag | design "option" | app "select"
+  aside>div:1>div:1>div:3>select:0>option:1 | aria.aria-label | design null | app "Label"
+  aside>div:1>div:1>div:3>select:0>option:1 | box.height | design 0 | app 26
+  aside>div:1>div:1>div:3>select:0>option:1 | box.width | design 0 | app 144
+  aside>div:1>div:1>div:3>select:0>option:1 | box.x | design 0 | app 126
+  aside>div:1>div:1>div:3>select:0>option:1 | box.y | design 0 | app 250.8
+  aside>div:1>div:1>div:3>select:0>option:1 | style.background-color | design "rgba(0, 0, 0, 0)" | app "rgb(255, 255, 255)"
+s03.dfz-z40-library.library-unavailable 1280x800: 16521 px changed, 6095 structure differences
+  index -1 | element count | design 375 | app 355
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 2944.03 | app 2784.11
+  aside>div:1>div:1>div:3>select:0>option:1 | tag | design "option" | app "select"
+  aside>div:1>div:1>div:3>select:0>option:1 | aria.aria-label | design null | app "Label"
+  aside>div:1>div:1>div:3>select:0>option:1 | box.height | design 0 | app 26
+  aside>div:1>div:1>div:3>select:0>option:1 | box.width | design 0 | app 144
+  aside>div:1>div:1>div:3>select:0>option:1 | box.x | design 0 | app 126
+  aside>div:1>div:1>div:3>select:0>option:1 | box.y | design 0 | app 250.8
+  aside>div:1>div:1>div:3>select:0>option:1 | style.background-color | design "rgba(0, 0, 0, 0)" | app "rgb(255, 255, 255)"
+s03.dfz-z40-library.research-none 1024x768: 82826 px changed, 1533 structure differences
+  index -1 | element count | design 88 | app 125
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 1105.39 | app 1132.55
+  aside>div:1>div:0 | box.height | design 159.09 | app 255.47
+  aside>div:1>div:0 | style.background-color | design "rgb(255, 255, 255)" | app "rgba(0, 0, 0, 0)"
+  aside>div:1>div:0 | style.border-bottom-color | design "rgb(185, 191, 199)" | app "rgb(223, 226, 230)"
+  aside>div:1>div:0 | style.border-bottom-left-radius | design "8px" | app "0px"
+  aside>div:1>div:0 | style.border-bottom-right-radius | design "8px" | app "0px"
+  aside>div:1>div:0 | style.border-bottom-style | design "dashed" | app "solid"
+  aside>div:1>div:0 | style.border-left-color | design "rgb(185, 191, 199)" | app "rgb(231, 228, 221)"
+s03.dfz-z40-library.research-none 1280x800: 93222 px changed, 1532 structure differences
+  index -1 | element count | design 88 | app 125
+  aside | aria.aria-label | design "Library" | app "Side panel"
+  aside>div:1 | box.height | design 929.44 | app 997.03
+  aside>div:1>div:0 | box.height | design 141.55 | app 235.47
+  aside>div:1>div:0 | style.background-color | design "rgb(255, 255, 255)" | app "rgba(0, 0, 0, 0)"
+  aside>div:1>div:0 | style.border-bottom-color | design "rgb(185, 191, 199)" | app "rgb(223, 226, 230)"
+  aside>div:1>div:0 | style.border-bottom-left-radius | design "8px" | app "0px"
+  aside>div:1>div:0 | style.border-bottom-right-radius | design "8px" | app "0px"
+  aside>div:1>div:0 | style.border-bottom-style | design "dashed" | app "solid"
+  aside>div:1>div:0 | style.border-left-color | design "rgb(185, 191, 199)" | app "rgb(231, 228, 221)"
+s03.dfz-z41-footage-multiple-labels.default 1024x768: 22884 px changed, 37 structure differences
+  div | box.height | design 190.2 | app 175.36
+  div>div:0 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 81.19 | app 66.34
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 79.44 | app 64.59
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-multiple-labels.default 1280x800: 23032 px changed, 37 structure differences
+  div | box.height | design 190.2 | app 175.36
+  div>div:0 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 81.19 | app 66.34
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 79.44 | app 64.59
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-unlabeled-plain.default 1024x768: 23825 px changed, 11 structure differences
+  div | box.height | design 247.14 | app 232.3
+  div>div:0 | box.height | design 106.44 | app 91.59
+  div>div:0>div:1 | box.height | design 106.44 | app 91.59
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 90.44 | app 75.59
+  div>div:0>div:1>div:2>button:0 | box.y | design 90.44 | app 75.59
+  div>span:1 | box.y | design 118.44 | app 103.59
+  div>span:1>span:0 | box.y | design 119.44 | app 104.59
+  div>div:2 | box.y | design 241.14 | app 226.3
+s03.dfz-z41-footage-unlabeled-plain.default 1280x800: 24763 px changed, 11 structure differences
+  div | box.height | design 214.22 | app 199.38
+  div>div:0 | box.height | design 90.19 | app 75.34
+  div>div:0>div:1 | box.height | design 90.19 | app 75.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>button:0 | box.y | design 74.19 | app 59.34
+  div>span:1 | box.y | design 102.19 | app 87.34
+  div>span:1>span:0 | box.y | design 103.19 | app 88.34
+  div>div:2 | box.y | design 208.22 | app 193.38
+s03.dfz-z41-footage-unlabeled.default 1024x768: 20450 px changed, 13 structure differences
+  div | box.height | design 180.88 | app 166.03
+  div>div:0 | box.height | design 90.19 | app 75.34
+  div>div:0>div:1 | box.height | design 90.19 | app 75.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>button:0 | box.y | design 74.19 | app 59.34
+  div>span:1 | box.y | design 102.19 | app 87.34
+  div>span:1>span:0 | box.y | design 103.19 | app 88.34
+  div>span:1>span:2 | box.x | design 6 | app 29.47
+s03.dfz-z41-footage-unlabeled.default 1280x800: 21430 px changed, 13 structure differences
+  div | box.height | design 164.2 | app 149.36
+  div>div:0 | box.height | design 90.19 | app 75.34
+  div>div:0>div:1 | box.height | design 90.19 | app 75.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>button:0 | box.y | design 74.19 | app 59.34
+  div>span:1 | box.y | design 102.19 | app 87.34
+  div>span:1>span:0 | box.y | design 103.19 | app 88.34
+  div>span:1>span:2 | box.x | design 6 | app 212.83
+s03.dfz-z41-footage-unused.default 1024x768: size 271×207 vs 271×195
+  div | box.height | design 206.88 | app 195.03
+  div>div:0 | box.height | design 116.19 | app 104.34
+  div>div:0>div:1 | box.height | design 116.19 | app 104.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.height | design 48 | app 51
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0 | box.height | design 22 | app 25
+  div>div:0>div:1>div:2>span:0 | box.width | design 161.22 | app 158
+  div>div:0>div:1>div:2>span:0 | box.y | design 74.19 | app 59.34
+s03.dfz-z41-footage-unused.default 1280x800: 25809 px changed, 26 structure differences
+  div | box.height | design 173.95 | app 159.11
+  div>div:0 | box.height | design 99.94 | app 85.09
+  div>div:0>div:1 | box.height | design 99.94 | app 85.09
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 64.94 | app 50.09
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 63.19 | app 48.34
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-unused.library-footage 1024x768: size 271×207 vs 271×195
+  div | box.height | design 206.88 | app 195.03
+  div>div:0 | box.height | design 116.19 | app 104.34
+  div>div:0>div:1 | box.height | design 116.19 | app 104.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.height | design 48 | app 51
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0 | box.height | design 22 | app 25
+  div>div:0>div:1>div:2>span:0 | box.width | design 161.22 | app 158
+  div>div:0>div:1>div:2>span:0 | box.y | design 74.19 | app 59.34
+s03.dfz-z41-footage-unused.library-footage 1280x800: 25814 px changed, 26 structure differences
+  div | box.height | design 173.95 | app 159.11
+  div>div:0 | box.height | design 99.94 | app 85.09
+  div>div:0>div:1 | box.height | design 99.94 | app 85.09
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 64.94 | app 50.09
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 63.19 | app 48.34
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-used-multiple.default 1024x768: 25524 px changed, 22 structure differences
+  div | box.height | design 230.88 | app 216.03
+  div>div:0 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 81.19 | app 66.34
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 79.44 | app 64.59
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-used-multiple.default 1280x800: 13346 px changed, 2 structure differences
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+  div>div:0>div:1>div:2>span:0>button:1>span:0 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-used-multiple.library-footage 1024x768: 25920 px changed, 22 structure differences
+  div | box.height | design 230.88 | app 216.03
+  div>div:0 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 81.19 | app 66.34
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 79.44 | app 64.59
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-used-multiple.library-footage 1280x800: 14860 px changed, 2 structure differences
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+  div>div:0>div:1>div:2>span:0>button:1>span:0 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-used-single-plain.default 1024x768: 23329 px changed, 21 structure differences
+  div | box.height | design 231.3 | app 216.45
+  div>div:0 | box.height | design 99.94 | app 85.09
+  div>div:0>div:1 | box.height | design 99.94 | app 85.09
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 64.94 | app 50.09
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 63.19 | app 48.34
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-used-single-plain.default 1280x800: 24057 px changed, 21 structure differences
+  div | box.height | design 188.63 | app 173.78
+  div>div:0 | box.height | design 73.94 | app 59.09
+  div>div:0>div:1 | box.height | design 73.94 | app 59.09
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 64.94 | app 50.09
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 63.19 | app 48.34
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-used-single.default 1024x768: 24423 px changed, 28 structure differences
+  div | box.height | design 230.88 | app 216.03
+  div>div:0 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1 | box.height | design 116.19 | app 101.34
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0 | box.y | design 74.19 | app 59.34
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 81.19 | app 66.34
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 79.44 | app 64.59
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footage-used-single.default 1280x800: 24825 px changed, 28 structure differences
+  div | box.height | design 171.95 | app 157.11
+  div>div:0 | box.height | design 73.94 | app 59.09
+  div>div:0>div:1 | box.height | design 73.94 | app 59.09
+  div>div:0>div:1>span:1 | box.height | design 29.69 | app 14.84
+  div>div:0>div:1>span:1>span:0 | box.height | design 28.84 | app 14
+  div>div:0>div:1>div:2 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0 | box.y | design 57.94 | app 43.09
+  div>div:0>div:1>div:2>span:0>span:0 | box.y | design 64.94 | app 50.09
+  div>div:0>div:1>div:2>span:0>button:1 | box.y | design 63.19 | app 48.34
+  div>div:0>div:1>div:2>span:0>button:1 | style.white-space | design "nowrap" | app "normal"
+s03.dfz-z41-footer-used-multiple.default 1024x768: identical
+s03.dfz-z41-footer-used-multiple.default 1280x800: identical
+s03.dfz-z41-footer-used-single.default 1024x768: identical
+s03.dfz-z41-footer-used-single.default 1280x800: identical
+s03.dfz-z41-transcript-unlabeled-plain.default 1024x768: identical
+s03.dfz-z41-transcript-unlabeled-plain.default 1280x800: identical
+s03.dfz-z41-transcript-used-single-plain.default 1024x768: identical
+s03.dfz-z41-transcript-used-single-plain.default 1280x800: identical
+s03.dfz-z42-quote-article-shared-used.quote-gazette 1024x768: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.
+s03.dfz-z42-quote-article-shared-used.quote-gazette 1280x800: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.
+s03.dfz-z42-quote-article-shared.default 1024x768: app side could not be captured: page.screenshot: Clipped area is either empty or outside the resulting image
+s03.dfz-z42-quote-article-shared.default 1280x800: app side could not be captured: page.screenshot: Clipped area is either empty or outside the resulting image
+s03.dfz-z42-quote-article-unavailable.library-unavailable 1024x768: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.
+s03.dfz-z42-quote-article-unavailable.library-unavailable 1280x800: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.
+s03.dfz-z42-quote-article-used.quote-gazette 1024x768: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.
+s03.dfz-z42-quote-article-used.quote-gazette 1280x800: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.
+s03.dfz-z42-quote-article.default 1024x768: app side could not be captured: page.screenshot: Clipped area is either empty or outside the resulting image
+s03.dfz-z42-quote-article.default 1280x800: app side could not be captured: page.screenshot: Clipped area is either empty or outside the resulting image
+s03.dfz-z42-quote-article.library-quotes 1024x768: app side could not be captured: page.screenshot: Clipped area is either empty or outside the resulting image
+s03.dfz-z42-quote-article.library-quotes 1280x800: app side could not be captured: page.screenshot: Clipped area is either empty or outside the resulting image
+s03.dfz-z42-quote-article.quote-caret 1024x768: The read-only draft has no script caret, so the place-at-caret state cannot be reached. Placement interaction is owned by #1161.
+s03.dfz-z42-quote-article.quote-caret 1280x800: The read-only draft has no script caret, so the place-at-caret state cannot be reached. Placement interaction is owned by #1161.
+s03.dfz-z42-quote-article.quote-select 1024x768: The read-only draft has no sentence selection, so the selected-text state cannot be reached. Placement interaction is owned by #1161.
+s03.dfz-z42-quote-article.quote-select 1280x800: The read-only draft has no sentence selection, so the selected-text state cannot be reached. Placement interaction is owned by #1161.
+s03.dfz-z42-quote-book-unavailable.library-unavailable 1024x768: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.
+s03.dfz-z42-quote-book-unavailable.library-unavailable 1280x800: app side could not be captured: locator.waitFor: Timeout 30000ms exceeded.
+s03.dfz-z42-quote-book.default 1024x768: size 271×230 vs 271×108
+  div | aria.aria-label | design "Quote Q-0033: Every reading was copied by hand into the harbour log, twice a day.. Ines Duarte. Duarte, Ines. The Keeper’s Year. Tidewater Press, 2019, p. 42. Drag to a sentence boundary or the line between rows to insert it, onto selected words to attach it, or use P
+  div | box.height | design 229.63 | app 216.03
+  div>div:0>div:1>span:1>span:0 | text | design "Ines Duarte, former harbour keeper" | app "Ines Duarte · former harbour keeper"
+  div>div:0>div:1>span:1>span:0 | box.width | design 154.7 | app 157.84
+  div>span:1>span:0 | text | design "Picture · attached to the typed source" | app "Picture · book source"
+  div>span:1>span:0 | box.width | design 195.77 | app 110.44
+  div>div:2 | box.height | design 62.59 | app 49
+  div>div:2>span:0 | box.height | design 28.59 | app 15
+  div>div:2>span:0>span:0 | text | design "Typed · Book · Q-0033 · Logged by Jun Park · 20 Nov" | app "Book · Logged by Jun Park · 23 Dec"
+  div>div:2>span:0>span:0 | box.height | design 28.3 | app 14
+s03.dfz-z42-quote-book.default 1280x800: size 311×182 vs 311×175
+  div | aria.aria-label | design "Quote Q-0033: Every reading was copied by hand into the harbour log, twice a day.. Ines Duarte. Duarte, Ines. The Keeper’s Year. Tidewater Press, 2019, p. 42. Drag to a sentence boundary or the line between rows to insert it, onto selected words to attach it, or use P
+  div | box.height | design 181.69 | app 182.39
+  div>div:0>div:1>span:1>span:0 | text | design "Ines Duarte, former harbour keeper" | app "Ines Duarte · former harbour keeper"
+  div>div:0>div:1>span:1>span:0 | box.width | design 196.03 | app 199.17
+  div>span:1>span:0 | text | design "Picture · attached to the typed source" | app "Picture · book source"
+  div>span:1>span:0 | box.width | design 195.77 | app 110.44
+  div>div:2 | box.height | design 48.3 | app 49
+  div>div:2>span:0 | box.height | design 14.3 | app 15
+  div>div:2>span:0>span:0 | text | design "Typed · Book · Q-0033 · Logged by Jun Park · 20 Nov" | app "Book · Logged by Jun Park · 23 Dec"
+  div>div:2>span:0>span:0 | box.width | design 280.64 | app 187.3
+s03.dfz-z42-quote-interview.default 1024x768: size 271×211 vs 271×197
+  div | aria.aria-label | design "Quote Q-0034: We stopped trusting the west gauge years ago.. Tom Reyes. Reyes, Tom. Personal interview. 12 Oct. 2026. Drag to a sentence boundary or the line between rows to insert it, onto selected words to attach it, or use Place in script." | app "Interview with To
+  div | box.height | design 210.83 | app 197.23
+  div>div:0>div:1>span:2>span:0 | text | design "Reyes, Tom." | app "Reyes, Tom. Personal interview. 12 Oct. 2026."
+  div>div:0>div:1>span:2>span:0 | box.height | design 14 | app 29.39
+  div>div:0>div:1>span:2>span:0 | box.width | design 66.31 | app 164.47
+  div>div:0>div:1>span:2>i:1 | box.x | design 156.31 | app 158.81
+  div>div:0>div:1>span:2>i:1 | box.y | design 66.77 | app 82.16
+  div>div:0>div:1>span:2>i:1>span:0 | box.x | design 156.31 | app 158.81
+  div>div:0>div:1>span:2>i:1>span:0 | box.y | design 66.77 | app 82.16
+  div>div:0>div:1>span:2>span:2 | text | design "Personal interview. 12 Oct. 2026." | app ""
+s03.dfz-z42-quote-interview.default 1280x800: size 311×196 vs 311×182
+  div | aria.aria-label | design "Quote Q-0034: We stopped trusting the west gauge years ago.. Tom Reyes. Reyes, Tom. Personal interview. 12 Oct. 2026. Drag to a sentence boundary or the line between rows to insert it, onto selected words to attach it, or use Place in script." | app "Interview with To
+  div | box.height | design 195.98 | app 182.39
+  div>div:0>div:1>span:2>span:0 | text | design "Reyes, Tom." | app "Reyes, Tom. Personal interview. 12 Oct. 2026."
+  div>div:0>div:1>span:2>span:0 | box.height | design 14 | app 29.39
+  div>div:0>div:1>span:2>span:0 | box.width | design 66.31 | app 203.3
+  div>div:0>div:1>span:2>i:1 | box.x | design 156.31 | app 119.98
+  div>div:0>div:1>span:2>i:1 | box.y | design 66.77 | app 82.16
+  div>div:0>div:1>span:2>i:1>span:0 | box.x | design 156.31 | app 119.98
+  div>div:0>div:1>span:2>i:1>span:0 | box.y | design 66.77 | app 82.16
+  div>div:0>div:1>span:2>span:2 | text | design "Personal interview. 12 Oct. 2026." | app ""
+s03.dfz-z43-library.empty 1024x768: 1277 px changed, 0 structure differences
+s03.dfz-z43-library.empty 1280x800: 1379 px changed, 0 structure differences
+s03.dfz-z43-library.media 1024x768: 613 px changed, 0 structure differences
+s03.dfz-z43-library.media 1280x800: 397 px changed, 0 structure differences
+s03.dfz-z44-stash.controls 1024x768: identical
+s03.dfz-z44-stash.controls 1280x800: identical
+s03.dfz-z44-stash.empty 1024x768: The shared measurement seed always contains saved Stash items; the genuine empty project is exercised by the Z44 seeded acceptance hook.
+s03.dfz-z44-stash.empty 1280x800: The shared measurement seed always contains saved Stash items; the genuine empty project is exercised by the Z44 seeded acceptance hook.
+s03.dfz-z44-stash.ending 1024x768: identical
+s03.dfz-z44-stash.ending 1280x800: identical
+s03.dfz-z44-stash.openings 1024x768: size 271×463 vs 271×338
+  index -1 | element count | design 90 | app 69
+  div | box.height | design 462.98 | app 337.89
+  div>div:1 | aria.aria-label | design "Note: Cold open on the ferry horn [2–3 s, no narration] before the first line.. With footage Ferry horn at the breakwater. By Jonah Reyes" | app "Note: Cold open on the ferry horn [2–3 s, no narration] before the first line.. With footage ferry-horn_breakwater.m
+  div>div:1 | box.height | design 132.8 | app 115.61
+  div>div:1>div:2 | box.height | design 126.8 | app 109.61
+  div>div:1>div:2>div:1>button:0 | aria.aria-label | design "Open the attached footage Ferry horn at the breakwater in the clip player" | app "Open the attached footage ferry-horn_breakwater.mov in the clip player"
+  div>div:1>div:2>div:1>button:0 | style.background-color | design "rgb(35, 40, 49)" | app "rgb(228, 231, 235)"
+  div>div:1>div:2>div:1>button:0 | style.background-image | design "url(\"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+  div>div:1>div:2>div:1>button:0 | style.border-bottom-color | design "rgb(231, 228, 221)" | app "rgb(139, 146, 158)"
+  div>div:1>div:2>div:1>button:0 | style.border-bottom-style | design "none" | app "dashed"
+s03.dfz-z44-stash.openings 1280x800: size 311×430 vs 311×320
+  index -1 | element count | design 90 | app 69
+  div | box.height | design 430.02 | app 319.77
+  div>div:1 | aria.aria-label | design "Note: Cold open on the ferry horn [2–3 s, no narration] before the first line.. With footage Ferry horn at the breakwater. By Jonah Reyes" | app "Note: Cold open on the ferry horn [2–3 s, no narration] before the first line.. With footage ferry-horn_breakwater.m
+  div>div:1 | box.height | design 114.67 | app 97.48
+  div>div:1>div:2 | box.height | design 108.67 | app 91.48
+  div>div:1>div:2>div:1>button:0 | aria.aria-label | design "Open the attached footage Ferry horn at the breakwater in the clip player" | app "Open the attached footage ferry-horn_breakwater.mov in the clip player"
+  div>div:1>div:2>div:1>button:0 | style.background-color | design "rgb(35, 40, 49)" | app "rgb(228, 231, 235)"
+  div>div:1>div:2>div:1>button:0 | style.background-image | design "url(\"data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/4gHYSUNDX1BST0ZJTEUAAQEAAAHIAAAAAAQwAABtbnRyUkdCIFhZWiAH4AABAAEAAAAAAABhY3NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAA9tYAAQAAAADTLQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+  div>div:1>div:2>div:1>button:0 | style.border-bottom-color | design "rgb(231, 228, 221)" | app "rgb(139, 146, 158)"
+  div>div:1>div:2>div:1>button:0 | style.border-bottom-style | design "none" | app "dashed"
+s03.dfz-z44-stash.unsectioned 1024x768: size 271×111 vs 271×96
+  index -1 | element count | design 20 | app 15
+  div | box.height | design 110.69 | app 95.5
+  div>div:0 | aria.aria-label | design "Note: Try the lantern clip under the closing line.. By Jonah Reyes" | app "Note: Hold on the bell rope before the first line."
+  div>div:0 | box.height | design 59.44 | app 44.25
+  div>div:0>input:1 | aria.aria-label | design "Not completed: Try the lantern clip under the closing line." | app "Not completed: Hold on the bell rope before the first line."
+  div>div:0>div:2 | box.height | design 53.44 | app 38.25
+  div>div:0>div:2>button:0>span:0 | text | design "Try the lantern clip under the closing line." | app "Hold on the bell rope before the first line."
+  div>div:0>div:2>button:0>span:0 | box.width | design 174.17 | app 190.91
+  div>div:0>div:2>span:1 | tag | design "span" | app "button"
+  div>div:0>div:2>span:1 | text | design "" | app "⋯"
+s03.dfz-z44-stash.unsectioned 1280x800: size 311×76 vs 311×63
+  index -1 | element count | design 20 | app 15
+  div | box.height | design 76.31 | app 63
+  div>div:0 | aria.aria-label | design "Note: Try the lantern clip under the closing line.. By Jonah Reyes" | app "Note: Hold on the bell rope before the first line."
+  div>div:0 | box.height | design 41.31 | app 28
+  div>div:0>input:1 | aria.aria-label | design "Not completed: Try the lantern clip under the closing line." | app "Not completed: Hold on the bell rope before the first line."
+  div>div:0>div:2 | box.height | design 35.31 | app 20.13
+  div>div:0>div:2>button:0>span:0 | text | design "Try the lantern clip under the closing line." | app "Hold on the bell rope before the first line."
+  div>div:0>div:2>button:0>span:0 | box.width | design 244.36 | app 241.8
+  div>div:0>div:2>span:1 | tag | design "span" | app "button"
+  div>div:0>div:2>span:1 | text | design "" | app "⋯"
+s03.dfz-z45-comments.comments 1024x768: identical
+s03.dfz-z45-comments.comments 1280x800: identical
+s03.dfz-z45-comments.header 1024x768: identical
+s03.dfz-z45-comments.header 1280x800: identical
+s03.dfz-z60-read-only-note.role-viewer 1024x768: 1043 px changed, 0 structure differences
+s03.dfz-z60-read-only-note.role-viewer 1280x800: 534 px changed, 0 structure differences
+s03.dfz-z62-history.history 1024x768: 8229 px changed, 62 structure differences
+  index -1 | element count | design 50 | app 536
+  section>span:1 | style.overflow-x | design "visible" | app "hidden"
+  section>span:1 | style.overflow-y | design "visible" | app "hidden"
+  section>span:1 | style.white-space | design "normal" | app "nowrap"
+  section>span:1>span:0 | text | design "Current: revision 43 · Mira · 11:20" | app "Current: revision 124 · Alex Rivera · 05:31"
+  section>span:1>span:0 | box.width | design 186.05 | app 231.22
+  section>span:1>span:0 | style.white-space | design "normal" | app "nowrap"
+  section>form:2 | tag | design "form" | app "div"
+  section>form:2>label:0>span:0 | text | design "43" | app "124"
+  section>form:2>label:0>span:0 | box.width | design 15.64 | app 20.36
+s03.dfz-z62-history.history 1280x800: 8174 px changed, 62 structure differences
+  index -1 | element count | design 50 | app 536
+  section>span:1 | style.overflow-x | design "visible" | app "hidden"
+  section>span:1 | style.overflow-y | design "visible" | app "hidden"
+  section>span:1 | style.white-space | design "normal" | app "nowrap"
+  section>span:1>span:0 | text | design "Current: revision 43 · Mira · 11:20" | app "Current: revision 124 · Alex Rivera · 05:31"
+  section>span:1>span:0 | box.width | design 186.05 | app 231.22
+  section>span:1>span:0 | style.white-space | design "normal" | app "nowrap"
+  section>form:2 | tag | design "form" | app "div"
+  section>form:2>label:0>span:0 | text | design "43" | app "124"
+  section>form:2>label:0>span:0 | box.width | design 15.64 | app 20.36
+s17.dfz-z70-floating-base.fields 1024x768: 18434 px changed, 625 structure differences
+  index -1 | element count | design 54 | app 150
+  div | aria.aria-labelledby | design "s17-fh" | app "z70-floating-title"
+  div>div:0>button:1 | aria.aria-disabled | design null | app "true"
+  div>div:1>div:0>span:0 | text | design "On the timeline: V4 over “Nemo sang The Code,” · 4.0 s (96 frames)" | app "On the timeline: V4 over “Rain gathers along the window.”"
+  div>div:1>div:0>span:1 | text | design "EV24 Lower third · revision 2 · pinned" | app "EV24 Lower third · pinned revision"
+  div>div:1>div:1>label:0>select:0 | aria.aria-label | design null | app "Country"
+  div>div:1>div:1>label:0>select:0>option:0>span:0 | text | design "Switzerland" | app "Albania"
+  div>div:1>div:1>label:0>select:0>option:1>span:0 | text | design "Croatia" | app "Andorra"
+  div>div:1>div:1>label:0>select:0>option:2>span:0 | text | design "Finland" | app "Armenia"
+  div>div:1>div:1>label:0>select:0>option:3>span:0 | text | design "Ukraine" | app "Australia"
+s17.dfz-z70-floating-base.fields 1280x800: 12533 px changed, 625 structure differences
+  index -1 | element count | design 54 | app 150
+  div | aria.aria-labelledby | design "s17-fh" | app "z70-floating-title"
+  div>div:0>button:1 | aria.aria-disabled | design null | app "true"
+  div>div:1>div:0>span:0 | text | design "On the timeline: V4 over “Nemo sang The Code,” · 4.0 s (96 frames)" | app "On the timeline: V4 over “Rain gathers along the window.”"
+  div>div:1>div:0>span:1 | text | design "EV24 Lower third · revision 2 · pinned" | app "EV24 Lower third · pinned revision"
+  div>div:1>div:1>label:0>select:0 | aria.aria-label | design null | app "Country"
+  div>div:1>div:1>label:0>select:0>option:0>span:0 | text | design "Switzerland" | app "Albania"
+  div>div:1>div:1>label:0>select:0>option:1>span:0 | text | design "Croatia" | app "Andorra"
+  div>div:1>div:1>label:0>select:0>option:2>span:0 | text | design "Finland" | app "Armenia"
+  div>div:1>div:1>label:0>select:0>option:3>span:0 | text | design "Ukraine" | app "Australia"
+s17.dfz-z72-fields 1024x768: 18434 px changed, 625 structure differences
+  index -1 | element count | design 54 | app 150
+  div | aria.aria-labelledby | design "s17-fh" | app "z70-floating-title"
+  div>div:0>button:1 | aria.aria-disabled | design null | app "true"
+  div>div:1>div:0>span:0 | text | design "On the timeline: V4 over “Nemo sang The Code,” · 4.0 s (96 frames)" | app "On the timeline: V4 over “Rain gathers along the window.”"
+  div>div:1>div:0>span:1 | text | design "EV24 Lower third · revision 2 · pinned" | app "EV24 Lower third · pinned revision"
+  div>div:1>div:1>label:0>select:0 | aria.aria-label | design null | app "Country"
+  div>div:1>div:1>label:0>select:0>option:0>span:0 | text | design "Switzerland" | app "Albania"
+  div>div:1>div:1>label:0>select:0>option:1>span:0 | text | design "Croatia" | app "Andorra"
+  div>div:1>div:1>label:0>select:0>option:2>span:0 | text | design "Finland" | app "Armenia"
+  div>div:1>div:1>label:0>select:0>option:3>span:0 | text | design "Ukraine" | app "Australia"
+s17.dfz-z72-fields 1280x800: 12533 px changed, 625 structure differences
+  index -1 | element count | design 54 | app 150
+  div | aria.aria-labelledby | design "s17-fh" | app "z70-floating-title"
+  div>div:0>button:1 | aria.aria-disabled | design null | app "true"
+  div>div:1>div:0>span:0 | text | design "On the timeline: V4 over “Nemo sang The Code,” · 4.0 s (96 frames)" | app "On the timeline: V4 over “Rain gathers along the window.”"
+  div>div:1>div:0>span:1 | text | design "EV24 Lower third · revision 2 · pinned" | app "EV24 Lower third · pinned revision"
+  div>div:1>div:1>label:0>select:0 | aria.aria-label | design null | app "Country"
+  div>div:1>div:1>label:0>select:0>option:0>span:0 | text | design "Switzerland" | app "Albania"
+  div>div:1>div:1>label:0>select:0>option:1>span:0 | text | design "Croatia" | app "Andorra"
+  div>div:1>div:1>label:0>select:0>option:2>span:0 | text | design "Finland" | app "Armenia"
+  div>div:1>div:1>label:0>select:0>option:3>span:0 | text | design "Ukraine" | app "Australia"
+s17.dfz-z72-lookup-unavailable 1024x768: the seeded /next/ cannot reach state s17.1b-unavailable yet (no df-lift state hook)
+s17.dfz-z72-lookup-unavailable 1280x800: the seeded /next/ cannot reach state s17.1b-unavailable yet (no df-lift state hook)
+s17.dfz-z72-template-missing 1024x768: the seeded /next/ cannot reach state s17.1c yet (no df-lift state hook)
+s17.dfz-z72-template-missing 1280x800: the seeded /next/ cannot reach state s17.1c yet (no df-lift state hook)

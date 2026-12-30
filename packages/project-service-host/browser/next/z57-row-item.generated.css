@@ -91,7 +91,7 @@
   --type-timecode-weight-strong: 600;
   --type-transcript-size: 14.5px;
   -webkit-font-smoothing: antialiased;
-  align-content: normal;
+  align-content: center;
   align-items: normal;
   align-self: auto;
   aspect-ratio: auto;
@@ -1076,7 +1076,7 @@
   --type-timecode-weight-strong: 600;
   --type-transcript-size: 14.5px;
   -webkit-font-smoothing: antialiased;
-  align-content: normal;
+  align-content: center;
   align-items: normal;
   align-self: auto;
   aspect-ratio: auto;

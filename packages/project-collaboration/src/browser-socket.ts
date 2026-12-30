@@ -17,6 +17,7 @@ export interface BrowserAccess {
   projectId: string;
   actorId: string;
   membershipVersion: number;
+  admissionGeneration?: string;
   csrfToken: string;
 }
 
@@ -55,7 +56,8 @@ export async function connectBrowserCollaboration(
       headers: {
         "Content-Type": "application/json", "X-Vera-Authoring": "1", "X-Vera-CSRF": access.csrfToken,
       },
-      body: JSON.stringify({ actorId: access.actorId, membershipVersion: access.membershipVersion }),
+      body: JSON.stringify({ actorId: access.actorId, membershipVersion: access.membershipVersion,
+        admissionGeneration: access.admissionGeneration }),
       credentials: "same-origin",
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, ticketTimeout]) : ticketTimeout,

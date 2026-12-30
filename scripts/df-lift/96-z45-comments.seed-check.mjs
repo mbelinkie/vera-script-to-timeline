@@ -7,6 +7,10 @@ async function verify(next, viewport, saved) {
   await panel.waitFor();
   await panel.locator(`[data-cmt-list][data-df-variant="${viewport}"]`).waitFor();
   assert.equal(await panel.count(),1);
+  assert.equal((await next.locator("#next-status").boundingBox()).height, 0, "Comments has no empty status band");
+  const nav = await next.locator("[data-product-nav]").boundingBox();
+  const row = await next.locator("#next-body-row").boundingBox();
+  assert.equal(row.y, nav.y + nav.height, "Comments body begins immediately below nav");
   assert.equal(await panel.getAttribute("aria-label"),"Comments");
   assert.equal(await panel.locator("[data-cmt-list]").getAttribute("data-df-variant"),viewport);
   assert.equal(await panel.locator("[data-cmt-item]").count(),0,"local enrollment cannot read account comments");
@@ -16,16 +20,11 @@ async function verify(next, viewport, saved) {
   assert.equal(receipt.commentPanelView,null);
   assert.equal(await panel.evaluate(el=>getComputedStyle(el).backgroundColor),"rgb(251, 251, 250)");
   const button=panel.locator("[data-cmt-side-close]");
-  assert.equal(await button.getAttribute("data-z45-unwired"),"");
+  assert.equal(await button.getAttribute("data-z45-unwired"),null);
   assert.equal(await button.getAttribute("aria-disabled"),null);
-  // The panel keeps a focused control across a resize, so start this check unfocused.
-  await button.evaluate(el=>el.blur());
-  assert.equal(await button.evaluate(el=>getComputedStyle(el,"::after").display),"none");
+  // Close is exercised with focus and scroll preservation in the live #2227 regression.
   await button.focus();
-  assert.equal(await button.evaluate(el=>getComputedStyle(el,"::after").content),'"Not available yet"');
-  assert.equal(await button.evaluate(el=>getComputedStyle(el,"::after").display),"block","keyboard focus shows the note");
-  await button.evaluate(el=>el.click());
-  assert.equal(await panel.count(),1);
+  assert.equal(await button.evaluate(el=>el === el.ownerDocument.activeElement),true);
 }
 export default {
   id:"z45-comments",
