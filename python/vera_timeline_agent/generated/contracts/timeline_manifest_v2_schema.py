@@ -218,6 +218,11 @@ class WallOfTextCountdownPlacementV2(TypedDict):
     trackIndex: int
 
 
+class ArticleFrameComposite(TypedDict):
+    inventoryHash: ContentHash
+    shot: compiler_dependencies_v2_schema.ArticleFrameShotV1
+
+
 class StillCredit(TypedDict):
     pictureEventId: compiler_dependencies_v2_schema.EntityId
     text: str
@@ -372,6 +377,7 @@ class TimelineEventV2(TypedDict):
     audio: SourceAudioEventV2 | None
     wallOfText: NotRequired[WallOfTextTitleV2]
     encodedBars: NotRequired[EncodedBarsIntentV1]
+    articleFrameComposite: NotRequired[ArticleFrameComposite]
     ordinaryPdfComposite: NotRequired[OrdinaryPdfCompositeV1]
     pageSpotlight: NotRequired[PageSpotlightV1]
     youtubePageComposite: NotRequired[YouTubePageCompositeV1]

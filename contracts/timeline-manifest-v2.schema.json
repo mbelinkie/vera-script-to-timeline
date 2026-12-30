@@ -788,6 +788,16 @@
           "$ref": "#/$defs/EncodedBarsIntentV1",
           "description": "Frozen project intent for optional package-time baked-bar analysis."
         },
+        "articleFrameComposite": {
+          "description": "An exact article sequence binding, separate from PDF, YouTube and legacy native motion.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["inventoryHash", "shot"],
+          "properties": {
+            "inventoryHash": { "$ref": "#/$defs/ContentHash" },
+            "shot": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/ArticleFrameShotV1" }
+          }
+        },
         "ordinaryPdfComposite": {
           "$ref": "#/$defs/OrdinaryPdfCompositeV1",
           "description": "Original camera stays available to overlays; background samples are rebased into delivered PNG space."

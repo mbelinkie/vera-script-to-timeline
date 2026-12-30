@@ -93,6 +93,10 @@
         "$ref": "#/$defs/PreparedMediaBindingV1"
       }
     },
+    "articleFrameDelivery": {
+      "description": "Derived only after independent inspection of the immutable article raster sequence. The base dependency digest excludes this binding.",
+      "$ref": "#/$defs/ArticleFrameDeliveryV1"
+    },
     "ordinaryPdfDeliveries": {
       "description": "Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.",
       "type": "array",
@@ -1493,6 +1497,35 @@
           }
         }
       ]
+    },
+    "ArticleFrameShotV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payloadId", "eventId", "mediaReferenceId", "captureId", "captureVersion", "rasterDigest", "recordRange", "frameRate", "frameCount"],
+      "properties": {
+        "payloadId": { "$ref": "#/$defs/EntityId" },
+        "eventId": { "$ref": "#/$defs/EntityId" },
+        "mediaReferenceId": { "$ref": "#/$defs/EntityId" },
+        "captureId": { "$ref": "#/$defs/EntityId" },
+        "captureVersion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rasterDigest": { "$ref": "#/$defs/ContentHash" },
+        "recordRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "frameRate": { "$ref": "#/$defs/RationalRate" },
+        "frameCount": { "type": "integer", "minimum": 1, "maximum": 18000 }
+      }
+    },
+    "ArticleFrameDeliveryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inventoryHash", "baseDependenciesHash", "documentBytesHash", "width", "height", "shots"],
+      "properties": {
+        "inventoryHash": { "$ref": "#/$defs/ContentHash" },
+        "baseDependenciesHash": { "$ref": "#/$defs/ContentHash" },
+        "documentBytesHash": { "$ref": "#/$defs/ContentHash" },
+        "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "height": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "shots": { "type": "array", "minItems": 1, "maxItems": 18000, "items": { "$ref": "#/$defs/ArticleFrameShotV1" } }
+      }
     },
     "OrdinaryPdfPinV1": {
       "type": "object",

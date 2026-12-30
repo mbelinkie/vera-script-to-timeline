@@ -26,6 +26,7 @@ TI_RUNTIME_FILES = (
     "workflow_delivery.py",
     "workflow_launcher.py",
     "workflow_v2.py",
+    "build_problems.py",
     "row_timeline_map.py",
     "transition_delivery_v2.py",
     "workflow_v2_launcher.py",

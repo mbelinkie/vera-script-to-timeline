@@ -72,7 +72,11 @@ def replaced_source_ids(manifest: Mapping[str, Any]) -> frozenset[str]:
     for event in manifest["events"]:
         source_id = event["provenance"].get("sourceId")
         if event["kind"] in _VISUAL and isinstance(source_id, str):
-            (replaced if is_pdf_event(event) else shown).add(source_id)
+            (
+                replaced
+                if is_pdf_event(event) or "articleFrameComposite" in event
+                else shown
+            ).add(source_id)
     return frozenset(replaced - shown)
 
 

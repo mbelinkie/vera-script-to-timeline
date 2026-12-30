@@ -34,6 +34,21 @@ import opentimelineio as otio  # type: ignore[import-untyped]
 from referencing import Registry, Resource
 
 from vera_timeline_agent import cropdetect, native_image_motion
+from vera_timeline_agent.article_frame_package import (
+    BASE_KEY as ARTICLE_BASE_KEY,
+)
+from vera_timeline_agent.article_frame_package import (
+    INVENTORY_KEY as ARTICLE_INVENTORY_KEY,
+)
+from vera_timeline_agent.article_frame_package import (
+    SEQUENCE_KIND as ARTICLE_SEQUENCE_KIND,
+)
+from vera_timeline_agent.article_frame_package import (
+    article_package_files,
+    is_article_event,
+    sequence_frame_location,
+    sequence_source_range,
+)
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.ev24_fusion_spike import EV24_SETTING_PATH
 from vera_timeline_agent.lower_third_native import (
@@ -353,6 +368,7 @@ _DECIMALS = {
     "ordinaryPdfDeliveries": _PDF_DECIMALS,
     "ordinaryPdfComposite": _PDF_DECIMALS,
     "youtubePresentation": _YOUTUBE_DECIMALS,
+    "articlePresentation": _PDF_DECIMALS | {"fadeInSeconds", "fadeOutSeconds"},
     "youtubePages": _YOUTUBE_DECIMALS,
     "youtubePageComposite": _YOUTUBE_DECIMALS,
     "table": _TABLE_DECIMALS,
@@ -1023,6 +1039,48 @@ def _validate_manifest_semantics(
                 collect_visuals(nested)
 
     collect_visuals(cast(JsonObject, document["activeDraft"])["blocks"])
+    # Packaging is not native placement admission. Require the distinct composite
+    # for every authored article event, and never attach one to a plain still.
+    delivery = dependencies.get("articleFrameDelivery")
+    shots = delivery["shots"] if delivery is not None else []
+    article_events = []
+    for event in manifest["events"]:
+        payload_id = event["provenance"].get("payloadId")
+        article = authored_visuals.get(payload_id, {}).get("articlePresentation")
+        expects_article = bool(
+            article and event["kind"] in ("primary_visual", "overlay_visual")
+        )
+        if is_article_event(event) != expects_article:
+            raise _error("article presentation needs its exact frame sequence")
+        if not expects_article:
+            continue
+        composite = event["articleFrameComposite"]
+        shot = composite["shot"]
+        if (
+            article is None
+            or delivery is None
+            or composite["inventoryHash"] != delivery["inventoryHash"]
+            or shot not in shots
+            or shot["payloadId"] != payload_id
+            or shot["eventId"] != event["eventId"]
+            or shot["recordRange"] != event["recordRange"]
+            or shot["frameRate"] != manifest["timeline"]["frameRate"]
+            or any(
+                shot[key] != article[key]
+                for key in ("captureId", "captureVersion", "rasterDigest")
+            )
+            or "pageSpotlight" in event
+            or "ordinaryPdfComposite" in event
+            or is_page_event(event)
+        ):
+            raise _error(
+                "article frame sequence differs from its authored capture or event"
+            )
+        article_events.append(shot)
+    if len(article_events) != len(shots) or any(
+        shots.count(shot) != 1 for shot in article_events
+    ):
+        raise _error("article frame sequence coverage differs from the manifest")
     # A shot with frozen PDF pictures shows exactly those, or nothing ships.
     try:
         check_pdf_events(manifest, dependencies)
@@ -1533,7 +1591,11 @@ def _validate_manifest_semantics(
                 and "ordinaryPdfComposite" not in event
                 and (
                     payload is None
-                    or (payload.get("pageCues") and not is_spotlight_event(event))
+                    or (
+                        payload.get("pageCues")
+                        and not is_spotlight_event(event)
+                        and not is_article_event(event)
+                    )
                     or "imageMotion" not in payload
                 )
             ):
@@ -1647,7 +1709,10 @@ def _validate_manifest_semantics(
                     f"visual event {event_id} preparation binding is missing or stale"
                 )
             _check_still_background(
-                treatment, binding, dependencies["authoringDefaults"], timeline
+                treatment,
+                binding,
+                {} if is_article_event(event) else dependencies["authoringDefaults"],
+                timeline,
             )
             if event.get("sourceTimeMapping") != binding.get("timeMapping"):
                 raise _error(
@@ -3848,6 +3913,21 @@ def _media_artifacts(
             expected_hashes[f"event:{event_id}"] = (expected, "Narration", "audio")
 
     fixed_paths: dict[str, str] = {}
+    if "articleFrameDelivery" in dependencies:
+        try:
+            article = article_package_files(
+                manifest,
+                dependencies,
+                media_paths[ARTICLE_INVENTORY_KEY],
+                media_paths[ARTICLE_BASE_KEY],
+            )
+        except (BuildJobError, KeyError) as error:
+            raise _error(f"article sequence files refused: {error}") from error
+        for key, (path, relative, digest) in article.items():
+            if media_paths.get(key) != path:
+                raise _error("article sequence media locator differs from inventory")
+            expected_hashes[key] = (digest, "Article", "article")
+            fixed_paths[key] = relative
     for event in filter(is_pdf_event, events.values()):
         for key, (digest, relative) in pdf_files(event).items():
             expected_hashes[key] = (digest, "Pdf", "pdf")
@@ -4262,7 +4342,11 @@ def _delivery_view(
         provenance = cast(JsonObject, event["provenance"])
         if kind == "script_marker":
             continue
-        if is_pdf_event(event):
+        if is_article_event(event):
+            source_id = event_id
+            key, _ = sequence_frame_location(event_id, 0)
+            native_kind = ARTICLE_SEQUENCE_KIND
+        elif is_pdf_event(event):
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = PICTURES_KIND
@@ -4302,7 +4386,11 @@ def _delivery_view(
             raise _error(
                 f"delivery view event {event_id} has no explicit media bytes for {key}"
             )
-        expected_kind = artifact.kind
+        expected_kind = (
+            ARTICLE_SEQUENCE_KIND
+            if is_article_event(event) and artifact.kind == "article"
+            else artifact.kind
+        )
         if expected_kind != native_kind and not (
             expected_kind == "video" and native_kind == "still"
         ):
@@ -4393,7 +4481,12 @@ def _delivery_view(
             )
             continue
         source_range: JsonObject | None
-        if is_pdf_event(event):
+        if is_article_event(event):
+            try:
+                source_range = sequence_source_range(event, manifest["timeline"])
+            except BuildJobError as error:
+                raise _error(str(error)) from error
+        elif is_pdf_event(event):
             source_range = {
                 "startFrame": 0,
                 "durationFrames": record_end - record_start,
@@ -4558,6 +4651,7 @@ def _validate_delivery_view(
     expected_source_ids = {
         event["eventId"]
         if is_pdf_event(event)
+        or is_article_event(event)
         or event["kind"]
         in {
             "placeholder",
@@ -4598,10 +4692,35 @@ def _validate_delivery_view(
         cast(str, event["eventId"]): _pdf_artifact(event)
         for event in filter(is_pdf_event, manifest["events"])
     }
+    article_artifacts: dict[str, _InputArtifact] = {}
+    for event in filter(is_article_event, manifest["events"]):
+        event_id = event["eventId"]
+        key, frame_relative = sequence_frame_location(event_id, 0)
+        artifact = artifacts.get(key)
+        if (
+            artifact is None
+            or artifact.relative_path != frame_relative
+            or artifact.kind != "article"
+        ):
+            raise _error("article sequence has no independently verified first frame")
+        article_artifacts[event_id] = artifact
     source_paths: dict[str, str] = {}
     for source_id, source in sources.items():
         if set(source) != {"id", "kind", "path", "contentHash"}:
             raise _error(f"delivery source {source_id} has unexpected fields")
+        article = article_artifacts.get(source_id)
+        if article is not None:
+            if source != {
+                "id": source_id,
+                "kind": ARTICLE_SEQUENCE_KIND,
+                "path": article.relative_path,
+                "contentHash": article.content_hash,
+            }:
+                raise _error(
+                    f"article event {source_id} has a different sequence source"
+                )
+            source_paths[source_id] = article.relative_path
+            continue
         pictures = pdf_artifacts.get(source_id)
         if pictures is not None:
             if source != {
@@ -4654,6 +4773,7 @@ def _validate_delivery_view(
     artifact_map: dict[str, _InputArtifact] = {
         artifact.key: artifact for artifact in pdf_artifacts.values()
     }
+    artifact_map.update({a.key: a for a in article_artifacts.values()})
     replaced = replaced_source_ids(manifest)
     manifest_sources = _unique_by_id(manifest.get("sources"), "manifest source")
     for source_id, source in manifest_sources.items():
@@ -4965,8 +5085,8 @@ def _native_motion_for_event(
     treatment = event.get("pictureTreatment")
     if not isinstance(treatment, dict) or "imageMotion" not in treatment:
         return [], None
-    if source["kind"] == PICTURES_KIND:
-        return [], None  # The evaluated camera is already in the PDF pictures.
+    if source["kind"] in {PICTURES_KIND, ARTICLE_SEQUENCE_KIND}:
+        return [], None  # The evaluated camera is already in the rendered pictures.
     event_id = cast(str, event["id"])
     original = cast(JsonObject, event["v2Event"])
     if treatment.get("kind") != "still_frame" or original.get("kind") not in {
@@ -5698,6 +5818,68 @@ def _pdf_otio_clips(event: JsonObject, rate: Fraction) -> list[Any]:
     return clips
 
 
+def _article_otio_clip(event: JsonObject, source: JsonObject, rate: Fraction) -> Any:
+    original = cast(JsonObject, event["v2Event"])
+    shot = original["articleFrameComposite"]["shot"]
+    expected = sequence_source_range(
+        original,
+        {
+            "frameRate": {
+                "numerator": rate.numerator,
+                "denominator": rate.denominator,
+            }
+        },
+    )
+    _, path = sequence_frame_location(original["eventId"], 0)
+    if (
+        source["kind"] != ARTICLE_SEQUENCE_KIND
+        or source["id"] != event["id"]
+        or source["id"] != original["eventId"]
+        or source["path"] != path
+        or event["sourceRange"] != expected
+        or event["recordRange"]
+        != {
+            "startFrame": shot["recordRange"]["startFrame"],
+            "durationFrames": expected["durationFrames"],
+        }
+    ):
+        raise _error("article OTIO source differs from the exact sequence")
+    first = PurePosixPath(path)
+    span = _otio_range(0, expected["durationFrames"], rate)
+    reference = otio.schema.ImageSequenceReference(
+        target_url_base=f"{first.parent}/",
+        name_prefix=first.name.removesuffix("000000.png"),
+        name_suffix=".png",
+        start_frame=0,
+        frame_step=1,
+        rate=_otio_rate(rate),
+        frame_zero_padding=6,
+        available_range=span,
+        metadata={
+            "vera": {
+                "source_id": source["id"],
+                "source_kind": ARTICLE_SEQUENCE_KIND,
+                "content_hash": source["contentHash"],
+                "inventory_hash": original["articleFrameComposite"]["inventoryHash"],
+            }
+        },
+    )
+    return otio.schema.Clip(
+        name=f"article frames: {first}",
+        media_reference=reference,
+        source_range=span,
+        metadata={
+            "vera": {
+                "event_id": event["id"],
+                "source_id": source["id"],
+                "record_range": event["recordRange"],
+                "source_range": event["sourceRange"],
+                "v2_event": original,
+            }
+        },
+    )
+
+
 def _build_otio(
     view: JsonObject,
     manifest_id: str,
@@ -5771,6 +5953,10 @@ def _build_otio(
                     )
                 )
             source = sources[cast(str, event["sourceId"])]
+            if source["kind"] == ARTICLE_SEQUENCE_KIND:
+                track.append(_article_otio_clip(event, source, timeline_rate))
+                cursor = record_start + duration
+                continue
             if source["kind"] == PICTURES_KIND:
                 track.extend(_pdf_otio_clips(event, timeline_rate))
                 cursor = record_start + duration
@@ -5965,6 +6151,16 @@ def _verify_otio(
                 for item in cast(list[JsonObject], view["sources"])
                 if item["id"] == expected["sourceId"]
             )
+            if source["kind"] == ARTICLE_SEQUENCE_KIND:
+                if cursor != record["startFrame"] or json.loads(
+                    child.to_json_string()
+                ) != json.loads(
+                    _article_otio_clip(expected, source, rate).to_json_string()
+                ):
+                    raise _error("OTIO article sequence differs from the exact event")
+                actual_ids.add(event_id)
+                cursor += duration
+                continue
             if source["kind"] == PICTURES_KIND:
                 pdf_clips = [
                     json.loads(clip.to_json_string())
@@ -6194,6 +6390,7 @@ def _package_status(manifest: JsonObject) -> str:
     waits = any(
         is_page_event(event)
         or is_spotlight_event(event)
+        or is_article_event(event)
         or "levelPoints" in (event.get("music") or {})
         for event in manifest["events"]
     )
@@ -6416,12 +6613,17 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     )
     manifest, _ = _load_json(manifest_path, "packaged manifest")
     report, _ = _load_json(report_path, "packaged report")
-    document, _ = _load_json(document_path, "packaged document")
+    document, document_raw = _load_json(document_path, "packaged document")
     dependencies, _ = _load_json(dependencies_path, "packaged dependencies")
     view, view_raw = _load_json(view_path, "packaged delivery view")
     if _canonical_json(view) != view_raw:
         raise _error("delivery view is not canonical JSON")
     _validate_inputs(document, dependencies, manifest, report)
+    if "articleFrameDelivery" in dependencies and (
+        _hash_bytes(document_raw)
+        != dependencies["articleFrameDelivery"]["documentBytesHash"]
+    ):
+        raise _error("article sequence differs from exact frozen document bytes")
     try:
         badges = verify_packaged_badges(
             build_root, manifest["events"], receipt.get("lowerThirdBadgeHashes", {})
@@ -6533,6 +6735,33 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             raise _error(
                 f"delivery source {source_id} hash differs from package bytes/receipt"
             )
+    # Independently reconstruct article inventory from packaged original pins.
+    packaged_article: dict[str, str] = {}
+    if "articleFrameDelivery" in dependencies:
+        try:
+            article = article_package_files(
+                manifest,
+                dependencies,
+                build_root.absolute() / "Article/inventory.json",
+                build_root.absolute() / "Article/base-dependencies.json",
+                package_root=project_root.absolute(),
+            )
+        except BuildJobError as error:
+            raise _error(f"packaged article sequence refused: {error}") from error
+        artifacts.update(
+            {
+                key: _InputArtifact(key, path, relative, digest, "article")
+                for key, (path, relative, digest) in article.items()
+            }
+        )
+        packaged_article = {
+            relative: digest for _, relative, digest in article.values()
+        }
+        if any(
+            files_hashes.get(path) != digest
+            for path, digest in packaged_article.items()
+        ):
+            raise _error("packaged article sequence differs from inventory")
     # Every picture, mask and manifest again, from the package's own bytes.
     pdf_events = [event for event in manifest["events"] if is_pdf_event(event)]
     packaged_pdf = {
@@ -6721,6 +6950,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         expected_inventory.update(
             badge.path.relative_to(project_root).as_posix() for badge in badges.values()
         )
+    expected_inventory.update(packaged_article)
     expected_inventory.update(packaged_pdf.values())
     expected_inventory.update(pdf_fills)
     if any(event["kind"] == "wall_of_text" for event in manifest["events"]):
@@ -6906,6 +7136,11 @@ def _build_v2_package(
         report_raw,
     ) = _read_inputs(manifest_path, report_path, document_path, dependencies_path)
     _validate_inputs(document, dependencies, manifest, report)
+    if "articleFrameDelivery" in dependencies and (
+        _hash_bytes(document_raw)
+        != dependencies["articleFrameDelivery"]["documentBytesHash"]
+    ):
+        raise _error("article sequence differs from exact frozen document bytes")
     prepared = _validate_preparations(
         document, dependencies, manifest, report, preparation_paths
     )

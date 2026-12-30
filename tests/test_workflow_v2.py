@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -3136,7 +3136,45 @@ def test_changed_packaged_media_after_preflight_refuses_before_native_call(
     assert result["status"] == "stopped_safely"
     assert result["verified"] is False
     assert result["partialTargetRetained"] is False
+    assert result["reasonCode"] == "package_changed"
     assert adapter.calls == []
+
+
+@pytest.mark.parametrize("created", [True, False])
+def test_create_project_without_media_pool_retains_named_partial_target(
+    tmp_path: Path, created: bool
+) -> None:
+    attestation, digest, target = _make_package(tmp_path)
+    calls: list[str] = []
+
+    def create(name: str) -> object | None:
+        calls.append(name)
+        return SimpleNamespace(GetMediaPool=lambda: None) if created else None
+
+    class FakeSdkAdapter(workflow_v2.PublicResolveAdapter):
+        def probe(self, settings: Mapping[str, str]) -> tuple[str, ...]:
+            self.manager = SimpleNamespace(
+                GetProjectListInCurrentFolder=lambda: [], CreateProject=create
+            )
+            return ()
+
+    result = workflow_v2.run_workflow_delivery_v2(
+        SimpleNamespace(
+            GetProductName=lambda: "DaVinci Resolve Studio",
+            GetVersion=lambda: [21, 1, 1, 10, ""],
+        ),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=FakeSdkAdapter,
+    )
+    assert calls == [target["projectName"]]
+    assert result["status"] == "mutation_failed"
+    assert result["verified"] is False
+    assert result["projectName"] == target["projectName"]
+    assert result.get("reasonCode") == ("stopped_partway" if created else None)
 
 
 def test_media_tamper_during_read_only_preflight_refuses_before_first_native_write(
@@ -3202,6 +3240,7 @@ def test_mid_build_media_swap_after_native_readback_cannot_verify(
     assert result["status"] == "mutation_failed"
     assert result["verified"] is False
     assert result["partialTargetRetained"] is True
+    assert result["reasonCode"] == "stopped_partway"
     assert result["failureStage"] == "final package validation"
     assert observed[-1] == ("verify", False)
 
@@ -4856,9 +4895,19 @@ def test_still_media_placement_converts_duration_but_preserves_start(
     assert adapter.expected_source_ranges[event["id"]] == (3, 3 + expected_duration - 1)
 
 
-def test_failed_save_retains_named_partial_target(tmp_path: Path) -> None:
+@pytest.mark.parametrize("known_refusal", [False, True])
+def test_failed_save_retains_named_partial_target(
+    tmp_path: Path, known_refusal: bool
+) -> None:
     attestation, digest, _ = _make_package(tmp_path)
-    adapter = _FakeAdapter(fail_on="save_close_reopen")
+
+    class FailedSave(_FakeAdapter):
+        def save_close_reopen(self, name: str) -> None:
+            if known_refusal:
+                raise workflow_v2.WorkflowV2Error("Resolve refused to save")
+            super().save_close_reopen(name)
+
+    adapter = FailedSave(fail_on="save_close_reopen")
     result = workflow_v2.run_workflow_delivery_v2(
         object(),
         attestation,
@@ -4870,6 +4919,7 @@ def test_failed_save_retains_named_partial_target(tmp_path: Path) -> None:
     )
     assert result["status"] == "mutation_failed"
     assert result["partialTargetRetained"] is True
+    assert result.get("reasonCode") == ("stopped_partway" if known_refusal else None)
     assert result["discrepancies"] == ["native-delivery-failure"]
 
 
@@ -6141,6 +6191,7 @@ def test_issue1076_named_cut_still_refuses_unsupported_identity(
     )
     assert result["status"] == "stopped_safely"
     assert result["partialTargetRetained"] is False
+    assert result["reasonCode"] == "unsupported_resolve"
     assert result["refusal"] == (
         "unsupported connected Resolve edition or build. "
         "Found Resolve Studio 21.2.0 build 7. "

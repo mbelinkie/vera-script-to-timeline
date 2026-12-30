@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { renderGearTip, renderUnwiredTip, unwiredControls } from
   "../../packages/project-service-host/browser/next/z10-row1-tips.js";
+import { researchMissing } from "../../packages/project-service-host/browser/next/open-research.js";
 
 test("the lifted tooltips bind only the design's words at both sizes", () => {
   const fake = {
@@ -23,6 +24,7 @@ test("the lifted tooltips bind only the design's words at both sizes", () => {
     const note = renderUnwiredTip(fake, viewport);
     assert.equal(note.attrs["data-df-lift"], "z10-na-tip");
     assert.deepEqual([note.attrs.id, note.attrs.role, text(note)], ["na-tip", "tooltip", "Not available yet"]);
+    assert.equal(text(renderUnwiredTip(fake, viewport, researchMissing)), "Research isn’t connected to this page");
   }
   assert.deepEqual(unwiredControls, ["[data-vera-home]", '[data-mode="research"]', "[data-vs-btn]"]);
 });
@@ -66,20 +68,21 @@ test("row 1 shows the gear tooltip and 'Not available yet' only on hover or focu
     assert.deepEqual(await tips(), []);
     await page.locator("#outside").focus();
 
-    // Every unwired control: "Not available yet" in its own container, on hover or focus.
+    // Every unwired control: its note in its own container, on hover or focus. This page doesn't know where Research is (#2460).
     const containers = { "[data-vera-home]": "#next-z10-header", '[data-mode="research"]': "[data-modeswitch]",
       "[data-vs-btn]": '[data-popwrap="vs"]' };
     for (const [selector, container] of Object.entries(containers)) {
       const control = page.locator("#next-z10-header " + selector);
+      const note = "na-tip:" + (selector === '[data-mode="research"]' ? researchMissing : "Not available yet");
       assert.equal(await control.getAttribute("aria-disabled"), "true", selector + " still looks as drawn and is inert");
       await control.hover();
-      assert.deepEqual(await tips(), ["na-tip:Not available yet"], selector);
+      assert.deepEqual(await tips(), [note], selector);
       assert.equal(await control.getAttribute("aria-describedby"), "na-tip");
       assert.equal(await page.locator(container + " > #na-tip").count(), 1, selector + " note sits in " + container);
       await page.mouse.move(5, 790);
       assert.deepEqual(await tips(), [], selector + " note goes on leave");
       await control.focus();
-      assert.deepEqual(await tips(), ["na-tip:Not available yet"], selector + " on focus");
+      assert.deepEqual(await tips(), [note], selector + " on focus");
       await page.keyboard.press("Escape");
       assert.deepEqual(await tips(), [], selector + " Escape hides");
       await control.focus();

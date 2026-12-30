@@ -213,6 +213,12 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
       controlsChanged();
     }
   }
+  // Loading the embed temporarily disables Play. Keep keyboard focus inside
+  // the Stash player instead of letting the browser drop it onto <body>, where
+  // Escape would no longer reach the panel. Do not steal focus on replay.
+  play.addEventListener("click", () => {
+    if (doc.activeElement === play && !media.querySelector("iframe")) panel.focus({ preventScroll: true });
+  }, true);
   const player = mountFootagePlayer(panel, { onClose: close, onTime: showTime });
   panel.addEventListener("keydown", event => {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
@@ -224,12 +230,16 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
     if (!alive()) return;
     if (!clip) { status.textContent = "The saved clip version is unavailable from Research."; return; }
     range = savedYoutubeRange(clip);
+    // Showing a clip hides the panel for a moment, which drops focus onto
+    // <body>, where Escape would no longer reach the player.
+    const focused = panel.contains(doc.activeElement) ? doc.activeElement : null;
     player.show(clip);
+    if (focused && doc.activeElement !== focused) focused.focus({ preventScroll: true });
     play.hidden = false;
     if (range && prepareTrim) void loadTrim();
     geometry.clamp();
   }).catch(() => { if (alive()) status.textContent = "Research could not load this saved clip."; });
-  return { resize: geometry.resize, destroy() { disposed = true; player.hide(); panel.remove(); } };
+  return { resize: geometry.resize, saving: () => saving, destroy() { disposed = true; player.hide(); panel.remove(); } };
 }
 
 // The same logged clip at the same range, however often the script now uses it.

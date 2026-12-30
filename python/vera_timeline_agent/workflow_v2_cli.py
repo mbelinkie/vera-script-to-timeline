@@ -25,6 +25,7 @@ LAUNCHER_NAME = "VERA Delivery v2.py"
 RUNTIME_FILES = (
     *V1_RUNTIME_FILES,
     "workflow_v2.py",
+    "build_problems.py",
     "row_timeline_map.py",
     "transition_delivery_v2.py",
     "workflow_v2_launcher.py",

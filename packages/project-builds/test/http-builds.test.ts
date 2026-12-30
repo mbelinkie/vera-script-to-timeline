@@ -264,6 +264,11 @@ describe("#382 private build transport boundary", () => {
     expect((await h.send(root + `/jobs/${jobId}/leases/1/progress`, "POST", machineToken, progress)).status).toBe(202);
     expect(h.appendProgress).toHaveBeenCalledWith({ projectId, agentToken: machineToken, credentialVersion: 1 },
       jobId, { leaseEpoch: 1, ...progress });
+    const partial = { ...progress, reasonCode: "stopped_partway",
+      partialProjectName: `VERA Delivery ${jobId} 123456abcdef` };
+    expect((await h.send(root + `/jobs/${jobId}/leases/1/progress`, "POST", machineToken, partial)).status).toBe(202);
+    expect(h.appendProgress).toHaveBeenLastCalledWith({ projectId, agentToken: machineToken, credentialVersion: 1 },
+      jobId, { leaseEpoch: 1, ...partial });
     expect((await h.send(root + `/jobs/${jobId}/leases/0/frozen`, "GET", machineToken)).status).toBe(404);
     const inspectRoute = root + `/jobs/${jobId}/leases/1/inspect`;
     const inspectBody = { stageKey: "verifying_timeline", receiptDigest: "sha256:" + "a".repeat(64) };

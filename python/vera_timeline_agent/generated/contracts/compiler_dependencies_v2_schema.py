@@ -506,6 +506,27 @@ type OrdinaryPdfSegmentV1 = (
 )
 
 
+class ArticleFrameShotV1(TypedDict):
+    payloadId: EntityId
+    eventId: EntityId
+    mediaReferenceId: EntityId
+    captureId: EntityId
+    captureVersion: str
+    rasterDigest: ContentHash
+    recordRange: FrameRangeV2
+    frameRate: RationalRate
+    frameCount: int
+
+
+class ArticleFrameDeliveryV1(TypedDict):
+    inventoryHash: ContentHash
+    baseDependenciesHash: ContentHash
+    documentBytesHash: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+    shots: list[ArticleFrameShotV1]
+
+
 class OrdinaryPdfPinV1(TypedDict):
     projectId: EntityId
     selectedPage: SelectedPageIdentityV2
@@ -965,6 +986,7 @@ class CompilerDependenciesV2(TypedDict):
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]
+    articleFrameDelivery: NotRequired[ArticleFrameDeliveryV1]
     ordinaryPdfDeliveries: NotRequired[list[OrdinaryPdfDeliveryV1]]
     youtubePages: NotRequired[list[YouTubePageInputV1]]
     pageSpotlights: NotRequired[list[PageSpotlightInputV1]]
