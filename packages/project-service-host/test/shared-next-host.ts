@@ -21,7 +21,7 @@ export type CatalogPerson = (typeof catalogRoles)[number];
 export type SharedNextHost = Awaited<ReturnType<typeof sharedNextHost>>;
 
 /** With a front-door secret, the server takes people only from signed statements and no browser is started. */
-export async function sharedNextHost(frontDoorSecret?: string, contributions = false) {
+export async function sharedNextHost(frontDoorSecret?: string, contributions = false, serverApplicationName?: string) {
   const cleanup: (() => unknown)[] = [];
   const stop = async () => {
     const failures: unknown[] = [];
@@ -85,7 +85,9 @@ export async function sharedNextHost(frontDoorSecret?: string, contributions = f
     await gate.openVerified(await gate.initializeClosed(admissionIdentity, randomUUID()), () => Promise.resolve("b".repeat(64)));
     const frontDoorSecretFile = join(root, "front-door.secret");
     if (frontDoorSecret) await writeFile(frontDoorSecretFile, frontDoorSecret + "\n", { mode: 0o600 });
-    const server = await startSharedCatalogServer(config, {
+    const serverUrl = new URL(config.databaseUrl);
+    if (serverApplicationName) serverUrl.searchParams.set("application_name", serverApplicationName);
+    const server = await startSharedCatalogServer({ ...config, databaseUrl: serverUrl.href }, {
       countdownRoot, admission: { root: admission, identity: admissionIdentity }, collaborationMaterializeDelayMs: 50,
       ...(contributions && { contributions }),
       ...(frontDoorSecret ? { frontDoorSecretFile } : { verifiedIdentity: { verifyCatalogPerson: (request: Request) => {
