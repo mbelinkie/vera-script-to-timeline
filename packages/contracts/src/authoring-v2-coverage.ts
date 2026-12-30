@@ -1125,19 +1125,23 @@ function settleNesting(visuals: PlacedVisual[]): CoverageRefusalV2 | null {
  */
 function cameraRuns(passages: Passage[], start: number, end: number): CameraRun[] {
   const groups: { start: number; members: Passage[] }[] = [{ start, members: [] }];
-  let previous: Passage | undefined;
   let reached = start;
   const covering = passages.filter((passage) => passage.start < end && passage.end > start)
     .sort((left, right) => left.start - right.start);
+  let framing: OnCameraFramingV2 = covering.find(passage => passage.chosen)?.framing ?? "wide";
+  let owner: FramingChoice | undefined;
   for (const passage of covering) {
-    if (previous && (passage.framing === previous.framing
-      ? passage.chosen !== previous.chosen : passage.chosen !== null && previous.chosen !== null)) {
+    // An implicit Wide may already belong to a Tight appearance in a legacy row.
+    const look = passage.chosen ? passage.framing : framing;
+    const by: FramingChoice = passage.chosen ?? (look === "wide" ? null : owner ?? null);
+    if (owner !== undefined && (look !== framing || by !== owner && (look === "wide" || by !== null && owner !== null))) {
       // Joining words can leave two passages on one word; the earlier keeps it.
       const cut = Math.max(passage.start, reached);
       if (cut >= Math.min(passage.end, end)) continue;
       groups.push({ start: cut, members: [] });
     }
-    previous = passage;
+    framing = look;
+    owner = by;
     groups.at(-1)!.members.push(passage);
     reached = Math.max(reached, passage.end);
   }
@@ -1332,7 +1336,7 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, placed: PlacedVisu
     const returns = closing > index + 1 && resumed?.kind === "camera" &&
       resumed.framing === segment.framing && resumed.presenterChoiceId === segment.presenterChoiceId &&
       // One slot has one author: a framing set by hand on one side must not be lost, or claimed for the other.
-      resumed.chosen === segment.chosen;
+      (resumed.chosen === "hand") === (segment.chosen === "hand");
     const chosen = segment.chosen ?? (returns ? resumed.chosen : null);
     // Words a visual left behind show Wide without saying so, as they always have.
     const explicit = segment.framing !== "wide" || segment.identity !== null || (returns && resumed.identity !== null);
