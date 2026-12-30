@@ -1068,6 +1068,30 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     }, quoteText, false, undefined, undefined, undefined, [], review);
   }, 180_000);
 
+it("#2240 places a Library quote saved in Stash from the signed-in classic editor", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const a = await open("owner");
+    const head = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    await a.goto(h.origin + "/classic?project=" + h.projectId);
+    // A live edit puts collaboration stamps on the saved head that the page's own copy does not have.
+    const editor = a.locator(`[data-row-id="${rows[0]}"] [data-narration-editor]`);
+    await editor.click();
+    await editor.press("End");
+    await editor.press("!");
+    await expect.poll(async () => (await head()).liveHeadSequence, { timeout: 20_000 }).toBeGreaterThan(0);
+    await a.getByRole("button", { name: "Stash", exact: true }).click();
+    await a.locator("[data-stash-research-id]").getByRole("button", { name: "Place quote at gap" }).click();
+    await expect.poll(async () => (await head()).stashResearchItems?.length ?? 0, { timeout: 20_000 }).toBe(0);
+    expect((await head()).activeDraft.blocks.some(row => row.type === "narration" &&
+      row.overlayEvents.some(event => event.quoteBox?.researchQuoteId === quote.itemId))).toBe(true);
+  }, quoteText, false, document => {
+    document.stashResearchItems = [{ id: randomUUID(), kind: "quote", sectionId: null, noteRowId: null, background: null,
+      quote: { researchProjectId: researchCandidate().projectId, researchSourceId: quote.sourceId, researchQuoteId: quote.itemId,
+        researchQuoteVersion: quote.itemVersion, spokenText: quote.text, displayText: quote.displayText, speakerName: quote.speakerName,
+        speakerTitle: quote.speakerTitle, citationText: quote.citationText, italicSpan: quote.italicSpan, templateRevision: "ev24-quote-box/v1" } }];
+  });
+}, 120_000);
+
 it("#2240 Sorting requires a reviewed quote choice, keeps preview private, and rejects a changed source at Accept", async () => {
   const review = { version: quote.itemVersion, text: quoteText, removed: false };
   await footage(true, async ({ h, rows, open }) => {

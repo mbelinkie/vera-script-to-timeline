@@ -3069,6 +3069,16 @@ describe("protected Research quote placement", () => {
     expect(placed.document.rowEditRevision).toBe(saved.document.rowEditRevision! + 1);
     const row = placed.document.activeDraft.blocks[0] as NarrationBlockV2;
     expect(row.overlayEvents[0]!.quoteBox).toMatchObject({ displayText: "This is the spoken quotation.", researchQuoteVersion: 7 });
+    // The saved head carries collaboration stamps, and perhaps newer words, that the page's own copy does not.
+    const ahead = structuredClone(saved.document);
+    Object.assign(ahead, { liveHeadSequence: 9, liveStateVector: "AQID", liveContentHash: "sha256:" + "9".repeat(64) });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json({ projectId: TIMELINE_PROJECT, document: ahead })));
+    expect((await (await send(place)).json() as CommandResult).ok).toBe(true);
+    const other = structuredClone(ahead), otherItem = other.stashResearchItems![0]!;
+    if (otherItem.kind !== "quote") throw new Error("Expected quote");
+    otherItem.quote.displayText = "Another saved wording";
+    h.projects.mockImplementation(() => Promise.resolve(Response.json({ projectId: TIMELINE_PROJECT, document: other })));
+    expect((await send(place)).status).toBe(409);
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
   });
 

@@ -2244,11 +2244,17 @@ export function createAuthoringHandler(
           }));
           if (!saved.ok) return researchResponse([401, 403, 404].includes(saved.status) ? saved.status : 503, { error: "saved_script_unavailable" });
           const head: unknown = await saved.json();
-          if (!record(head) || head.projectId !== body.timelineProjectId || !validateScriptDocumentV2(head.document).valid ||
-              !isDeepStrictEqual(head.document, document)) return researchResponse(409, { error: "research_stash_changed" });
+          if (!record(head) || head.projectId !== body.timelineProjectId || !validateScriptDocumentV2(head.document).valid) {
+            return researchResponse(409, { error: "research_stash_changed" });
+          }
           const itemId = body.item.id;
           const item = (head.document as ScriptDocumentV2).stashResearchItems?.find(candidate => candidate.id === itemId);
-          if (item?.kind !== "quote") return researchResponse(409, { error: "research_stash_changed" });
+          // A quote from the Library needs only its own saved copy. A live page's script lacks the saved
+          // head's collaboration stamps, and may be a few words ahead of it.
+          if (item?.kind !== "quote" || !isDeepStrictEqual(item, body.item) ||
+              (body.action === "review_quote" || item.originalQuoteCue) && !isDeepStrictEqual(head.document, document)) {
+            return researchResponse(409, { error: "research_stash_changed" });
+          }
           if (body.action === "review_quote") {
             if (!item.originalQuoteCue) return researchResponse(409, { error: "research_stash_changed" });
             const live = await reviewedQuoteSource(catalog, item);
