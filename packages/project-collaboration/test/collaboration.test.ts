@@ -471,9 +471,9 @@ describe("live collaboration", () => {
       await settle(la);
       await settle(la, await link(h.hub, h.projectId, h.editor, b));
       const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
-      expect(saved.activeDraft.blocks).toMatchObject([{ text: "first row" }, { text: "second paragraph peer words" }]);
+      expect(saved.activeDraft.blocks).toMatchObject([{ type: "section" }, { text: "first row" }, { text: "second paragraph peer words" }]);
       expect(b.retainedRestoreDrafts).toMatchObject([{ reason: "update_refused", root: { document: {
-        activeDraft: { blocks: [{ text: "first row\nsecond paragraph new words" }] },
+        activeDraft: { blocks: [{ type: "section" }, { text: "first row\nsecond paragraph new words" }] },
       } } }]);
     } finally { await h.hub.close(); }
   });
@@ -495,7 +495,7 @@ describe("live collaboration", () => {
       await settle(la, lb);
       await settle(la, lb, await link(h.hub, h.projectId, offline === a ? h.owner : h.editor, offline));
       for (const doc of [(await h.documents.getDocument(h.projectId, h.viewer)).document, documentOf(a), documentOf(b)])
-        expect(doc.activeDraft.blocks).toMatchObject([{ text: "first row\nsecond paragraph new words" }]);
+        expect(doc.activeDraft.blocks).toMatchObject([{ type: "section" }, { text: "first row\nsecond paragraph new words" }]);
       expect([a.state, b.state]).toEqual(["synced", "synced"]);
     } finally { await h.hub.close(); }
   });
@@ -526,7 +526,7 @@ describe("live collaboration", () => {
       await settle(la, back);
       const saved = (await h.documents.getDocument(h.projectId, h.viewer)).document;
       expect(saved.activeDraft.blocks).toMatchObject([
-        { text: "first row\nsecond paragraph peer words" }, { text: "earlier text" },
+        { type: "section" }, { text: "first row\nsecond paragraph peer words" }, { text: "earlier text" },
       ]);
     } finally { await h.hub.close(); }
   });

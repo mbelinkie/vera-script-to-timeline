@@ -543,14 +543,47 @@ export function guardJoinUndo(doc: Y.Doc, rowId: string, text: string): void {
   doc.getMap("vera-undo-join").set(key, { rowId, revision: derivedUuid(text) });
 }
 
-export function staleJoinUndo(doc: Y.Doc, update: DecodedUpdate): boolean {
+/** Save the source revision with the Join, before a later edit can extend
+ * the same Y.Text run. The character ID and length delimit only the move. */
+function recordJoin(doc: Y.Doc, before: Json | undefined, after: Json | undefined): void {
+  if (!isObject(before) || !isObject(after) || !isObject(before.activeDraft) || !isObject(after.activeDraft)) return;
+  const old = before.activeDraft.blocks, next = after.activeDraft.blocks;
+  if (!Array.isArray(old) || !Array.isArray(next) || next.length >= old.length || !keyable(old) || !keyable(next)) return;
+  const byId = new Map(next.map(row => [row.id, row]));
+  for (const [index, source] of old.entries()) {
+    if (source.type !== "narration" || typeof source.text !== "string" || byId.has(source.id)) continue;
+    for (const target of [old[index - 1], old[index + 1]]) {
+      if (!target || typeof target.id !== "string" || typeof target.text !== "string") continue;
+      const joined = byId.get(target.id)?.text;
+      if (typeof joined !== "string" || joined.length <= target.text.length) continue;
+      const append = target === old[index - 1];
+      const at = append ? target.text.length : 0;
+      const moved = joined.slice(at, at + joined.length - target.text.length);
+      if (moved.trim() !== source.text.trim() || (append ? target.text + moved : moved + target.text) !== joined) continue;
+      const text = findDraftRowText(doc, target.id);
+      const key = text && characterKey(text, at);
+      const token = consistentTokens(source.text, source.tokens) && source.tokens[0];
+      if (key) doc.getMap("vera-join-source").set(key, {
+        rowId: source.id, revision: derivedUuid(source.text), length: moved.length, span: derivedUuid(moved),
+        join: token ? derivedUuid(JSON.stringify([target.id, token.id, moved])) : null,
+      });
+    }
+  }
+}
+
+export function staleJoin(doc: Y.Doc, update: DecodedUpdate): boolean {
   return update.structs.some(item => {
-    if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-undo-join" ||
-        item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+    if (!(item instanceof Y.Item) || item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+    const kind: unknown = item.parent;
+    if (kind !== "vera-join-source" && kind !== "vera-undo-join") return false;
     const guard: unknown = item.content.getContent()[0];
     if (!isObject(guard) || typeof guard.rowId !== "string") return true;
     const text = findDraftRowText(doc, guard.rowId);
-    return !text || derivedUuid(text.toJSON()) !== guard.revision;
+    if (text) return derivedUuid(text.toJSON()) !== guard.revision;
+    // Only a recorded move of this same revision can explain a missing source.
+    // Undo always requires a live destination.
+    return kind !== "vera-join-source" || typeof guard.join !== "string" ||
+      doc.getMap<{ source: string }>("vera-joins").get(guard.join)?.source !== guard.rowId;
   });
 }
 
@@ -582,14 +615,16 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
   if (!(row instanceof Y.Map) || row.get("type") !== "narration" || row.get("text") !== text) return;
   const seeds: unknown = row.get(TOKEN_SEEDS);
   if (!(seeds instanceof Y.Map)) return;
-  const insert = item.content.str;
+  const guard = doc.getMap<{ length: number; span: string }>("vera-join-source").get(`${id.client}:${id.clock}`);
+  const insert = item.content.str.slice(0, guard?.length);
+  if (guard && derivedUuid(insert) !== guard.span) throw new Error("Join span changed");
   const first = insert.search(/[^\s[\]]/u);
   if (first < 0) return;
   const seed = (offset: number): unknown => seeds.get(`${id.client}:${id.clock + offset}`);
   const tokenId = seed(first);
   if (typeof tokenId !== "string" || !isObject(previous) || !isObject(previous.activeDraft) ||
       !keyable(previous.activeDraft.blocks)) return;
-  const joins = doc.getMap<{ source: string; client: number; clock: number }>("vera-joins");
+  const joins = doc.getMap<{ source: string; client: number; clock: number; start?: Y.ID }>("vera-joins");
   const key = derivedUuid(JSON.stringify([row.get("id"), tokenId, insert]));
   const prior = joins.get(key);
   const blocks = row.parent;
@@ -603,7 +638,8 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
     // The map keeps the deleted item's ID, including after Yjs collects its content.
     const removed = blocks._map.get(source.id);
     if (removed && removed.deleted && Y.isDeleted(deleted, removed.id))
-      joins.set(key, { source: source.id, client: removed.id.client, clock: removed.id.clock });
+      joins.set(key, { source: source.id, client: removed.id.client, clock: removed.id.clock,
+        start: { client: id.client, clock: id.clock } });
     return;
   }
   const before = previous.activeDraft.blocks.find(block => block.id === row.get("id"));
@@ -611,8 +647,27 @@ export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: 
   const at = Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, id), doc);
   if (at?.type !== text) return;
   const live = text.toJSON();
-  if (live.slice(0, at.index) + live.slice(at.index + insert.length) === before.text)
+  if (live.slice(0, at.index) + live.slice(at.index + insert.length) === before.text) {
     text.delete(at.index, insert.length);
+    return;
+  }
+  if (!guard || !prior.start) return;
+  // Concurrent runs sort by client ID. If the offline run came first,
+  // removing its paragraph would strand subsequent typing before the move.
+  // Only drop the other copy when its original character IDs still survive.
+  const start = Y.createID(prior.start.client, prior.start.clock);
+  const accepted = Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, start), doc);
+  if (accepted?.type === text && at.index < accepted.index) {
+    const end = accepted.index + insert.length - 1;
+    if (live.slice(accepted.index, end + 1) !== insert ||
+        characterKey(text, accepted.index) !== `${start.client}:${start.clock}` ||
+        characterKey(text, end) !== `${start.client}:${start.clock + insert.length - 1}`)
+      throw new Error("Joined paragraph changed");
+    text.delete(accepted.index, insert.length);
+    joins.set(key, { ...prior, start: { client: id.client, clock: id.clock } });
+  } else {
+    text.delete(at.index, insert.length);
+  }
 }
 
 /** Observe the visible Draft row affected by the current Yjs transaction. */
@@ -860,6 +915,7 @@ export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObjec
   const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
   applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
     draftEdit && target ? { ...draftEdit, target } : undefined);
+  recordJoin(doc, before.document, after.document);
 }
 
 /** The part of a Yjs DeleteSet this module reads. */
