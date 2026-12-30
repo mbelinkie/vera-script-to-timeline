@@ -228,6 +228,17 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
   try {
     const links = [await connect(0), await connect(1)];
     const sync = () => settle(...links);
+    const restart = async (reload: boolean) => {
+      await running.hub.close(true);
+      running = server(h.db, options);
+      for (const by of [0, 1] as const) {
+        if (reload) {
+          clients[by].destroy();
+          clients[by] = create();
+        }
+        links[by] = await connect(by);
+      }
+    };
     await sync();
     const start = await saved();
     await running.documents.createCheckpoint(projectId, owner, {
@@ -390,10 +401,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
           break;
         }
         case "restart":
-          await running.hub.close(true);
-          running = server(h.db, options);
-          links[0] = await connect(0);
-          links[1] = await connect(1);
+          await restart(false);
           break;
         case "same":
         case "different":
@@ -448,9 +456,9 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
     const head = await saved();
     await sync();
     verify("save", head.document);
-    clients[0].destroy();
-    clients[0] = create();
-    links[0] = await connect(0);
+    // Neither a warm room nor a surviving client's Yjs state can repair
+    // a missing word before we check what comes back from storage.
+    await restart(true);
     await sync();
     verify("reload", head.document);
   } finally {
@@ -487,7 +495,8 @@ function signature(error: unknown) {
   return error.message.split(/: expected |\n/u)[0]?.replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/giu, "id");
 }
 
-// From packages/project-collaboration, e.g.
+// From packages/project-collaboration, VERA_EDIT_SEED alone replays one
+// session. VERA_EDIT_RUNS also exercises all four #2501 starts separately.
 // VERA_EDIT_SEED=100 VERA_EDIT_RUNS=100 npm test -- test/random-editing.test.ts
 const first = Number(process.env.VERA_EDIT_SEED ?? 1);
 const runs = Number(process.env.VERA_EDIT_RUNS ?? (process.env.VERA_EDIT_SEED ? 1 : 5));
@@ -531,6 +540,9 @@ it("preserves both writers' words through seeded live editing", async () => {
     for (const step of await runSeed(seed)) {
       const kind = typeof step === "string" ? step : step.kind;
       counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    if ((seed - first + 1) % 100 === 0 && seed + 1 < first + runs) {
+      console.log(`Seeds ${first}..${seed} passed. Resume at VERA_EDIT_SEED=${seed + 1}`);
     }
   }
   console.log(`Seeds ${first}..${first + runs - 1}`, Object.fromEntries(counts));
