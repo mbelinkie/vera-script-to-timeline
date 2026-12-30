@@ -130,7 +130,12 @@ it("checks the proposed cuts on one saved revision before offering a reading com
   } finally { await h.stop(); }
 });
 
-it("projects Wide for an alternate over saved Tight and warns at both joins", async () => {
+it.each([
+  { framing: "Tight throughout", firstSentence: 1, lastSentence: 5, tightSentences: [1, 2, 3, 4, 5],
+    jumpCuts: [{ after: 1, into: 2 }, { after: 3, into: 4 }] },
+  { framing: "Wide with sentence 2 Tight", firstSentence: 2, lastSentence: 2, tightSentences: [2],
+    jumpCuts: [{ after: 3, into: 4 }] },
+])("predicts the saved jump cuts for a row framed $framing", async ({ firstSentence, lastSentence, tightSentences, jumpCuts }) => {
   const h = await takesFixture(false, { choices: true });
   try {
     const analysis = await h.publish(0);
@@ -138,10 +143,10 @@ it("projects Wide for an alternate over saved Tight and warns at both joins", as
     const row = narrationRow(document, 0);
     const [first, second] = analysis.takes;
     for (const reading of first!.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
-    const words = analysis.sentences[1]!.words;
     const tight = applyVisualSequenceEditV2(document, row.primaryVisualSequence!.version, {
       kind: "set_on_camera_framing_range", blockId: row.id, framing: "tight",
-      startTokenId: words[0].id, endTokenId: words.at(-1)!.id,
+      startTokenId: analysis.sentences[firstSentence - 1]!.words[0].id,
+      endTokenId: analysis.sentences[lastSentence - 1]!.words.at(-1)!.id,
     });
     expect(tight.ok).toBe(true);
     await h.save(tight.document);
@@ -150,17 +155,30 @@ it("projects Wide for an alternate over saved Tight and warns at both joins", as
     const plays = await h.request(path + "&play=current", "viewer");
     expect(plays.status).toBe(200);
     expect(await plays.json()).toMatchObject({ playback: { spans: [1, 2, 3, 4, 5].map(sentence => ({
-      sentence, takeId: first!.takeId, framing: sentence === 2 ? "tight" : "wide",
+      sentence, takeId: first!.takeId, framing: tightSentences.includes(sentence) ? "tight" : "wide",
     })) } });
     const proposal = await h.request(path + `&play=proposed&takeId=${second!.takeId}&from=2&to=3`);
     expect(proposal.status).toBe(200);
-    expect(await proposal.json()).toMatchObject({
-      playback: { spans: [first!, second!, second!, first!, first!].map(({ takeId }, index) => ({ takeId, sentence: index + 1, framing: "wide" })),
-        jumpCuts: [{ after: 1, into: 2 }, { after: 3, into: 4 }] },
+    const proposed = await proposal.json() as { options: PresenterChoiceOptions; playback: unknown };
+    expect(proposed).toMatchObject({
+      playback: { spans: [first!, second!, second!, first!, first!].map(({ takeId }, index) => ({
+        takeId, sentence: index + 1, framing: tightSentences.includes(index + 1) ? "tight" : "wide",
+      })), jumpCuts },
       options: { use: { command: { kind: "edit_presenter_choices" } } },
     });
     const saved = await h.saved();
     expect(saved.revision).toBe(revision);
     expect(serializeAuthoringDocumentV2(saved.document)).toBe(serializeAuthoringDocumentV2(tight.document));
+
+    const use = proposed.options.use;
+    if (!use || !("command" in use)) throw new Error("Take 2 should be available to use");
+    const next = applyRowEditV2(saved.document, saved.document.rowEditRevision ?? 0, use.command);
+    expect(next.ok).toBe(true);
+    await h.save(next.document);
+    const committed = await h.saved();
+    const current = await h.request(takesPath(h.projectId) + `?expectedRevision=${committed.revision}&rowId=${row.id}&play=current`);
+    expect(current.status).toBe(200);
+    const { playback } = await current.json() as { playback: unknown };
+    expect(playback).toEqual(proposed.playback);
   } finally { await h.stop(); }
 });

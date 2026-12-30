@@ -585,7 +585,7 @@ export class PresenterRecordingsService {
     const option = scope.takeId ? options.use : options.suggested;
     const command = option && "command" in option ? option.command : undefined;
     const playback = command || options.auditionCurrent
-      ? presenterPlayback(document, snapshot, scope.rowId, command, Boolean(scope.takeId))
+      ? presenterPlayback(document, snapshot, scope.rowId, command)
       : null;
     return { script, options, playback, recordings: this.playbackRecordings(snapshot),
       ...(scope.takeId === undefined && { takes: this.takesView(projectId, snapshot) }) };

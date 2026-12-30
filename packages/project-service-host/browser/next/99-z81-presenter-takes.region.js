@@ -286,7 +286,7 @@ export default {
         else node.querySelector(".takes-row-label")?.append(pausedTag);
       }
       if (!held) {
-        selection?.audition(null);
+        selection?.clear();
         paintAllMoment(moment, all.fraction, true);
       }
     }
@@ -357,7 +357,7 @@ export default {
       if (!start || !stillCurrent()) return;
       const sentence = playRange?.from;
       player?.close(false);
-      selection?.audition(null);
+      selection?.clear();
       const sequencePlayer = createPresenterRowPlayer({
         host: body(), path: path.replace(/\/takes$/u, ""), headers: saved.requestHeaders,
         sequence: { move: moveAll, onHold: paintHold },
@@ -371,7 +371,8 @@ export default {
           removePausedTag();
           frame.querySelector("[data-takes-held]")?.removeAttribute("data-takes-held");
           paintPosition?.(null);
-          highlight();
+          if (selection) selection.audition(null);
+          else highlight();
           paintPlayAll();
           if (source) playAll.focus({ preventScroll: true });
         },
@@ -444,17 +445,22 @@ export default {
         try {
           const response = await read(basis, scope, AbortSignal.any([signal, lifetime.signal]));
           if (signal.aborted || lifetime.signal.aborted) return;
-          if (response.status === 409) { if (!writing) void reload(UPDATED, true); return; }
+          if (response.status === 409) {
+            if (!writing) void reload(UPDATED, true);
+            return;
+          }
           if (!response.ok) return;
           const answer = await response.json();
           if (!matches(basis, answer.script) || !stillCurrent() || signal.aborted || lifetime.signal.aborted) return;
-          if (answer.takes && result && answer.takes.catalogueRevision !== result.catalogueRevision) {
-            const fresh = answer.takes.edit.rows.find(item => item.rowId === row.rowId);
-            if (fresh) {
-              result = answer.takes;
-              row = rowWhileEditing(fresh, rowInHand);
-              renderGrid();
+          if (answer.takes && result && !controlledNote() && answer.takes.catalogueRevision !== result.catalogueRevision) {
+            result = answer.takes;
+            for (const fresh of result.edit.rows) {
+              const entry = rowViews.get(fresh.rowId);
+              if (entry) entry.row = fresh;
             }
+            row = rowWhileEditing(rowViews.get(row.rowId).row, rowInHand);
+            paintReview();
+            renderGrid();
           }
           return answer;
         } catch { /* The menu explains when the cuts couldn't be checked. */ }
@@ -466,10 +472,7 @@ export default {
       let playRow, lastSentence, lastTake, ring, head;
       const playLabel = "Play row " + number;
       function position(moment, fraction, range, take, follow = true, force = false) {
-        if (!moment && range) {
-          selection?.audition({ ...range, takeId: take.takeId });
-          revealPassage(highlight(node, row, range));
-        }
+        if (!moment && range) revealPassage(selection?.audition({ ...range, takeId: take.takeId }));
         if (force || moment?.sentence !== lastSentence || moment?.takeId !== lastTake || !moment) {
           ring?.removeAttribute("data-takes-playing");
           head?.style.removeProperty("--takes-playhead");
@@ -505,7 +508,6 @@ export default {
               player = null;
               position(null);
               selection?.audition(null);
-              highlight();
               playRow.removeAttribute("data-stopping");
               playRow.textContent = "▶ " + playLabel;
               playRow.setAttribute("aria-label", playLabel);
@@ -515,7 +517,7 @@ export default {
             },
           });
         }
-        if (!change.range) { selection?.audition(null); highlight(); }
+        if (!change.range) selection?.audition(null);
         playRow.toggleAttribute("data-stopping", change.kind === "current");
         playRow.textContent = change.kind === "current" ? "■ Stop" : "▶ " + playLabel;
         playRow.setAttribute("aria-label", change.kind === "current" ? "Stop row " + number : playLabel);
@@ -523,7 +525,7 @@ export default {
         void player.start({ ...change, row, number, result, answers });
         player.focus();
       }
-      let dock, restoring = false;
+      let dock, gridLifetime, restoring = false;
       const controlsFor = (sentence, takeId, pickup = pickupAt(row.rowId, sentence)) =>
         pickupControls(document, pickup, {
           editable: writable(), dock: !takeId, draft: noteDrafts.get(pickup?.id)?.text,
@@ -538,8 +540,31 @@ export default {
             if (noteDrafts.size) scheduleNotes();
           },
         });
-
-      let gridLifetime;
+      function highlightSelection(range, trying) {
+        if (range && !trying && !restoring && !player) all?.player.hold();
+        const words = highlight(node, row, range);
+        if (trying) return words;
+        playRange = range;
+        if (all && !all.player.position().play) paintHold(true);
+        paintPlayAll();
+        dock?.remove();
+        activeSentence = range && range.from === range.to ? { sentence: range.from, takeId: range.takeId } : null;
+        if (!restoring) {
+          const line = activeSentence && row.sentences.find(line => line.sentence === activeSentence.sentence);
+          passage = line && !activeSentence.takeId ? { rowId: row.rowId, sentence: line.sentence, startTokenId: line.startTokenId } : null;
+        }
+        if (!activeSentence || activeSentence.takeId) return;
+        const { sentence } = activeSentence;
+        const pickup = pickupAt(row.rowId, sentence, passage?.pickupId) ?? pickupAt(row.rowId, sentence);
+        const issue = visibleIssues(result.edit, rowInHand).find(issue => issue.rowId === row.rowId &&
+          issue.sentence === sentence && (issue.kind === "missing" || issue.kind === "no_take_chosen"));
+        dock = reviewDock(document, issue, row, sentence, pickup, controlsFor(sentence, undefined, pickup), () => {
+          dock.remove();
+          passage = null;
+          content.querySelector(`.takes-num[data-takes-sentence="${sentence}"] button`)?.focus();
+        });
+        if (dock) content.append(dock);
+      }
       function renderGrid() {
         gridLifetime?.abort();
         selection?.dispose();
@@ -549,36 +574,11 @@ export default {
         const scroll = previous && [previous.scrollLeft, previous.scrollTop];
         dock = null;
         const grid = renderTakesGrid(content, result, row, number, {
-          editable: writable(),
-          signal,
+          editable: writable(), signal, play, save,
           pickupAt: sentence => pickupAt(row.rowId, sentence),
           pickupControls: controlsFor,
-          highlight(range) {
-            if (range && !restoring && !player) all?.player.hold();
-            playRange = range;
-            highlight(node, row, range);
-            if (all && !all.player.position().play) paintHold(true);
-            paintPlayAll();
-            dock?.remove();
-            activeSentence = range && range.from === range.to ? { sentence: range.from, takeId: range.takeId } : null;
-            if (!restoring) {
-              const line = activeSentence && row.sentences.find(line => line.sentence === activeSentence.sentence);
-              passage = line && !activeSentence.takeId ? { rowId: row.rowId, sentence: line.sentence, startTokenId: line.startTokenId } : null;
-            }
-            if (!activeSentence || activeSentence.takeId) return;
-            const { sentence } = activeSentence;
-            const pickup = pickupAt(row.rowId, sentence, passage?.pickupId) ?? pickupAt(row.rowId, sentence);
-            const issue = visibleIssues(result.edit, rowInHand).find(issue => issue.rowId === row.rowId &&
-              issue.sentence === sentence && (issue.kind === "missing" || issue.kind === "no_take_chosen"));
-            dock = reviewDock(document, issue, row, sentence, pickup, controlsFor(sentence, undefined, pickup), () => {
-              dock.remove();
-              passage = null;
-              content.querySelector(`.takes-num[data-takes-sentence="${sentence}"] button`)?.focus();
-            });
-            if (dock) content.append(dock);
-          },
-          options: async (scope, pending = signal) => (await answers(scope, pending))?.options,
-          save, play,
+          highlight: highlightSelection,
+          options: async (scope, pending = signal) => (await answers(scope, AbortSignal.any([pending, signal])))?.options,
         });
         playRow = grid.playRow;
         selection = grid.selection;
@@ -987,7 +987,7 @@ export default {
       }
       if (!result || !writable() || event.key.toLowerCase() !== "p" || event.repeat || event.isComposing ||
         event.ctrlKey || event.metaKey || event.altKey ||
-        event.target.isContentEditable || event.target.closest?.("input, textarea, select, [role=textbox]")) return;
+        event.target.isContentEditable || event.target.closest?.("input, textarea, select, [role=textbox], .takes-player")) return;
       const focused = event.target.closest?.("[data-takes-sentence]");
       const sentence = focused ? Number(focused.dataset.takesSentence) : activeSentence?.sentence;
       if (!sentence) return;
