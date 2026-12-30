@@ -517,6 +517,41 @@ it("uses the active sentence and supports keyboard retry, pause, resume and stop
   } finally { await page?.context().close(); await h.stop(); }
 });
 
+it("retries after a failed saved-head refresh and stops when recordings open", async () => {
+  const h = await takesFixture(false, { choices: true });
+  let page: Page | undefined;
+  try {
+    const { analysis } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page, dialog = allPlayer(p);
+    let stale = false, refused = false;
+    await p.route("**/presenter-recordings/takes?*", route => {
+      if (!stale && new URL(route.request().url()).searchParams.get("play") === "current") {
+        stale = true;
+        return route.fulfill({ status: 409 });
+      }
+      return route.continue();
+    });
+    await p.route("**/authoring/projects/*/document", route => {
+      if (stale && !refused && route.request().method() === "GET") {
+        refused = true;
+        return route.fulfill({ status: 503 });
+      }
+      return route.continue();
+    });
+    await startAll(p).press("Enter");
+    await dialog.getByText("The script changed. Press Resume to try again.").waitFor();
+    expect(refused).toBe(true);
+    await dialog.getByRole("button", { name: "Resume", exact: true }).press("Enter");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(0);
+
+    await exact(p, "Recordings").click();
+    await p.getByRole("menuitem", { name: "Add recordings…" }).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(await p.locator(".takes-play-all").isVisible()).toBe(false);
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
 it("keeps the playing row through two saves that supersede a takes refresh", async () => {
   const h = await takesFixture(false, { playbackRows: [
     { text: "The first camera rolled.", frames: 320 },

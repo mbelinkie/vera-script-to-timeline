@@ -62,13 +62,17 @@ export default {
     panel.append(divider, content);
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
-    let rowLifetime, selection, player, writing = false, refreshing = false;
+    let rowLifetime, selection, player, refreshing, writing = false;
     let rowInHand, passage, activeSentence, noteTimer, pendingNote, deferredRefresh, closing = false;
     let all, playRows = [], playRange, paintPosition, pausedTag;
-    let recordingsChanged = false;
+    let recordingsChanged = false, importsShowing = false;
     const recordings = mountRecordings(ctx, { bar, body, done, before: review.issues, back: () => void finish(),
       reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows,
-      showImports: showing => { playAll.hidden = showing || !playRows.length; if (showing) all?.player.close(false); } });
+      showImports(showing) {
+        importsShowing = showing;
+        if (showing) all?.player.close(false);
+        paintPlayAll();
+      } });
     const controls = new Map();
     const rowViews = new Map();
     const noteDrafts = new Map();
@@ -257,7 +261,7 @@ export default {
 
     function paintPlayAll() {
       const start = playRows.find(({ row }) => row.rowId === selected);
-      playAll.hidden = !playRows.length || done.textContent !== "Done";
+      playAll.hidden = importsShowing || !playRows.length || done.textContent !== "Done";
       playAll.textContent = all ? "■ Stop all" : "▶ Play all";
       const from = start ? "row " + start.number + (playRange ? ", sentence " + playRange.from : "") : "the start";
       const label = all ? "Stop Play all" : "Play all from " + from + " to the end of the " +
@@ -293,15 +297,23 @@ export default {
     function playCurrent({ row, number, node }, position = {}) {
       all.rowId = row.rowId;
       all.result = result;
-      if (selected !== row.rowId) showRow({ node, row, number });
+      if (selected !== row.rowId) {
+        if (rowInHand && rowInHand !== row.rowId) {
+          rowInHand = null;
+          paintReview();
+        }
+        showRow({ node, row, number });
+      }
       all.player.showSequence(playRows, row.rowId, all.startLabel);
       const basis = openedAt;
       async function answers(scope, signal) {
         const response = await read(basis, scope, signal);
         if (signal.aborted) return;
         if (response.status === 409) {
-          // Keep the requested place while the saved-head subscription catches up.
-          void reload(UPDATED, true);
+          // An in-flight local save refreshes the edit after it acknowledges the choice.
+          if (writing) return null;
+          await reload(UPDATED, true);
+          if (!signal.aborted) throw new Error("The script changed. Press Resume to try again.");
           return null;
         }
         if (!response.ok) return;
@@ -744,30 +756,32 @@ export default {
       if (recordingsChanged && stillCurrent() && !writing && !refreshing) void reload("");
     }
 
-    async function reload(message, catchUp = false, restoreFocus) {
-      if (!openedAt || refreshing) return;
+    function reload(message, catchUp = false, restoreFocus) {
+      if (!openedAt || refreshing) return refreshing;
       const opening = openedAt;
-      let attempted = opening;
-      refreshing = true;
       content.setAttribute("aria-busy", "true");
-      try {
-        if (catchUp && !await ctx.edits?.refreshPresenterHead()) {
-          if (openedAt === opening && !all) notice(STALE);
-          return;
+      refreshing = Promise.resolve().then(async () => {
+        let attempted = opening;
+        try {
+          if (catchUp && !await ctx.edits?.refreshPresenterHead()) {
+            if (openedAt === opening && !all) notice(STALE);
+            return;
+          }
+          if (openedAt !== opening) return;
+          const basis = script();
+          if (!basis.ready) { if (!all) notice(STALE); return; }
+          attempted = basis;
+          await load(basis, message, restoreFocus);
+        } finally {
+          refreshing = null;
+          if (!writing) content.removeAttribute("aria-busy");
+          const current = script();
+          if (all && current.ready && !sameHead(current, attempted)) followSavedHead();
+          else if (all?.atEnd && stillCurrent()) moveAll(1, true);
+          refreshRecordings();
         }
-        if (openedAt !== opening) return;
-        const basis = script();
-        if (!basis.ready) { if (!all) notice(STALE); return; }
-        attempted = basis;
-        await load(basis, message, restoreFocus);
-      } finally {
-        refreshing = false;
-        if (!writing) content.removeAttribute("aria-busy");
-        const current = script();
-        if (all && current.ready && !sameHead(current, attempted)) followSavedHead();
-        else if (all?.atEnd && stillCurrent()) moveAll(1, true);
-        refreshRecordings();
-      }
+      });
+      return refreshing;
     }
 
     async function saveChoice(basis, command, label, source, { receipt, afterSave } = {}) {
