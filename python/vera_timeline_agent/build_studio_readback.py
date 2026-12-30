@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -275,9 +276,7 @@ class ConnectedStillReadback:
                 ):
                     raise NeedsAction("native still source observation unavailable")
                 if Path(media_path).resolve() != expected_path:
-                    raise differs(
-                        "native still source differs from attested package"
-                    )
+                    raise differs("native still source differs from attested package")
                 hash_file(expected_path)
                 properties = item.GetProperties()
                 if not isinstance(properties, Mapping):
@@ -286,12 +285,17 @@ class ConnectedStillReadback:
                     properties.get("DynamicZoomEnabled"),
                     properties.get("Scaling"),
                 )
-                if zoom is False or (
-                    type(scaling) is int
-                    and scaling != _native_otio_scaling(picture.get("framingPolicy"))
+                scaling_available = type(scaling) in (int, float) and math.isfinite(
+                    scaling
+                )
+                if _property_equal(zoom, False) or (
+                    scaling_available
+                    and not _property_equal(
+                        scaling, _native_otio_scaling(picture.get("framingPolicy"))
+                    )
                 ):
                     raise differs("native still zoom or framing differs")
-                if zoom is not True or type(scaling) is not int:
+                if not _property_equal(zoom, True) or not scaling_available:
                     raise NeedsAction("native still zoom or framing unavailable")
                 times = {
                     name: getattr(item, name)()

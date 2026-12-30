@@ -5425,18 +5425,22 @@ def run_workflow_delivery_v2(
                 pass
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
-        if project_created or (
-            mutation_started
-            and existing_project is None
-            and "projectName" in result
-            and getattr(adapter, "expected_project_name", None) == result["projectName"]
-        ):
-            result["reasonCode"] = BuildProblemCode.STOPPED_PARTWAY
-        elif not mutation_started and isinstance(error, (WorkflowV2Error, StudioSpikeError)):
-            if isinstance(error, PackageChangedError):
-                result["reasonCode"] = BuildProblemCode.PACKAGE_CHANGED
-            elif "buildId" in result:
-                result.setdefault("reasonCode", BuildProblemCode.STOPPED_BEFORE_RESOLVE)
+        if isinstance(error, (WorkflowV2Error, StudioSpikeError)):
+            if project_created or (
+                mutation_started
+                and existing_project is None
+                and "projectName" in result
+                and isinstance(adapter, AcceptedDeliveryAdapter)
+                and adapter.created_project_name == result["projectName"]
+            ):
+                result["reasonCode"] = BuildProblemCode.STOPPED_PARTWAY
+            elif not mutation_started:
+                if isinstance(error, PackageChangedError):
+                    result["reasonCode"] = BuildProblemCode.PACKAGE_CHANGED
+                elif "buildId" in result:
+                    result.setdefault(
+                        "reasonCode", BuildProblemCode.STOPPED_BEFORE_RESOLVE
+                    )
         result["failureType"] = type(error).__name__
         result["failureStage"] = stage
         result["message"] = (

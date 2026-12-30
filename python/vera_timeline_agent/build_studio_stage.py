@@ -319,14 +319,20 @@ class _HostReservation:
         self.root = root.absolute()
 
     def reserve(
-        self, request_id: str, attestation_digest: str, *, project_name: str | None = None
+        self,
+        request_id: str,
+        attestation_digest: str,
+        *,
+        project_name: str | None = None,
     ) -> None:
         if any(path.is_symlink() for path in (self.root, *self.root.parents)):
             raise BuildJobError("untrusted Resolve reservation directory")
         self.root.mkdir(parents=True, exist_ok=True)
         with (self.root / "dispatch.lock").open("a+") as guard:
             fcntl.flock(guard, fcntl.LOCK_EX)
-            self.reserve_locked(request_id, attestation_digest, project_name=project_name)
+            self.reserve_locked(
+                request_id, attestation_digest, project_name=project_name
+            )
 
     def reserve_locked(
         self,
@@ -347,8 +353,10 @@ class _HostReservation:
                 "native request ID was already consumed",
             )
         record = self.root / "composition-active.json"
-        partial = None
-        if record.exists():
+        prior = None
+        finished_record = None
+        if record.exists() or record.is_symlink():
+            hash_file(record)
             prior = json.loads(record.read_bytes())
             if not isinstance(prior, dict) or set(prior) != {
                 "requestId",
@@ -356,19 +364,18 @@ class _HostReservation:
             }:
                 raise NeedsAction("untrusted existing composition reservation")
             completion = self.root / f"composition-finished-{prior['requestId']}.json"
-            if not completion.is_file():
-                raise NeedsAction("prior native composition has unresolved effects")
-            hash_file(completion)
-            finished_record = json.loads(completion.read_bytes())
-            if any(finished_record.get(key) != value for key, value in prior.items()):
-                raise NeedsAction("prior native completion identity changed")
-            if finished_record.get("status") == BuildProblemCode.STOPPED_PARTWAY:
-                partial = finished_record.get("partialProjectName")
-                if not isinstance(partial, str) or not partial or not project_name or project_name == partial:
-                    raise NeedsAction("prior partial project requires a new project name")
+            if completion.exists() or completion.is_symlink():
+                hash_file(completion)
+                finished_record = json.loads(completion.read_bytes())
+                if any(
+                    finished_record.get(key) != value for key, value in prior.items()
+                ):
+                    raise NeedsAction("prior native completion identity changed")
 
+        partial = None
         parent = self.root / "active.json"
-        if parent.exists():
+        if parent.exists() or parent.is_symlink():
+            hash_file(parent)
             active = json.loads(parent.read_bytes())
             if set(active) != {"requestPath", "requestSha256"}:
                 raise NeedsAction("untrusted host-wide Resolve parent reservation")
@@ -384,27 +391,67 @@ class _HostReservation:
                 raise NeedsAction(
                     "another native parent request remains active or uncertain"
                 )
+            result = state.get("result")
+            if (
+                prior is not None
+                and state["state"] == "terminal"
+                and state.get("verified") is False
+                and isinstance(result, dict)
+                and result.get("status") == "mutation_failed"
+                and result.get("reasonCode") == BuildProblemCode.STOPPED_PARTWAY
+                and result.get("partialTargetRetained") is True
+                and result.get("verified") is False
+                and result.get("attestationSha256") == prior["attestationSha256"]
+                and isinstance(name := result.get("projectName"), str)
+                and name
+                and name
+                == result.get("requestedProjectName")
+                == result.get("requestedTimelineName")
+                and name == result.get("timelineName")
+                and (
+                    finished_record is None
+                    or finished_record.get("partialProjectName") == name
+                )
+            ):
+                partial = name
             if (
                 state["state"] == "terminal"
                 and state.get("verified") is not True
                 and not (
-                    isinstance(result := state.get("result"), dict)
+                    isinstance(result, dict)
                     and result.get("status") == "stopped_safely"
                     and isinstance(reason := result.get("reasonCode"), str)
                     and reason in _BEFORE_WRITE
                 )
-                and not (
-                    partial is not None
-                    and isinstance(result := state.get("result"), dict)
-                    and result.get("status") == "mutation_failed"
-                    and result.get("reasonCode") == BuildProblemCode.STOPPED_PARTWAY
-                    and result.get("partialTargetRetained") is True
-                    and result.get("verified") is False
-                    and result.get("projectName") == partial
-                    and result.get("attestationSha256") == finished_record["attestationSha256"]
-                )
+                and partial is None
             ):
                 raise NeedsAction("prior native parent ended unverified")
+        if (
+            finished_record is not None
+            and finished_record.get("status") == BuildProblemCode.STOPPED_PARTWAY
+        ):
+            partial = finished_record.get("partialProjectName")
+            if not isinstance(partial, str) or not partial:
+                raise NeedsAction("prior partial project identity is unavailable")
+        if partial is not None:
+            if not project_name or project_name == partial:
+                raise NeedsAction("prior partial project requires a new project name")
+            if prior is not None and finished_record is None:
+                # Older attempts may have retained the parent result before
+                # the composition recorded it. Consume the old request here.
+                if request_id == prior["requestId"]:
+                    raise BuildStageProblem(
+                        BuildProblemCode.REQUEST_ALREADY_USED,
+                        "native request ID was already consumed",
+                    )
+                self.finish(
+                    prior["requestId"],
+                    prior["attestationSha256"],
+                    status=BuildProblemCode.STOPPED_PARTWAY,
+                    partial_project_name=partial,
+                )
+        elif prior is not None and finished_record is None:
+            raise NeedsAction("prior native composition has unresolved effects")
         if record_intent is not None:
             record_intent()
         temporary = self.root / f".composition-active-{request_id}.json"
@@ -438,7 +485,11 @@ class _HostReservation:
                 "requestId": request_id,
                 "attestationSha256": digest,
                 "status": status,
-                **({"partialProjectName": partial_project_name} if partial_project_name else {}),
+                **(
+                    {"partialProjectName": partial_project_name}
+                    if partial_project_name
+                    else {}
+                ),
             }
         )
         if finished.exists() or finished.is_symlink():
@@ -492,7 +543,7 @@ class BuildStudioStagePort:
     ) -> None:
         if result.get("parentState") == "live":
             raise StagePending(
-                "native build live; inspect existing parent, never restart"
+                "native build live; inspect existing one-use parent, never restart"
             )
         problem = _native_problem(result, target, digest)
         if problem is None:
@@ -522,7 +573,9 @@ class BuildStudioStagePort:
             return
         digest = self.authorization.attestation_sha256
         attestation = VerifyPackageStagePort.attestation(context, snapshot)
-        result_path = _stage_file(context, snapshot, context.stage, "native-result.json")
+        result_path = _stage_file(
+            context, snapshot, context.stage, "native-result.json"
+        )
         try:
             self._authorized(context, snapshot, digest)
             hash_file(intent)
@@ -545,10 +598,19 @@ class BuildStudioStagePort:
                 result = self.driver.inspect_build(
                     attestation, digest, self.authorization.request_id
                 )
-        except (BuildJobError, NeedsAction, KeyError, OSError, TypeError, ValueError) as error:
+        except (
+            BuildJobError,
+            NeedsAction,
+            KeyError,
+            OSError,
+            TypeError,
+            ValueError,
+        ) as error:
             raise UncertainResult("native intent could not be reconciled") from error
         self._record_problem(result, target, digest, result_path, context)
-        raise UncertainResult("native intent exists and package evidence is unavailable")
+        raise UncertainResult(
+            "native one-use intent exists without a reconcilable result"
+        )
 
     def inspect(
         self, context: StageContext, snapshot: FrozenBuildSnapshot
@@ -564,7 +626,7 @@ class BuildStudioStagePort:
         result_path = _stage_file(
             context, snapshot, context.stage, "native-result.json"
         )
-        if not intent.exists():
+        if not intent.exists() and not intent.is_symlink():
             if result_path.exists():
                 return Inspection(
                     EffectState.UNCERTAIN, reason="native result without one-use intent"
@@ -573,11 +635,12 @@ class BuildStudioStagePort:
         # Reconciliation is read-only, but it cannot promote a result after
         # local native authorization or the current frozen scope was revoked.
         self._authorized(context, snapshot, digest)
+        hash_file(intent)
         if intent.read_bytes() != canonical_json(
             _intent_body(context, snapshot, self.authorization, target, digest)
         ):
             raise BuildJobError("native one-use request identity changed")
-        if not result_path.is_file():
+        if not result_path.exists() and not result_path.is_symlink():
             # The response can be lost after the saved/reopened side effect.
             # Only independently verified connected native readback may recover
             # the receipt, never absence or a blind re-dispatch.
@@ -593,6 +656,7 @@ class BuildStudioStagePort:
                 )
             context.renew_lease()
             publish_immutable_output(result_path, canonical_json(dict(live)))
+        hash_file(result_path)
         stored = json.loads(result_path.read_bytes())
         if not _verified_result(stored, target, digest):
             self._record_problem(stored, target, digest, result_path, context)
@@ -679,7 +743,9 @@ class BuildStudioStagePort:
                 attestation, digest, request_id, before_dispatch=prepare_dispatch
             )
         else:
-            self.reservation.reserve(request_id, digest, project_name=target["projectName"])
+            self.reservation.reserve(
+                request_id, digest, project_name=target["projectName"]
+            )
             publish_immutable_output(intent, intent_bytes)
             preflight = self.driver.preflight(attestation, digest, request_id)
             if (

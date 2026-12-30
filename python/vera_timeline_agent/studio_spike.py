@@ -465,6 +465,7 @@ class PublicResolveAdapter:
         self.media_by_source: dict[str, Any] = {}
         self.media_id_by_source: dict[str, str] = {}
         self.expected_project_name: str | None = None
+        self.created_project_name: str | None = None
         self.expected_timeline_name: str | None = None
         self.expected_settings: dict[str, str] = {}
         self.created_bins: list[str] = []
@@ -578,11 +579,12 @@ class PublicResolveAdapter:
             )
 
     def create_project(self, name: str) -> None:
+        self.created_project_name = None
         self.check_project_name_available(name)
         self.project = self.manager.CreateProject(name)
         if self.project is None:
             raise StudioSpikeError(f"CreateProject failed for {name}")
-        self.expected_project_name = name
+        self.created_project_name = self.expected_project_name = name
         self.pool = self.project.GetMediaPool()
         if self.pool is None:
             raise StudioSpikeError("created project has no media pool")

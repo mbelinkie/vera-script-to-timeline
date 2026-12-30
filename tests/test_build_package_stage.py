@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -219,3 +220,38 @@ def test_issue336_stages_attest_original_otio_without_rewriting_prior_output(
     with pytest.raises(Exception, match="existing attestation"):
         verify.execute(imported, snapshot)
     assert verify_v2_package(root).build_id == snapshot.build_id
+
+
+def test_media_edit_during_attestation_hash_is_reported_as_package_changed(
+    prepared_case: PreparedCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fixture, snapshot, ctx, sources = prepared_case
+    writing = ctx("writing_interchange")
+    PackageStagePort(
+        extra_media={key.removeprefix("media:"): key for key in sources}
+    ).execute(writing, snapshot)
+    verify = VerifyPackageStagePort()
+    imported = ctx("verifying_import_package")
+    verify.execute(imported, snapshot)
+    media = next((package_root(writing, snapshot) / "Media").rglob("*.mov"))
+    identity = media.stat()
+    real_read = os.read
+    edited = False
+
+    def read(fd: int, size: int) -> bytes:
+        nonlocal edited
+        data = real_read(fd, size)
+        stat = os.fstat(fd)
+        if (
+            not edited
+            and data
+            and (stat.st_dev, stat.st_ino) == (identity.st_dev, identity.st_ino)
+        ):
+            media.write_bytes(b"")
+            edited = True
+        return data
+
+    monkeypatch.setattr(os, "read", read)
+    with pytest.raises(BuildStageProblem, match="changed while it was hashed") as error:
+        verify.inspect(imported, snapshot)
+    assert edited and error.value.code == BuildProblemCode.PACKAGE_CHANGED

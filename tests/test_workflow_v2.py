@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -3074,6 +3074,43 @@ def test_changed_packaged_media_after_preflight_refuses_before_native_call(
     assert result["partialTargetRetained"] is False
     assert result["reasonCode"] == "package_changed"
     assert adapter.calls == []
+
+
+@pytest.mark.parametrize("created", [True, False])
+def test_create_project_without_media_pool_retains_named_partial_target(
+    tmp_path: Path, created: bool
+) -> None:
+    attestation, digest, target = _make_package(tmp_path)
+    calls: list[str] = []
+
+    def create(name: str) -> object | None:
+        calls.append(name)
+        return SimpleNamespace(GetMediaPool=lambda: None) if created else None
+
+    class FakeSdkAdapter(workflow_v2.PublicResolveAdapter):
+        def probe(self, settings: Mapping[str, str]) -> tuple[str, ...]:
+            self.manager = SimpleNamespace(
+                GetProjectListInCurrentFolder=lambda: [], CreateProject=create
+            )
+            return ()
+
+    result = workflow_v2.run_workflow_delivery_v2(
+        SimpleNamespace(
+            GetProductName=lambda: "DaVinci Resolve Studio",
+            GetVersion=lambda: [21, 1, 1, 10, ""],
+        ),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=FakeSdkAdapter,
+    )
+    assert calls == [target["projectName"]]
+    assert result["status"] == "mutation_failed"
+    assert result["verified"] is False
+    assert result["projectName"] == target["projectName"]
+    assert result.get("reasonCode") == ("stopped_partway" if created else None)
 
 
 def test_media_tamper_during_read_only_preflight_refuses_before_first_native_write(

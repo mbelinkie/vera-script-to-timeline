@@ -434,6 +434,51 @@ def test_failed_terminal_native_parent_retains_host_exclusion(
     assert not (root / "composition-active.json").exists()
 
 
+def test_retained_partial_parent_releases_only_a_fresh_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent import build_studio_stage
+
+    root = tmp_path / "host-lock"
+    reservation = _HostReservation(root)
+    digest, fresh_digest = "a" * 64, "b" * 64
+    partial = "Partial project"
+    reservation.reserve("original", digest, project_name=partial)
+    (root / "active.json").write_text(
+        json.dumps(
+            {"requestPath": str(root / "request.json"), "requestSha256": "c" * 64}
+        )
+    )
+    result = {
+        "status": "mutation_failed",
+        "reasonCode": BuildProblemCode.STOPPED_PARTWAY,
+        "verified": False,
+        "partialTargetRetained": True,
+        "attestationSha256": "d" * 64,
+        "projectName": partial,
+        "timelineName": partial,
+        "requestedProjectName": partial,
+        "requestedTimelineName": partial,
+    }
+    parent_status = {"state": "live", "verified": False, "result": result}
+    monkeypatch.setattr(build_studio_stage, "parent_status", lambda *_: parent_status)
+    finished = root / "composition-finished-original.json"
+    with pytest.raises(NeedsAction, match="active or uncertain"):
+        reservation.reserve("fresh", fresh_digest, project_name="Fresh project")
+    parent_status["state"] = "terminal"
+    with pytest.raises(NeedsAction, match="ended unverified"):
+        reservation.reserve("fresh", fresh_digest, project_name="Fresh project")
+    assert not finished.exists()
+    result["attestationSha256"] = digest
+    with pytest.raises(NeedsAction, match="new project name"):
+        reservation.reserve("fresh", fresh_digest, project_name=partial)
+    reservation.reserve("fresh", fresh_digest, project_name="Fresh project")
+    assert json.loads(finished.read_bytes())["partialProjectName"] == partial
+    with pytest.raises(BuildStageProblem) as reused:
+        reservation.reserve("original", fresh_digest, project_name="Another project")
+    assert reused.value.code == BuildProblemCode.REQUEST_ALREADY_USED
+
+
 def test_frozen_submitted_target_is_checked_even_for_legacy_none_driver(
     setup: StudioCase,
 ) -> None:

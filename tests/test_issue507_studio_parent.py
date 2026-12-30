@@ -9,6 +9,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from test_build_studio_stage import (
@@ -22,14 +23,20 @@ from vera_timeline_agent import (
     workflow_v2_cli,
     workflow_v2_parent,
 )
-from vera_timeline_agent.build_composition import EffectState
+from vera_timeline_agent.build_composition import (
+    BuildComposition,
+    EffectState,
+    SnapshotRepository,
+)
 from vera_timeline_agent.build_jobs import (
     BuildJobError,
     BuildStageProblem,
     NeedsAction,
+    StageContext,
     StagePending,
     UncertainResult,
 )
+from vera_timeline_agent.build_package_stage import VerifyPackageStagePort
 from vera_timeline_agent.build_problems import BuildProblemCode
 from vera_timeline_agent.build_studio_parent_driver import ParentStudioDriver
 from vera_timeline_agent.build_studio_stage import (
@@ -189,8 +196,23 @@ def test_busy_native_owner_allows_fresh_authorization_but_killed_worker_does_not
             "parentInvocationId": session["invocationId"],
         },
     )
+    package = Path(request["packageDir"])
+    (package / "changed-after-dispatch.txt").write_text("synthetic edit")
+    repository = Mock(spec=SnapshotRepository)
+    repository.load.return_value = snapshot
+    composition = BuildComposition(repository, {"building_resolve_timeline": fresh})
+
+    def check_predecessor(context: StageContext, *_: object) -> None:
+        VerifyPackageStagePort().inspect(
+            replace(context, stage="verifying_import_package"), snapshot
+        )
+
+    with pytest.raises(BuildStageProblem) as changed:
+        check_predecessor(context)
+    assert changed.value.code == BuildProblemCode.PACKAGE_CHANGED
+    monkeypatch.setattr(composition, "_check_predecessors", check_predecessor)
     with pytest.raises(BuildStageProblem) as stopped:
-        fresh.inspect(context, snapshot)
+        composition.reconcile(context)
     assert stopped.value.code == BuildProblemCode.BUILD_INTERRUPTED
 
 
