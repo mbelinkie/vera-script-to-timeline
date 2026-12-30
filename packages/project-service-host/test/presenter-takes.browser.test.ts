@@ -918,7 +918,7 @@ it("shares the cover with an Editor, keeps the Viewer read-only, and undoes the 
       // A second editor's independent write must survive the first editor's Undo.
       await editor.getByRole("checkbox", { name: "Shortlist Take 3", exact: true }).click();
       await untilSaved(editor);
-      await strip(editor).getByRole("button", { name: "Jump cut after 3", exact: true }).click();
+      await panel(editor).locator(".takes-strip").getByRole("button", { name: "Jump cut after 3", exact: true }).click();
       const second = editor.getByRole("region", { name: "Jump cut after 3", exact: true });
       await second.getByRole("button", { name: "Cover with footage later", exact: true }).click();
       const secondFixed = editor.getByRole("region", { name: "Join after 3", exact: true });

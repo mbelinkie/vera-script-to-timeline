@@ -468,6 +468,7 @@ it("auditions the alternate in Tight and saves the reading and hand framing in o
     expect(await h.saved()).toEqual(before);
     await exact(p, "Preview Tight").click();
     await exact(p, "Use with Tight").click();
+    await p.getByText("Presenter choice saved.", { exact: true }).waitFor();
     await expect.poll(async () => narrationRow((await h.saved()).document, 0).presenterReadings?.map(reading => reading.readingId))
       .toEqual(expect.arrayContaining(analysis.takes[1]!.readings.slice(0, 2).map(reading => reading.readingId)));
     expect(narrationRow((await h.saved()).document, 0).primaryVisualSequence!.slots)
