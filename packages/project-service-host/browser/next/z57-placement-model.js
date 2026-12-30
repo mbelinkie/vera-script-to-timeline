@@ -183,8 +183,34 @@ export function placementFocus(chooser) {
 export function verifiedStashClip(row) {
   const pin = row?.researchClip;
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
-  return !!pin && uuid.test(pin.researchProjectId ?? "") && uuid.test(pin.clipId ?? "") &&
+  return !!pin && [pin.researchProjectId, pin.clipId].every(id => typeof id === "string" && id.length === 36 && uuid.test(id)) &&
     Number.isSafeInteger(pin.clipVersion) && pin.clipVersion >= 1;
+}
+// A preview is a saved occurrence, not a title or a provider's current clip.
+export function stashPreviewEntryRow(entry, kind) {
+  const row = kind === "clip" && entry?.kind === "clip" ? entry.row :
+    kind === "attachment" && entry?.kind === "note" ? entry.attachment?.row : null;
+  return verifiedStashClip(row) ? row : null;
+}
+
+// Include the saved pin and range in the rendered intent: even a same-ID
+// replacement or re-trim must not silently play a different saved occurrence.
+export function stashPreviewIdentity(row) {
+  if (!verifiedStashClip(row)) return null;
+  const pin = row.researchClip, logged = pin.loggedSelection;
+  const binding = row.frameBinding, selected = row.visualOnlyTiming?.selectedSourceRange;
+  return JSON.stringify([row.id, row.version, pin.researchProjectId, pin.clipId, pin.clipVersion,
+    logged?.exportStartMs, logged?.exportEndMs, binding?.clipId, binding?.clipVersion,
+    binding?.mediaReferenceId, binding?.loggedStartFrame, binding?.loggedEndFrame,
+    selected?.startFrame, selected?.durationFrames]);
+}
+
+export function stashPreviewRow(model, ownerId, kind, expectedClipRowId, expectedIdentity) {
+  const entry = entriesOf(projectZ44(model)).find(item => item.rowId === ownerId);
+  const row = stashPreviewEntryRow(entry, kind);
+  if (!row || (expectedClipRowId !== undefined && row.id !== expectedClipRowId) ||
+      (expectedIdentity !== undefined && stashPreviewIdentity(row) !== expectedIdentity)) return null;
+  return row;
 }
 export function stashActionBasis(model, rowId) {
   if (!model) return null;
