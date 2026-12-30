@@ -3112,8 +3112,16 @@ describe("protected Research quote placement", () => {
     const use = { ...keep, choice: "use_current" };
     expect((await send({ ...place, review: { ...keep, choice: "forged" } })).status).toBe(400);
     expect((await send({ ...place, review: { ...keep, version: 9 } })).status).toBe(409);
+    const wrongProof = (keep.proof[0] === "0" ? "1" : "0") + keep.proof.slice(1);
+    expect((await send({ ...place, review: { ...keep, proof: wrongProof } })).status).toBe(409);
+    h.fake.state.quoteDisplayText = "Changed without a version bump";
+    expect((await send({ ...place, review: keep })).status).toBe(409);
+    h.fake.state.quoteDisplayText = "New Library wording";
+    expect(cue.tokenIds.length).toBeGreaterThan(1);
+    expect((await send({ ...place, placement: { ...placement, endTokenId: cue.startTokenId }, review: keep })).status).toBe(409);
     h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
     expect((await send({ ...place, review: keep })).status).toBe(403);
+    expect(h.authorizeTimelineProject).toHaveBeenLastCalledWith(TIMELINE_PROJECT, "edit_document");
     h.fake.catalog.retainedQuotePicture.mockResolvedValueOnce(null as never);
     expect((await send({ ...place, review: keep })).status).toBe(404);
     const replaced = await (await send({ ...place, review: keep })).json() as CommandResult;

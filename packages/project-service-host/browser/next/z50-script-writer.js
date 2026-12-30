@@ -1803,15 +1803,30 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const target = resolveQuoteCueRestore(prior, captured);
         if (!target.ok) return target;
         try {
+          // The collaborative binding omits server-owned live bookkeeping. Use
+          // the exact durable head, not a reconstructed browser document, for
+          // the protected review/restore boundary. A moved head is a refusal.
+          let basis = prior;
+          if (live) {
+            const headResponse = await send(`/authoring/projects/${projectId}/document`, "GET");
+            const saved = headResponse.ok && await headResponse.json();
+            const content = value => {
+              const { rowEditRevision: _revision, ...rest } = savedContent(value);
+              return rest;
+            };
+            if (!saved?.document || saved.revision !== revision || saved.digest !== digest ||
+                latest() !== prior || !same(content(saved.document), content(prior))) throw scriptMoved;
+            basis = saved.document;
+          }
           const response = await send("/authoring/research-stash", "POST", {
-            action: "place", timelineProjectId: projectId, document: prior, expectedDocumentRevision: prior.rowEditRevision ?? 0,
+            action: "place", timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0,
             itemId: reviewed.id, placement: target.placement, review: reviewed.quoteReview, seed: newId(),
           });
           const result = await response.json();
           if (live && latest() !== prior) throw scriptMoved;
           if (!read().writable || blocked()) return refuse("The script is no longer editable.");
-          if (!response.ok || !result.ok || result.document?.rowEditRevision !== (prior.rowEditRevision ?? 0) + 1 ||
-              !matchesQuoteRestore(prior, result.document, reviewed, target.placement))
+          if (!response.ok || !result.ok || result.document?.rowEditRevision !== (basis.rowEditRevision ?? 0) + 1 ||
+              !matchesQuoteRestore(basis, result.document, reviewed, target.placement))
             return refuse(result?.diagnostics?.[0]?.message || result?.error || "Quote restoration was refused. Review the saved quote again.");
           commit({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus },
             live ? savedContent(result.document) : result.document);
