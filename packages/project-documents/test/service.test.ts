@@ -16,6 +16,7 @@ import { ProjectDocumentService } from "../src/service.js";
 import { ProjectCommentService } from "../src/comments.js";
 import { checkedDocument, ProjectDocumentError } from "../src/model.js";
 import { updateResearchOccurrence } from "../src/research-choices.js";
+import { applyExtrasStorageOperation } from "../src/extras-operations.js";
 import { documentFor, extrasDocumentFor, harness, initialProject, settingsFor } from "./helpers.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Test pool implements the asynchronous SQL port. */
@@ -838,6 +839,77 @@ it("atomically saves exact narration cues without Research word timing and rejec
   await service.saveYouTubePresentation(doc.projectId, owner, request(redone, { ...edit, frames: [] }));
   const undone = await service.getDocument(doc.projectId, owner);
   expect(findYouTubePresentationOwnerV2(undone.document, row.id, payloadId)?.payload.youtubePresentation?.narration).toBeUndefined();
+});
+
+it("durably duplicates narrated YouTube cues only through server-generated Extras copies", async () => {
+  const { service, owner } = await setup();
+  const { doc, row, slot } = boundPrimaryFixture();
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
+  const payloadId = slot.payload.payloadId;
+  const sectionId = researchId(983000);
+  doc.activeDraft.blocks.unshift({ type: "section", id: sectionId, orderKey: "1", title: "Draft", version: 1 });
+  const hash = "sha256:" + "a".repeat(64);
+  const capture = { captureId: researchId(983001), revisionId: researchId(983002), rasterDigest: hash };
+  const template = { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash };
+  await service.createProject(owner, { projectId: doc.projectId, title: "Narration copy", clientRequestId: randomUUID(), document: doc });
+  const save = async (edit: YouTubePresentationCommandV2["edit"]) => {
+    const head = await service.getDocument(doc.projectId, owner);
+    const placement = findYouTubePresentationOwnerV2(head.document, row.id, payloadId)!;
+    const command: YouTubePresentationCommandV2 = { kind: "edit_youtube_presentation", rowId: row.id, payloadId,
+      expectedRowVersion: placement.row.version, expectedSequenceVersion: placement.sequence?.version ?? null,
+      expectedSlotVersion: placement.slot?.version ?? null, edit };
+    const evidence: TrustedYouTubePresentationV2 = { documentId: head.document.id, rowEditRevision: head.document.rowEditRevision ?? 0,
+      rowId: row.id, payloadId, rowVersion: placement.row.version, sequenceVersion: placement.sequence?.version ?? null,
+      slotVersion: placement.slot?.version ?? null, researchClip: placement.researchClip,
+      frameBinding: placement.frameBinding!, selectedSourceRange: placement.selectedSourceRange!, capture, template,
+      timing: { status: "unavailable", reason: "missing_clock" } };
+    return await service.saveYouTubePresentation(doc.projectId, owner, { expectedRevision: head.revision,
+      expectedDigest: head.digest, expectedRowEditRevision: head.document.rowEditRevision ?? 0,
+      clientMutationId: randomUUID(), command, evidence });
+  };
+  await save({ kind: "set_enabled", enabled: true });
+  const enabled = await service.getDocument(doc.projectId, owner);
+  const first = youtubeNarrationCoverageV2(enabled.document, row.id, slot.id, payloadId)[0]!;
+  expect(first).toBeDefined();
+  await save({ kind: "set_narration_authored",
+    frames: [{ id: researchId(983003), first, last: first, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" }],
+    groups: [{ id: researchId(983004), on: first, fadeInSeconds: 0.3, fadeOutSeconds: 0.3,
+      boxes: [{ id: researchId(983005), x: 1, y: 2, width: 20, height: 40 }] }] });
+  const saved = await service.getDocument(doc.projectId, owner);
+  const original = findYouTubePresentationOwnerV2(saved.document, row.id, payloadId)!.payload.youtubePresentation!;
+  await service.applyExtrasOperation(doc.projectId, owner, { expectedRevision: saved.revision, clientMutationId: randomUUID(),
+    operation: { kind: "stash_rows", rowIds: [row.id], bundleId: randomUUID() } });
+  const parked = await service.getDocument(doc.projectId, owner);
+  const operation = { kind: "duplicate_stash_rows" as const, rowIds: [row.id],
+    destination: { sectionId, afterRowId: null, beforeRowId: null } };
+  const proposed = applyExtrasStorageOperation(parked.document, operation, randomUUID);
+  expect(proposed.ok, JSON.stringify(proposed.diagnostics)).toBe(true);
+  // Even an otherwise valid client-produced rekeyed copy cannot mint proof.
+  await expect(service.putDocument(doc.projectId, owner, { expectedRevision: parked.revision,
+    clientMutationId: randomUUID(), document: proposed.document })).rejects.toMatchObject({
+    status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" },
+  });
+  expect(await service.getDocument(doc.projectId, owner)).toEqual(parked);
+  const receipt = await service.applyExtrasOperation(doc.projectId, owner, { expectedRevision: parked.revision,
+    clientMutationId: randomUUID(), operation });
+  const copied = await service.getDocument(doc.projectId, owner);
+  expect(receipt.revision).toBe(parked.revision + 1);
+  expect(copied.document.stash).toEqual(parked.document.stash);
+  const fresh = copied.document.activeDraft.blocks.find((block): block is NarrationBlockV2 => block.type === "narration")!;
+  const freshSlot = fresh.primaryVisualSequence!.slots[0]!;
+  if (freshSlot.kind !== "content" || freshSlot.payload.kind !== "visual") throw new Error("Expected copied visual");
+  const state = freshSlot.payload.youtubePresentation!;
+  const cues = state.narration!;
+  const anchor = { ...first, blockId: fresh.id, tokenId: fresh.tokens[0]!.id };
+  expect(fresh.id).not.toBe(row.id);
+  expect(freshSlot.payload.payloadId).not.toBe(payloadId);
+  expect(state.capture).toEqual(original.capture);
+  expect(state.template).toEqual(original.template);
+  expect(cues.frames[0]).toEqual({ ...original.narration!.frames[0], id: cues.frames[0]!.id, first: anchor, last: anchor });
+  expect(cues.frames[0]!.id).not.toBe(original.narration!.frames[0]!.id);
+  expect(cues.groups[0]!.on).toEqual(anchor);
+  expect(cues.groups[0]!.id).not.toBe(original.narration!.groups[0]!.id);
+  expect(cues.groups[0]!.boxes[0]!.id).not.toBe(original.narration!.groups[0]!.boxes[0]!.id);
 });
 
 it("restores the final legacy source cue on a narrated placement only through verified gesture history", async () => {

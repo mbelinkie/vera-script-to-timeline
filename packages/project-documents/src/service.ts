@@ -1284,13 +1284,14 @@ export class ProjectDocumentService {
     commentContext?: CommentDocumentRevisionContext,
     fromLive = false,
     returnedLive?: Omit<CommentLiveHead, "matches" | "documentRevision">,
+    serverGeneratedCopyIds?: ReadonlySet<string>,
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
       if (!verifiedPageCommand) await this.verifyPageRestorations(db, projectId, previousDocument, expected,
         pageWriteRestorations(previousDocument, next.document));
       if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
-        payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
+        payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId), serverGeneratedCopyIds);
     }
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
@@ -3023,6 +3024,7 @@ export class ProjectDocumentService {
       }
       let next: ReturnType<typeof checkedDocument>;
       let reversibleStashCopyId: string | undefined;
+      const serverGeneratedCopyIds = new Set<string>();
       let warnings: ReturnType<typeof savedWarnings> = {};
       if (history) {
         const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
@@ -3060,7 +3062,12 @@ export class ProjectDocumentService {
         if (command.kind === "trim_stash_clip" && current.content_digest !== command.expectedDigest) {
           throw conflict({ operationCode: "ROW_REVISION_STALE" });
         }
-        const result = applyExtrasStorageOperation(previousDocument, command, randomUUID);
+        const isDuplicate = command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash";
+        const result = applyExtrasStorageOperation(previousDocument, command, isDuplicate ? () => {
+          const id = randomUUID();
+          serverGeneratedCopyIds.add(id);
+          return id;
+        } : randomUUID);
         if (!result.ok) {
           const operationCode = result.diagnostics[0]?.code ?? "EXTRAS_OPERATION_INVALID";
           const stale = operationCode === "ROW_REVISION_STALE";
@@ -3092,7 +3099,8 @@ export class ProjectDocumentService {
       return { ...await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest, next, undefined, false, false,
         { live, ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
-          ...(stashNoteReturnsV1.length ? { stashNoteReturnsV1 } : {}) }), ...warnings };
+          ...(stashNoteReturnsV1.length ? { stashNoteReturnsV1 } : {}) },
+        false, undefined, serverGeneratedCopyIds), ...warnings };
     }, sessionId);
   }
 
