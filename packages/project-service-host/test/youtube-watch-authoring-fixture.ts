@@ -54,8 +54,8 @@ export async function watchAuthoringFixture(mode: "account" | "qa" = "account", 
   const browserType = process.getuid?.() !== 0 ? chromium : new Proxy(chromium, { get: (target, name) => name === "launch"
     ? (options: Parameters<typeof chromium.launch>[0]) => target.launch({ ...options, chromiumSandbox: false })
     : Reflect.get(target, name) as unknown });
-  const runWorker = (html = watchPage({ css: "#player { left: 72px; width: 480px; height: 360px; }" })) =>
-    watchWorker(service, watchTransport(html), undefined, undefined, browserType).runOnce();
+  const runWorker = (html = watchPage({ css: "#player { left: 72px; width: 480px; height: 360px; }" }), pageStatus = 200) =>
+    watchWorker(service, watchTransport(html, pageStatus), undefined, undefined, browserType).runOnce();
 
   const basis = (view: DocumentView) => ({ timelineProjectId: h.projectId, expectedRevision: view.revision,
     expectedDigest: view.digest, expectedRowEditRevision: view.document.rowEditRevision ?? 0 });

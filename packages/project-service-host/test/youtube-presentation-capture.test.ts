@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
+import type { DocumentView } from "@vera/project-documents";
 import { sha256 } from "@vera/public-page-capture";
 import { requestWatchCapture, watchPage } from "../../public-page-capture/test/support/watch-service.js";
 import { closeWatchAuthoring, watchAuthoringFixture } from "./youtube-watch-authoring-fixture.js";
@@ -92,6 +93,36 @@ it("reports consent refusal, permits a new gesture and rejects a stale finalize"
   expect((await send(retry, { kind: "finalize", jobId: next.jobId, acknowledgeWarnings: true })).status).toBe(409);
   expect((await send(f.gesture(await f.head(), true), { kind: "status", jobId: next.jobId })).status).toBe(404);
   expect((await f.projection()).saved).toBeNull();
+}, 120_000);
+
+it.each([
+  { failure: "a page with comments turned off", reason: "youtube_top_comment_unavailable",
+    html: watchPage().replace('<ytd-comments id="comments"></ytd-comments>', ""), status: 200 },
+  { failure: "a request YouTube refuses", reason: "origin_capture_refused", html: watchPage(), status: 403 },
+])("leaves the footage unchanged after $failure, and a retry saves the page", async ({ reason, html, status }) => {
+  const f = await watchAuthoringFixture();
+  const send = (gesture: ReturnType<typeof f.gesture>, acquisition: object) => f.post("youtube-presentation", { ...gesture, acquisition });
+  const first = f.gesture(f.initial, true);
+  const { jobId } = await (await send(first, { kind: "begin" })).json() as { jobId: string };
+  expect((await f.runWorker(html, status)).kind).toBe("failed");
+  expect(await (await send(first, { kind: "status", jobId })).json()).toEqual({ status: "failed", jobId, reason });
+  expect((await send(first, { kind: "finalize", jobId, acknowledgeWarnings: true })).ok).toBe(false);
+  expect((await f.head()).document).toEqual(f.initial.document);
+
+  const retry = f.gesture(await f.head(), true);
+  const next = await (await send(retry, { kind: "begin" })).json() as { jobId: string };
+  expect(next.jobId).not.toBe(jobId);
+  expect((await f.runWorker()).kind).toBe("committed");
+  expect((await send(retry, { kind: "finalize", jobId: next.jobId, acknowledgeWarnings: true })).status).toBe(200);
+  expect((await f.projection()).saved).toMatchObject({ enabled: true });
+  // Only the page and the row's version may differ: its range, sound and every other row are as they were.
+  const footage = (document: DocumentView["document"]) => document.activeDraft.blocks.map(block => {
+    if (block.id !== f.row.id || block.type !== "visual_only") return block;
+    const row = structuredClone(block);
+    delete row.payload.youtubePresentation;
+    return { ...row, version: 0 };
+  });
+  expect(footage((await f.head()).document)).toEqual(footage(f.initial.document));
 }, 120_000);
 
 it.each(["account", "qa"] as const)("enables and reopens the editor from a selected synthetic worker capture in %s Authoring", async mode => {

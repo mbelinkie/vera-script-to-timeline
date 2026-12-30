@@ -40,7 +40,7 @@ import {
 } from "./profile.js";
 import { locatePassage, type PassageRect } from "./passage.js";
 import { observationProfileName, observationSchemaVersion, type CaptureObservationProvenance } from "./observation-provenance.js";
-import { qualifiedWatchVideoId, youTubeWatchAdapter, type YouTubeWatchMeasurements } from "./youtube-watch.js";
+import { qualifiedWatchVideoId, youTubeWatchAdapter, type YouTubeWatchMeasurements, YOUTUBE_WATCH_ATTEMPT_MILLISECONDS } from "./youtube-watch.js";
 import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
 import type { CaptureService } from "./service.js";
 
@@ -429,6 +429,16 @@ function revisionNetwork(
   } as unknown as CaptureObservationProvenance["network"];
 }
 
+/** How long one attempt may take. The watch page has its own approved limit. */
+function attemptMillisecondsFor(profile: CaptureProfileV1): number {
+  return profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest
+    ? YOUTUBE_WATCH_ATTEMPT_MILLISECONDS : profile.stability.hardDeadlineMilliseconds;
+}
+
+function deadlineExceeded(navigationStarted: boolean): CaptureDenied {
+  return new CaptureDenied("attempt_deadline", "The capture exceeded its hard deadline.", "response", navigationStarted);
+}
+
 function provenanceTiming(
   assignment: LeaseAssignment,
   runtime: CaptureWorkerRuntime,
@@ -447,8 +457,7 @@ function provenanceTiming(
       : assignment.profile.stability.settleMilliseconds,
     navigationDeadlineMilliseconds:
       assignment.profile.limits.navigationMilliseconds,
-    jobDeadlineMilliseconds:
-      assignment.profile.stability.hardDeadlineMilliseconds,
+    jobDeadlineMilliseconds: attemptMillisecondsFor(assignment.profile),
     retryNumber: assignment.leaseEpoch - 1,
     retryBudget: assignment.profile.limits.retries,
     leaseHistory: [
@@ -787,8 +796,15 @@ export class LocalPublicPageCaptureWorker {
       started.attemptId,
     );
     const startedMonotonic = performance.now();
-    let browser: Browser | null = null;
-    let context: BrowserContext | null = null;
+    const held: { browser: Browser | null; context: BrowserContext | null } = { browser: null, context: null };
+    const closeHeld = async () => {
+      const { browser, context } = held;
+      held.browser = held.context = null;
+      await context?.close().catch(() => undefined);
+      await browser?.close().catch(() => undefined);
+    };
+    const attempt = new AbortController();
+    let attemptTimer: ReturnType<typeof setTimeout> | undefined;
     let browserLaunched = false;
     let navigationStarted = false;
     let realConnectionCount = 0;
@@ -815,49 +831,68 @@ export class LocalPublicPageCaptureWorker {
       const adapter = videoId ? youTubeWatchAdapter(videoId, ({ playerRect, topComment, topCommentTextRight }) => {
         watchMeasurements = { playerRect, topComment, topCommentTextRight };
       }, qualification) : undefined;
-      const attemptMilliseconds = adapter?.attemptMilliseconds ?? assignment.profile.stability.hardDeadlineMilliseconds;
+      const attemptMilliseconds = attemptMillisecondsFor(assignment.profile);
       const guard = this.dependencies.guardFactory(assignment.profile);
-      // Fetch and validate every redirect before untrusted bytes reach Chromium.
-      const topLevel = await guard.fetch(assignment.exactRequestedUrl);
-      if (runtime.evidenceClass === "live") {
-        realConnectionCount += topLevel.trace.actualConnectionCount;
-      }
-      // A verified top-level authentication/access refusal is not a rendered
-      // page or a transport timeout. Do not launch Chromium or publish a raster.
-      if (topLevel.status === 401 || topLevel.status === 403) {
-        throw new CaptureDenied(
-          "origin_capture_refused",
-          "The public page refused capture. A supplied picture may be used instead.",
-          "response",
-        );
-      }
-      this.assertWithinDeadline(startedMonotonic, attemptMilliseconds);
-      if (heartbeatFailure) {
-        throw heartbeatFailure instanceof Error
-          ? heartbeatFailure
-          : new Error("Lease heartbeat failed.");
-      }
+      // An article keeps its check after capture. A watch page is stopped when its time is up.
+      const signal = watch ? attempt.signal : undefined;
+      const capture = async () => {
+        // Fetch and validate every redirect before untrusted bytes reach Chromium.
+        const topLevel = await guard.fetch(assignment.exactRequestedUrl, "GET", signal ? { signal } : {});
+        if (runtime.evidenceClass === "live") {
+          realConnectionCount += topLevel.trace.actualConnectionCount;
+        }
+        // A verified top-level authentication/access refusal is not a rendered
+        // page or a transport timeout. Do not launch Chromium or publish a raster.
+        if (topLevel.status === 401 || topLevel.status === 403) {
+          throw new CaptureDenied(
+            "origin_capture_refused",
+            "The public page refused capture. A supplied picture may be used instead.",
+            "response",
+          );
+        }
+        this.assertWithinDeadline(startedMonotonic, attemptMilliseconds, watch && navigationStarted);
+        if (heartbeatFailure) {
+          throw heartbeatFailure instanceof Error
+            ? heartbeatFailure
+            : new Error("Lease heartbeat failed.");
+        }
 
-      browser = await launchCaptureBrowser(this.browserType);
-      browserLaunched = true;
-      context = await newCaptureContext(browser, assignment.profile);
-      const captured = await new PublicPageBrowserCapture(
-        assignment.profile,
-        this.delay, undefined, adapter,
-        startedMonotonic + attemptMilliseconds,
-      ).capture(context, guard, topLevel, assignment.regionIntent, async () => {
-        await protocol.recordNavigationStart({
-          schemaVersion: "public-page-capture-worker/v1",
-          messageType: "record_navigation_start",
-          clientRequestId: this.id(),
-          lease: proof,
-          navigationStartedAt: this.now().toISOString(),
-          initialUrlDigest: sha256(
-            inspectPublicUrl(assignment.exactRequestedUrl).canonicalUrl,
-          ),
+        const browser = held.browser = await launchCaptureBrowser(this.browserType);
+        browserLaunched = true;
+        // The attempt may have ended while Chromium was starting.
+        if (signal?.aborted) await closeHeld();
+        signal?.throwIfAborted();
+        const context = held.context = await newCaptureContext(browser, assignment.profile);
+        return await new PublicPageBrowserCapture(
+          assignment.profile,
+          this.delay, signal, adapter,
+          startedMonotonic + attemptMilliseconds,
+        ).capture(context, guard, topLevel, assignment.regionIntent, async () => {
+          signal?.throwIfAborted();
+          await protocol.recordNavigationStart({
+            schemaVersion: "public-page-capture-worker/v1",
+            messageType: "record_navigation_start",
+            clientRequestId: this.id(),
+            lease: proof,
+            navigationStartedAt: this.now().toISOString(),
+            initialUrlDigest: sha256(
+              inspectPublicUrl(assignment.exactRequestedUrl).canonicalUrl,
+            ),
+          });
+          navigationStarted = true;
         });
-        navigationStarted = true;
-      });
+      };
+      const capturing = capture();
+      const captured = watch ? await Promise.race([capturing, new Promise<never>((_resolve, reject) => {
+        attemptTimer = setTimeout(() => {
+          const ended = deadlineExceeded(navigationStarted);
+          reject(ended);
+          attempt.abort(ended);
+          // Whatever the page is still doing stops with its browser.
+          void closeHeld();
+        }, attemptMilliseconds - (performance.now() - startedMonotonic));
+      })]) : await capturing;
+      clearTimeout(attemptTimer);
       if (runtime.evidenceClass === "live") {
         realConnectionCount += captured.network.responses
           .slice(1)
@@ -872,11 +907,11 @@ export class LocalPublicPageCaptureWorker {
           ? heartbeatFailure
           : new Error("Lease heartbeat failed.");
       }
-      this.assertWithinDeadline(startedMonotonic, attemptMilliseconds);
-      await context.close();
-      context = null;
-      await browser.close();
-      browser = null;
+      this.assertWithinDeadline(startedMonotonic, attemptMilliseconds, watch && navigationStarted);
+      await held.context?.close();
+      held.context = null;
+      await held.browser?.close();
+      held.browser = null;
 
       const finishedAt = this.now();
       const provenance = this.revisionProvenance(
@@ -962,8 +997,8 @@ export class LocalPublicPageCaptureWorker {
       };
     } finally {
       clearInterval(heartbeat);
-      await context?.close().catch(() => undefined);
-      await browser?.close().catch(() => undefined);
+      clearTimeout(attemptTimer);
+      await closeHeld();
     }
   }
 
@@ -1036,16 +1071,13 @@ export class LocalPublicPageCaptureWorker {
   private assertWithinDeadline(
     startedMonotonic: number,
     attemptMilliseconds: number,
+    navigationStarted: boolean,
   ): void {
     if (
       performance.now() - startedMonotonic >=
       attemptMilliseconds
     ) {
-      throw new CaptureDenied(
-        "attempt_deadline",
-        "The capture exceeded its hard deadline.",
-        "response",
-      );
+      throw deadlineExceeded(navigationStarted);
     }
   }
 
