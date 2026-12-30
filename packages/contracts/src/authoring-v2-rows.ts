@@ -2,7 +2,7 @@ import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchCl
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { isQuoteBackground, quotePassageEvidence } from "./research-quote-spotlight.js";
-import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
+import { consumeRestoredResearchQuoteV2, editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 import { planDirectClipAudioV2, ROW_AUDIO_NOMINAL_GAIN_DB, type PlaceDirectClipAudioV2, type RowAudioRoleV2 } from "./row-audio-cue.js";
@@ -2591,7 +2591,10 @@ export function applyRowEditV2(
     const candidateValidation = validateScriptDocumentV2(working);
     const invalid = candidateValidation.diagnostics.filter(d => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "YOUTUBE_PRESENTATION_INVALID"].includes(d.code));
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
-    if (!disabling && !isDefaultYouTubeMoveV2(candidate) &&
+    // Default camera edits need verified range evidence, not invented word timing.
+    const defaultMove = isDefaultYouTubeMoveV2(candidate) &&
+      !(proof?.timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(proof.timing.reason));
+    if (!disabling && !defaultMove &&
         resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
       return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
     }
@@ -4264,6 +4267,19 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
       revision++;
       current = { ...result.document, rowEditRevision: revision };
       return { ...result, document: structuredClone(current) };
+    },
+    /** A host-resolved quote transfer participates in the same atomic history. */
+    applyReviewedQuote(itemId: string, request: import("./research-quote-placement.js").ResearchQuotePlacementV2,
+      resolved: import("./research-quote-placement.js").AuthorizedResearchQuoteV2, makeId: () => string): RowEditResultV2 {
+      const result = consumeRestoredResearchQuoteV2(current, itemId, request, resolved, makeId);
+      if (result.ok) {
+        history.push(current);
+        redoHistory.length = 0;
+        lastSplit = null;
+        current = result.document;
+        revision++;
+      }
+      return { ...result, document: structuredClone(result.document) };
     },
     applyMusicCueEdit(edit: MusicCueEditV2, expectedRevision = revision): MusicCueEditResultV2 {
       const result = editMusicCueV2(current, expectedRevision, edit);

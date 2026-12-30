@@ -151,6 +151,10 @@
         "researchQuoteVersion": {
           "$ref": "#/$defs/PositiveSafeInteger"
         },
+        "sourceRemoved": {
+          "description": "The exact Research quote was confirmed removed when this occurrence was restored.",
+          "const": true
+        },
         "displayText": {
           "type": "string",
           "maxLength": 20000,
@@ -285,6 +289,10 @@
         },
         "quote": {
           "$ref": "#/$defs/StashResearchQuoteSnapshotV2"
+        },
+        "originalQuoteCue": {
+          "description": "Historical overlay spoken-word interval, independent of its background coverage and Stash location.",
+          "$ref": "#/$defs/OriginalVisualCueV2"
         },
         "background": {
           "$ref": "#/$defs/StashResearchQuoteBackgroundV2"
@@ -2756,6 +2764,10 @@
         },
         "researchQuoteVersion": {
           "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "sourceRemoved": {
+          "description": "The exact Research quote was confirmed removed when this occurrence was restored.",
+          "const": true
         },
         "displayText": {
           "type": "string"

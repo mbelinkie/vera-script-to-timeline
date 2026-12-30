@@ -1599,6 +1599,10 @@ export interface QuoteBoxV2 {
   researchSourceId?: string;
   researchQuoteUseId?: string;
   researchQuoteVersion?: number;
+  /**
+   * The exact Research quote was confirmed removed when this occurrence was restored.
+   */
+  sourceRemoved?: true;
   displayText: string;
   speakerName: string;
   speakerTitle: string;
@@ -2108,6 +2112,7 @@ export interface StashResearchQuoteV2 {
   noteRowId: null | string;
   kind: "quote";
   quote: StashResearchQuoteSnapshotV2;
+  originalQuoteCue?: OriginalVisualCueV21;
   background: null | {
     kind: "still_image";
     picture: ResearchQuotePictureV21;
@@ -2120,6 +2125,10 @@ export interface StashResearchQuoteSnapshotV2 {
   researchProjectId: string;
   researchSourceId: string;
   researchQuoteVersion: number;
+  /**
+   * The exact Research quote was confirmed removed when this occurrence was restored.
+   */
+  sourceRemoved?: true;
   displayText: string;
   speakerName: string;
   speakerTitle: string;
@@ -2138,6 +2147,34 @@ export interface StashResearchQuoteSnapshotV2 {
   templateProjectRevisionId?: string;
   templateRevision: string;
   spokenText: string;
+}
+/**
+ * Historical spoken-word coverage of a single stashed visual; references may become stale.
+ */
+export interface OriginalVisualCueV21 {
+  rowId: string;
+  sectionId: string | null;
+  startTokenId: string;
+  endTokenId: string;
+  /**
+   * @minItems 1
+   */
+  tokenIds: [string, ...string[]];
+  /**
+   * Exact historical On Camera intervals inside this visual; Stash may coalesce those passages into ordinary camera coverage.
+   *
+   * @minItems 1
+   */
+  cameraCutaways?: [
+    {
+      startTokenId: string;
+      endTokenId: string;
+    },
+    ...{
+      startTokenId: string;
+      endTokenId: string;
+    }[],
+  ];
 }
 export interface StashResearchStillV2 {
   id: string;

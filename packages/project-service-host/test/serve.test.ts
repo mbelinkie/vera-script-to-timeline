@@ -1669,7 +1669,7 @@ function fakeResearchCatalog() {
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
     quoteImportProvenance: undefined as unknown, stillImportProvenance: undefined as unknown, audioImportProvenance: undefined as unknown,
     quoteLogger: undefined as string | undefined, quoteSourceSubtype: undefined as string | undefined,
-    quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT,
+    quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT, missingQuote: false, missingQuoteSource: false,
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
@@ -1736,6 +1736,7 @@ function fakeResearchCatalog() {
       return Promise.resolve(Response.json(all.slice(offset, offset + limit)));
     }
     if (pathname === `${project}/items/${RESEARCH_QUOTE}`) {
+      if (state.missingQuote) return Promise.resolve(new Response(null, { status: 404 }));
       if (init?.method === "PATCH") {
         const { latestDisplayText, expectedVersion } = JSON.parse(typeof init.body === "string" ? init.body : "") as {
           latestDisplayText: string; expectedVersion: number;
@@ -1748,6 +1749,7 @@ function fakeResearchCatalog() {
       }
       return Promise.resolve(Response.json(quote));
     }
+    if (pathname === `${project}/sources/${RESEARCH_QUOTE_SOURCE}` && state.missingQuoteSource) return Promise.resolve(new Response(null, { status: 404 }));
     if (pathname === `${project}/sources/${RESEARCH_QUOTE_SOURCE}`) return Promise.resolve(Response.json({
       id: RESEARCH_QUOTE_SOURCE, projectId: RESEARCH_PROJECT, kind: "offline", details: { subtype: state.quoteSourceSubtype },
       bibliography: { title: { value: "A synthetic source" } }, hidden: RESEARCH_SECRET,
@@ -3049,6 +3051,7 @@ describe("protected Research quote placement", () => {
     const item = saved.document.stashResearchItems![0]!;
     expect(item).toMatchObject({ kind: "quote", noteRowId: note.rowId, background: null,
       quote: { displayText: "This is the spoken quotation.", researchQuoteVersion: 7 } });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json({ projectId: TIMELINE_PROJECT, document: saved.document })));
     const place = { action: "place", timelineProjectId: TIMELINE_PROJECT, document: saved.document,
       expectedDocumentRevision: saved.document.rowEditRevision, itemId: item.id, placement: base.placement };
     h.fake.state.visible = false;
@@ -3067,6 +3070,16 @@ describe("protected Research quote placement", () => {
     expect(placed.document.rowEditRevision).toBe(saved.document.rowEditRevision! + 1);
     const row = placed.document.activeDraft.blocks[0] as NarrationBlockV2;
     expect(row.overlayEvents[0]!.quoteBox).toMatchObject({ displayText: "This is the spoken quotation.", researchQuoteVersion: 7 });
+    // The saved head carries collaboration stamps, and perhaps newer words, that the page's own copy does not.
+    const ahead = structuredClone(saved.document);
+    Object.assign(ahead, { liveHeadSequence: 9, liveStateVector: "AQID", liveContentHash: "sha256:" + "9".repeat(64) });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json({ projectId: TIMELINE_PROJECT, document: ahead })));
+    expect((await (await send(place)).json() as CommandResult).ok).toBe(true);
+    const other = structuredClone(ahead), otherItem = other.stashResearchItems![0]!;
+    if (otherItem.kind !== "quote") throw new Error("Expected quote");
+    otherItem.quote.displayText = "Another saved wording";
+    h.projects.mockImplementation(() => Promise.resolve(Response.json({ projectId: TIMELINE_PROJECT, document: other })));
+    expect((await send(place)).status).toBe(409);
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
   });
 
@@ -3101,18 +3114,92 @@ describe("protected Research quote placement", () => {
     expect(item).toMatchObject({ kind: "quote", quote: { spokenText: "This is the spoken quotation.", researchQuoteVersion: 7, displayText: "Edited display", speakerName: "Edited speaker",
       speakerTitle: "Edited title", citationText: "Edited citation", italicSpan: null, citationOverridden: true },
       background: { picture: { revisionId: RESEARCH_QUOTE_PICTURE } } });
-    const place = { action: "place", timelineProjectId: TIMELINE_PROJECT, document: captured.document,
-      expectedDocumentRevision: captured.document.rowEditRevision, itemId: item.id,
-      placement: { kind: "gap", destination: { sectionId: null, afterRowId: row.id, beforeRowId: null } } };
+    if (item.kind !== "quote" || !item.originalQuoteCue) throw new Error("Historical quote expected");
+    const cue = item.originalQuoteCue;
+    const head = { projectId: TIMELINE_PROJECT, document: captured.document, revision: 17,
+      digest: "sha256:" + "a".repeat(64) };
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(head)));
+    const common = { timelineProjectId: TIMELINE_PROJECT, document: captured.document,
+      expectedDocumentRevision: captured.document.rowEditRevision, itemId: item.id };
+    const reviewRequest = { ...common, action: "review_quote" };
+    const placement = { kind: "selected_words", rowId: after.id, expectedRowVersion: after.version,
+      expectedSequenceVersion: after.primaryVisualSequence!.version, startTokenId: cue.startTokenId, endTokenId: cue.endTokenId };
+    const seed = researchId(991201);
+    const place = { ...common, action: "place", placement, seed };
+    expect((await send(place)).status).toBe(400);
+    const forged = structuredClone(captured.document);
+    const forgedItem = forged.stashResearchItems![0]!;
+    if (forgedItem.kind !== "quote") throw new Error("Expected quote");
+    delete forgedItem.originalQuoteCue;
+    expect((await send({ ...common, document: forged, action: "place", placement })).status).toBe(409);
+    const response = await send(reviewRequest);
+    expect(response.status).toBe(200);
+    const comparison = await response.json() as { kind: string; version: number; proof: string };
+    expect(comparison).toMatchObject({ kind: "changed", version: 8,
+      saved: { displayText: "Edited display" }, current: { displayText: "New Library wording" } });
+    const keep = { kind: "changed", version: 8, choice: "keep_saved", proof: comparison.proof };
+    const use = { ...keep, choice: "use_current" };
+    expect((await send({ ...place, review: { ...keep, choice: "forged" } })).status).toBe(400);
+    expect((await send({ ...place, review: { ...keep, version: 9 } })).status).toBe(409);
+    const wrongProof = (keep.proof[0] === "0" ? "1" : "0") + keep.proof.slice(1);
+    expect((await send({ ...place, review: { ...keep, proof: wrongProof } })).status).toBe(409);
+    h.fake.state.quoteDisplayText = "Changed without a version bump";
+    expect((await send({ ...place, review: keep })).status).toBe(409);
+    h.fake.state.quoteDisplayText = "New Library wording";
+    expect(cue.tokenIds.length).toBeGreaterThan(1);
+    expect((await send({ ...place, placement: { ...placement, endTokenId: cue.startTokenId }, review: keep })).status).toBe(409);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await send({ ...place, review: keep })).status).toBe(403);
+    expect(h.authorizeTimelineProject).toHaveBeenLastCalledWith(TIMELINE_PROJECT, "edit_document");
     h.fake.catalog.retainedQuotePicture.mockResolvedValueOnce(null as never);
-    expect((await send(place)).status).toBe(404);
-    const replaced = await (await send(place)).json() as CommandResult;
+    expect((await send({ ...place, review: keep })).status).toBe(404);
+    const replaced = await (await send({ ...place, review: keep })).json() as CommandResult;
     expect(replaced.ok, JSON.stringify(replaced.diagnostics)).toBe(true);
-    const newRow = replaced.document.activeDraft.blocks.find(({ id }) => id !== row.id) as NarrationBlockV2;
-    expect(newRow.text).toBe(before.text);
+    const newRow = replaced.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(newRow.tokens).toEqual(before.tokens);
+    expect(replaced.document.activeDraft.blocks).toHaveLength(1);
     expect(newRow.overlayEvents[0]!.quoteBox).toMatchObject({ displayText: "Edited display",
       speakerName: "Edited speaker", speakerTitle: "Edited title", citationText: "Edited citation" });
     expect(replaced.document.stashResearchItems).toBeUndefined();
+    const changed = await (await send({ ...place, review: use })).json() as CommandResult;
+    expect(changed.ok, JSON.stringify(changed.diagnostics)).toBe(true);
+    expect((changed.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox)
+      .toMatchObject({ displayText: "New Library wording", researchQuoteVersion: 8 });
+    const sorting = (action: string, operations: unknown[]) => h.read(`projects/${TIMELINE_PROJECT}/sorting-trial`, {
+      method: "POST", body: { expectedRevision: head.revision, expectedDigest: head.digest, action, operations },
+    });
+    const operation = { kind: "restore_quote", itemId: item.id, placement, review: use, seed };
+    const preview = await (await sorting("preview", [operation])).json() as CommandResult;
+    expect(preview.ok, JSON.stringify(preview)).toBe(true);
+    expect(preview.document).toEqual(changed.document);
+    const accepted = await (await sorting("accept", [operation])).json() as CommandResult;
+    expect(accepted.document).toEqual(preview.document);
+    const undone = await (await sorting("preview", [operation, { kind: "undo" }])).json() as CommandResult;
+    expect(undone.ok).toBe(true);
+    expect(undone.document.stashResearchItems).toEqual(captured.document.stashResearchItems);
+    expect((undone.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents).toEqual([]);
+    h.fake.state.quoteVersion++;
+    expect((await sorting("accept", [operation])).status).toBe(409);
+    const discarded = await (await sorting("discard", [operation])).json() as CommandResult;
+    expect(discarded.document).toEqual(captured.document);
+    h.fake.state.missingQuoteSource = true;
+    expect((await send(reviewRequest)).status).toBe(404);
+    h.fake.state.missingQuoteSource = false;
+    h.fake.state.missingQuote = true;
+    const removed = await (await send(reviewRequest)).json() as { kind: string; proof: string };
+    expect(removed.kind).toBe("removed");
+    const restoredRemoved = await (await send({ ...place, review: { kind: "removed", proof: removed.proof } })).json() as CommandResult;
+    expect(restoredRemoved.ok, JSON.stringify(restoredRemoved)).toBe(true);
+    expect((restoredRemoved.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox)
+      .toMatchObject({ sourceRemoved: true, displayText: "Edited display" });
+    h.fake.state.missingQuote = false;
+    h.fake.state.quoteVersion = 7;
+    const current = await (await send(reviewRequest)).json() as { kind: string; version: number; proof: string };
+    expect(current.kind).toBe("current");
+    const unchanged = await (await send({ ...place, review: { kind: "current", version: current.version, proof: current.proof } })).json() as CommandResult;
+    expect(unchanged.ok).toBe(true);
+    expect((unchanged.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox)
+      .toMatchObject({ displayText: "Edited display", researchQuoteVersion: 7 });
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
   });
 

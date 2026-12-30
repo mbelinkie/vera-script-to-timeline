@@ -55,6 +55,13 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
     card.setAttribute("data-z33-graphic", graphic.source.graphicId);
     card.setAttribute("data-z33-revision", graphic.source.revisionId);
   }
+  if (graphic.sourceRemoved) {
+    card.setAttribute("data-z33-quote-removed", "");
+    const marker = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+    marker.setAttribute("data-z33-removed-marker", "");
+    marker.append(document.createTextNode("Removed from Research"));
+    card.append(marker);
+  }
   if (graphic.lowerThird) card.setAttribute("data-z33-template-revision", graphic.lowerThird.templateRevision);
   return card;
 }
