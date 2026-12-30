@@ -740,14 +740,14 @@ def test_each_fade_continues_from_whatever_already_shows() -> None:
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("image_format", "mime_type", "orientation"),
-    [("PNG", "image/png", 1), ("JPEG", "image/jpeg", 1), ("JPEG", "image/jpeg", 3)],
+    ("image_format", "color_mode", "orientation"),
+    [("PNG", "RGB", 1), ("PNG", "RGBA", 1), ("JPEG", "RGB", 1), ("JPEG", "RGB", 3)],
 )
 def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     image_format: str,
-    mime_type: str,
+    color_mode: str,
     orientation: int,
 ) -> None:
     from vera_timeline_agent import quote_box_inputs
@@ -768,7 +768,7 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
     )
     case = _Case(tmp_path)
     passage = BytesIO()
-    picture_bytes = Image.new("RGB", (80, 50), "white")
+    picture_bytes = Image.new(color_mode, (80, 50), "white")
     if orientation == 1:
         picture_bytes.save(passage, image_format)
     else:
@@ -787,7 +787,7 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
             "versionId": "kept-passage",
             "sha256": digest,
             "byteCount": len(data),
-            "mimeType": mime_type,
+            "mimeType": "image/png" if image_format == "PNG" else "image/jpeg",
             "width": 80,
             "height": 50,
         },
@@ -864,13 +864,13 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
         with pytest.raises(NeedsAction, match="rotated pixel coordinates"):
             case.prepare()
         return
-    package, _ = case.package()
+    package, build = case.package()
     (event,) = [
         item for item in case.manifest["events"] if item["kind"] == "primary_visual"
     ]
     assert event["provenance"]["originalSourceHash"] == f"sha256:{digest}"
     assert (event["provenance"]["deliveredSourceHash"] == f"sha256:{digest}") == (
-        mime_type == "image/png"
+        image_format == "PNG" and color_mode == "RGB"
     )
     assert event["pageSpotlight"]["cues"] == [
         {"cueId": use, "frame": 0, "groupIds": [use]}
@@ -891,6 +891,23 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
         == f"sha256:{digest}"
     )
     assert paths[f"source:{use}"].read_bytes() == data
+
+    if image_format == "JPEG":
+        (receipt_path,) = json.loads(
+            (case.prepare() / "preparation-paths.json").read_bytes()
+        ).values()
+        receipt = Path(receipt_path)
+        original_receipt = receipt.read_bytes()
+        changed = json.loads(original_receipt)
+        changed["stillEvidence"]["orientation"] = 3
+        receipt.write_bytes(canonical_json_bytes(changed))
+        try:
+            with pytest.raises(
+                V2PackageError, match="moved saved spotlight coordinates"
+            ):
+                build(tmp_path / "rotated")
+        finally:
+            receipt.write_bytes(original_receipt)
 
     # The second quote reuses the same background. The old toggle must block.
     second = {**quote, "researchQuoteId": _id(910), "researchQuoteUseId": _id(911)}

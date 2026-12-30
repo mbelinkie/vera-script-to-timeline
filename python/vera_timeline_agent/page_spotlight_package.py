@@ -130,11 +130,6 @@ def check_page_spotlights(
                 f"{label} does not show its saved passage highlight",
             )
             group_id = box["researchQuoteUseId"]
-            raster_hash = event["provenance"][
-                "originalSourceHash"
-                if box["passage"]["picture"]["original"]["mimeType"] == "image/jpeg"
-                else "deliveredSourceHash"
-            ]
             require(
                 event["pageSpotlight"]
                 == {
@@ -146,7 +141,8 @@ def check_page_spotlights(
                     ),
                     "cues": [{"cueId": group_id, "frame": 0, "groupIds": [group_id]}],
                 }
-                and raster_hash == revision["capture"]["rasterDigest"]
+                and event["provenance"]["originalSourceHash"]
+                == revision["capture"]["rasterDigest"]
                 and "background" not in event["pictureTreatment"],
                 f"{label} shows different highlights from the saved passage",
             )

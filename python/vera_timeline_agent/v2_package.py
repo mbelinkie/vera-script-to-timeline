@@ -3020,6 +3020,9 @@ def _validate_preparations(
             f"preparation_paths key mismatch; missing={missing}, extra={extra}"
         )
     occurrences: dict[str, list[JsonObject]] = {}
+    spotlight_payloads = {
+        item["payloadId"] for item in dependencies.get("pageSpotlights", [])
+    }
     for occurrence in cast(
         list[JsonObject], dependencies.get("occurrenceResolutions", [])
     ):
@@ -3125,6 +3128,15 @@ def _validate_preparations(
             _validate_still_preparation(
                 requirement_key, record, binding, source_probe, delivered_probe
             )
+            if any(
+                item["payloadId"] in spotlight_payloads for item in descriptors
+            ) and (
+                record["stillEvidence"].get("orientation", 1) != 1
+                or "stillBackground" in binding
+            ):
+                raise _error(
+                    f"prep {requirement_key} moved saved spotlight coordinates"
+                )
         elif "stillBackground" in binding or "stillBackground" in inputs:
             raise _error(
                 f"prep {requirement_key} still background requires image probes"
