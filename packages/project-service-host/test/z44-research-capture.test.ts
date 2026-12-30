@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import { captureResearchStashItemV2, consumeResearchStashItemV2 } from "../../contracts/src/research-stash-v2.js";
 import type { StashResearchQuoteV2, StashResearchStillV2 } from "@vera/contracts/v2";
 import { boundPrimaryFixture, researchId, researchNote, researchStashFixture, researchStillFixture } from "../../contracts/test/issue-367-fixture.js";
-// @ts-expect-error Browser module is plain JavaScript.
 import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "../browser/next/z44-research-capture.js";
 
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -29,6 +28,7 @@ it.each(actions.map((action, index) => ({ action, index })))("#2518 validates $a
   const source = sources[index]!;
   const intent = researchCaptureIntent(prior, source, true);
   expect(intent).toMatchObject({ action, location, researchProjectId: project });
+  if (!intent) throw new Error("Missing capture intent");
   if (index === 3) expect(intent).toMatchObject({ clipId, clipVersion: 4, authorizationConfirmed: true });
   else expect(intent).toMatchObject(identity);
   const added = { id: id(11), sectionId: null, noteRowId: null, ...pins[index]! };
@@ -41,15 +41,17 @@ it.each(actions.map((action, index) => ({ action, index })))("#2518 validates $a
   const changed = structuredClone(source);
   if (changed.kind === "clip") changed.clipVersion = 99;
   else changed.itemVersion = 99;
-  expect(matchesResearchCapture(prior, next, researchCaptureIntent(prior, changed, true), changed)).toBe(false);
+  const changedIntent = researchCaptureIntent(prior, changed, true);
+  if (!changedIntent) throw new Error("Missing changed capture intent");
+  expect(matchesResearchCapture(prior, next, changedIntent, changed)).toBe(false);
 });
 
 it("#2518 refuses incomplete or unconfirmed source identity", () => {
   expect(researchCaptureIntent(prior, sources[3], false)).toBeNull();
-  expect(researchCaptureIntent(prior, { ...sources[0], sourceId: "" })).toBeNull();
-  expect(researchCaptureIntent(prior, { ...sources[1], itemVersion: 0 })).toBeNull();
-  expect(researchCaptureIntent(prior, { ...sources[2], role: "unknown" })).toBeNull();
-  expect(researchCaptureIntent(prior, { ...sources[2], sourceVersion: 0 })).toBeNull();
+  expect(researchCaptureIntent(prior, { ...sources[0]!, sourceId: "" })).toBeNull();
+  expect(researchCaptureIntent(prior, { ...sources[1]!, itemVersion: 0 })).toBeNull();
+  expect(researchCaptureIntent(prior, { ...sources[2]!, role: "unknown" })).toBeNull();
+  expect(researchCaptureIntent(prior, { ...sources[2]!, sourceVersion: 0 })).toBeNull();
 });
 
 it.each(["quote", "still"] as const)("#2518 checks actual %s placement and preserves other Stash occurrences", kind => {

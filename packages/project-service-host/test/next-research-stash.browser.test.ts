@@ -62,8 +62,9 @@ if (request.action === "prepare_music") {
       undefined, undefined, { accountResearchCatalog: () => catalog, researchMedia: { projectId: doc.projectId,
         mediaRoot: root, exportRoot: root, preparedInputs: root, cwd: root, python: worker } }, doc);
     await opened(h, async ({ open, rows }) => {
-      const page = await open("owner", "&panel=stash", async page => {
+      const page = await open("owner", "&panel=stash", page => {
         page.on("pageerror", error => console.error("#2518 startup page error:", error.message));
+        return Promise.resolve();
       });
       const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
       const chooseStill = async () => {
@@ -122,7 +123,7 @@ if (request.action === "prepare_music") {
         await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual([]);
         const placed = await read();
         if (kind === "still") expect(placed.activeDraft.blocks[0]).toMatchObject({ primaryVisualSequence: {
-          slots: expect.arrayContaining([expect.objectContaining({ payload: expect.objectContaining({ researchStill: stillPin }) })]) } });
+          slots: expect.arrayContaining([expect.objectContaining({ payload: expect.objectContaining({ researchStill: stillPin }) as unknown })]) as unknown } });
         else {
           if (kept.kind !== "audio") throw new Error("Missing kept audio");
           expect(placed.rowAudioSpans).toEqual(expect.arrayContaining([expect.objectContaining({ role: kept.role, source: kept.source })]));

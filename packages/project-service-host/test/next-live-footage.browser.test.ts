@@ -1615,7 +1615,7 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
   await opened(host, async ({ h, open, rows }) => {
     let opening: Page | undefined;
     const pending = new Set<string>();
-    const page = await open("owner", "&panel=library", async page => {
+    const page = await open("owner", "&panel=library", page => {
       opening = page;
       page.on("request", request => pending.add(new URL(request.url()).pathname));
       page.on("requestfinished", request => pending.delete(new URL(request.url()).pathname));
@@ -1624,6 +1624,7 @@ it("#2518 adds a Research quote to Stash without selected words, reloads and und
       page.on("response", response => {
         if (response.status() >= 400) console.error("#2518 HTTP:", response.status(), new URL(response.url()).pathname);
       });
+      return Promise.resolve();
     }).catch(async error => {
       console.error("#2518 startup pending paths:", [...pending]);
       console.error("#2518 startup DOM:", await opening?.evaluate(() => ({
