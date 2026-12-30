@@ -88,7 +88,10 @@ function withoutText(document) {
 export function replayWriterStep(binding, direction, action, entry, peerRows) {
   const removing = direction === "undo" ? entry?.created : entry?.removed;
   const before = binding.readDocument();
-  const theirs = removing?.some(id => peerRows.has(id) && before.activeDraft.blocks.some(row => row.id === id));
+  // Stash is itself a saved move, even if nobody typed in the row.
+  // Removing it here would also leave its outline pointing at nothing.
+  const theirs = removing?.some(id => before.stash?.some(bundle => bundle.rows.some(row => row.id === id)) ||
+    peerRows.has(id) && before.activeDraft.blocks.some(row => row.id === id));
   if (!theirs && binding[direction]()) return true;
   // A refused step must not block every earlier one behind it.
   binding.dropHistory(direction, action);
