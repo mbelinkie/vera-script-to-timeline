@@ -237,6 +237,12 @@ export function wireTakesSelection(panel, scroll, row, actions) {
   return {
     dispose: () => pending?.abort(),
     selectSentence,
+    clear() {
+      pending?.abort();
+      menu.hidden = true;
+      selected = auditioned = null;
+      paint();
+    },
     snapshot: () => selected && { ...selected, menuOpen: !menu.hidden },
     audition(range) {
       if (range) {
