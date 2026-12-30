@@ -435,6 +435,25 @@ it("adds no listeners or requests however often views are opened and closed", as
   await studio(["alpha one", "beta two"], async ({ h, open }) => {
     const page = await open("owner");
     await page.addInitScript(() => {
+      // Identify requests made by an interval tick without hiding reads made by view mounts.
+      const browserWindow: Window = window;
+      const schedule = browserWindow.setInterval.bind(browserWindow), send = window.fetch.bind(window);
+      let intervalTick: string | undefined;
+      browserWindow.setInterval = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+        if (typeof handler !== "function" || delay !== 5_000) return schedule(handler, delay, ...args);
+        let tick = 0;
+        const timer = schedule(() => {
+          intervalTick = timer + ":" + ++tick;
+          try { Reflect.apply(handler, browserWindow, args); } finally { intervalTick = undefined; }
+        }, delay);
+        return timer;
+      };
+      window.fetch = (input, init) => {
+        if (!intervalTick || typeof input !== "string" || !input.endsWith("/settings")) return send(input, init);
+        const headers = new Headers(init?.headers);
+        headers.set("X-Test-Interval-Tick", intervalTick);
+        return send(input, { ...init, headers });
+      };
       const live = new Map<string, number>();
       (window as unknown as { live: Map<string, number> }).live = live;
       const nameOf = (target: EventTarget) => target === window ? "window" : target === document ? "document" :
@@ -470,8 +489,17 @@ it("adds no listeners or requests however often views are opened and closed", as
     // These reads are page-owned and can run at any point in a view switch.
     const buildDisplayRead = (request: Request) =>
       request.method() === "GET" && new URL(request.url()).pathname.endsWith("/builds/latest-display");
+    const settingsUrl = h.origin + "/authoring/projects/" + h.projectId + "/settings";
+    const presenterTick = (request: Request) => request.method() === "GET" && request.url() === settingsUrl
+      ? request.headers()["x-test-interval-tick"] : undefined;
+    const presenterReads: string[] = [];
     const requests: string[] = [];
     page.on("request", request => {
+      const tick = presenterTick(request);
+      if (tick) {
+        presenterReads.push(tick);
+        return;
+      }
       const { pathname } = new URL(request.url());
       if (!/\/comments$|\/account$|\/research\/[^/]+\/projects$/u.test(pathname) && !buildDisplayRead(request)) {
         requests.push(request.method() + " " + pathname);
@@ -495,10 +523,15 @@ it("adds no listeners or requests however often views are opened and closed", as
     const late: string[] = [];
     const notice = `GET ${h.origin}/authoring/account?build-requests=unread`;
     page.on("request", request => {
-      if (!request.url().endsWith("/comments") && !buildDisplayRead(request)) late.push(request.method() + " " + request.url());
+      if (!request.url().endsWith("/comments") && !buildDisplayRead(request) && !presenterTick(request)) {
+        late.push(request.method() + " " + request.url());
+      }
     });
     await expect.poll(() => late.filter(request => request === notice).length).toBe(2);
     expect(late).toEqual([notice, notice]);
+    expect(presenterReads.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(presenterReads).size).toBe(presenterReads.length);
+    expect(new Set(presenterReads.map(tick => tick.split(":")[0])).size).toBe(1);
   });
 }, 90_000);
 
