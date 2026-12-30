@@ -815,6 +815,7 @@ export class LocalPublicPageCaptureWorker {
       const adapter = videoId ? youTubeWatchAdapter(videoId, ({ playerRect, topComment, topCommentTextRight }) => {
         watchMeasurements = { playerRect, topComment, topCommentTextRight };
       }, qualification) : undefined;
+      const attemptMilliseconds = adapter?.attemptMilliseconds ?? assignment.profile.stability.hardDeadlineMilliseconds;
       const guard = this.dependencies.guardFactory(assignment.profile);
       // Fetch and validate every redirect before untrusted bytes reach Chromium.
       const topLevel = await guard.fetch(assignment.exactRequestedUrl);
@@ -830,7 +831,7 @@ export class LocalPublicPageCaptureWorker {
           "response",
         );
       }
-      this.assertWithinDeadline(startedMonotonic, assignment.profile);
+      this.assertWithinDeadline(startedMonotonic, attemptMilliseconds);
       if (heartbeatFailure) {
         throw heartbeatFailure instanceof Error
           ? heartbeatFailure
@@ -843,7 +844,7 @@ export class LocalPublicPageCaptureWorker {
       const captured = await new PublicPageBrowserCapture(
         assignment.profile,
         this.delay, undefined, adapter,
-        startedMonotonic + assignment.profile.stability.hardDeadlineMilliseconds,
+        startedMonotonic + attemptMilliseconds,
       ).capture(context, guard, topLevel, assignment.regionIntent, async () => {
         await protocol.recordNavigationStart({
           schemaVersion: "public-page-capture-worker/v1",
@@ -871,7 +872,7 @@ export class LocalPublicPageCaptureWorker {
           ? heartbeatFailure
           : new Error("Lease heartbeat failed.");
       }
-      this.assertWithinDeadline(startedMonotonic, assignment.profile);
+      this.assertWithinDeadline(startedMonotonic, attemptMilliseconds);
       await context.close();
       context = null;
       await browser.close();
@@ -1034,11 +1035,11 @@ export class LocalPublicPageCaptureWorker {
 
   private assertWithinDeadline(
     startedMonotonic: number,
-    profile: CaptureProfileV1,
+    attemptMilliseconds: number,
   ): void {
     if (
       performance.now() - startedMonotonic >=
-      profile.stability.hardDeadlineMilliseconds
+      attemptMilliseconds
     ) {
       throw new CaptureDenied(
         "attempt_deadline",

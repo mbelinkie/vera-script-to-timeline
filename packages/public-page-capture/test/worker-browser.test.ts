@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type {
   AbandonAttemptRequest,
@@ -554,6 +555,54 @@ describe("LocalPublicPageCaptureWorker browser boundary", () => {
 // This is deliberately a real browser/Poppler check, not a mocked PDF result.
 // All content and transport are synthetic, including the two raster assets.
 const watchUrl = "https://www.youtube.com/watch?v=fixture0123";
+
+it("commits a watch PNG through the leased worker after more than 30 seconds", async () => {
+  const protocol = new FixtureProtocol({ ...assignment(watchUrl), profile: YOUTUBE_WATCH_CAPTURE_PROFILE });
+  const html = readFileSync(new URL("./fixtures/youtube-watch.html", import.meta.url), "utf8");
+  const transport: PinnedTransport = {
+    request: (request) => {
+      const isPage = request.url.href === watchUrl && request.method === "GET";
+      const isComment = request.url.pathname === "/youtubei/v1/next" && request.method === "POST";
+      return Promise.resolve({
+        status: isPage || isComment ? 200 : 404,
+        headers: { "content-type": isPage ? "text/html; charset=utf-8" : "application/json" },
+        body: Buffer.from(isPage ? html : JSON.stringify({ comment: "Top public comment." })),
+        remoteAddress: request.pinnedAddress,
+        tls: { availability: "not_applicable", protocol: null, cipher: null,
+          peerCertificateSha256: null, unavailableReason: "Synthetic transport opened no socket." },
+      });
+    },
+  };
+  const capture = new LocalPublicPageCaptureWorker({
+    protocol,
+    guardFactory: (profile) => new PublicEgressGuard(new FixtureResolver(), transport, {
+      maxDnsAnswers: profile.limits.dnsAnswers,
+      maxRedirects: profile.limits.redirects,
+      maxResponseBytes: profile.limits.responseBytes,
+      timeoutMilliseconds: profile.limits.navigationMilliseconds,
+    }),
+    runtime: {
+      browserBuild: "chromium-fixture", evidenceClass: "synthetic", installationId: WORKER_ID,
+      os: "test", resolverName: "synthetic-fixture-v1", sandbox: "synthetic_fixture",
+      workerBuildDigest: `sha256:${"17".repeat(32)}`, workerBuildId: "capture-worker-test",
+    },
+    // Exercise the actual worker's post-render deadline, not the viewport helper.
+    delay: () => delay(31_000),
+    now: () => new Date(NOW),
+  });
+  const result = await capture.runOnce();
+  expect(result).toMatchObject({ kind: "committed", isolation: { realConnectionCount: 0 } });
+  expect(protocol.events).toEqual(["claim", "start", "navigate", "commit"]);
+  expect(protocol.committedRaster).not.toBeNull();
+  expect(protocol.committedPdf).toEqual({ outcome: "raster_only", reason: "not_qualified" });
+  expect(protocol.committedProvenance).toMatchObject({ timing: {
+    durationMilliseconds: expect.any(Number),
+  } });
+  const provenance = protocol.committedProvenance as { timing: { durationMilliseconds: number } };
+  expect(provenance.timing.durationMilliseconds).toBeGreaterThan(30_000);
+  expect(provenance.timing.durationMilliseconds).toBeLessThan(60_000);
+}, 75_000);
+
 function colorTile(color: readonly number[]): string {
   const image = new PNG({ width: 48, height: 48 });
   for (let offset = 0; offset < image.data.length; offset += 4) {
