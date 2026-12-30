@@ -123,10 +123,10 @@ def check_page_spotlights(
             except NeedsAction as error:
                 raise SpotlightPackageError(str(error)) from error
             given = inputs.get(payload_id)
+            if given is None:
+                raise SpotlightPackageError(f"{label} has no prepared passage highlight")
             require(
-                is_spotlight_event(event)
-                and given is not None
-                and given["revision"] == revision,
+                is_spotlight_event(event) and given["revision"] == revision,
                 f"{label} does not show its saved passage highlight",
             )
             group_id = box["researchQuoteUseId"]
