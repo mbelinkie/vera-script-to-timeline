@@ -484,6 +484,9 @@ export default {
             (content.querySelector('[data-cut-token="' + cut.at.tokenId + '"]') ?? controls.get(node))?.focus({ preventScroll: true });
           },
           options: writable() ? async () => (await answers({ rowId: row.rowId, cut: cut.at.tokenId }, scope))?.repairs : null,
+          changeFramingSide() {
+            if (previewButton) player?.close(false);
+          },
           save(command, label, source) {
             player?.close(false);
             return save(command, label, source);

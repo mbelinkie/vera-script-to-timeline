@@ -44,8 +44,14 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   const strip = add("div", "takes-player-strip", "", root);
   strip.setAttribute("aria-label", "Playback edit");
   const edges = add("div", "takes-player-edges", "", root);
-  const warning = add("div", "takes-player-warning", "", root);
+  const warningLine = add("div", "takes-player-transport", "", root);
+  const warning = add("div", "takes-player-warning", "", warningLine);
   warning.setAttribute("role", "status");
+  const previewTight = button(warningLine, "▶ Preview Tight", "Preview Tight", () => {
+    root.focus({ preventScroll: true });
+    void start({ ...config, tight: true });
+  });
+  previewTight.hidden = true;
   const status = add("div", "takes-player-status", "", root);
   status.setAttribute("role", "status");
   const transport = add("div", "takes-player-transport", "", root);
@@ -57,7 +63,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
   const cancel = button(transport, "Cancel", "Cancel", () => dismiss(), "takes-player-cancel");
   const use = button(transport, "Use", "Use", () => {
     if (!command) return;
-    const action = command, label = config.label ?? "Use " + scopeName(config.range), source = config.source;
+    const action = command, label = config.label ?? "Use " + scopeName(config.range) + (config.tight ? " with Tight" : ""), source = config.source;
     dismiss(false);
     void save(action, label, source);
   }, "primary");
@@ -139,7 +145,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     label.dataset.edge = field;
     const controls = [["−", "Shrink", -outward], ["+", "Extend", outward]].map(([symbol, action, delta]) => {
       const node = button(group, symbol, action + " " + edge, () => {
-        void start({ ...config, range: { ...config.range, [field]: config.range[field] + delta } }, field);
+        void start({ ...config, tight: false, range: { ...config.range, [field]: config.range[field] + delta } }, field);
       });
       return [symbol, action, delta, node];
     });
@@ -215,7 +221,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     stop();
     config = change;
     command = null;
-    const { range, take, kind, cut, repair } = change;
+    const { range, take, kind, cut, repair, tight } = change;
     const cutPreview = cut && repair !== "current";
     const run = loading = new AbortController(), { signal } = run;
     const scope = cut ? { rowId: row.rowId, cut: cut.at.tokenId, repair } : { rowId: row.rowId, play: kind === "current" ? "current" : "proposed",
@@ -223,7 +229,8 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
     updateEdges();
     cancel.hidden = use.hidden = !range && !cutPreview;
     replay.hidden = !range && !cut;
-    use.textContent = cutPreview ? "Apply" : "Use";
+    warningLine.hidden = previewTight.hidden = true;
+    use.textContent = cutPreview ? "Apply" : tight ? "Use with Tight" : "Use";
     use.setAttribute("aria-label", use.textContent);
     use.disabled = toggle.disabled = back.disabled = next.disabled = replay.disabled = true;
     setText(title, cut ? change.title : range ? "Trying: " + nameOfTake(take.number) + " · " + scopeName(range) :
@@ -247,7 +254,8 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       const [answer, cached] = await Promise.all([answers(scope, signal),
         read(path.replace(/\/presenter-recordings$/u, "/preview-plan/cached/from/") + row.rowId, signal).catch(() => null)]);
       if (signal.aborted) return;
-      if (!answer?.playback) throw new Error("This reading can’t be played at these cuts.");
+      const playback = tight ? answer?.tight?.playback : answer?.playback;
+      if (!playback) throw new Error("This reading can’t be played at these cuts.");
       const basis = result.script;
       const speech = cached?.revision === basis.revision && cached?.digest === basis.digest ? cached : null;
       const project = path.replace(/\/presenter-recordings$/u, "");
@@ -257,24 +265,26 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
         const [width, height] = (settings?.effective?.videoFormat?.resolution ?? "1920x1080").split("x").map(Number);
         timeline = { width, height };
       }
-      const ready = await planPresenterRow({ playback: answer.playback, cached: speech, timeline,
+      const ready = await planPresenterRow({ playback, cached: speech, timeline,
         documentId: basis.documentId, recordings: answer.recordings, read, path, row, range, signal });
       if (signal.aborted) return;
       if (!ready.plan.durationFrames) throw new Error("There is nothing to play in this row.");
       built = ready;
-      command = cut ? answer.command : answer.options?.use?.command;
+      command = tight ? answer.tight.command : cut ? answer.command : answer.options?.use?.command;
       use.disabled = !command;
       toggle.disabled = replay.disabled = back.disabled = next.disabled = false;
       drawStrip(built.moments, range);
+      warningLine.hidden = !cut && !range;
       if (cut) {
-        const stillJumps = answer.playback.jumpAtCut;
+        const stillJumps = playback.jumpAtCut;
         const savedLabel = cut.cover?.overTheCut && cut.cover.toFill ? "Footage to add"
           : cut.jumpCut === "kept" ? "Jump cut kept" : "";
         setText(warning, repair === "current" && savedLabel ? savedLabel : stillJumps ? "⚠ Jump cut" : "✓ Ordinary join");
       }
       if (range) {
-        const joins = answer.playback.jumpCuts.filter(cut => cut.into >= range.from && cut.after <= range.to);
-        const uncertain = [...new Set(answer.playback.uncertain.filter(sentence => sentence >= range.from && sentence <= range.to))];
+        const joins = playback.jumpCuts.filter(cut => cut.into >= range.from && cut.after <= range.to);
+        const uncertain = [...new Set(playback.uncertain.filter(sentence => sentence >= range.from && sentence <= range.to))];
+        previewTight.hidden = tight || !joins.length || !answer.tight?.playback;
         setText(warning, [joins.length ? "⚠ Jump cut " + joins.map(cut =>
           (cut.insideSentence ? "in " : "after ") + "sentence " + cut.after).join(", ") : "✓ No jump cuts",
           uncertain.length && "⚠ Timing uncertain · " + uncertain.map(sentence => "Sentence " + sentence).join(", ")].filter(Boolean).join(" · "));

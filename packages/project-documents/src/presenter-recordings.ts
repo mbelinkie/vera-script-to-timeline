@@ -20,7 +20,7 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
-import { avoidNewPresenterJumpCuts, presenterChoiceOptions, presenterCutRepairs, presenterEdit, type PresenterChoiceScope,
+import { avoidNewPresenterJumpCuts, presenterChoiceOptions, presenterChoiceWithTight, presenterCutRepairs, presenterEdit, type PresenterChoiceScope,
   type PresenterCutRepairs, type PresenterEditResult, type PresenterJumpCutSettings } from "@vera/contracts/presenter-edit";
 import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -591,7 +591,10 @@ export class PresenterRecordingsService {
     const playback = command || options.auditionCurrent
       ? presenterPlayback(document, snapshot, scope.rowId, command)
       : null;
-    return { script, options, playback, recordings: this.playbackRecordings(snapshot),
+    const tightCommand = settings.allowJumpCuts && scope.takeId && command && playback?.jumpCuts.length
+      ? presenterChoiceWithTight(document, snapshot, command, settings) : undefined;
+    const tight = tightCommand && { command: tightCommand, playback: presenterPlayback(document, snapshot, scope.rowId, tightCommand) };
+    return { script, options, playback, tight, recordings: this.playbackRecordings(snapshot),
       ...(scope.takeId === undefined && { takes: this.takesView(projectId, snapshot) }) };
   }
 

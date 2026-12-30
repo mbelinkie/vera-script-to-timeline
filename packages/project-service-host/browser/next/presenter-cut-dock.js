@@ -100,7 +100,10 @@ export function renderCutDock(panel, cut, actions) {
           for (const control of group.children) control.setAttribute("aria-pressed", String(control.dataset.side === offer.side));
         };
         for (const offer of repairs.framing.toReversed()) {
-          const control = button(framingName(offer.framing) + " " + offer.side, () => select(offer));
+          const control = button(framingName(offer.framing) + " " + offer.side, () => {
+            if (selected !== offer) actions.changeFramingSide();
+            select(offer);
+          });
           control.dataset.side = offer.side;
           group.append(control);
         }

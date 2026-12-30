@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { applyRowEditV2, applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
+import type { PresenterChoicesCommandV2 } from "@vera/contracts/presenter-choices";
 import type { PresenterChoiceOptions, PresenterCutRepairs } from "@vera/contracts/presenter-edit";
 import type { PresenterTakesView } from "@vera/project-documents";
 import { expect, it, vi } from "vitest";
@@ -208,11 +209,15 @@ it("uses project settings in reading previews and refuses a Viewer’s cover com
       baseSettingsRevision: 0, clientMutationId: randomUUID(), setting: "allowJumpCuts", value: true,
     });
     const allowed = await h.request(audition);
-    const { options, playback } = await allowed.json() as { options: PresenterChoiceOptions; playback: unknown };
+    const { options, playback, tight } = await allowed.json() as { options: PresenterChoiceOptions; playback: unknown;
+      tight?: { command: PresenterChoicesCommandV2; playback: unknown } };
     expect(playback).toMatchObject({ jumpCuts: [{ after: 1, into: 2 }, { after: 3, into: 4 }] });
     const use = options.use!;
     if (!("command" in use)) throw new Error("Expected a use command");
     expect(use.command.changes.some(change => change.kind === "frame_reading")).toBe(false);
+    expect(tight?.playback).toMatchObject({ jumpCuts: [] });
+    expect(tight?.command.changes).toEqual([...use.command.changes,
+      expect.objectContaining({ kind: "frame_reading", rowId: row.id, framing: "tight", by: "hand" })]);
     const applied = applyRowEditV2(basis.document, basis.document.rowEditRevision ?? 0, use.command);
     expect(applied.ok).toBe(true);
     await h.save(applied.document);
