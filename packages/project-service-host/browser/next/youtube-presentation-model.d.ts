@@ -45,3 +45,4 @@ export function remeasured(prior: YouTubePresentationV2, state: YouTubePresentat
 export function acquisitionBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
   clientMutationId: string): NonNullable<ReturnType<typeof toggleBody>> & { acquisition: { kind: "begin" } } | null;
 export function captureFailureMessage(reason: unknown): string;
+export function captureWarningText(codes: readonly unknown[]): string;

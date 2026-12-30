@@ -4,7 +4,7 @@ import { cueExcerpt } from "../footage-trim-timing.js";
 import { footageOccurrences } from "./z31-footage-model.js";
 import { compareTrimProjections, previewTrim, proposedInterval } from "./youtube-trim-projection.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
-import { matchesPresentationProjection, placementSummary, presentationReadBody } from "./youtube-presentation-model.js";
+import { matchesPresentationProjection, placementSummary, presentationReadBody, captureWarningText } from "./youtube-presentation-model.js";
 
 // The page shows exactly the saved revision it names. In a shared script (#1979) that
 // can come a moment after everything is saved, while someone else is still typing.
@@ -417,7 +417,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       toggle.disabled = !attempt.acquiring || attempt.stage === "saving" || attempt.controller.signal.aborted;
       edit.disabled = true;
       if (attempt.acquiring) summary.textContent = attempt.controller.signal.aborted ? "Capture cancelled · footage unchanged" :
-        attempt.stage === "review" ? "Review the capture warnings before using this page" :
+        attempt.stage === "review" ? "Review the page before using it" :
           attempt.stage === "saving" ? "Saving YouTube presentation…" : "Capturing YouTube page…";
       return;
     }
@@ -437,10 +437,10 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       url = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
     } catch { resolve(false); return; }
     const text = document.createElement("p");
-    text.textContent = "Capture warnings: " + observation.warningCodes.map(code => String(code).replaceAll("_", " ")).join(", ");
+    text.textContent = captureWarningText(observation.warningCodes);
     const image = document.createElement("img"); image.alt = "Captured YouTube page for review";
     image.style.maxWidth = "100%"; image.src = url;
-    const accept = document.createElement("button"); accept.type = "button"; accept.textContent = "Use page with these warnings";
+    const accept = document.createElement("button"); accept.type = "button"; accept.textContent = "Use this page";
     const cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "Keep plain footage";
     const finish = accepted => {
       signal.removeEventListener("abort", abort);

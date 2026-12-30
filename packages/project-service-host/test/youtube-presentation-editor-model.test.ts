@@ -12,7 +12,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
   viewportSelection, selectionFromTimeline, reconcileSelection, remeasured, presentationReadBody,
-  matchesPresentationProjection, timingPending, toggleBody, setAuthoredBody, acquisitionBody, captureFailureMessage } from "../browser/next/youtube-presentation-model.js";
+  matchesPresentationProjection, timingPending, toggleBody, setAuthoredBody, acquisitionBody, captureFailureMessage, captureWarningText } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
   highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
@@ -114,6 +114,8 @@ describe("YouTube presentation editor placement projection", () => {
     expect(captureFailureMessage("origin_capture_refused")).toContain("refused");
     expect(captureFailureMessage("youtube_top_comment_unavailable")).toContain("top YouTube comment");
     expect(captureFailureMessage("untrusted provider diagnostic")).not.toContain("untrusted provider diagnostic");
+    expect(captureWarningText(["allowed_provider_read_post"])).toContain("its own data, such as the top comment");
+    expect(captureWarningText(["blocked_popup", "blocked_web_socket"])).not.toMatch(/_|popup|socket/u);
   });
   it("distinguishes legacy, selected pins without bytes, empty, kept and review", () => {
     const { head, row, card } = fixture();

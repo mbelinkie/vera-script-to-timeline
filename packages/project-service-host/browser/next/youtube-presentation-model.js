@@ -156,6 +156,19 @@ export function captureFailureMessage(reason) {
     " Footage is unchanged. Check the box to try again.";
 }
 
+// What the writer reads before accepting a page. The codes themselves stay in the saved record.
+export function captureWarningText(codes) {
+  const messages = {
+    allowed_provider_read_post: "The page asked YouTube for its own data, such as the top comment.",
+    blocked_web_font: "Some fonts were not loaded.",
+    blocked_media: "The video on the page was not played.",
+    blocked_subresource: "Some pictures or files were not loaded.",
+    blocked_frame: "An embedded frame was not loaded.",
+  };
+  const lines = codes.map(code => Object.hasOwn(messages, code) ? messages[code] : "The page tried something VERA does not allow, and it was blocked.");
+  return ["Check this picture of the page before you use it.", ...new Set(lines)].join(" ");
+}
+
 // Exact acknowledged basis; do not submit pins, timing or other client evidence.
 export function setAuthoredBody(projectId, head, card, projection, frames, groups, clientMutationId) {
   if (!matchesPresentationProjection(head, card, projection) || head.document.projectId !== projectId ||
