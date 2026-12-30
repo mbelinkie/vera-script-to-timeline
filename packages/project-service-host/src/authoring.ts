@@ -565,7 +565,7 @@ const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_vi
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights", "edit_presenter_choices", "rename_visual_placement",
+  "edit_table_highlights", "edit_presenter_choices", "set_quote_passage_highlight", "rename_visual_placement",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -2979,7 +2979,8 @@ export function createAuthoringHandler(
               return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
             }
           }
-          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
+          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "set_quote_passage_highlight" ||
+              rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
             // Refuse preparation as well as persistence for a Viewer.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
             catch (error) {
