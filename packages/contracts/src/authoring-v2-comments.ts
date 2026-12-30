@@ -73,6 +73,8 @@ export interface CommentAttachmentV2 {
   orphanedByDocumentOperationId?: string;
   /** An explicit shot replacement can be reversed by restoring this exact occurrence. */
   replacedShotPayloadId?: string;
+  /** The row was deleted while this was attached to it. The same row coming back restores it. */
+  removedRowV1?: { raw?: string };
   /** Replay-only evidence of uninterrupted ownership of the exact text in Stash. */
   parkedStashRangeV1?: { rowId: string; raw: string; sourceTokens?: CommentTextRangeV2["tokens"] };
   /** Exact return proof awaiting capture in the corresponding live save. */
@@ -120,7 +122,9 @@ export type CommentOperationV2 = Attribution & (
   | { kind: "complete_stash_return"; threadId: string; anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 }
   | { kind: "replace_document"; document: ScriptDocumentV2; replacedShot?: ReplacedShotV2; stashReturnV1?: true;
       stashNoteReturnsV1?: string[]; liveStashParkThreadsV1?: string[];
-      stashWordPlacementsV2?: StashWordPlacementV2[]; reversibleStashCopyIdsV2?: string[] }
+      stashWordPlacementsV2?: StashWordPlacementV2[]; reversibleStashCopyIdsV2?: string[];
+      /** Server-verified threads that were attached to a row this save deletes. */
+      removedRowThreadsV1?: string[] }
   | { kind: "undo_document"; document: ScriptDocumentV2; undoOfOperationId: string }
 );
 type Written = Extract<CommentOperationV2, { kind: "create" | "reply" | "edit" }>;
@@ -259,12 +263,20 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
       !op.reversibleStashCopyIdsV2.length ||
       !op.reversibleStashCopyIdsV2.every(id => typeof id === "string" && uuid.test(id)) ||
       new Set(op.reversibleStashCopyIdsV2).size !== op.reversibleStashCopyIdsV2.length)) throw new Error("Invalid reversible Stash copies.");
+  const removedRows = op.kind === "replace_document" && Object.hasOwn(op, "removedRowThreadsV1");
+  if (removedRows && (!Array.isArray(op.removedRowThreadsV1) ||
+      op.removedRowThreadsV1.length === 0 || op.removedRowThreadsV1.length > 5_000 ||
+      !op.removedRowThreadsV1.every((id) => nonempty(id) && id.length <= 128) ||
+      new Set(op.removedRowThreadsV1).size !== op.removedRowThreadsV1.length)) {
+    throw new Error("Invalid deleted row thread identities.");
+  }
   const history = op.kind === "reattach" && Object.hasOwn(op, "reattachHistory");
   const label = op.kind === "reattach" && Object.hasOwn(op, "targetLabel");
   fields(op, names + (capture ? " anchorCapture" : "") + (typed ? " type" : "") +
     (replacement ? " replacedShot" : "") + (history ? " reattachHistory" : "") + (label ? " targetLabel" : "") + (stashReturn ? " stashReturnV1" : "") +
     (stashNoteReturns ? " stashNoteReturnsV1" : "") + (liveStashParks ? " liveStashParkThreadsV1" : "") +
-    (placements ? " stashWordPlacementsV2" : "") + (reversibleCopies ? " reversibleStashCopyIdsV2" : ""));
+    (placements ? " stashWordPlacementsV2" : "") + (reversibleCopies ? " reversibleStashCopyIdsV2" : "") +
+    (removedRows ? " removedRowThreadsV1" : ""));
   if (label && (!nonempty(op.targetLabel) || op.targetLabel.length > MAX_COMMENT_TARGET_LABEL_UNITS)) {
     throw new Error("Invalid reattachment target label.");
   }
@@ -356,6 +368,40 @@ function attachment(document: ScriptDocumentV2, anchor: CommentAnchorV2): Commen
         !commentCardOccurrenceV2(block, anchor.cardId)) return null;
   }
   return { anchor: structuredClone(anchor), status: "attached", tokens: [], quotedText: null };
+}
+
+/** The proof a comment keeps when its whole row is deleted, not moved to Stash or to another row. */
+export function removedRowProofV1(
+  before: ScriptDocumentV2, after: ScriptDocumentV2, saved: CommentAttachmentV2,
+): NonNullable<CommentAttachmentV2["removedRowV1"]> | null {
+  const { anchor } = saved;
+  if (anchor.kind === "between_blocks" || !attachment(before, anchor) ||
+    [...after.activeDraft.blocks, ...stashRows(after)].some((row) => row.id === anchor.blockId)) return null;
+  if (anchor.kind !== "text") return {};
+  if (wordOwners([...after.activeDraft.blocks, ...stashRows(after)], saved).length) return null;
+  const row = before.activeDraft.blocks.find((block): block is NarrationBlockV2 =>
+    block.type === "narration" && block.id === anchor.blockId);
+  const evidence = row && exactWordEvidence(row, saved);
+  return evidence ? { raw: evidence.raw } : null;
+}
+
+/** The deleted row is in Draft again under its own ID, with the same words or card. */
+function returnToRow(document: ScriptDocumentV2, saved: CommentAttachmentV2, returnOperationId: string): CommentAttachmentV2 | null {
+  const { anchor } = saved;
+  const target = attachment(document, anchor);
+  if (!target || !sameAuthoringJsonV2(target.tokens, saved.tokens) || target.quotedText !== saved.quotedText) return null;
+  if (anchor.kind !== "text") return target;
+  const row = document.activeDraft.blocks.find((block): block is NarrationBlockV2 =>
+    block.type === "narration" && block.id === anchor.blockId);
+  const raw = row && exactWordEvidence(row, saved)?.raw;
+  if (!row || raw === undefined || raw !== saved.removedRowV1?.raw) return null;
+  if (saved.anchorCapture) {
+    // Undo writes the same words as new live characters, so the live save
+    // that returns them has to capture them again.
+    target.status = "stale";
+    target.pendingStashReturnV1 = { kind: "move", returnOperationId, rowId: row.id, raw };
+  }
+  return target;
 }
 
 type TextAnchor = Extract<CommentAnchorV2, { kind: "text" }>;
@@ -667,6 +713,7 @@ export function reattachmentProofV2(state: CommentStateV2, op: ReattachOperation
   // anchor without reviving evidence that could have expired while detached.
   delete before.parkedStashRangeV1;
   delete before.pendingStashReturnV1;
+  delete before.removedRowV1;
   return { before, after, ...(card !== undefined && { cardEvidence: card }) };
 }
 
@@ -835,6 +882,7 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
       next.document = document;
       const newRows = new Map(document.activeDraft.blocks.map(row => [row.id, row]));
       const replacedShot = op.kind === "replace_document" ? op.replacedShot : undefined;
+      const removedRowThreads = new Set(op.kind === "replace_document" ? op.removedRowThreadsV1 : []);
       for (const thread of next.threads) {
         const saved = thread.attachment;
         if (saved.pendingStashReturnV1) {
@@ -844,6 +892,16 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           saved.status = "stale";
           continue;
         }
+        if (saved.removedRowV1) {
+          if (saved.anchor.kind !== "between_blocks" && newRows.has(saved.anchor.blockId)) {
+            const returned = returnToRow(document, saved, op.id);
+            if (returned) thread.attachment = returned;
+            else delete saved.removedRowV1;
+          }
+          delete saved.orphanedByDocumentOperationId;
+          continue;
+        }
+        const removed = removedRowThreads.has(thread.id) ? removedRowProofV1(state.document, document, saved) : null;
         if (op.kind === "replace_document") {
           const copyId = saved.anchor.kind === "text" ? saved.anchor.blockId : undefined;
           if (copyId && op.reversibleStashCopyIdsV2?.includes(copyId) &&
@@ -863,7 +921,10 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
         if (saved.anchorCapture) {
           // The service verifies this capture against the pre-edit live head
           // before allowing the exact Draft→Stash token transfer to be parked.
-          if (saved.parkedStashRangeV1) {
+          if (removed && !saved.parkedStashRangeV1) {
+            saved.removedRowV1 = removed;
+            saved.status = "stale";
+          } else if (saved.parkedStashRangeV1) {
             const noteRowId = saved.parkedStashRangeV1.rowId;
             if (op.kind === "replace_document" && op.stashNoteReturnsV1?.includes(noteRowId)) {
               const returned = followStashNoteCopy(state.document, document, saved, op.stashNoteReturnsV1, op.id);
@@ -941,6 +1002,7 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           if (op.kind === "replace_document") {
             thread.attachment.orphanedByDocumentOperationId = op.id;
             parkStashRange(state.document, document, thread.attachment);
+            if (removed) thread.attachment.removedRowV1 = removed;
           }
           if (anchor.kind === "card" && replacedShot?.blockId === anchor.blockId && replacedShot.slotId === anchor.cardId) {
             thread.attachment.replacedShotPayloadId = replacedShot.payloadId;
