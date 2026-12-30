@@ -13,20 +13,23 @@ export function presenterFramingScale(framing, size, timeline) {
   return Math.max(1, size.width / timeline.width, size.height / timeline.height);
 }
 
-export async function planPresenterRow({ playback, recordings, read, path, row, range, cached, timeline, documentId, signal }) {
+export function presenterRowPieces({ playback, recordings, row, cached }) {
   const sources = new Map(recordings.map(recording => [recording.recordingId, recording]));
-  const assets = new Map();
   const clock = cached?.plan;
   const pace = clock?.pace ?? { wordsPerMinute: 150, source: "default" };
   const oldRow = clock?.rows.find(line => line.rowId === row.rowId);
   const voice = clock?.sounds.find(sound => sound.rowId === row.rowId && sound.kind === "narration" && sound.status === "available");
   const oldRate = clock ? ratio(clock.frameRate) : 0;
-  const pieces = playback.spans.map(span => {
+  return playback.spans.map(span => {
     if (span.kind === "take") {
       const recording = sources.get(span.recordingId), rate = sourceRate(recording);
       return { ...span, recording, rate, length: ticks((span.endFrame - span.startFrame) / rate), trim: 0 };
     }
-    const first = span.rowId === row.rowId ? oldRow?.words.find(word => word.tokenId === span.startTokenId) : null;
+    const partial = span.message === "Sentence missing" && cached?.cachedSentences?.[span.rowId ?? row.rowId]?.find(item =>
+      item.startTokenId === span.startTokenId && item.endTokenId === span.endTokenId);
+    if (partial) return { ...span, length: partial.endSample - partial.startSample, trim: 0,
+      voice: { voice: "computer", audioId: partial.audioId }, audioStart: partial.startSample / RATE };
+    const first = (span.rowId ?? row.rowId) === row.rowId ? oldRow?.words.find(word => word.tokenId === span.startTokenId) : null;
     const last = oldRow?.words.find(word => word.tokenId === span.endTokenId);
     const start = first ? Math.max(0, first.startFrame - (voice?.startFrame ?? 0)) : 0;
     const end = last ? Math.min(last.endFrame, voice?.endFrame ?? Infinity) - (voice?.startFrame ?? 0) : start;
@@ -36,6 +39,12 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
     return { ...span, length: ticks(seconds), trim: 0,
       ...(narrated && { voice, audioStart: (voice.sourceStartFrame ?? 0) / oldRate + start / oldRate }) };
   });
+}
+
+export async function planPresenterRow({ playback, recordings, read, path, row, range, cached, cachedOnly, timeline, documentId, signal }) {
+  const pieces = presenterRowPieces({ playback, recordings, row, cached });
+  const assets = new Map();
+  const pace = cached?.plan.pace ?? { wordsPerMinute: 150, source: "default" };
   const selected = range ? pieces.filter(piece => piece.sentence >= range.from && piece.sentence <= range.to) : pieces;
   const context = (candidates, before, seconds = 3) => {
     let room = ticks(seconds);
@@ -90,7 +99,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
       }
       if (!video) waveform = { url: asset.url + "/waveform", start, length: length / RATE };
     } else if (piece.voice) {
-      audio = { url: path.replace(/\/presenter-recordings$/u, "/preview-narration") +
+      audio = { url: path.replace(/\/presenter-recordings$/u, cachedOnly ? "/preview-plan/cached/audio" : "/preview-narration") +
         "/" + piece.voice.voice + "/" + piece.voice.audioId, startSeconds: piece.audioStart + trim / RATE };
     }
     files.set(id, { audio, picture });
@@ -110,7 +119,7 @@ export async function planPresenterRow({ playback, recordings, read, path, row, 
           name: recording?.name ?? "Temp narration", card: null });
       }
     }
-    moments.push({ ...piece, ...entry, available, waveform, zoom });
+    moments.push({ ...piece, ...entry, rowId: piece.rowId ?? row.rowId, available, waveform, zoom, card });
     at += length;
   }
   for (const group of Map.groupBy(moments, moment => moment.rowId + "/" + moment.sentence).values()) {

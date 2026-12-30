@@ -44,12 +44,15 @@ export default {
     attention.hidden = true;
     const done = add("button", "takes-done", "Done");
     done.type = "button";
+    const playAll = add("button", "takes-play-all", "▶ Play all");
+    playAll.type = "button";
+    playAll.hidden = true;
     const listeners = new AbortController();
     const review = takesReview(document, {
       go: goToSentence, numberOf: rowId => rowViews.get(rowId)?.number,
       signal: listeners.signal,
     });
-    bar.append(add("strong", "", "Presenter takes"), status, review.pickups, attention, review.issues, done);
+    bar.append(add("strong", "", "Presenter takes"), status, review.pickups, attention, review.issues, playAll, done);
 
     const panel = add("section", "takes-panel");
     panel.setAttribute("aria-label", "Takes panel");
@@ -62,12 +65,18 @@ export default {
     panel.append(divider, content);
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
-    let rowLifetime, selection, player, writing = false, refreshing = false;
-    let rowInHand, passage, activeSentence, noteTimer, pendingNote, deferredRefresh, closing = false;
-    let recordingsChanged = false, openCut, cutUndo, coverNotice;
+    let rowLifetime, selection, player, refreshing, writing = false;
+    let rowInHand, playStartRow, passage, activeSentence, noteTimer, pendingNote, deferredRefresh, closing = false;
+    let all, playRows = [], playRange, paintPosition, pausedTag;
+    let recordingsChanged = false, importsShowing = false, openCut, cutUndo, coverNotice;
     const addedCovers = new Set();
     const recordings = mountRecordings(ctx, { bar, body, done, before: review.issues, back: () => void finish(),
-      reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows });
+      reloadTakes: () => { recordingsChanged = true; refreshRecordings(); }, refreshRows,
+      showImports(showing) {
+        importsShowing = showing;
+        if (showing) all?.player.close(false);
+        paintPlayAll();
+      } });
     const controls = new Map();
     const rowViews = new Map();
     const noteDrafts = new Map();
@@ -79,6 +88,7 @@ export default {
     const framingLabels = [];
     const framingSplits = [];
     const selectionSplits = [];
+    const pausedSplits = [];
     const editor = () => canEditAuthoring(scriptPageRole(ctx.savedProject));
     const writable = () => editor() && ctx.edits?.writable;
     const script = () => {
@@ -86,9 +96,10 @@ export default {
       return state ? { ...state, ready: state.settled === true && state.save === "saved" && !state.restoreLocked }
         : { ...(ctx.savedProject?.head ?? saved.head), ready: true };
     };
+    const sameHead = (left, right) => left.revision === right.revision && left.digest === right.digest;
     const stillCurrent = () => {
       const current = script();
-      return openedAt && current.ready && current.revision === openedAt.revision && current.digest === openedAt.digest;
+      return openedAt && current.ready && sameHead(current, openedAt);
     };
     const matches = (head, stamp) => stamp?.revision === head.revision && stamp?.digest === head.digest &&
       stamp?.documentId === head.document.id;
@@ -97,6 +108,11 @@ export default {
       const query = new URLSearchParams({ expectedRevision: basis.revision, ...scope });
       return view.fetch(path + "?" + query, { headers: { ...saved.requestHeaders }, credentials: "same-origin",
         cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+    }
+    function removePausedTag() {
+      pausedTag?.remove();
+      pausedTag = null;
+      for (const undo of pausedSplits.splice(0).reverse()) undo();
     }
     function sentenceRange(prose, row, from, to, splits) {
       if (!prose || !from || !to || !view.Highlight) return;
@@ -111,6 +127,7 @@ export default {
     const pickupAt = (rowId, sentence, id) => result?.edit.pickups.find(item =>
       item.rowId === rowId && item.sentences.includes(sentence) && (id === undefined || item.id === id));
     function highlight(node, row, range) {
+      removePausedTag();
       view.CSS.highlights?.delete(HIGHLIGHT);
       view.CSS.highlights?.delete(PICKED_PICKUP);
       for (const undo of selectionSplits.splice(0).reverse()) undo();
@@ -127,7 +144,7 @@ export default {
     function revealPassage(passage) {
       if (!passage) return;
       const scroll = scroller(), floating = body().querySelector(".takes-player");
-      if (!floating) return;
+      if (!scroll || !floating) return;
       const words = passage.getBoundingClientRect();
       const top = scroll.getBoundingClientRect().top + 12;
       const bottom = floating.getBoundingClientRect().top - 12;
@@ -135,11 +152,12 @@ export default {
       else if (words.bottom > bottom) scroll.scrollTop += Math.min(words.top - top, words.bottom - bottom);
     }
     function clearSelection() {
-      rowLifetime?.abort();
       player?.close(false);
+      rowLifetime?.abort();
       selection?.dispose();
       selection = null;
       activeSentence = null;
+      playRange = paintPosition = null;
       highlight();
     }
     function disable(node) {
@@ -179,9 +197,10 @@ export default {
       request?.abort();
       const covers = restoreFocus ? result?.edit.cuts.flatMap(cut => cut.cover?.toFill && addedCovers.has(cut.cover.payloadId)
         ? [cut.cover.payloadId] : []) ?? [] : [];
+      all?.player.close(false);
       openedAt = result = selected = openCut = cutUndo = null;
       addedCovers.clear();
-      passage = rowInHand = null;
+      passage = rowInHand = playStartRow = null;
       closing = false;
       deferredRefresh = null;
       view.clearTimeout(noteTimer);
@@ -192,6 +211,8 @@ export default {
       const hadRows = controls.size > 0;
       bar.remove();
       clearRows();
+      playRows = [];
+      paintPlayAll();
       recordings?.close();
       frame.style.removeProperty("--takes-width");
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
@@ -206,9 +227,12 @@ export default {
       const restore = controls.size && (panel.contains(document.activeElement) ||
         [...controls.values()].includes(document.activeElement));
       const hadRows = controls.size > 0;
+      all?.player.close(false);
       result = null;
       review.render(null);
       clearRows();
+      playRows = [];
+      paintPlayAll();
       recordings?.resetRows();
       if (hadRows && scroller()) scroller().scrollTop = previousScroll;
       status.textContent = message;
@@ -272,10 +296,156 @@ export default {
         rowInHand = null;
         paintReview();
       }
+      if (all && all.rowId !== cut.rowId) all.player.close(false);
+      else all?.player.hold();
+      playStartRow = cut.rowId;
       openCut = cut.at;
       showRow(entry, container => container.querySelector(".takes-cut-dock button")?.focus({ preventScroll: true }));
       entry.node.scrollIntoView({ block: "nearest" });
     }
+
+    function paintPlayAll() {
+      const start = playRows.find(({ row }) => row.rowId === playStartRow);
+      playAll.hidden = importsShowing || !playRows.length || done.textContent !== "Done";
+      playAll.textContent = all ? "■ Stop all" : "▶ Play all";
+      const from = start ? "row " + start.number + (start.row.rowId === selected && playRange ? ", sentence " + playRange.from : "") : "the start";
+      const label = all ? "Stop Play all" : "Play all from " + from + " to the end of the " +
+        (playRows.length < result?.edit.rows.length ? "filtered rows" : "script");
+      playAll.setAttribute("aria-label", label);
+      playAll.setAttribute("aria-pressed", String(Boolean(all)));
+      playAll.title = label;
+    }
+    function paintAllMoment(moment, fraction, force = false) {
+      if (!all || selected !== all.rowId || !paintPosition) return;
+      paintPosition(moment, fraction, null, null, all.player.position().play, force);
+    }
+    function paintHold(held) {
+      removePausedTag();
+      const current = all && playRows.find(({ row }) => row.rowId === all.rowId);
+      if (!current) return;
+      const { node, row } = current;
+      node.toggleAttribute("data-takes-held", held);
+      const moment = all.player.currentMoment();
+      if (held && moment) {
+        pausedTag = add("span", "takes-paused-tag", "❚❚ Paused here");
+        const token = row.sentences[moment.sentence - 1]?.startTokenId;
+        const prose = node.querySelector("[data-prose]");
+        const anchor = token && prose && wordElement(prose, token, pausedSplits);
+        if (anchor) anchor.before(pausedTag);
+        else node.querySelector(".takes-row-label")?.append(pausedTag);
+      }
+      if (!held) {
+        selection?.clear();
+        paintAllMoment(moment, all.fraction, true);
+      }
+    }
+    function playCurrent({ row, number, node }, position = {}) {
+      all.rowId = row.rowId;
+      all.atEnd = false;
+      all.result = result;
+      if (selected !== row.rowId) {
+        if (rowInHand && rowInHand !== row.rowId) {
+          rowInHand = null;
+          paintReview();
+        }
+        showRow({ node, row, number });
+      }
+      all.player.showSequence(playRows, row.rowId, all.startLabel, result);
+      const basis = openedAt;
+      async function answers(scope, signal) {
+        const response = await read(basis, scope, signal);
+        if (signal.aborted) return;
+        if (response.status === 409) {
+          // An in-flight local save refreshes the edit after it acknowledges the choice.
+          if (writing) return null;
+          await reload(UPDATED, true);
+          if (!signal.aborted) throw new Error("The script changed. Press Resume to try again.");
+          return null;
+        }
+        if (!response.ok) return;
+        const answer = await response.json();
+        if (matches(basis, answer.script) && !signal.aborted) return answer;
+      }
+      void all.player.start({ kind: "current", row, number, result, answers, ...position });
+      paintHold(position.play === false);
+    }
+    function moveAll(direction, ended) {
+      if (!all || all.refreshFailed || (!ended && refreshing)) return;
+      if (ended && !all.player.position().play) return;
+      if (ended && (refreshing || ctx.scriptRemountToken || !stillCurrent() || !matches(openedAt, result?.script))) {
+        all.atEnd = true;
+        return;
+      }
+      const index = playRows.findIndex(({ row }) => row.rowId === all.rowId);
+      const next = playRows[index + direction];
+      if (index < 0 || !next) {
+        if (ended) all.player.close();
+        return;
+      }
+      playCurrent(next, { play: all.player.position().play });
+    }
+    function updateAll(previous) {
+      if (!all) return;
+      if (!all.player.root.isConnected) body().append(all.player.root);
+      const current = playRows.find(({ row }) => row.rowId === all.rowId);
+      if (current) {
+        all.player.showSequence(playRows, all.rowId, all.startLabel, result);
+        if (all.atEnd && stillCurrent()) {
+          if (!refreshing) moveAll(1, true);
+        } else if (all.result !== result) {
+          const position = all.player.position();
+          playCurrent(current, position);
+        } else {
+          paintAllMoment(all.player.currentMoment(), all.fraction, true);
+          paintHold(!all.player.position().play);
+        }
+        return;
+      }
+      const oldIndex = previous.findIndex(({ row }) => row.rowId === all.rowId);
+      const remaining = new Set(previous.slice(oldIndex + 1).map(({ row }) => row.rowId));
+      const next = playRows.find(({ row }) => remaining.has(row.rowId));
+      if (next) playCurrent(next, { play: all.player.position().play });
+      else all.player.close();
+    }
+    playAll.addEventListener("click", () => {
+      if (all) { all.player.close(); return; }
+      const picked = playRows.find(({ row }) => row.rowId === playStartRow);
+      const start = picked ?? playRows[0];
+      if (!start || !stillCurrent()) return;
+      const sentence = picked?.row.rowId === selected ? playRange?.from : undefined;
+      player?.close(false);
+      selection?.clear();
+      const sequencePlayer = createPresenterRowPlayer({
+        host: body(), path: path.replace(/\/takes$/u, ""), headers: saved.requestHeaders,
+        sequence: { move: moveAll, onHold: paintHold, resume() {
+          if (!all.refreshFailed) return false;
+          const session = all;
+          void reload(UPDATED, true).then(loaded => {
+            if (loaded && all === session && !session.player.position().play) session.player.toggle();
+          });
+          return true;
+        } },
+        onPosition(moment, fraction) {
+          all.fraction = fraction;
+          paintAllMoment(moment, fraction);
+          if (!pausedTag && !all.player.position().play) paintHold(true);
+        },
+        onClose(source) {
+          all = null;
+          removePausedTag();
+          frame.querySelector("[data-takes-held]")?.removeAttribute("data-takes-held");
+          paintPosition?.(null);
+          if (selection) selection.audition(null);
+          else highlight();
+          paintPlayAll();
+          if (source) playAll.focus({ preventScroll: true });
+        },
+      });
+      all = { player: sequencePlayer, startLabel: picked ? "from row " + start.number : "from the start", fraction: 0 };
+      playCurrent(start, { sentence });
+      paintPlayAll();
+      sequencePlayer.focus();
+    });
 
     function paintReview() {
       review.render(result.edit, rowInHand, rowViews);
@@ -307,6 +477,8 @@ export default {
       const entry = rowViews.get(target.rowId);
       const sentence = entry?.row.sentences.find(line => line.sentence === target.sentence);
       if (!sentence) return;
+      if (all && all.rowId !== target.rowId) all.player.close(false);
+      else all?.player.hold();
       if (rowInHand && rowInHand !== target.rowId) {
         clearSelection();
         rowInHand = null;
@@ -315,6 +487,7 @@ export default {
       const cut = target.kind === "jump_cut" && entry.row.cuts.find(cut =>
         target.id === JSON.stringify(["jump_cut", cut.rowId, cut.at.tokenId]));
       openCut = cut?.at ?? null;
+      playStartRow = target.rowId;
       passage = { rowId: target.rowId, pickupId: target.kind ? undefined : target.id, startTokenId: sentence.startTokenId };
       showRow(entry, focusNote);
       const prose = entry.node.querySelector("[data-prose]");
@@ -326,6 +499,7 @@ export default {
 
     function showRow({ node, row: savedRow, number }, restoreFocus, gridSelection) {
       clearSelection();
+      frame.querySelector("[data-takes-held]")?.removeAttribute("data-takes-held");
       let row = rowWhileEditing(savedRow, rowInHand);
       selected = row.rowId;
       if (openCut && !row.cuts.some(cut => cut.at.tokenId === openCut.tokenId)) openCut = null;
@@ -362,16 +536,18 @@ export default {
       }
       let playRow, lastSentence, lastTake, ring, head, dockLifetime, previewButton;
       const playLabel = "Play row " + number;
-      function position(moment, fraction, range, take) {
+      function position(moment, fraction, range, take, follow = true, force = false) {
         if (!moment && range) revealPassage(selection?.audition({ ...range, takeId: take.takeId }));
-        if (moment?.sentence !== lastSentence || moment?.takeId !== lastTake || !moment) {
+        if (force || moment?.sentence !== lastSentence || moment?.takeId !== lastTake || !moment) {
           ring?.removeAttribute("data-takes-playing");
           head?.style.removeProperty("--takes-playhead");
           head = ring = null;
           lastSentence = moment?.sentence;
           lastTake = moment?.takeId;
-          if (moment) activeSentence = { sentence: lastSentence, takeId: lastTake };
-          if (moment && !range) revealPassage(highlight(node, row, { from: lastSentence, to: lastSentence }));
+          if (moment && player) activeSentence = { sentence: lastSentence, takeId: lastTake };
+          if (moment && !range && follow) {
+            revealPassage(highlight(node, row, { from: lastSentence, to: lastSentence }));
+          }
           if (moment && lastTake) {
             ring = [...content.querySelectorAll("td[data-takes-take]")].find(cell =>
               cell.dataset.takesTake === lastTake && Number(cell.dataset.takesSentence) === lastSentence);
@@ -387,6 +563,7 @@ export default {
           head.style.setProperty("--takes-playhead", offset * 100 + "%");
         }
       }
+      paintPosition = position;
       function resetPreviewButton() {
         if (!previewButton) return;
         previewButton.textContent = "▶ Preview";
@@ -394,6 +571,7 @@ export default {
         previewButton = null;
       }
       function play(change) {
+        all?.player.close(false);
         if (previewButton && change.source === previewButton) { player?.close(); return; }
         resetPreviewButton();
         if (change.source?.hasAttribute("data-cut-preview")) {
@@ -404,7 +582,7 @@ export default {
         if (change.kind === "current" && playRow.hasAttribute("data-stopping")) { player?.close(); return; }
         if (!player) {
           player = createPresenterRowPlayer({ host: body(), path: path.replace(/\/takes$/u, ""),
-            headers: saved.requestHeaders, row, number, result, answers, save, onPosition: position,
+            headers: saved.requestHeaders, save, onPosition: position,
             onClose(source) {
               player = null;
               if (lifetime.signal.aborted) return;
@@ -426,7 +604,7 @@ export default {
         playRow.textContent = change.kind === "current" ? "■ Stop" : "▶ " + playLabel;
         playRow.setAttribute("aria-label", change.kind === "current" ? "Stop row " + number : playLabel);
         node.scrollIntoView({ block: "start", inline: "nearest" });
-        void player.start(change);
+        void player.start({ ...change, row, number, result, answers });
         player.focus();
       }
       function highlightCut(cut = row.cuts.find(cut => cut.at.tokenId === openCut?.tokenId)) {
@@ -527,8 +705,13 @@ export default {
           pickupAt: sentence => pickupAt(row.rowId, sentence),
           pickupControls: controlsFor,
           highlight(range, trying) {
+            if (range && !trying && !restoring && !player) all?.player.hold();
             const words = highlight(node, row, range);
             if (trying) return words;
+            playRange = range;
+            if (range && !restoring) playStartRow = row.rowId;
+            if (all && !all.player.position().play) paintHold(true);
+            paintPlayAll();
             dock?.remove();
             if (range && openCut && !restoring) {
               openCut = null;
@@ -584,6 +767,7 @@ export default {
         if (dock) focus?.(dock);
       }
       renderGrid(row, restoreFocus, gridSelection);
+      paintPlayAll();
     }
 
     function showFraming(prose, row) {
@@ -619,6 +803,8 @@ export default {
       const rowsById = new Map(result.edit.rows.map(row => [row.rowId, row]));
       const rows = [...frame.querySelectorAll("[data-rowband]")];
       const matching = recordings?.filterRows(result, rows);
+      const previous = playRows;
+      playRows = [];
       frame.dataset.takesRows = "";
       frame.toggleAttribute("data-takes-editable", !!writable());
       const visible = scroller().getBoundingClientRect();
@@ -641,7 +827,9 @@ export default {
         const choice = { node, row, number, tooltip: prose?.getAttribute("title") ?? null };
         rowViews.set(row.rowId, choice);
         selector.addEventListener("click", () => {
+          if (all) return;
           passage = openCut = null;
+          playStartRow = row.rowId;
           if (rowInHand && rowInHand !== row.rowId) {
             clearSelection();
             rowInHand = null;
@@ -649,7 +837,8 @@ export default {
           }
           showRow(choice);
         });
-        if (row.rowId === selected) picked = choice;
+        if (row.sentences.length) playRows.push(choice);
+        if (row.rowId === (all?.rowId ?? selected)) picked = choice;
         if (row.pickups) withPickup ??= choice;
         if (row.takes.length) {
           first ??= choice;
@@ -657,7 +846,7 @@ export default {
           if (!inSight && bounds.bottom > visible.top && bounds.top < visible.bottom) inSight = choice;
         }
       }
-      const initial = picked ?? inSight ?? first ?? withPickup;
+      const initial = picked ?? inSight ?? first ?? withPickup ?? playRows[0];
       if (!initial) { notice("No takes match this script."); return; }
       if (rowInHand && rowInHand !== initial.row.rowId) rowInHand = null;
       // Keep the live script, but prevent its authoring controls and the covered sidebar from receiving input.
@@ -678,6 +867,7 @@ export default {
       fit(!picked && initial.row.sentences.length >= 9 ? MIN_WIDTH : width);
       paintReview();
       showRow(initial, restoreFocus, gridSelection);
+      updateAll(previous);
       if (!picked && !inSight) initial.node.scrollIntoView({ block: "nearest" });
     }
 
@@ -686,14 +876,15 @@ export default {
       recordingsChanged = false;
       request?.abort();
       const pending = request = new AbortController();
+      const stale = () => { if (!all) notice(STALE); return false; };
       try {
         const response = await read(basis, {}, pending.signal);
         if (pending.signal.aborted) return;
-        if (response.status === 409) { notice(STALE); return; }
+        if (response.status === 409) return stale();
         if (!response.ok) throw new Error("Takes unavailable");
         const answer = await response.json();
         if (pending.signal.aborted) return;
-        if (!stillCurrent() || !matches(basis, answer.script)) { notice(STALE); return; }
+        if (!stillCurrent() || !matches(basis, answer.script)) return stale();
         if (answer.projectId !== saved.project.projectId) throw new Error("Wrong project");
         const failures = answer.recordingsNeedingAttention;
         recordings?.setTakesAttention(failures);
@@ -701,17 +892,20 @@ export default {
         attention.textContent = attention.hidden ? "" : "⚠ Recordings need attention (" + failures + ")";
         const hasPickups = answer.edit.pickups.length > 0;
         const hasTakes = answer.edit.rows.some(row => row.takes.length);
-        if (failures && !hasTakes && !hasPickups) { notice(message); return; }
-        if (answer.recordings.length === 0 && !hasPickups) { notice("No presenter recordings yet."); return; }
-        if (answer.edit.nothingRecorded && !hasTakes && !hasPickups) {
+        if (!all && failures && !hasTakes && !hasPickups) { notice(message); return; }
+        if (!all && answer.recordings.length === 0 && !hasPickups) { notice("No presenter recordings yet."); return; }
+        if (!all && answer.edit.nothingRecorded && !hasTakes && !hasPickups) {
           notice("No takes found in the presenter recordings."); return;
         }
         result = answer;
+        if (all) all.refreshFailed = false;
         status.textContent = [message, answer.edit.readingsNotFound.length && "Some chosen readings are missing."].filter(Boolean).join(" ");
         if (!ctx.scriptRemountToken) refreshRows(keepFocus);
         if (hasDraftNotes() && !writing) scheduleNotes();
+        return true;
       } catch {
-        if (!pending.signal.aborted) notice("Presenter takes couldn’t be loaded.");
+        if (!pending.signal.aborted && !all) notice("Presenter takes couldn’t be loaded.");
+        return false;
       }
     }
     async function open() {
@@ -731,25 +925,45 @@ export default {
       if (recordingsChanged && stillCurrent() && !writing && !refreshing) void reload("");
     }
 
-    async function reload(message, catchUp = false, restoreFocus) {
-      if (!openedAt || refreshing) return;
+    function reload(message, catchUp = false, restoreFocus) {
+      if (!openedAt || refreshing) return refreshing;
       const opening = openedAt;
-      refreshing = true;
       content.setAttribute("aria-busy", "true");
-      try {
-        if (catchUp && !await ctx.edits?.refreshPresenterHead()) {
-          if (openedAt === opening) notice(STALE);
-          return;
+      refreshing = Promise.resolve().then(async () => {
+        let attempted = opening;
+        const session = all;
+        let triedTakes = false;
+        async function tryLoad(needsHead) {
+          if (needsHead && !await ctx.edits?.refreshPresenterHead()) {
+            if (openedAt && !all) notice(STALE);
+            return false;
+          }
+          if (openedAt !== attempted || (session && all !== session)) return false;
+          const basis = script();
+          if (!basis.ready) { if (!all) notice(STALE); return false; }
+          attempted = basis;
+          triedTakes = true;
+          return await load(basis, message, restoreFocus);
         }
-        if (openedAt !== opening) return;
-        const basis = script();
-        if (!basis.ready) { notice(STALE); return; }
-        await load(basis, message, restoreFocus);
-      } finally {
-        refreshing = false;
-        if (!writing) content.removeAttribute("aria-busy");
-        refreshRecordings();
-      }
+        try {
+          let loaded = await tryLoad(catchUp);
+          if (loaded === false && session && all === session && triedTakes) loaded = await tryLoad(true);
+          if (loaded === false && session && all === session) {
+            session.refreshFailed = true;
+            session.player.hold();
+            status.textContent = "Presenter takes couldn’t be refreshed. Press Resume to try again.";
+          }
+          return loaded;
+        } finally {
+          refreshing = null;
+          if (!writing) content.removeAttribute("aria-busy");
+          const current = script();
+          if (all && !all.refreshFailed && current.ready && !sameHead(current, attempted)) followSavedHead();
+          else if (all?.atEnd && stillCurrent()) moveAll(1, true);
+          refreshRecordings();
+        }
+      });
+      return refreshing;
     }
 
     async function saveChoice(basis, command, label, source, { receipt, afterSave } = {}) {
@@ -922,12 +1136,21 @@ export default {
     }
 
     frame.addEventListener("click", event => {
+      if (all && (panel.contains(event.target) || event.target.closest?.("#z20-script"))) all.player.hold();
+    }, { capture: true, signal: listeners.signal });
+    frame.addEventListener("keydown", event => {
+      if (event.key !== " " || !all || all.player.position().play) return;
+      if (!event.target.closest?.(".takes-box, .takes-num button, #z20-script [data-prose], #z20-script .takes-row-button")) return;
+      event.preventDefault();
+      all.player.toggle();
+    }, { capture: true, signal: listeners.signal });
+    frame.addEventListener("click", event => {
       if (event.target.closest?.(BUTTON)) {
         if (openedAt) void finish(); else void open();
         return;
       }
       const prose = event.target.closest?.("[data-prose]");
-      if (!result || !prose || !event.detail) return;
+      if (all || !result || !prose || !event.detail) return;
       const target = sentenceAtPoint(prose, event);
       if (!target) return;
       goToSentence(target);
@@ -959,9 +1182,15 @@ export default {
     }, { signal: listeners.signal });
     frame.addEventListener("keydown", event => {
       if (!openedAt || event.defaultPrevented) return;
+      if (all && event.key === " " && !event.target.closest?.("button, input, textarea, select, [contenteditable=true]")) {
+        event.preventDefault();
+        all.player.toggle();
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
-        if (player) player.close();
+        if (all) all.player.close();
+        else if (player) player.close();
         else if (openCut) content.querySelector('[aria-label="Close the join"]')?.click();
         else void finish();
         return;
@@ -981,8 +1210,8 @@ export default {
         deferredRefresh = () => refreshRows(keepFocus);
         return;
       }
-      if (!stillCurrent()) {
-        if (!editor()) notice(STALE);
+      if (!stillCurrent() || (all && !matches(openedAt, result.script))) {
+        if (!editor() && !all) notice(STALE);
         return;
       }
       const focus = document.activeElement;
@@ -1025,16 +1254,20 @@ export default {
         return;
       }
       // A script redraw replaces the rows, but the view's status and Done keep their place.
-      if (!writing && !refreshing) refreshRows();
+      if (!writing && !refreshing) {
+        if (all && (!stillCurrent() || !matches(openedAt, result?.script))) followSavedHead();
+        else refreshRows();
+      }
     });
     function followSavedHead() {
       if (!result || writing || refreshing) return;
-      if (!editor() && !stillCurrent()) { notice(STALE); return; }
+      if (!editor() && !all && !stillCurrent()) { notice(STALE); return; }
       const current = script();
       if (!current.ready) return;
-      if (!stillCurrent()) {
+      if (!stillCurrent() || (all && !matches(current, result.script))) {
         void reload(current.undoEpoch !== openedAt.undoEpoch ? "" : UPDATED);
       } else if (frame.hasAttribute("data-takes-editable") !== !!writable()) refreshRows();
+      else if (all?.atEnd) moveAll(1, true);
     }
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(followSavedHead));
     ctx.defer(() => { listeners.abort(); close(false); coverNotice?.remove(); });

@@ -1,28 +1,63 @@
 import { applyPresenterChoicesV2, type PresenterChoicesCommandV2 } from "@vera/contracts/presenter-choices";
-import { presenterEditWithSource, type PresenterCut, type PresenterTakes } from "@vera/contracts/presenter-edit";
+import { presenterEditWithSource, type PresenterCut, type PresenterPlay, type PresenterTakes } from "@vera/contracts/presenter-edit";
 import { presenterWords } from "@vera/contracts/presenter-sentences";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 
 /** Cut the server's continuous plays at picture and sentence boundaries for the row player. */
 export function presenterPlayback(saved: ScriptDocumentV2, takes: PresenterTakes, rowId: string, command?: PresenterChoicesCommandV2,
   cut?: PresenterCut) {
   const document = command ? structuredClone(saved) : saved;
   if (command && applyPresenterChoicesV2(document, command, new Set())) return null;
-  const row = document.activeDraft.blocks.find(block => block.id === rowId);
-  if (row?.type !== "narration") return null;
   const rowIds = cut?.betweenRows ? [cut.after.rowId, rowId] : [rowId];
   const { edit, sourceFor } = presenterEditWithSource(document, takes, (_recording, _analysis, reading) => reading, { rowIds });
-  if (!edit.rows.some(row => row.rowId === rowId)) return null;
-  const byRow = new Map(edit.rows.flatMap(projected => {
+  const rows = edit.rows.flatMap(projected => {
     const block = document.activeDraft.blocks.find(block => block.id === projected.rowId);
-    return block?.type === "narration" ? [[block.id, {
-      projected, places: new Map(block.tokens.map(({ id }, index) => [id, index])), words: presenterWords(block),
-    }] as const] : [];
-  }));
-  const cutToken = cut?.to?.tokenId;
-  const spans = edit.plays.flatMap((play, group): PresenterPlaybackSpan[] => {
+    return block?.type === "narration" ? [{ block, projected }] : [];
+  });
+  const projected = rows.find(item => item.block.id === rowId)?.projected;
+  if (!projected) return null;
+  const spans = playbackSpans(rows, edit.plays, sourceFor, cut?.to?.tokenId);
+  const joinIndex = cut ? spans.findIndex(span => span.kind === "take" && span.join) : -1;
+  if (cut && joinIndex < 0) return null;
+  return {
+    spans, ...(cut && { joinIndex, jumpAtCut: edit.cuts.some(item => item.at.tokenId === cut.at.tokenId && item.jumpCut === "warns") }),
+    jumpCuts: projected.cuts.filter(cut => cut.jumpCut === "warns" && !cut.betweenRows)
+      .map(cut => ({ after: cut.after.sentence, into: cut.into.sentence, insideSentence: cut.insideSentence })),
+    uncertain: edit.timing.filter(issue => issue.rowId === rowId && !issue.settled).map(issue => issue.sentence),
+  };
+}
+
+export function presenterPlaybackEdit(document: ScriptDocumentV2, takes: PresenterTakes, recordingsNeedAttention: boolean) {
+  const projection = presenterEditWithSource(document, takes, (_recording, _analysis, reading) => reading, { recordingsNeedAttention });
+  const plays = new Map<string, PresenterPlay[]>();
+  for (const play of projection.edit.plays) {
+    const rows = play.kind === "take" ? new Set(play.pieces.map(piece => piece.rowId)) : [play.rowId];
+    for (const id of rows) {
+      if (!plays.has(id)) plays.set(id, []);
+      plays.get(id)!.push(play);
+    }
+  }
+  const playbackByRow: Record<string, PresenterPlaybackSpan[]> = {};
+  const rows = new Map(document.activeDraft.blocks.map(row => [row.id, row]));
+  for (const projected of projection.edit.rows) {
+    const row = rows.get(projected.rowId);
+    if (row?.type === "narration") {
+      playbackByRow[row.id] = playbackSpans([{ block: row, projected }], plays.get(row.id) ?? [], projection.sourceFor);
+    }
+  }
+  return { edit: projection.edit, playbackByRow };
+}
+
+type Projection = ReturnType<typeof presenterEditWithSource>;
+
+function playbackSpans(rows: readonly { block: NarrationBlockV2; projected: Projection["edit"]["rows"][number] }[],
+  plays: readonly PresenterPlay[], sourceFor: Projection["sourceFor"], cutToken?: string): PresenterPlaybackSpan[] {
+  const byRow = new Map(rows.map(({ block, projected }) => [block.id, {
+    projected, places: new Map(block.tokens.map(({ id }, index) => [id, index])), words: presenterWords(block),
+  }] as const));
+  return plays.flatMap((play, group): PresenterPlaybackSpan[] => {
     if (play.kind === "temp_narration") {
-      return [slate(play.rowId, play.sentence, play.startTokenId, play.endTokenId)];
+      return byRow.has(play.rowId) ? [slate(play.rowId, play.sentence, play.startTokenId, play.endTokenId)] : [];
     }
     const start = play.start.frame, end = play.end.frame;
     if (start === null || end === null || start >= end || play.start.cannotCut || play.end.cannotCut) {
@@ -80,14 +115,6 @@ export function presenterPlayback(saved: ScriptDocumentV2, takes: PresenterTakes
     return { kind: "slate", rowId, sentence, startTokenId, endTokenId, message, text,
       framing: projected.sentences[sentence - 1]?.pictures[0]?.framing ?? null };
   }
-  const joinIndex = cut ? spans.findIndex(span => span.kind === "take" && span.join) : -1;
-  if (cut && joinIndex < 0) return null;
-  return {
-    spans, ...(cut && { joinIndex, jumpAtCut: edit.cuts.some(item => item.at.tokenId === cut.at.tokenId && item.jumpCut === "warns") }),
-    jumpCuts: edit.cuts.filter(cut => cut.jumpCut === "warns" && !cut.betweenRows)
-      .map(cut => ({ after: cut.after.sentence, into: cut.into.sentence, insideSentence: cut.insideSentence })),
-    uncertain: edit.timing.filter(issue => issue.rowId === rowId && !issue.settled).map(issue => issue.sentence),
-  };
 }
 
 type PresenterPlaybackSpan =

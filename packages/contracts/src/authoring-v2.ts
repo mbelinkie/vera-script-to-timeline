@@ -526,7 +526,7 @@ export {
   commentStatePartsV2,
   compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
-  isStashReturnCurrentV1,
+  isStashReturnCurrentV1, removedRowProofV1,
   COMMENT_TYPES_V2, commentAnchorInDocumentV2, commentCardOccurrenceV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   MAX_COMMENT_TARGET_LABEL_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
