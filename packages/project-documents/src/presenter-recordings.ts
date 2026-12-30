@@ -28,6 +28,7 @@ import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.
 
 import { fingerprint, ProjectDocumentError, requireUuid, sha256 } from "./model.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, type OpenedVersion, type StoredVersion } from "./version-storage.js";
+import { presenterPlayback } from "./presenter-playback.js";
 
 /** A whole shoot day of word times; far larger than an ordinary request. */
 export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
@@ -98,8 +99,9 @@ async function findPrompterExport(db: SqlClient, projectId: string, actor: strin
 export interface PresenterTakesView {
   projectId: string;
   script: PresenterStatusView["script"];
+  catalogueRevision: string | null;
   edit: PresenterEditResult;
-  recordings: { recordingId: string; name: string; shotOn: string | null; hasPicture: boolean }[];
+  recordings: (Pick<CatalogueRecording, "recordingId" | "shotOn" | "hasPicture" | "frameRate" | "pictureSize"> & { name: string })[];
   takeLengthsMs: Record<string, number>;
   recordingsNeedingAttention: number;
 }
@@ -570,15 +572,38 @@ export class PresenterRecordingsService {
     });
   }
 
-  async takeChoiceOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, scope: PresenterChoiceScope) {
-    const snapshot = await this.takesSnapshot(requireUuid(projectIdInput), principal, expectedRevision);
-    return { script: snapshot.script, options: presenterChoiceOptions(snapshot.document, snapshot, scope, randomUUID) };
+  async takeChoiceOptions(projectIdInput: string, principal: PrincipalRef, expectedRevision: number, scope: PresenterChoiceScope,
+    play?: "current" | "proposed") {
+    const projectId = requireUuid(projectIdInput);
+    const snapshot = await this.takesSnapshot(projectId, principal, expectedRevision);
+    const { document, script } = snapshot;
+    if (play === "current") {
+      return { script, recordings: this.playbackRecordings(snapshot), playback: presenterPlayback(document, snapshot, scope.rowId) };
+    }
+    const options = presenterChoiceOptions(document, snapshot, scope, randomUUID);
+    if (play !== "proposed") return { script, options };
+    const option = scope.takeId ? options.use : options.suggested;
+    const command = option && "command" in option ? option.command : undefined;
+    const playback = command || options.auditionCurrent
+      ? presenterPlayback(document, snapshot, scope.rowId, command)
+      : null;
+    return { script, options, playback, recordings: this.playbackRecordings(snapshot),
+      ...(scope.takeId === undefined && { takes: this.takesView(projectId, snapshot) }) };
   }
 
   /** The saved edit and its evidence are read under one authorized snapshot. */
   async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
     const projectId = requireUuid(projectIdInput);
     const snapshot = await this.takesSnapshot(projectId, principal, expectedRevision);
+    return this.takesView(projectId, snapshot);
+  }
+
+  private playbackRecordings({ recordings }: { recordings: CatalogueRecording[] }): PresenterTakesView["recordings"] {
+    return recordings.map(({ recordingId, file, shotOn, hasPicture, frameRate, pictureSize }) =>
+      ({ recordingId, name: file.name, shotOn, hasPicture, frameRate, pictureSize }));
+  }
+
+  private takesView(projectId: string, snapshot: Awaited<ReturnType<PresenterRecordingsService["takesSnapshot"]>>): PresenterTakesView {
     const { document, script, recordings, analyses } = snapshot;
     const latest = new Map(recordings.map((recording) => [recording.recordingId, recording]));
     const takeLengthsMs = Object.fromEntries(analyses.flatMap((analysis) => analysis.takes.flatMap((take) => {
@@ -594,8 +619,8 @@ export class PresenterRecordingsService {
       if (recording) takeLengthsMs[takeId] ??= frameCount * msPerFrame(recording.frameRate);
     }
     return {
-      projectId, script, edit, takeLengthsMs, recordingsNeedingAttention,
-      recordings: recordings.map(({ recordingId, file, shotOn, hasPicture }) => ({ recordingId, name: file.name, shotOn, hasPicture })),
+      projectId, script, edit, takeLengthsMs, recordingsNeedingAttention, catalogueRevision: analyses.at(-1)?.analysisId ?? null,
+      recordings: this.playbackRecordings(snapshot),
     };
   }
 
