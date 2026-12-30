@@ -176,6 +176,27 @@ _BEFORE_WRITE = {
     BuildProblemCode.UNSUPPORTED_RESOLVE,
     BuildProblemCode.STOPPED_BEFORE_RESOLVE,
 }
+_RETAINED_TARGET = {
+    BuildProblemCode.FINISHED_WITH_DIFFERENCES,
+    BuildProblemCode.STOPPED_PARTWAY,
+}
+
+
+def _retained_target_problem(result: Mapping[str, Any]) -> BuildProblemCode | None:
+    status = result.get("status")
+    if (
+        status == "verification_failed"
+        and isinstance(result.get("discrepancies"), list)
+        and result["discrepancies"]
+    ):
+        return BuildProblemCode.FINISHED_WITH_DIFFERENCES
+    if (
+        status == "mutation_failed"
+        and result.get("reasonCode") == BuildProblemCode.STOPPED_PARTWAY
+        and result.get("partialTargetRetained") is True
+    ):
+        return BuildProblemCode.STOPPED_PARTWAY
+    return None
 
 
 def _native_problem(
@@ -203,22 +224,15 @@ def _native_problem(
         for key in ("buildId", "projectName", "timelineName")
     ):
         return None
-    if (
-        status == "verification_failed"
-        and isinstance(result.get("discrepancies"), list)
-        and result["discrepancies"]
-    ):
+    retained = _retained_target_problem(result)
+    if retained == BuildProblemCode.FINISHED_WITH_DIFFERENCES:
         return BuildStageProblem(
-            BuildProblemCode.FINISHED_WITH_DIFFERENCES,
+            retained,
             "native readback has discrepancies",
         )
-    if (
-        status == "mutation_failed"
-        and reason == BuildProblemCode.STOPPED_PARTWAY
-        and result.get("partialTargetRetained") is True
-    ):
+    if retained == BuildProblemCode.STOPPED_PARTWAY:
         return BuildStageProblem(
-            BuildProblemCode.STOPPED_PARTWAY,
+            retained,
             "native build stopped after creating its target",
             partial_project_name=target["projectName"],
         )
@@ -372,7 +386,8 @@ class _HostReservation:
                 ):
                     raise NeedsAction("prior native completion identity changed")
 
-        partial = None
+        retained_project = None
+        retained_problem = None
         parent = self.root / "active.json"
         if parent.exists() or parent.is_symlink():
             hash_file(parent)
@@ -397,9 +412,6 @@ class _HostReservation:
                 and state["state"] == "terminal"
                 and state.get("verified") is False
                 and isinstance(result, dict)
-                and result.get("status") == "mutation_failed"
-                and result.get("reasonCode") == BuildProblemCode.STOPPED_PARTWAY
-                and result.get("partialTargetRetained") is True
                 and result.get("verified") is False
                 and result.get("attestationSha256") == prior["attestationSha256"]
                 and isinstance(name := result.get("projectName"), str)
@@ -408,12 +420,17 @@ class _HostReservation:
                 == result.get("requestedProjectName")
                 == result.get("requestedTimelineName")
                 and name == result.get("timelineName")
+                and (problem := _retained_target_problem(result)) is not None
                 and (
                     finished_record is None
-                    or finished_record.get("partialProjectName") == name
+                    or (
+                        finished_record.get("partialProjectName") == name
+                        and finished_record.get("status") == problem
+                    )
                 )
             ):
-                partial = name
+                retained_project = name
+                retained_problem = problem
             if (
                 state["state"] == "terminal"
                 and state.get("verified") is not True
@@ -423,20 +440,20 @@ class _HostReservation:
                     and isinstance(reason := result.get("reasonCode"), str)
                     and reason in _BEFORE_WRITE
                 )
-                and partial is None
+                and retained_project is None
             ):
                 raise NeedsAction("prior native parent ended unverified")
         if (
             finished_record is not None
-            and finished_record.get("status") == BuildProblemCode.STOPPED_PARTWAY
+            and finished_record.get("status") in _RETAINED_TARGET
         ):
-            partial = finished_record.get("partialProjectName")
-            if not isinstance(partial, str) or not partial:
-                raise NeedsAction("prior partial project identity is unavailable")
-        if partial is not None:
-            if not project_name or project_name == partial:
-                raise NeedsAction("prior partial project requires a new project name")
-            if prior is not None and finished_record is None:
+            retained_project = finished_record.get("partialProjectName")
+            if not isinstance(retained_project, str) or not retained_project:
+                raise NeedsAction("prior retained project identity is unavailable")
+        if retained_project is not None:
+            if not project_name or project_name == retained_project:
+                raise NeedsAction("prior retained project requires a new project name")
+            if prior is not None and finished_record is None and retained_problem:
                 # Older attempts may have retained the parent result before
                 # the composition recorded it. Consume the old request here.
                 if request_id == prior["requestId"]:
@@ -447,8 +464,8 @@ class _HostReservation:
                 self.finish(
                     prior["requestId"],
                     prior["attestationSha256"],
-                    status=BuildProblemCode.STOPPED_PARTWAY,
-                    partial_project_name=partial,
+                    status=retained_problem,
+                    partial_project_name=retained_project,
                 )
         elif prior is not None and finished_record is None:
             raise NeedsAction("prior native composition has unresolved effects")
@@ -555,12 +572,12 @@ class BuildStudioStagePort:
             self.reservation.finish(
                 self.authorization.request_id, digest, status="stopped_safely"
             )
-        elif problem.code == BuildProblemCode.STOPPED_PARTWAY:
+        elif problem.code in _RETAINED_TARGET:
             self.reservation.finish(
                 self.authorization.request_id,
                 digest,
                 status=problem.code,
-                partial_project_name=problem.partial_project_name,
+                partial_project_name=target["projectName"],
             )
         raise problem
 
@@ -800,6 +817,30 @@ class VerifyStudioStagePort:
         ):
             raise NeedsAction("Local readback requires #302 guarded parent")
 
+    def _readback(
+        self,
+        context: StageContext,
+        attestation: Path,
+        digest: str,
+        target: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        request_id = self.authorization.request_id
+        try:
+            result = self.driver.readback(attestation, digest, request_id)
+            if problem := _native_problem(result, target, digest):
+                raise problem
+        except BuildStageProblem as problem:
+            if problem.code == BuildProblemCode.FINISHED_WITH_DIFFERENCES:
+                context.renew_lease()
+                self.reservation.finish(
+                    request_id,
+                    digest,
+                    status=problem.code,
+                    partial_project_name=target["projectName"],
+                )
+            raise
+        return result
+
     def inspect(
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> Inspection:
@@ -817,12 +858,8 @@ class VerifyStudioStagePort:
             return Inspection(
                 EffectState.NEEDS_ACTION, reason="native readback has discrepancies"
             )
-        current = self.driver.readback(
-            attestation, digest, self.authorization.request_id
-        )
+        current = self._readback(context, attestation, digest, target)
         if not _verified_result(current, target, digest):
-            if problem := _native_problem(current, target, digest):
-                raise problem
             return Inspection(
                 EffectState.UNCERTAIN,
                 reason="independent native readback no longer matches",
@@ -856,12 +893,8 @@ class VerifyStudioStagePort:
         attestation, digest, target = _target(context, snapshot)
         self._authorized(context, snapshot, digest)
         context.renew_lease()
-        result = self.driver.readback(
-            attestation, digest, self.authorization.request_id
-        )
+        result = self._readback(context, attestation, digest, target)
         if not _verified_result(result, target, digest):
-            if problem := _native_problem(result, target, digest):
-                raise problem
             raise NeedsAction("native save/reopen discrepancy; retain old target")
         publish_immutable_output(
             _stage_file(context, snapshot, context.stage, "native-readback.json"),
