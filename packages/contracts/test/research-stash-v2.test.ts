@@ -3,6 +3,7 @@ import type { ScriptDocumentV2, StashResearchQuoteV2, StashResearchStillV2 } fro
 import { applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, type RowEditCommandV2 } from "../src/authoring-v2-rows.js";
 import { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, consumeRestoredResearchQuoteV2, resolveReviewedResearchQuoteV2, type StashResearchItemV2 } from "../src/research-stash-v2.js";
 import { spokenTokensV2 } from "../src/authoring-v2-stage-directions.js";
+import { placeResearchQuoteV2 } from "../src/research-quote-placement.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import { createSortingTrialV2, resumeSortingTrialV2 } from "../src/authoring-v2-sorting.js";
 import { researchId, researchStashFixture } from "./issue-367-fixture.js";
@@ -137,10 +138,16 @@ describe("saved compact Research Stash", () => {
       destination: { kind: "selected_words" as const, startTokenId: origin.startTokenId, endTokenId: origin.endTokenId } };
     const snapshotAfter = structuredClone(captured.document);
     const resolved = { ...q.quote, sourceRemoved: true as const };
+    // A valid ordinary quote insertion gap is forbidden for this historical
+    // occurrence. The positive control isolates the attach-only guard.
+    const validGap = { expectedDocumentRevision: captured.document.rowEditRevision!,
+      destination: { kind: "gap" as const, sectionId: null, afterRowId: null, beforeRowId: after.id } };
+    const ordinaryInsertion = placeResearchQuoteV2(captured.document, resolved, q.background, validGap);
+    expect(ordinaryInsertion.ok, JSON.stringify(ordinaryInsertion.diagnostics)).toBe(true);
+    expect(ordinaryInsertion.document.activeDraft.blocks).toHaveLength(captured.document.activeDraft.blocks.length + 1);
     for (const refused of [
       consumeResearchStashItemV2(captured.document, id(910013), { kind: "quote", request: attachRequest }),
-      consumeRestoredResearchQuoteV2(captured.document, id(910013), { ...attachRequest,
-        destination: request.destination }, resolved),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), validGap, resolved),
       consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest,
         { ...resolved, researchSourceId: id(999999) }),
       consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest,
