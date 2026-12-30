@@ -24,7 +24,7 @@ test("verified actors have isolated, browser-local display preferences", () => {
   first.set("size", 150);
   first.set("thumbs", 0);
   first.set("stash", 160);
-  const alice = { size: 150, thumbs: 0, stash: 160 };
+  const alice = { ...viewDefaults, size: 150, thumbs: 0, stash: 160 };
   assert.deepEqual(first.get(), alice);
   assert.equal(store.writes.length, 3);
   first.setActor("alice");
@@ -90,7 +90,7 @@ test("explicit locked fidelity endpoints cannot read or overwrite personal setti
   const fixture = createViewPreferences({ ...store, params: new URLSearchParams("text=small&thumbs=0") });
   fixture.setActor("alice");
   assert.equal(fixture.fixture, true);
-  assert.deepEqual(fixture.get(), { size: 80, thumbs: 0, stash: 100 });
+  assert.deepEqual(fixture.get(), { ...viewDefaults, size: 80, thumbs: 0, stash: 100 });
   fixture.set("size", 95);
   fixture.set("thumbs", 55);
   assert.equal(store.writes.length, 1);
@@ -105,4 +105,20 @@ test("#2228: the docked preview reserves physical height even when the sidebar i
   const dock = css.match(/#next-frame\[data-preview="docked"\] > #next-body-row > #next-side-panel\s*\{([^}]+)\}/u);
   assert.ok(dock);
   assert.match(dock[1], /margin-bottom: calc\(var\(--preview-height\) \/ var\(--view-authoring-scale, 1\)\);/u);
+});
+
+test("#2269 Hide completed is a validated, actor-local preference", () => {
+  const store = storageFixture(), first = createViewPreferences(store);
+  first.setActor("alice");
+  assert.equal(first.get().hideCompleted, false);
+  assert.equal(first.set("hideCompleted", "true"), false);
+  assert.equal(first.set("hideCompleted", true), true);
+  const reloaded = createViewPreferences(store);
+  reloaded.setActor("alice");
+  assert.equal(reloaded.get().hideCompleted, true);
+  reloaded.setActor("bob");
+  assert.equal(reloaded.get().hideCompleted, false);
+  reloaded.setActor("alice");
+  assert.equal(reloaded.reset("hideCompleted"), true);
+  assert.equal(reloaded.get().hideCompleted, false);
 });
