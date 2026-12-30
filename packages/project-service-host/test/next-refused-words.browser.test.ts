@@ -100,6 +100,67 @@ it("#2503 keeps one draft per row when typing refused words key by key", async (
   });
 }, 60_000);
 
+async function editDraft(edit: (page: Page, row: string) => Promise<void>, expected: string) {
+  await studio(["nobody"], async ({ h, rows, open }) => {
+    await breakStash(h);
+    const page = await open("owner");
+    page.on("dialog", dialog => { void dialog.accept(); });
+    await expect.poll(() => status(page)).toBe(warning);
+    await caret(page, rows[0]!, 6);
+    await edit(page, rows[0]!);
+    const notice = warning + " Input not applied; copy your pending text here: " + expected;
+    await expect.poll(() => status(page)).toBe(notice);
+    await shows(page, ["nobody"]);
+    await page.reload();
+    await ready(page);
+    await expect.poll(() => status(page)).toBe(notice);
+  });
+}
+
+it("#2503 draft caret keeps a corrected word in order", () => editDraft(async page => {
+  await page.keyboard.type(" The buoi");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("y rang.");
+}, "nobody The buoy rang."), 60_000);
+
+it("#2503 draft caret backspaces through new words into the original", () => editDraft(async page => {
+  await page.keyboard.type(" saw");
+  for (let i = 0; i < 8; i++) await page.keyboard.press("Backspace");
+  await page.keyboard.type(" one heardd");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type(" it.");
+}, "no one heard it."), 60_000);
+
+it("#2503 draft caret follows a click earlier in the row and a return to the end", () => editDraft(async (page, row) => {
+  await page.keyboard.type(" heard");
+  await page.locator(`[data-prose="${row}"]`).click({ position: { x: 1, y: 10 } });
+  await page.keyboard.type("Soo");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type(" ");
+  await page.keyboard.press("End");
+  await page.keyboard.type(" it.");
+}, "So nobody heard it."), 60_000);
+
+it("#2503 draft caret keeps Return between the new words", () => editDraft(async page => {
+  await page.keyboard.type(" listened,");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type(".");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("The buoy rang.");
+}, "nobody listened.\nThe buoy rang."), 60_000);
+
+it("#2503 draft caret handles word deletion, paste and forward Delete", () => editDraft(async (page, row) => {
+  await page.keyboard.type(" heard bells");
+  await page.keyboard.press("Control+Backspace");
+  await page.context().grantPermissions(["clipboard-write"]);
+  await page.evaluate(() => navigator.clipboard.writeText("the buoy."));
+  await page.keyboard.press("Control+v");
+  await caret(page, row, 2);
+  await page.keyboard.type(" ");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Delete");
+  await page.keyboard.type("one");
+}, "no one heard the buoy."), 60_000);
+
 async function seedDrafts(page: Page, h: Fixture, legacy: boolean) {
   await page.evaluate(({ projectId, actorId, documentId, legacy }) => new Promise<void>((resolve, reject) => {
     const open = indexedDB.open("vera-authoring-waiting-edits");
