@@ -1129,12 +1129,16 @@ test("toolbar Undo keeps toolbar focus while keyboard Undo returns to the restor
 
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {
   const handlers = {};
-  const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null };
+  let settingsOpen = false;
+  const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null,
+    querySelector: selector => settingsOpen && selector === ".yt-personal-settings[open]" ? {} : null };
   const calls = [];
-  const field = selector => selector === ".yt-editor" ? null : {};
-  const sink = { closest: field };
-  const other = { closest: field };
-  const editor = { closest: () => ({}) };
+  const targetWith = (...matches) => ({ closest: selector => selector.split(/,\s*/u).some(part => matches.includes(part)) ? {} : null });
+  const sink = targetWith("input:not(.takes-tick[type=checkbox])");
+  const other = targetWith("textarea");
+  const editor = targetWith(".yt-editor");
+  const card = targetWith(".yt-comment-card");
+  const settings = targetWith("[data-acct-settings]");
   const edits = { writable: true, writingTarget: target => target === sink ? {} : null,
     undo: from => calls.push(["undo", from]), redo: () => calls.push(["redo"]) };
   mountUndoKeys(doc, edits);
@@ -1145,6 +1149,11 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   assert.equal(press(other), false);
   // The YouTube presentation editor keeps its own Undo/Redo.
   assert.equal(press(editor), false);
+  assert.equal(press(card), false);
+  assert.equal(press(settings), false);
+  settingsOpen = true;
+  assert.equal(press(sink), false);
+  assert.equal(press(sink, { shiftKey: true }), false);
   assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
 });
 
