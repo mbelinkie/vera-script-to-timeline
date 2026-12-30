@@ -685,12 +685,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
       }
       if (request.method === "PUT" && resource === "document") {
         const body = fields(await jsonBody(request, MAX_SCRIPT_SAVE_BODY_BYTES),
-          ["expectedRevision", "clientMutationId", "document", "writeSessionId", "liveHead"],
+          ["expectedRevision", "clientMutationId", "document", "writeSessionId", "liveHead", "shotReplacement"],
           ["expectedRevision", "clientMutationId", "document"]);
         return response(200, await deps.documents.putDocument(id, principal, {
           expectedRevision: body.expectedRevision as number,
           clientMutationId: body.clientMutationId as string,
           document: body.document as ScriptDocumentV2,
+          shotReplacement: body.shotReplacement,
           ...(Object.hasOwn(body, "writeSessionId") ? { writeSessionId: body.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, id, body.expectedRevision as number, body.liveHead)));
       }
