@@ -125,7 +125,7 @@ export function projectZ44(document) {
     const entry = { ...item, row, depth: 0, hasChildren: false, research: [],
       label: item.kind === "clip" ? clipPresentation(row).title :
         text(row.text, row.title, row.payload?.displayName, row.researchClip?.video?.title, stillTitle(row)) ?? "Saved row",
-      completed: item.kind === "note" && row.stashChecklist?.completed === true,
+      completed: (item.kind === "note" || item.kind === "clip") && row.stashChecklist?.completed === true,
       attachment: attachment ? { row: attachment, ...clipPresentation(attachment) } : null };
     entries.set(item.rowId, entry);
     section.entries.push(entry);
@@ -207,13 +207,25 @@ export function projectZ44(document) {
 
 // Filter a section's validated preorder, keeping the folded note itself.
 // Use true outline depth, not the capped visual indentation.
-export function visibleZ44Entries(entries, foldedNotes) {
+export function visibleZ44Entries(entries, foldedNotes, hideCompleted = false) {
+  // Work backwards through the validated preorder: unfinished descendants
+  // retain their completed ancestors as context, independently of folding.
+  const needed = new Set();
+  if (hideCompleted) {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (!entry.completed || needed.has(entry.rowId)) {
+        needed.add(entry.rowId);
+        if (entry.parentRowId !== null) needed.add(entry.parentRowId);
+      }
+    }
+  }
   let hiddenBelow = null;
   return entries.filter(entry => {
     if (hiddenBelow !== null && entry.depth > hiddenBelow) return false;
     hiddenBelow = entry.kind === "note" && entry.hasChildren && foldedNotes?.has(entry.rowId)
       ? entry.depth : null;
-    return true;
+    return !hideCompleted || needed.has(entry.rowId);
   });
 }
 
