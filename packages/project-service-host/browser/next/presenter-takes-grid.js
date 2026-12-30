@@ -125,7 +125,8 @@ export function renderTakesGrid(panel, view, row, number, actions) {
       segment.append(open);
     }
     cell.append(segment);
-    for (const item of row.cuts.filter(item => item.into.sentence >= part.from && item.into.sentence <= part.to)) {
+    for (const item of row.cuts.filter(item => item.from && item.to &&
+      item.into.sentence >= part.from && item.into.sentence <= part.to)) {
       const notch = add("button", "takes-cut-notch", item.jumpCut === "warns" ? "⚠" : "│");
       notch.toggleAttribute("data-warning", item.jumpCut === "warns");
       notch.type = "button";
