@@ -1700,8 +1700,9 @@ it("#786 a collaborator's synced edit does not rebuild the panel or drop keyboar
 
 it("#786 opening Comments keeps an unsaved Stash note edit", async () => {
   const h = await accountFixture();
-  const browser = await launchShared();
+  let browser: ContextBrowser | undefined;
   try {
+    browser = await launchShared();
     const { page, errors } = await actor(browser, h, "editor");
     await page.getByRole("button", { name: "Stash", exact: true }).click();
     await page.locator("#stash-note").fill("Saved Stash note");
@@ -1718,7 +1719,9 @@ it("#786 opening Comments keeps an unsaved Stash note edit", async () => {
     await expect.poll(() => reopened.getByRole("textbox", { name: /^Edit note:/u }).inputValue(), wait)
       .toBe("Unsaved edit survives");
     expect(errors).toEqual([]);
-  } finally { await browser.close(); }
+  } finally {
+    try { await browser?.close(); } finally { await h.stop(); }
+  }
 }, 60_000);
 
 it.each([1280, 1024])("#1047 Sorting drops deferred text navigation after evidence changes and restores it on trial Undo at %i px", async width => {
