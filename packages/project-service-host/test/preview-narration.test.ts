@@ -285,7 +285,7 @@ it("removes the sound unused for longest when the folder is full", async () => {
   const files = Object.keys(await everyFile(join(directory, "voice")));
   expect(files.filter(path => path.endsWith(".wav"))).toHaveLength(2);
   for (const row of document.activeDraft.blocks.slice(0, 2)) {
-    expect(files).toContain(join(document.projectId, `${row.id}.json`));
+    expect(files).toContain(join(directory, "voice", document.projectId, `${row.id}.json`));
   }
   expect(await narrator.file(document.projectId, "computer", old!.audioId)).toBeNull();
 });
