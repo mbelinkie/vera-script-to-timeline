@@ -26,7 +26,7 @@ function checkWords(document: ScriptDocumentV2, expected: Sentence[], action: st
   assert.deepEqual(actual, expected, `${action}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
 }
 
-// Corrupt real edits deliberately. Convergence alone would accept all three mistakes.
+// Corrupt real edits deliberately. Convergence alone would accept these mistakes.
 it.each(["drop", "double", "peer Undo", "reorder"])("detects %s", async fault => {
   const h = await harness(["start"]);
   const a = new CollaborationClient(), b = new CollaborationClient();
@@ -59,9 +59,32 @@ it.each(["drop", "double", "peer Undo", "reorder"])("detects %s", async fault =>
   }
 });
 
+it("detects the right sentences in the wrong rows even when their reading order is unchanged", async () => {
+  const h = await harness(["first sentence", "second sentence"]);
+  const client = new CollaborationClient();
+  try {
+    const connection = await link(h.hub, h.projectId, h.owner, client);
+    await settle(connection);
+    const [first, second] = h.rowIds as [string, string];
+    const expected = [{ id: first, text: "first sentence" }, { id: second, text: "second sentence" }];
+    checkWords(documentOf(client), expected, "before");
+    editRow(client, first, () => "second sentence");
+    editRow(client, second, () => "first sentence");
+    structural(client, { kind: "move_rows", rowIds: [second], destination: {
+      sectionId: h.document.activeDraft.blocks[0]!.id, afterRowId: null, beforeRowId: first,
+    } });
+    await settle(connection);
+    expect(rows(client).map(row => row.text)).toEqual(expected.map(row => row.text));
+    expect(() => checkWords(documentOf(client), expected, "wrong rows")).toThrow("wrong rows: expected");
+  } finally {
+    client.destroy();
+    await h.hub.close();
+  }
+});
+
 // Each choice is an editing gesture or an interleaving of two gestures.
 // Row and word offsets refer to the current script, never random database IDs.
-type Step = {
+type Gesture = {
   kind: "type" | "same" | "different" | "delete" | "split" | "join" | "move" | "stash" | "unstash" |
     "undo" | "redo" | "offline" | "reload" | "duplicate" | "restart" | "checkpoint";
   by: 0 | 1;
@@ -71,7 +94,7 @@ type Step = {
 };
 
 function available(rowCount: number, count: number, hasStash: boolean) {
-  const choices: Step["kind"][] = ["type", "same", "undo", "redo", "offline", "reload", "duplicate", "restart", "checkpoint"];
+  const choices: Gesture["kind"][] = ["type", "same", "undo", "redo", "offline", "reload", "duplicate", "restart", "checkpoint"];
   if (rowCount > 1) choices.push("different", "join", "move");
   if (rowCount > 1 && !hasStash) choices.push("stash");
   if (hasStash) choices.push("unstash");
@@ -87,7 +110,7 @@ function generator(seed: number) {
     state ^= state << 5;
     return (state >>> 0) % bound;
   }
-  return (draft: Sentence[], parked: Sentence[], id: number): Step => {
+  return (draft: Sentence[], parked: Sentence[], id: number): Gesture => {
     const row = pick(draft.length);
     const count = draft[row]!.text.split(/\s+/u).length;
     const choices = available(draft.length, count, parked.length > 0);
@@ -97,7 +120,29 @@ function generator(seed: number) {
   };
 }
 
-const initial = ["one two three", "four five six", "seven eight nine"];
+// These starts also work as individual VERA_EDIT_SEED replays. Keep the
+// peer's sentence literal so the expected placement is independent of Yjs.
+type Step = Gesture | "Bob adds a sentence" | "Alice undoes split" | "Alice goes offline and appends LIGHT-75" |
+  "Alice reconnects" | "Alice reloads and reconnects" | "Bob appends BELL-76" | "Alice undoes join";
+const offlineSplit: Step[] = [
+  "Alice goes offline and appends LIGHT-75",
+  { kind: "split", by: 1, row: 0, at: 2, id: 1 },
+];
+const openings = new Map<number, Step[]>([
+  [250101, [
+    { kind: "split", by: 0, row: 0, at: 2, id: 0 },
+    "Bob adds a sentence",
+    { kind: "stash", by: 1, row: 1, at: 0, id: 2 },
+    "Alice undoes split",
+  ]],
+  [250103, [...offlineSplit, "Alice reconnects"]],
+  [2501031, [...offlineSplit, "Alice reloads and reconnects"]],
+  [250105, [
+    { kind: "join", by: 0, row: 1, at: 0, id: 0 },
+    "Bob appends BELL-76",
+    "Alice undoes join",
+  ]],
+]);
 
 // Independent of the editor's tokens and offsets. Keep paragraph breaks on
 // joins and compare the entire sentence, including its row ID and separators.
@@ -132,8 +177,19 @@ function replace(client: CollaborationClient, row: number, at: number, word: str
 function structural(client: CollaborationClient, command: RowEditCommandV2) {
   const doc = documentOf(client);
   const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0, command);
+  // A whole-row join into the previous row would remove this return point.
+  if (command.kind === "join_rows" && command.direction === "previous" && command.words === null) {
+    const bundle = doc.stash?.find(item => item.originalGap?.beforeRowId === command.rowId);
+    if (bundle) {
+      assert.equal(result.ok, false, "joined across a Stash return point");
+      assert.equal(result.diagnostics[0]?.code, "ROW_REFERENCE_REVIEW_REQUIRED");
+      assert.equal(result.diagnostics[0]?.entityId, bundle.id);
+      return false;
+    }
+  }
   assert.ok(result.ok, JSON.stringify(result.diagnostics));
   client.change(root => { root.document = result.document as unknown as JsonObject; });
+  return true;
 }
 
 function content(doc: ScriptDocumentV2) {
@@ -144,6 +200,9 @@ function content(doc: ScriptDocumentV2) {
 
 async function session(seed: number, trace: Step[], replay?: Step[]) {
   const options = { materializeDelayMs: 60_000 };
+  const opening = openings.get(seed) ?? [];
+  const initial = [opening.length ? "could explain and the caretaker wrote every answer" : "one two three",
+    "four five six", "seven eight nine"];
   const h = await harness(initial, options);
   const { projectId, owner, editor } = h;
   let running = h as ReturnType<typeof server>;
@@ -170,17 +229,80 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
       checkpointId, clientMutationId: randomUUID(), name: "Opening", sourceRevision: start.revision,
     });
     const verify = (action: string) => {
+      assert.deepEqual(documentOf(clients[0]), documentOf(clients[1]), "clients disagree");
       for (const client of clients) {
         assert.equal(client.state, "synced", `${action}: ${client.failure ?? client.state}`);
         assert.equal(client.updateRefusals, 0);
         checkWords(documentOf(client), draft, action, parked);
       }
-      assert.deepEqual(documentOf(clients[0]), documentOf(clients[1]), "clients disagree");
     };
 
-    for (let i = 0; i < (replay?.length ?? 14); i++) {
-      const step = replay ? replay[i]! : next(draft, parked, i);
+    const reconnect = async (by: 0 | 1, reload: boolean) => {
+      await sync();
+      const kept = clients[by].unsentUpdate();
+      assert.ok(kept);
+      if (reload) {
+        clients[by].destroy();
+        clients[by] = create();
+      }
+      links[by] = await connect(by);
+      await sync();
+      if (reload) assert.ok(clients[by].adopt(kept));
+    };
+
+    let offline = false;
+    for (let i = 0; i < (replay?.length ?? opening.length + 14); i++) {
+      const step = replay ? replay[i]! : opening[i] ?? next(draft, parked, i);
       trace.push(step);
+      if (typeof step === "string") {
+        const [alice, bob] = clients;
+        switch (step) {
+          case "Bob adds a sentence":
+            editRow(bob, draft[1]!.id, text => text + ". Bob was here.");
+            draft[1]!.text += ". Bob was here.";
+            break;
+          case "Alice undoes split":
+            assert.ok(parked.length && alice.undoManager.canUndo(), "invalid split Undo");
+            // Removing the peer's stashed row is unsafe. It must survive.
+            alice.undo();
+            break;
+          case "Alice goes offline and appends LIGHT-75":
+            links[0]!.drop();
+            offline = true;
+            editRow(alice, draft[0]!.id, text => text + ". LIGHT-75.");
+            checkWords(documentOf(alice), [{ id: draft[0]!.id, text: initial[0] + ". LIGHT-75." }, ...draft.slice(1)], step);
+            continue;
+          case "Alice reconnects":
+          case "Alice reloads and reconnects":
+            assert.ok(offline && draft.length === 4, "invalid offline split");
+            await reconnect(0, step === "Alice reloads and reconnects");
+            offline = false;
+            draft[1]!.text += ". LIGHT-75.";
+            break;
+          case "Bob appends BELL-76":
+            editRow(bob, draft[0]!.id, text => text + ". BELL-76.");
+            draft[0]!.text += ". BELL-76.";
+            break;
+          case "Alice undoes join": {
+            assert.ok(draft.length === 2 && alice.undoManager.canUndo(), "invalid join Undo");
+            const appended = trace.includes("Bob appends BELL-76");
+            alice.undo();
+            draft = startingWords();
+            if (appended) draft[1]!.text += ". BELL-76.";
+            break;
+          }
+        }
+        await sync();
+        const status = await running.collaboration.flush(projectId);
+        await sync();
+        if (status?.materialization === "current") {
+          const head = await running.documents.getDocument(projectId, owner);
+          assert.deepEqual(content(head.document), content(documentOf(alice)), "saved script differs");
+        } else if (!replay) console.error(step, status?.diagnostics);
+        verify(step);
+        assert.equal(status?.materialization, "current", JSON.stringify(status?.diagnostics));
+        continue;
+      }
       const { kind, by, row, at, id } = step;
       const other = by === 0 ? 1 : 0;
       const client = clients[by], peer = clients[other];
@@ -220,8 +342,9 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
         }
         case "join": {
           const source = Math.max(row, 1);
-          structural(client, { kind: "join_rows", rowId: blocks[source]!.id, direction: "previous", words: null });
-          draft[source - 1]!.text += "\n" + draft.splice(source, 1)[0]!.text;
+          if (structural(client, { kind: "join_rows", rowId: blocks[source]!.id, direction: "previous", words: null })) {
+            draft[source - 1]!.text += "\n" + draft.splice(source, 1)[0]!.text;
+          }
           break;
         }
         case "move": {
@@ -283,18 +406,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
           replace(peer, target, front ? 0 : blocks[target]!.tokens.length, word(other));
           const theirs = draft[target]!;
           theirs.text = front ? word(other) + " " + theirs.text : theirs.text + " " + word(other);
-          if (away) {
-            await sync();
-            const kept = client.unsentUpdate();
-            assert.ok(kept);
-            if (kind === "reload") {
-              client.destroy();
-              clients[by] = create();
-            }
-            links[by] = await connect(by);
-            await sync();
-            if (kind === "reload") assert.ok(clients[by].adopt(kept));
-          }
+          if (away) await reconnect(by, kind === "reload");
           if (capture) {
             await sync();
             const frame = capture.mock.calls.find(([bytes]) => decodeMessage(bytes)?.type === "clientUpdate");
@@ -319,7 +431,8 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
         }
       }
       await sync();
-      verify(kind);
+      if (offline) checkWords(documentOf(client), draft, kind, parked);
+      else verify(kind);
     }
 
     const head = await saved();
@@ -371,24 +484,43 @@ function signature(error: unknown) {
 // VERA_EDIT_SEED=100 VERA_EDIT_RUNS=100 npm test -- test/random-editing.test.ts
 const first = Number(process.env.VERA_EDIT_SEED ?? 1);
 const runs = Number(process.env.VERA_EDIT_RUNS ?? (process.env.VERA_EDIT_SEED ? 1 : 5));
+async function runSeed(seed: number) {
+  const trace: Step[] = [];
+  try {
+    await session(seed, trace);
+  } catch (error) {
+    console.error(`VERA_EDIT_SEED=${seed} ${JSON.stringify(trace)}`, error);
+    const steps = await shortest(trace, async candidate => {
+      try { await session(seed, [], candidate); }
+      catch (other) { return signature(other) === signature(error); }
+      return false;
+    });
+    throw new Error(`VERA_EDIT_SEED=${seed} shortest steps=${JSON.stringify(steps)}`, { cause: error });
+  }
+  return trace;
+}
+
+// The manual sweep starts each known #2501 sequence independently, so a
+// failed opening cannot prevent the other starts or the random run.
+if (process.env.VERA_EDIT_RUNS) {
+  it.each([...openings.keys()])("#2501 starting seed %i", async seed => {
+    await runSeed(seed);
+  }, 55_000);
+}
+
+it("keeps both sides of a refused join at a Stash return point", async () => {
+  await runSeed(42);
+}, 15_000);
+
 it("preserves both writers' words through seeded live editing", async () => {
   assert.ok(Number.isSafeInteger(first) && first > 0 && first + runs <= 2 ** 32);
   assert.ok(Number.isSafeInteger(runs) && runs > 0);
   const counts = new Map<string, number>();
   for (let seed = first; seed < first + runs; seed++) {
-    const trace: Step[] = [];
-    try {
-      await session(seed, trace);
-    } catch (error) {
-      console.error(`VERA_EDIT_SEED=${seed} ${JSON.stringify(trace)}`, error);
-      const steps = await shortest(trace, async candidate => {
-        try { await session(seed, [], candidate); }
-        catch (other) { return signature(other) === signature(error); }
-        return false;
-      });
-      throw new Error(`VERA_EDIT_SEED=${seed} shortest steps=${JSON.stringify(steps)}`, { cause: error });
+    for (const step of await runSeed(seed)) {
+      const kind = typeof step === "string" ? step : step.kind;
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
     }
-    for (const { kind } of trace) counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
   console.log(`Seeds ${first}..${first + runs - 1}`, Object.fromEntries(counts));
 }, process.env.VERA_EDIT_RUNS || process.env.VERA_EDIT_SEED ? 2_000_000_000 : 55_000);
