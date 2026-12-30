@@ -11,6 +11,7 @@
 import { footageCatalogCards } from "./z41-library-data.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
+import { quoteBoxRequest } from "./z33-quote-box-action.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveLibraryPlacement, preparedLibraryUse, resolvePickerTarget, resolveStillCard, resolveMoveRow, captureNarratedCard, captureReplacement } from "./z53-card-drag-model.js";
 import { documentStashSnapshot, captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
@@ -2749,6 +2750,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
+      const quoteBoxAction = command?.kind === "quote_box_action";
+      const quoteBox = quoteBoxAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
       let typeChange = null, confirmReplacement;
@@ -2819,6 +2822,27 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: true, focus, undoToken: undoEpoch };
         }
         if (command?.kind === "rename_visual_placement") return refuse("Reopen Rename on the current placement.");
+        if (quoteBoxAction) {
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before editing this quote box.");
+          if (live && latest() !== document) throw scriptMoved;
+          const before = document, stale = "This quote box changed. Open it again.", failed = "This quote box could not be saved.";
+          const edit = quoteBox?.basis?.rowId === rowId ? quoteBoxRequest(before, quoteBox) : null;
+          if (!edit) return refuse(stale);
+          let next;
+          try {
+            next = await applyDocument("/authoring/research-quote-box-edit", { document: before,
+              expectedDocumentRevision: before.rowEditRevision ?? 0, ...edit });
+          } catch (error) {
+            // The route answers with a code, not a sentence, unless the script's own rules refused the edit.
+            return refuse(error.message === "quote_box_changed" ? stale : /\s/u.test(error.message) ? error.message : failed);
+          }
+          if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          if (next.id !== before.id || same(next, before)) return refuse(failed);
+          commit({ document: before, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
         if (tableIntent) {
           while (saving) await saving;
           if (failure || dirty || pending || trustedPending || placementPending || !read().writable)
