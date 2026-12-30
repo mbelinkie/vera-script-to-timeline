@@ -276,6 +276,8 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
     };
 
     let offline = false;
+    let splitRow: string | undefined;
+    const peerRows = new Set<string>();
     for (let i = 0; i < (replay?.length ?? opening.length + 14); i++) {
       const step = replay ? replay[i]! : opening[i] ?? next(draft, parked, i);
       trace.push(step);
@@ -283,14 +285,29 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
         const [alice, bob] = clients;
         switch (step) {
           case "Bob adds a sentence":
+            peerRows.add(rows(bob)[1]!.id);
             append(bob, 1, ". Bob was here.");
             draft[1]!.text += ". Bob was here.";
             break;
-          case "Alice undoes split":
-            assert.ok(parked.length && alice.undoManager.canUndo(), "invalid split Undo");
-            // Removing the peer's stashed row is unsafe. It must survive.
-            alice.undo();
+          case "Alice undoes split": {
+            assert.ok(splitRow && parked[0]?.id === splitRow && alice.undoManager.canUndo(), "invalid split Undo");
+            // Use the same guarded replay as /next/. Only the history adapter
+            // is headless: the action and Undo stack belong to the real client.
+            const writer = "../../project-service-host/browser/next/live-script.js";
+            const { replayWriterStep } = await import(writer);
+            const stack = alice.undoManager.undoStack;
+            const applied = replayWriterStep({
+              readDocument: () => documentOf(alice),
+              undo: () => alice.undoManager.undo(),
+              dropHistory: (direction: string, action: unknown) => {
+                assert.equal(direction, "undo");
+                assert.equal(stack.pop(), action);
+              },
+            }, "undo", stack.at(-1), { created: [splitRow] }, peerRows);
+            assert.equal(applied, false, "Undo must refuse to remove a stashed sentence");
+            assert.equal(alice.undoManager.canUndo(), false);
             break;
+          }
           case "Alice goes offline and appends LIGHT-75":
             links[0]!.drop();
             offline = true;
@@ -357,6 +374,7 @@ async function session(seed: number, trace: Step[], replay?: Step[]) {
         }
         case "split": {
           const newRowId = randomUUID();
+          if (by === 0) splitRow = newRowId;
           applyCommand(client, { kind: "split_row", rowId, newRowId, at: { beforeTokenId: blocks[row]!.tokens[at]!.id } });
           const parts = sentence.text.split(/(\s+)/u);
           draft.splice(row + 1, 0, { id: newRowId, text: parts.slice(at * 2).join("") });
@@ -526,6 +544,12 @@ if (process.env.VERA_EDIT_RUNS) {
     await runSeed(seed);
   }, 55_000);
 }
+
+it("refuses split Undo after Bob stashes the new row and saves both writers' next edits", async () => {
+  const steps = openings.get(250101)!;
+  await session(250101, [], steps.filter(step => step !== "Bob adds a sentence"));
+  await session(250101, [], steps);
+}, 15_000);
 
 it("keeps both sides of a refused join at a Stash return point", async () => {
   await runSeed(42);

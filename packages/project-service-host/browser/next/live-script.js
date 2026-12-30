@@ -84,6 +84,17 @@ function withoutText(document) {
     return shape;
   }) }], followsText);
 }
+/** Undo of Add/Split and Redo of deletion must not take someone else's row. */
+export function replayWriterStep(binding, direction, action, entry, peerRows) {
+  const removing = direction === "undo" ? entry?.created : entry?.removed;
+  const before = binding.readDocument();
+  const theirs = removing?.some(id => peerRows.has(id) && before.activeDraft.blocks.some(row => row.id === id));
+  if (!theirs && binding[direction]()) return true;
+  // A refused step must not block every earlier one behind it.
+  binding.dropHistory(direction, action);
+  return false;
+}
+
 /** The narration rows whose words differ, or null when anything else differs too. */
 export function changedTextRows(before, after) {
   if (before === after) return [];
@@ -1059,9 +1070,6 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         const refused = `${name} ${action.label} could not be applied because the affected edit changed.`;
         // Typing here while the host answered for the step before is newer, and was not asked for.
         if (binding.history(direction).at(-1) !== action || (!writable() && (count !== 1 || !lockedCommentStep(direction, action)))) { message = refused; break; }
-        // Undoing "Add row" or a split, or redoing a deletion, removes a row.
-        // Someone else's work in it is not this person's to remove.
-        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && rowOf(before, id));
         if (action.extras) {
           const result = await entry.replay(direction);
           if (!result.ok) {
@@ -1074,10 +1082,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         } else {
           applying = true;
           try {
-            if (theirs || !binding[direction]()) {
+            if (!replayWriterStep(binding, direction, action, entry, peerRows)) {
               message = refused;
-              // It stays refused. Kept, it would block every earlier step behind it.
-              binding.dropHistory(direction, action);
               break;
             }
           } finally { applying = false; }
