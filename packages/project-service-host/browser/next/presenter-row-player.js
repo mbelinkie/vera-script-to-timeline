@@ -119,7 +119,9 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       const { take } = config;
       for (const [symbol, action, delta, control] of group) {
         const next = range[field] + delta;
-        control.disabled = delta === outward ? !take.reads.includes(next) : range[field] === range[other];
+        const atLimit = delta === outward ? !take.reads.includes(next) : range[field] === range[other];
+        if (atLimit && document.activeElement === control) root.focus({ preventScroll: true });
+        control.disabled = atLimit;
         control.title = control.disabled && delta === outward ? nameOfTake(take.number) + " doesn’t read sentence " + next : action + " " + edge;
         control.textContent = symbol;
       }
@@ -176,7 +178,7 @@ export function createPresenterRowPlayer({ host, path, headers, row, number, res
       stage.style.setProperty("--takes-zoom", String(moment.zoom));
       const take = readingName(moment);
       const framing = frameName(moment.framing);
-      const saved = frameName(committedFraming.get(moment.sentence));
+      const saved = moment.rowId === row.rowId ? frameName(committedFraming.get(moment.sentence)) : "";
       const proposed = config.cut ? Boolean(command) : config.range && moment.sentence >= config.range.from && moment.sentence <= config.range.to;
       setText(caption, moment.waveform ? "Audio only" : proposed && framing && saved && framing !== saved
         ? "Plays " + framing + " · script has " + saved + " for " + moment.sentence

@@ -62,7 +62,7 @@ export default {
     panel.append(divider, content);
 
     let request, result, selected, openedAt, previousScroll, width = DEFAULT_WIDTH;
-    let rowLifetime, selection, player, cutRange, writing = false, refreshing = false;
+    let rowLifetime, selection, player, writing = false, refreshing = false;
     let rowInHand, passage, activeSentence, noteTimer, pendingNote, deferredRefresh, closing = false;
     let recordingsChanged = false, openCut, cutUndo, coverNotice;
     const addedCovers = new Set();
@@ -114,22 +114,21 @@ export default {
       view.CSS.highlights?.delete(HIGHLIGHT);
       view.CSS.highlights?.delete(PICKED_PICKUP);
       for (const undo of selectionSplits.splice(0).reverse()) undo();
-      cutRange = null;
       if (!range) return;
       const prose = node.querySelector("[data-prose]");
       const words = sentenceRange(prose, row, range.from, range.to, selectionSplits);
       if (!words) return;
-      cutRange = words;
       const highlightName = range.from === range.to && pickupAt(row.rowId, range.from) ? PICKED_PICKUP : HIGHLIGHT;
       const paint = new view.Highlight(words);
       paint.priority = 2;
       view.CSS.highlights?.set(highlightName, paint);
+      return words;
     }
-    function revealPassage() {
-      if (!cutRange) return;
+    function revealPassage(passage) {
+      if (!passage) return;
       const scroll = scroller(), floating = body().querySelector(".takes-player");
       if (!floating) return;
-      const words = cutRange.getBoundingClientRect();
+      const words = passage.getBoundingClientRect();
       const top = scroll.getBoundingClientRect().top + 12;
       const bottom = floating.getBoundingClientRect().top - 12;
       if (words.top < top) scroll.scrollTop += words.top - top;
@@ -345,15 +344,14 @@ export default {
           if (!response.ok) return;
           const answer = await response.json();
           if (!matches(basis, answer.script) || !stillCurrent() || signal.aborted || lifetime.signal.aborted) return;
-          if (answer.takes && result && answer.takes.catalogueRevision !== result.catalogueRevision) {
-            const fresh = answer.takes.edit.rows.find(item => item.rowId === row.rowId);
-            if (fresh) {
-              result = answer.takes;
-              const entry = rowViews.get(row.rowId);
-              entry.row = fresh;
-              paintReview();
-              renderGrid(rowWhileEditing(fresh, rowInHand));
+          if (answer.takes && result && !controlledNote() && answer.takes.catalogueRevision !== result.catalogueRevision) {
+            result = answer.takes;
+            for (const fresh of result.edit.rows) {
+              const entry = rowViews.get(fresh.rowId);
+              if (entry) entry.row = fresh;
             }
+            paintReview();
+            renderGrid(rowWhileEditing(rowViews.get(row.rowId).row, rowInHand));
           }
           return answer;
         } catch { /* The menu explains when the cuts couldn't be checked. */ }
@@ -365,10 +363,7 @@ export default {
       let playRow, lastSentence, lastTake, ring, head, dockLifetime, previewButton;
       const playLabel = "Play row " + number;
       function position(moment, fraction, range, take) {
-        if (!moment && range) {
-          selection?.audition({ ...range, takeId: take.takeId });
-          revealPassage();
-        }
+        if (!moment && range) revealPassage(selection?.audition({ ...range, takeId: take.takeId }));
         if (moment?.sentence !== lastSentence || moment?.takeId !== lastTake || !moment) {
           ring?.removeAttribute("data-takes-playing");
           head?.style.removeProperty("--takes-playhead");
@@ -376,10 +371,7 @@ export default {
           lastSentence = moment?.sentence;
           lastTake = moment?.takeId;
           if (moment) activeSentence = { sentence: lastSentence, takeId: lastTake };
-          if (moment && !range) {
-            highlight(node, row, { from: lastSentence, to: lastSentence });
-            revealPassage();
-          }
+          if (moment && !range) revealPassage(highlight(node, row, { from: lastSentence, to: lastSentence }));
           if (moment && lastTake) {
             ring = [...content.querySelectorAll("td[data-takes-take]")].find(cell =>
               cell.dataset.takesTake === lastTake && Number(cell.dataset.takesSentence) === lastSentence);
@@ -419,7 +411,7 @@ export default {
               resetPreviewButton();
               position(null);
               selection?.audition(null);
-              highlightCut();
+              if (openCut) highlightCut();
               playRow.removeAttribute("data-stopping");
               playRow.textContent = "▶ " + playLabel;
               playRow.setAttribute("aria-label", playLabel);
@@ -429,7 +421,7 @@ export default {
             },
           });
         }
-        if (!change.range) { selection?.audition(null); highlight(); }
+        if (!change.range) selection?.audition(null);
         playRow.toggleAttribute("data-stopping", change.kind === "current");
         playRow.textContent = change.kind === "current" ? "■ Stop" : "▶ " + playLabel;
         playRow.setAttribute("aria-label", change.kind === "current" ? "Stop row " + number : playLabel);
@@ -531,8 +523,9 @@ export default {
           signal, play, cutLabel, cutToken: openCut?.tokenId, openCut: focusCut,
           pickupAt: sentence => pickupAt(row.rowId, sentence),
           pickupControls: controlsFor,
-          highlight(range) {
-            highlight(node, row, range);
+          highlight(range, trying) {
+            const words = highlight(node, row, range);
+            if (trying) return words;
             dock?.remove();
             if (range && openCut && !restoring) {
               openCut = null;
@@ -557,7 +550,7 @@ export default {
             });
             if (dock) content.append(dock);
           },
-          options: async (scope, pending = signal) => (await answers(scope, pending))?.options,
+          options: async (scope, pending = signal) => (await answers(scope, AbortSignal.any([pending, signal])))?.options,
           save,
         });
         selection = grid.selection;

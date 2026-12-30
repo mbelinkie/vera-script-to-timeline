@@ -1,27 +1,15 @@
 import { applyPresenterChoicesV2, type PresenterChoicesCommandV2 } from "@vera/contracts/presenter-choices";
-import { applyVisualSequenceEditV2 } from "@vera/contracts/authoring-v2";
 import { presenterEditWithSource, type PresenterCut, type PresenterTakes } from "@vera/contracts/presenter-edit";
 import { presenterWords } from "@vera/contracts/presenter-sentences";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 
 /** Cut the server's continuous plays at picture and sentence boundaries for the row player. */
 export function presenterPlayback(saved: ScriptDocumentV2, takes: PresenterTakes, rowId: string, command?: PresenterChoicesCommandV2,
-  auditionWide = false, cut?: PresenterCut) {
-  let document = command ? structuredClone(saved) : saved;
+  cut?: PresenterCut) {
+  const document = command ? structuredClone(saved) : saved;
   if (command && applyPresenterChoicesV2(document, command, new Set())) return null;
   const row = document.activeDraft.blocks.find(block => block.id === rowId);
   if (row?.type !== "narration") return null;
-  if (auditionWide && command && row.primaryVisualSequence) {
-    const readings = command.changes.filter(change => change.kind === "use_reading");
-    const first = readings[0], last = readings.at(-1);
-    // An alternate is heard with its full picture. Only the audition copy gets this framing.
-    if (first && last) {
-      document = applyVisualSequenceEditV2(document, row.primaryVisualSequence.version, {
-        kind: "set_on_camera_framing_range", blockId: rowId, framing: "wide",
-        startTokenId: first.words.startTokenId, endTokenId: last.words.endTokenId,
-      }).document;
-    }
-  }
   const rowIds = cut?.betweenRows ? [cut.after.rowId, rowId] : [rowId];
   const { edit, sourceFor } = presenterEditWithSource(document, takes, (_recording, _analysis, reading) => reading, { rowIds });
   if (!edit.rows.some(row => row.rowId === rowId)) return null;

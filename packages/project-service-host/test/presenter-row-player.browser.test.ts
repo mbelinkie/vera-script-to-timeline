@@ -235,20 +235,30 @@ it("plays the saved row and auditions an alternate in step, with steppers, Cance
     expect(await exact(p, "Play row 1").evaluate(node => node === document.activeElement)).toBe(true);
 
     await take(p, 2, 2).click();
+    const selectionHighlight = () => p.evaluate(() => {
+      const passage = CSS.highlights.get("presenter-takes-selection")?.values().next().value;
+      return passage instanceof Range ? passage.toString().trim() : null;
+    });
+    const selectedText = await selectionHighlight();
+    expect(selectedText).toBeTruthy();
     await exact(p, "Play in row").click();
-    await expect.poll(() => dialog.locator(".takes-player-warning").textContent()).toContain("Jump cut after sentence 1");
-    await dialog.getByText("Plays Wide · script has Tight for 2", { exact: true }).waitFor();
+    await expect.poll(() => dialog.locator(".takes-player-warning").textContent()).toBe("✓ No jump cuts");
+    await dialog.getByText("Take 2 · Tight", { exact: true }).waitFor();
     expect(await exact(p, "Extend Start").isDisabled()).toBe(true);
-    await exact(p, "Extend End").click();
+    await exact(p, "Extend End").press("Enter");
     await expect.poll(() => dialog.locator("header strong").textContent()).toContain("sentences 2–3");
     await expect.poll(() => exact(p, "Shrink End").isEnabled()).toBe(true);
     expect(await exact(p, "Extend End").isDisabled()).toBe(true);
+    expect(await dialog.evaluate(node => node.contains(document.activeElement))).toBe(true);
     await expect.poll(() => dialog.locator(".takes-player-time").textContent()).toMatch(/^0:02 /u);
     await expect.poll(() => dialog.locator(".takes-player-now").textContent()).toContain("Sentence 3 of");
     await exact(p, "Shrink Start").click();
     await expect.poll(() => dialog.locator(".takes-player-time").textContent()).toMatch(/^0:01 /u);
     await expect.poll(() => dialog.locator(".takes-player-now").textContent()).toContain("Sentence 2 of");
     await exact(p, "Cancel").click();
+    expect(await take(p, 2, 2).getAttribute("aria-pressed")).toBe("true");
+    expect(await take(p, 2, 3).getAttribute("aria-pressed")).toBe("false");
+    expect(await selectionHighlight()).toBe(selectedText);
     await take(p, 2, 2).click();
     await take(p, 2, 3).click({ modifiers: ["Shift"] });
     await checkRunningCuts(p);

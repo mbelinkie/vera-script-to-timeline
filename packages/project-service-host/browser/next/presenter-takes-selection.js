@@ -31,7 +31,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
   menu.hidden = true;
   panel.append(menu);
 
-  let selected, pointer, pending, trying = false;
+  let selected, auditioned, pointer, pending;
   let selectedLine;
   const numberOf = cell => Number(cell.dataset.takesSentence);
   const cellAt = (takeId, sentence) => cells.find(cell => cell.dataset.takesTake === takeId && numberOf(cell) === sentence);
@@ -53,15 +53,16 @@ export function wireTakesSelection(panel, scroll, row, actions) {
   scroll.addEventListener("scroll", placeMenu);
 
   function paint() {
-    const from = selected && Math.min(selected.start, selected.edge);
-    const to = selected && Math.max(selected.start, selected.edge);
+    const shown = auditioned ?? selected;
+    const from = shown && Math.min(shown.start, shown.edge);
+    const to = shown && Math.max(shown.start, shown.edge);
     selectedLine?.removeAttribute("data-takes-line-picked");
-    selectedLine = activeBox()?.closest("tr");
+    selectedLine = shown && boxAt(shown.takeId, shown.edge)?.closest("tr");
     selectedLine?.setAttribute("data-takes-line-picked", "");
     for (const cell of wash) {
       const start = numberOf(cell), end = start + cell.colSpan - 1;
       const first = Math.max(start, from), last = Math.min(end, to);
-      if (selected && first <= last) {
+      if (shown && first <= last) {
         cell.style.setProperty("--takes-wash-from", (first - start) / cell.colSpan * 100 + "%");
         cell.style.setProperty("--takes-wash-to", (last - start + 1) / cell.colSpan * 100 + "%");
       } else {
@@ -70,18 +71,17 @@ export function wireTakesSelection(panel, scroll, row, actions) {
       }
       const button = cell.querySelector("button.takes-box");
       if (!button) continue;
-      const picked = Boolean(selected && cell.dataset.takesTake === selected.takeId && first <= last);
+      const picked = Boolean(shown && cell.dataset.takesTake === shown.takeId && first <= last);
       button.setAttribute("aria-pressed", String(picked));
       cell.toggleAttribute("data-takes-picked", picked);
-      cell.toggleAttribute("data-takes-trying", picked && trying);
+      cell.toggleAttribute("data-takes-trying", picked && Boolean(auditioned));
       cell.toggleAttribute("data-takes-first", picked && start === from);
       cell.toggleAttribute("data-takes-last", picked && start === to);
     }
-    actions.highlight(selected ? { from, to, takeId: selected.takeId } : null);
+    return actions.highlight(shown ? { from, to, takeId: shown.takeId } : null, Boolean(auditioned));
   }
 
   function select(cell, extend) {
-    trying = false;
     const takeId = cell.dataset.takesTake, target = numberOf(cell);
     if (extend && selected) {
       if (takeId !== selected.takeId) return false;
@@ -94,6 +94,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
       if (!boxAt(takeId, target)) return false;
       selected = { takeId, start: target, edge: target };
     }
+    auditioned = null;
     pending?.abort();
     menu.hidden = true;
     paint();
@@ -155,7 +156,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
       preview.type = "button";
       preview.setAttribute("aria-label", "Play in row");
       preview.addEventListener("click", () => actions.play({ kind: "reading", range: { from, to }, take, source: activeBox() }));
-      menu.append(preview);
+      menu.insertBefore(preview, pickup || null);
     }
     if (!menu.childElementCount) menu.append(add("div", "takes-choice-note", "This reading is unavailable."));
     placeMenu();
@@ -222,6 +223,7 @@ export function wireTakesSelection(panel, scroll, row, actions) {
   function selectSentence(sentence, takeId, focus) {
     pending?.abort();
     menu.hidden = true;
+    auditioned = null;
     selected = { takeId: boxAt(takeId, sentence) ? takeId : null, start: sentence, edge: sentence };
     paint();
     if (selected.takeId) {
@@ -236,17 +238,18 @@ export function wireTakesSelection(panel, scroll, row, actions) {
     dispose: () => pending?.abort(),
     selectSentence,
     snapshot: () => selected && { ...selected, menuOpen: !menu.hidden },
+    audition(range) {
+      if (range) {
+        pending?.abort();
+        menu.hidden = true;
+      }
+      auditioned = range ? { takeId: range.takeId, start: range.from, edge: range.to } : null;
+      return paint();
+    },
     restore(snapshot, focus) {
       selected = snapshot;
       paint();
       if (snapshot.menuOpen) void showMenu(focus);
-    },
-    audition(range) {
-      pending?.abort();
-      menu.hidden = true;
-      trying = Boolean(range);
-      selected = range ? { takeId: range.takeId, start: range.from, edge: range.to } : null;
-      paint();
     },
   };
 }

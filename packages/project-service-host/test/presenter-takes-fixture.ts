@@ -28,8 +28,8 @@ function wordsOf<T>([first, ...rest]: T[]): [T, ...T[]] {
   return [first, ...rest];
 }
 
-export async function takesFixture(crowded = false, { choices, imports, review, audioAlternate }: {
-  choices?: boolean; imports?: PresenterImportConfig; review?: boolean; audioAlternate?: boolean;
+export async function takesFixture(crowded = false, { choices, imports, audioAlternate, review }: {
+  choices?: boolean; imports?: PresenterImportConfig; audioAlternate?: boolean; review?: boolean;
 } = {}) {
   const { script: seed, submissions } = structuredClone(sample);
   if (choices) {

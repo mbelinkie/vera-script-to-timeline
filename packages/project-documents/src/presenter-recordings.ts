@@ -589,7 +589,7 @@ export class PresenterRecordingsService {
     const option = scope.takeId ? options.use : options.suggested;
     const command = option && "command" in option ? option.command : undefined;
     const playback = command || options.auditionCurrent
-      ? presenterPlayback(document, snapshot, scope.rowId, command, Boolean(scope.takeId) && settings.allowJumpCuts)
+      ? presenterPlayback(document, snapshot, scope.rowId, command)
       : null;
     return { script, options, playback, recordings: this.playbackRecordings(snapshot),
       ...(scope.takeId === undefined && { takes: this.takesView(projectId, snapshot) }) };
@@ -608,7 +608,7 @@ export class PresenterRecordingsService {
     const command = repair === "reading" ? repairs.reading?.command : repair === "release" ? repairs.release :
       repairs.framing.find(offer => offer.side === repair)?.command;
     if (repair !== "current" && !command) return { script };
-    return { script, command, playback: presenterPlayback(document, snapshot, rowId, command, false, cut),
+    return { script, command, playback: presenterPlayback(document, snapshot, rowId, command, cut),
       recordings: this.playbackRecordings(snapshot) };
   }
 
