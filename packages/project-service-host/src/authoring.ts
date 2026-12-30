@@ -1,3 +1,4 @@
+import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
@@ -553,7 +554,7 @@ function researchStashRequest(value: unknown) {
 }
 
 const VISUAL_KINDS = new Set([
-  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual",
+  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual", "replace_research_clip",
   "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_visual"]);
@@ -630,6 +631,16 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "delete_visual":
       if (!exact(value, ["kind", "blockId", "slotId"])) return null;
       break;
+    case "replace_research_clip": {
+      const keys = ["kind", "blockId", "slotId", "payloadId", "visualType"];
+      if (![value.blockId, value.slotId, value.payloadId].every(uuid)) return null;
+      if (value.visualType === "on_camera") {
+        if (!exact(value, keys)) return null;
+      } else if (!exact(value, [...keys, "newSlotId", "newPayloadId"]) ||
+          !uuid(value.newSlotId) || !uuid(value.newPayloadId) ||
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"].includes(String(value.visualType))) return null;
+      break;
+    }
     case "change_visual_type": {
       if (!exact(value, ["kind", "blockId", "slotId", "to"]) || !record(value.to)) return null;
       const to = value.to;
@@ -1295,9 +1306,10 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
+    const resolveCheckRoute = isResolveCheckBrowserRoute(path, request.method);
     const presenterTakes = isPresenterTakesRead(path, request.method) && request.body === null;
     const presenterImport = isPresenterImportRoute(path, request.method);
-    const allowed = presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = resolveCheckRoute || presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || presenterMedia || presenterImport || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1326,6 +1338,11 @@ export function createAuthoringHandler(
     if (!trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
+    }
+    if (resolveCheckRoute) {
+      if (request.body !== null) return Response.json({ error: "invalid_request" }, { status: 400 });
+      return await projects(new Request(origin + "/v1" + path, { method: "POST",
+        headers: { authorization }, signal: request.signal }));
     }
     if (localFileRoute) return await localFiles(request, path);
     if (restoreRoute && !trustedAccountBrowser) {

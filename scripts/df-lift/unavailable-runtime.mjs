@@ -53,6 +53,7 @@ export function collectUnavailable(root = document) {
       case "settings.catalog.paid-translation.no-client": return catalog("svc-mt", "select");
       case "settings.catalog.monthly-limit.no-client": return catalog("monthly-limit", "input", "radio");
       case "settings.catalog.no-limit.no-client": return catalog("no-limit", "input", "radio");
+      case "settings.catalog.source-captions.no-client": return catalog("source-captions", "input", "checkbox");
       case "settings.catalog.description.no-client": return catalog("description", "textarea");
       case "settings.catalog.join-policy.no-client": return catalog("join-policy", "input", "checkbox");
       case "settings.catalog.keywords.no-client": return ["input", "button"].includes(el.tagName.toLowerCase()) ?

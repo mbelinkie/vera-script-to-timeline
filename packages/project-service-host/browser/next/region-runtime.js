@@ -206,6 +206,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   // Each mount owns its cleanup stack. On a script-only redraw the header
   // keeps its live DOM, listeners and resize subscription; other owners do not.
   const disposals = new Map();
+  const unsavedChanges = new Set();
   // #1979: what a script redraw must not take away. An owner that stays registers
   // how it follows the new script; one that is replaced leaves its view for its successor.
   const redraws = new Map(), carries = new Map();
@@ -240,6 +241,10 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       if (typeof dispose !== "function") throw new Error("Expected region cleanup");
       if (!owner) throw new Error("Cleanup must be registered during region mount");
       disposals.get(owner).push(dispose);
+    },
+    trackUnsavedChanges(isDirty) {
+      ctx.defer(() => unsavedChanges.delete(isDirty));
+      unsavedChanges.add(isDirty);
     },
     /** For an owner kept mounted by a script redraw: runs in its place in the mount order. */
     onScriptRedraw(update) {
@@ -361,6 +366,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     if (errors.length) throw new AggregateError(errors, "Region release failed");
   }
   return {
+    hasUnsavedChanges: () => [...unsavedChanges].some(isDirty => isDirty()),
     prepare() {
       allStyles = orderedStyles(regions);
       for (const region of regions) region.prepare?.(ctx);

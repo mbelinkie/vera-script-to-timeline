@@ -98,6 +98,7 @@ function entries(thread, history, actorId) {
 const explanations = {
   "Words edited": "The selected words were edited, so the discussion isn’t attached to anything.",
   "Visual removed": "The visual is no longer in its row.",
+  "Shot replaced": "The shot this discussion was attached to was replaced.",
   "Visual no longer attached": "The discussion is no longer attached to this visual.",
   "Rows moved apart": "These rows are no longer next to each other.",
   "Gap no longer attached": "The discussion is no longer attached to this gap.",
@@ -105,7 +106,7 @@ const explanations = {
   "Row in Stash": "Its row was stashed.",
   "Row deleted": "Its row was deleted.",
 };
-const locationKeys = {"Words edited": "edited", "Visual removed": "removed", "Rows moved apart": "moved",
+const locationKeys = {"Words edited": "edited", "Visual removed": "removed", "Shot replaced": "replaced", "Rows moved apart": "moved",
   "Row in Stash": "stash", "Row deleted": "deleted"};
 
 const activeText = ({thread, attached}) => attached && !thread.resolved && thread.attachment.anchor.kind === "text";
