@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { editIntroOutroV2 } from "@vera/contracts/authoring-v2-intro-outro";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -81,6 +82,31 @@ describe("shared document mapping", () => {
     edit(theirs, (next) => { (next.introOutro![0] as { version: unknown }).version = { ...version, name: "Renamed" }; });
     merge(mine, theirs);
     expect(draft(mine).introOutro).toMatchObject([{ version: { name: "Renamed" }, placement: { size: 120 } }]);
+    expect(sameJson(draft(theirs), draft(mine))).toBe(true);
+    expect(validateScriptDocumentV2(draft(mine)).diagnostics).toEqual([]);
+  });
+
+  it.each([false, true])("keeps one Intro and one Swish when two people add it at once (another transition saved: %s) (#2558)", (another) => {
+    const document = scriptFor(randomUUID(), ["", "Welcome back.", "And on.", "The end."]);
+    // The fixture's first block is a section heading.
+    const rows = document.activeDraft.blocks.filter(block => block.type === "narration");
+    const slot = rows[0]!.primaryVisualSequence!.slots[0]!;
+    if (slot.kind === "content") slot.payload = { kind: "on_camera", presenterChoiceId: null };
+    if (another) document.rowTransitions = [{ id: randomUUID(), fromRowId: rows[2]!.id, toRowId: rows[3]!.id, effect: "Cross Dissolve",
+      settings: { durationFrames: 24, alignment: "center" }, state: "active" }];
+    const add = (next: ScriptDocumentV2) => {
+      const added = editIntroOutroV2(next, { kind: "edit_intro_outro", edit: { action: "add_intro", rowId: rows[0]!.id,
+        version: { id: "made-up-show-1", name: "Made-up Show" } } });
+      if (!added.ok) throw new Error(added.message);
+      Object.assign(next, added.document);
+    };
+    const mine = shared(document), theirs = copy(mine);
+    edit(mine, add);
+    edit(theirs, add);
+    merge(mine, theirs);
+    expect(draft(mine).introOutro).toHaveLength(1);
+    expect(draft(mine).rowTransitions?.filter(({ effect }) => effect === "Swish")).toHaveLength(1);
+    expect(draft(mine).rowTransitions).toHaveLength(another ? 2 : 1);
     expect(sameJson(draft(theirs), draft(mine))).toBe(true);
     expect(validateScriptDocumentV2(draft(mine)).diagnostics).toEqual([]);
   });

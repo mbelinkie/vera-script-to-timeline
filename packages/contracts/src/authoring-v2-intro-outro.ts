@@ -15,7 +15,7 @@ export const INTRO_PLACEMENT_DEFAULT_V2: Placement = { size: 100, x: 0, y: 0, ro
 export type IntroOutroCommandV2 = {
   kind: "edit_intro_outro";
   edit:
-    | { action: "add_intro"; rowId: string; version: IntroV2["version"]; swishId: string }
+    | { action: "add_intro"; rowId: string; version: IntroV2["version"] }
     | { action: "add_outro"; rowId: string; version: OutroV2["version"]; startTokenId: string }
     | { action: "set_picture"; picture: NonNullable<IntroV2["picture"]> }
     | { action: "place_picture"; placement: Placement }
@@ -23,9 +23,9 @@ export type IntroOutroCommandV2 = {
     | { action: "remove"; item: Item["kind"] };
 };
 
-/** Two people adding one at the same moment make the same record, not a second one. */
-function itemId(document: ScriptDocumentV2, kind: Item["kind"]): string {
-  const hex = createHash("sha256").update(`intro-outro:${document.id}:${kind}`).digest("hex");
+/** Two people adding one at the same moment make the same record, and the same Swish, not a second one. */
+function itemId(document: ScriptDocumentV2, name: string): string {
+  const hex = createHash("sha256").update(`intro-outro:${document.id}:${name}`).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
@@ -112,7 +112,7 @@ export function editIntroOutroV2(document: ScriptDocumentV2, command: IntroOutro
       const wall = next?.type === "visual_only" && next.payload.pictureKind === "wall_of_text";
       if (next && !wall && rowTransitionDividerV2(working.activeDraft.blocks, row.id, next.id) &&
           !rowTransitionConflictsV2(working.rowTransitions ?? [], row.id, next.id)) {
-        (working.rowTransitions ??= []).push({ id: edit.swishId, fromRowId: row.id, toRowId: next.id, effect: "Swish",
+        (working.rowTransitions ??= []).push({ id: itemId(document, `swish:${row.id}:${next.id}`), fromRowId: row.id, toRowId: next.id, effect: "Swish",
           settings: { durationFrames: 16, alignment: "center" }, state: "active" });
       }
     }
@@ -150,7 +150,7 @@ export function validIntroOutroCommandV2(value: unknown): value is IntroOutroCom
   if (!record(value) || value.kind !== "edit_intro_outro" || !exact(value, ["kind", "edit"]) || !record(value.edit)) return false;
   const { edit } = value;
   switch (edit.action) {
-    case "add_intro": return exact(edit, ["action", "rowId", "version", "swishId"]) && uuid(edit.rowId) && uuid(edit.swishId) && version(edit.version);
+    case "add_intro": return exact(edit, ["action", "rowId", "version"]) && uuid(edit.rowId) && version(edit.version);
     case "add_outro": return exact(edit, ["action", "rowId", "version", "startTokenId"]) && uuid(edit.rowId) && uuid(edit.startTokenId) && version(edit.version);
     case "set_picture": return exact(edit, ["action", "picture"]) && record(edit.picture);
     case "place_picture": {

@@ -386,7 +386,7 @@ export function mountIntroOutro(ctx, data, editable, kept) {
     },
     async add(kind, rowId) {
       const { id, name } = data.current(), version = { id, name };
-      const edit = kind === "intro" ? { action: "add_intro", rowId, version, swishId: view.crypto.randomUUID() }
+      const edit = kind === "intro" ? { action: "add_intro", rowId, version }
         : { action: "add_outro", rowId, version, startTokenId: defaultOutroStart(live(), data.current(), rowId, pace()) };
       return await send(rowId, edit, "Add " + (kind === "intro" ? "Intro" : "Outro"),
         { selector: "#z20-script " + (kind === "intro" ? cardSelector(kind) : "#z23-bed-outro-s") });

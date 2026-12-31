@@ -16,7 +16,7 @@ function edit(document: ScriptDocumentV2, change: IntroOutroCommandV2["edit"]) {
 }
 const refusal = (document: ScriptDocumentV2, change: IntroOutroCommandV2["edit"]) =>
   applyRowEditV2(document, document.rowEditRevision ?? 0, { kind: "edit_intro_outro", edit: change }).diagnostics[0]?.code;
-const addIntro = (document: ScriptDocumentV2, rowId = titles) => edit(document, { action: "add_intro", rowId, version, swishId: id(900) });
+const addIntro = (document: ScriptDocumentV2, rowId = titles) => edit(document, { action: "add_intro", rowId, version });
 const words = (document: ScriptDocumentV2) => document.activeDraft.blocks.flatMap(row => row.type === "narration" ? row.tokens : []);
 const word = (document: ScriptDocumentV2, value: string) => words(document).find(token => token.value.startsWith(value))!.id;
 const addOutro = (document: ScriptDocumentV2, value = "Four") => edit(document, { action: "add_outro", rowId: ending, version, startTokenId: word(document, value) });
@@ -29,11 +29,11 @@ describe("the show's Intro and Outro in a script (#2558)", () => {
     expect(both.introOutro).toMatchObject([
       { kind: "intro", rowId: titles, version, placement: { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 } },
       { kind: "outro", rowId: ending, version, musicStart: { quotedWord: "Four", wordsBefore: 3 } }]);
-    expect(both.rowTransitions).toEqual([{ id: id(900), fromRowId: titles, toRowId: rows()[2]!.id, effect: "Swish",
+    expect(both.rowTransitions).toEqual([{ id: expect.any(String) as string, fromRowId: titles, toRowId: rows()[2]!.id, effect: "Swish",
       state: "active", settings: { durationFrames: 16, alignment: "center" } }]);
     expect(validateScriptDocumentV2(both).valid).toBe(true);
-    expect(refusal(both, { action: "add_intro", rowId: titles, version, swishId: id(901) })).toBe("INTRO_OUTRO_ALREADY_ADDED");
-    expect(refusal(plain, { action: "add_intro", rowId: rows()[0]!.id, version, swishId: id(901) })).toBe("INTRO_OUTRO_ROW_INVALID");
+    expect(refusal(both, { action: "add_intro", rowId: titles, version })).toBe("INTRO_OUTRO_ALREADY_ADDED");
+    expect(refusal(plain, { action: "add_intro", rowId: rows()[0]!.id, version })).toBe("INTRO_OUTRO_ROW_INVALID");
     expect(refusal(plain, { action: "add_outro", rowId: ending, version, startTokenId: word(plain, "The") })).toBe("OUTRO_START_INVALID");
     const none = edit(edit(both, { action: "remove", item: "intro" }), { action: "remove", item: "outro" });
     expect(JSON.parse(serializeAuthoringDocumentV2({ ...none, rowEditRevision: 0 }))).toEqual({ ...JSON.parse(before) as object, rowEditRevision: 0 });
@@ -41,8 +41,9 @@ describe("the show's Intro and Outro in a script (#2558)", () => {
 
   it("makes the same record whoever adds it, and ignores one whose row is gone", () => {
     const plain = docOf(...rows());
-    const mine = addIntro(plain), theirs = edit(plain, { action: "add_intro", rowId: titles, version, swishId: id(901) });
+    const mine = addIntro(plain), theirs = edit(plain, { action: "add_intro", rowId: titles, version });
     expect(mine.introOutro![0]!.id).toBe(theirs.introOutro![0]!.id);
+    expect(mine.rowTransitions![0]!.id).toBe(theirs.rowTransitions![0]!.id);
     const orphan = structuredClone(mine);
     delete orphan.rowTransitions;
     orphan.activeDraft.blocks = orphan.activeDraft.blocks.filter(row => row.id !== titles);

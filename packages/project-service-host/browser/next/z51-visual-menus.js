@@ -592,7 +592,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const choices = action === "type" ? cardMenu(live.visual) : live.visual
         ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
       if (action.startsWith("io:")) {
-        if (action === "io:back" || !live.introOutro) { show(trigger, addMenu(live), keyboard); return; }
+        if (action === "io:back") { show(trigger, addMenu(live), keyboard); return; }
+        // Someone else has just added it here. Closing lets the page draw their card.
+        if (!live.introOutro) { if (stillOpen) close(false); return; }
         const menu = introOutroMenu(live.introOutro);
         if (action === "io:menu") { show(trigger, menu, keyboard); return; }
         if (menu.items.some(item => item.action === action)) void introOutro()?.add(action.slice(3), live.rowId);
