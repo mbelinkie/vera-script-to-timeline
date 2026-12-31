@@ -923,7 +923,8 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
         assert image.getpixel((0, 0)) == (115, 115, 115)
     (recipe,) = matte.parent.glob("*.comp")
     if scenario in paragraphs:
-        timeline = json.loads((package / "timeline.otio").read_bytes())
+        (interchange,) = package.glob("Builds/*/timeline.otio")
+        timeline = json.loads(interchange.read_bytes())
         event_id = event["eventId"]
         (clip,) = [
             item
