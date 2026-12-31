@@ -592,6 +592,22 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         for row in saved
         if row["rowId"] in spans
     }
+    # T10 applies to changed existing pictures too. Keep these separate from
+    # added clips: they already belong to a built row and must not be imported.
+    crossing: list[list[str]] = []
+    for item_id, (owner, item) in base_items.items():
+        if item["trackKind"] != "video" or is_music(item):
+            continue
+        place = now(item_id)
+        if place is None or place == (item["startFrame"], item["durationFrames"]):
+            continue
+        start, end = place[0], place[0] + place[1]
+        covered = [r for r in now_order if said[r][0] < end and start < said[r][1]]
+        if len({sections.get(r) for r in covered}) > 1:
+            # T13: the original row's edit belongs to the same blocked card,
+            # even if the picture was dragged completely away from that row.
+            crossing.append([owner, *(r for r in covered if r != owner)])
+
     added: list[Json] = []
     unplaced: list[str] = []
     for row in observation:
@@ -776,6 +792,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "unsettled": unsettled,
         "music": music,
         "added": added,
+        "crossing": crossing,
         "unplaced": sorted(unplaced + nowhere),
         "unreadable": unreadable,
         "turnedOff": turned_off,
@@ -1273,6 +1290,12 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
     for rows in resolve["unsettled"]:
         raw.append(
             _card("inbound", rows, kinds=["clip-dragged"], blockedReason=DRAG_UNCLEAR)
+        )
+    for rows in resolve["crossing"]:
+        raw.append(
+            _card(
+                "inbound", rows, kinds=["crosses-heading"], blockedReason=CROSS_HEADING
+            )
         )
     unclear = [row for row, shown in resolve["presenter"].items() if shown is None]
     # The last reason wins where a row has several: the words matter most.
