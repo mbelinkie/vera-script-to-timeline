@@ -99,7 +99,7 @@ const savedAttempts = 6;
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
 /** Replay the changed records on a newer script, keeping other editors' records. */
-function mergePresenterHistory(current, expected, desired) {
+async function mergePresenterHistory(current, expected, desired, replayPictures) {
   if (current.id !== expected.id || current.activeDraft.id !== expected.activeDraft.id) return null;
   const next = structuredClone(current);
   const fields = ["presenterReadings", "presenterShortlist", "presenterCuts", "presenterPickups"];
@@ -108,6 +108,21 @@ function mergePresenterHistory(current, expected, desired) {
   for (const before of expected.activeDraft.blocks) {
     if (before.type !== "narration") continue;
     const wanted = wantedRows.get(before.id), row = nextRows.get(before.id);
+    if (!same(before.primaryVisualSequence, wanted?.primaryVisualSequence) ||
+        !same(before.unattachedVisuals, wanted?.unattachedVisuals)) {
+      if (row?.type !== "narration" || wanted?.type !== "narration" || !same(row.tokens, before.tokens)) return null;
+      let pictures = wanted;
+      if (!same(row.primaryVisualSequence?.slots, before.primaryVisualSequence?.slots) ||
+          row.primaryVisualSequence?.id !== before.primaryVisualSequence?.id || !same(row.unattachedVisuals, before.unattachedVisuals)) {
+        pictures = await replayPictures?.(before, wanted);
+        if (!pictures) return null;
+      }
+      if (pictures.primaryVisualSequence) row.primaryVisualSequence = { ...pictures.primaryVisualSequence,
+        version: (row.primaryVisualSequence?.version ?? 0) + 1 };
+      else delete row.primaryVisualSequence;
+      if (pictures.unattachedVisuals) row.unattachedVisuals = pictures.unattachedVisuals;
+      else delete row.unattachedVisuals;
+    }
     for (const field of fields) {
       const old = before[field] ?? [], replacement = wanted[field] ?? [];
       if (same(old, replacement)) continue;
@@ -832,13 +847,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     changed();
     return headNow();
   }
-  async function replayPresenter(direction, before, after) {
+  async function replayPresenter(direction, before, after, changesPictures) {
     const [expected, desired] = direction === "undo" ? [after, before] : [before, after];
     for (let attempt = 0; attempt < savedAttempts; attempt++) {
       const at = await live.settledHead();
       if (!at) break;
       const next = same(savedContent(at.document), savedContent(expected)) ? desired
-        : mergePresenterHistory(at.document, expected, desired);
+        : await mergePresenterHistory(at.document, expected, desired, changesPictures && (async (before, after) => {
+          const pictures = ({ primaryVisualSequence, unattachedVisuals }) => ({ primaryVisualSequence, unattachedVisuals });
+          try {
+            const rebased = await applyDocument("/authoring/visual-preview", {
+              kind: "replay_presenter_cover", document: at.document, rowId: before.id,
+              expected: pictures(before), desired: pictures(after),
+            });
+            return rebased.activeDraft.blocks.find(row => row.id === before.id);
+          } catch { return null; }
+        }));
       if (!next) return { ...refuse(presenterChanged), incompatible: true };
       const result = await savePresenterDocument(at, next);
       if (!result.stale) return result;
@@ -1823,7 +1847,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!read().writable || !same(at.document, latest())) return { ...refuse(presenterChanged), stale: true };
         const result = await savePresenterDocument(at, next);
         if (!result.ok) return result;
-        if (live) live.recordSaved(label, { replay: direction => replayPresenter(direction, prior, next) });
+        if (live) live.recordSaved(label, { replay: direction => replayPresenter(direction, prior, next,
+          command.changes.some(change => change.kind === "cover_cut" || change.kind === "frame_reading")) });
         else {
           undo.push({ document: prior, label });
           redo.length = 0;

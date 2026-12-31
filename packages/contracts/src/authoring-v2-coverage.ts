@@ -23,9 +23,7 @@ import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
  * whole sequence back in one canonical shape:
  *
  * - every spoken word is covered by exactly one visible slot;
- * - adjacent On Camera coverage is one slot per framing: a passage nobody
- *   framed joins its neighbour, and only two explicit, different framings stay
- *   apart (TL#1963);
+ * - adjacent On Camera passages keep their framing and ownership boundaries;
  * - a return exists only where its parent really resumes with words;
  * - On Camera chosen in the middle of a visual is a cutaway of that visual, in
  *   the form any other cutaway uses, so the visual resumes after it (#2330).
@@ -413,9 +411,17 @@ export function setOnCameraFramingV2(
   if (!isCoverageRefusalV2(layout) && !cutaway) {
     // The control sits on the whole passage the page shows, whatever slots store it.
     const runs = rowCameraRuns(layout);
-    const shown = runs.filter((run) => run.members.some((passage) => passage.slot.id === slotId));
-    if (shown.length > 0 && shown.every((run) => run.framing === framing && run.chosen !== "vera")) return unchanged;
-    const passages = runs.map((run): Passage => runPassage(run, shown.includes(run) ? { framing, chosen: "hand" } : {}));
+    const shown = new Set<CameraRun>();
+    for (const [index, run] of runs.entries()) {
+      // One slot can appear both before and after a cutaway.
+      if (!run.members.some(passage => passage.slot.id === slotId)) continue;
+      let first = index, last = index;
+      while (runs[first - 1]?.framing === run.framing && runs[first - 1]!.end === runs[first]!.start) first--;
+      while (runs[last + 1]?.framing === run.framing && runs[last + 1]!.start === runs[last]!.end) last++;
+      for (const adjacent of runs.slice(first, last + 1)) shown.add(adjacent);
+    }
+    if (shown.size > 0 && [...shown].every((run) => run.framing === framing && run.chosen !== "vera")) return unchanged;
+    const passages = runs.map((run): Passage => runPassage(run, shown.has(run) ? { framing, chosen: "hand" } : {}));
     const slots = buildSlots(row, { ...layout, passages }, layout.visuals);
     if (!isCoverageRefusalV2(slots)) return outcome(sequence.slots, slots, [], []);
   } else if (onCameraFramingV2(target.payload) === framing && target.payload.framingBy !== "vera") {
@@ -439,6 +445,7 @@ export function setOnCameraFramingRangeV2(
   endTokenId: string,
   framing: OnCameraFramingV2,
   framingBy?: "vera",
+  releaseHand = false,
 ): CoverageEditOutcomeV2 | CoverageRefusalV2 {
   const sequence = row.primaryVisualSequence;
   if (!sequence) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no primary visual sequence.");
@@ -459,20 +466,20 @@ export function setOnCameraFramingRangeV2(
     return refusal("FRAMING_NO_CAMERA_WORDS", "A visual covers all of the selected words. Choose words that are On Camera.");
   }
   const differs = (shot: { framing: OnCameraFramingV2; chosen: FramingChoice }) =>
-    shot.framing !== framing || (chosen === "hand" && shot.chosen !== "hand");
+    shot.framing !== framing || (chosen === "hand" && shot.chosen !== "hand") || (releaseHand && shot.chosen === "hand");
   const changing = selected.filter(differs);
   const recut = cutaways.filter(differs);
   if (changing.length === 0 && recut.length === 0) {
     return refusal("FRAMING_UNCHANGED", `These words are already ${framing === "wide" ? "Wide" : "Tight"}.`);
   }
-  if (chosen === "vera" && [...changing, ...recut].some((shot) => shot.chosen === "hand")) {
+  if (chosen === "vera" && !releaseHand && [...changing, ...recut].some((shot) => shot.chosen === "hand")) {
     return refusal("FRAMING_SET_BY_HAND", "The framing of these words was set by hand, so VERA leaves it alone.");
   }
   const passages = runs.flatMap((run): Passage[] => {
     if (!changing.includes(run)) return [runPassage(run)];
     const start = Math.max(run.start, first);
     const end = Math.min(run.end, last + 1);
-    const rest = { chosen: run.chosen ?? "vera" as const };
+    const rest = { chosen: run.chosen ?? (run.framing === framing ? null : "vera" as const) };
     return [
       ...(run.start < start ? [runPassage(run, { ...rest, end: start })] : []),
       runPassage(run, { start, end, framing, chosen }),
@@ -502,6 +509,81 @@ export function setOnCameraFramingRangeV2(
  */
 export function normalizeCoverageV2(row: NarrationBlockV2): Slot[] | null {
   return normalizeSlots(row);
+}
+
+/** Replay a presenter's picture changes against newer word coverage. Slot
+ * boundaries can move even when two edits affect different words. */
+export function replayCoverCoverageV2(row: NarrationBlockV2, expected: NarrationBlockV2, desired: NarrationBlockV2): boolean {
+  const sequence = row.primaryVisualSequence;
+  if (!sequence || sequence.version >= Number.MAX_SAFE_INTEGER ||
+      sequence.id !== expected.primaryVisualSequence?.id || sequence.id !== desired.primaryVisualSequence?.id ||
+      !sameAuthoringJsonV2(row.tokens, expected.tokens) || !sameAuthoringJsonV2(row.tokens, desired.tokens)) return false;
+  const live = readLayout(row), before = readLayout(expected), after = readLayout(desired);
+  if (isCoverageRefusalV2(live) || isCoverageRefusalV2(before) || isCoverageRefusalV2(after)) return false;
+  const byId = (layout: RowLayout) => new Map(layout.visuals.map(visual => [visual.slot.id, visual]));
+  const current = byId(live), old = byId(before), replacement = byId(after);
+  const shape = (visual: PlacedVisual | undefined) => visual && {
+    start: visual.start, end: visual.end, parentId: visual.parentId, payload: visual.slot.payload,
+  };
+  for (const id of new Set([...old.keys(), ...replacement.keys()])) {
+    const from = shape(old.get(id)), to = shape(replacement.get(id));
+    if (sameAuthoringJsonV2(from, to)) continue;
+    if (!sameAuthoringJsonV2(shape(current.get(id)), from)) return false;
+    const target = replacement.get(id);
+    if (target) current.set(id, target);
+    else current.delete(id);
+  }
+  const waiting = new Map((row.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  const oldWaiting = new Map((expected.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  const newWaiting = new Map((desired.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  for (const id of new Set([...oldWaiting.keys(), ...newWaiting.keys()])) {
+    const from = oldWaiting.get(id), to = newWaiting.get(id);
+    if (sameAuthoringJsonV2(from, to)) continue;
+    if (!sameAuthoringJsonV2(waiting.get(id), from)) return false;
+    if (to) waiting.set(id, to);
+    else waiting.delete(id);
+  }
+  const words = (layout: RowLayout) => {
+    const passages = Array<Passage | undefined>(layout.wordCount).fill(undefined);
+    // Read the effective shots, including implicit slots that inherit a legacy framing.
+    for (const run of rowCameraRuns(layout)) passages.fill(runPassage(run), run.start, run.end);
+    return passages;
+  };
+  const framing = (passage: Passage | undefined) => passage && {
+    look: passage.framing, byHand: passage.chosen === "hand", presenterChoiceId: passage.presenterChoiceId,
+  };
+  const oldWords = words(before), newWords = words(after), currentWords = words(live);
+  const passages: Passage[] = [];
+  let previous: Passage | undefined;
+  for (const [index, currentWord] of currentWords.entries()) {
+    const from = oldWords[index], to = newWords[index];
+    // Tight can make the surrounding default Wide explicit without editing those words.
+    const changed = !sameAuthoringJsonV2(framing(from), framing(to));
+    if (changed && !sameAuthoringJsonV2(framing(currentWord), framing(from))) return false;
+    const word = changed ? to : currentWord;
+    if (word && word === previous) passages.at(-1)!.end++;
+    else if (word) passages.push({ ...word, start: index, end: index + 1 });
+    previous = word;
+  }
+  const visuals = [...current.values()];
+  // A peer's new picture must not consume words restored by this inverse.
+  if (visuals.some(visual => passages.some(passage => visual.start < passage.end && passage.start < visual.end))) return false;
+  // Keep default Wide from inheriting Tight when independent shots are joined.
+  if (passages.some(passage => passage.framing === "tight")) {
+    for (const passage of passages) {
+      if (passage.chosen === null) {
+        passage.chosen = "vera";
+        passage.authored = true;
+      }
+    }
+  }
+  const slots = buildSlots(row, { ...live, passages }, visuals);
+  if (isCoverageRefusalV2(slots)) return false;
+  sequence.slots = slots;
+  sequence.version++;
+  if (waiting.size) row.unattachedVisuals = [...waiting.values()];
+  else delete row.unattachedVisuals;
+  return true;
 }
 
 /** A stable identity derived from existing ones, so replaying an edit writes the same document. */
@@ -980,7 +1062,8 @@ function joinCameraCutaways(visuals: PlacedVisual[], stored: ReadonlySet<string>
   for (const visual of visuals.filter((item) => isCamera(item) && item.parentId).sort((left, right) => left.start - right.start)) {
     const one = before && cameraShot(before.slot), two = cameraShot(visual.slot);
     if (!before || !one || before.parentId !== visual.parentId || before.end !== visual.start ||
-        one.presenterChoiceId !== two.presenterChoiceId || one.chosen && two.chosen && one.framing !== two.framing) {
+        one.presenterChoiceId !== two.presenterChoiceId || (one.framing === two.framing
+          ? one.chosen !== two.chosen : one.chosen && two.chosen)) {
       before = visual;
       continue;
     }
@@ -1078,26 +1161,28 @@ function settleNesting(visuals: PlacedVisual[]): CoverageRefusalV2 | null {
 }
 
 /**
- * The shots in one stretch of On Camera words. A new run starts only where an
- * explicit framing meets a different explicit one; a passage with no framing,
- * and words a removed visual left behind, stay with the run before them. The
- * projection and the script page apply this same rule.
+ * The shots in one stretch of On Camera words. Keep stored framing and ownership
+ * boundaries. Words a removed visual left behind stay with the run before them.
  */
 function cameraRuns(passages: Passage[], start: number, end: number): CameraRun[] {
   const groups: { start: number; members: Passage[] }[] = [{ start, members: [] }];
-  let framing: OnCameraFramingV2 | null = null;
   let reached = start;
   const covering = passages.filter((passage) => passage.start < end && passage.end > start)
     .sort((left, right) => left.start - right.start);
+  let framing: OnCameraFramingV2 = covering.find(passage => passage.chosen)?.framing ?? "wide";
+  let owner: FramingChoice | undefined;
   for (const passage of covering) {
-    if (passage.chosen && framing && passage.framing !== framing) {
+    // An implicit Wide may already belong to a Tight appearance in a legacy row.
+    const look = passage.chosen ? passage.framing : framing;
+    const by: FramingChoice = passage.chosen ?? (look === "wide" ? null : owner ?? null);
+    if (owner !== undefined && (look !== framing || by !== owner && (look === "wide" || by !== null && owner !== null))) {
       // Joining words can leave two passages on one word; the earlier keeps it.
       const cut = Math.max(passage.start, reached);
       if (cut >= Math.min(passage.end, end)) continue;
       groups.push({ start: cut, members: [] });
-      framing = null;
     }
-    if (passage.chosen) framing = passage.framing;
+    framing = look;
+    owner = by;
     groups.at(-1)!.members.push(passage);
     reached = Math.max(reached, passage.end);
   }

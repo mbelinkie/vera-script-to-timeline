@@ -19,7 +19,7 @@ import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
   findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
-  type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
+  replayCoverCoverageV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, swishSettingsProblemV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
@@ -3565,7 +3565,27 @@ export function createAuthoringHandler(
     }
     if (isVisualCommand || isVisualPreview) {
       try {
-        const body = await request.json() as {
+        const input: unknown = await request.json();
+        if (isVisualPreview && record(input) && input.kind === "replay_presenter_cover") {
+          const { document: supplied, expected, desired, rowId } = input;
+          if (!exact(input, ["kind", "document", "expected", "desired", "rowId"]) || !uuid(rowId) ||
+              !validateScriptDocumentV2(supplied).valid || !record(expected) || !record(desired)) {
+            return Response.json({ error: "invalid_cover_history" }, { status: 400 });
+          }
+          const document = supplied as ScriptDocumentV2;
+          const row = document.activeDraft.blocks.find(block => block.id === rowId);
+          if (row?.type !== "narration") return Response.json({ error: "cover_history_changed" }, { status: 409 });
+          const [before, after] = [expected, desired].map(({ primaryVisualSequence, unattachedVisuals }) => {
+            const snapshot = { ...row, primaryVisualSequence, unattachedVisuals } as typeof row;
+            const blocks = document.activeDraft.blocks.map(block => block === row ? snapshot : block);
+            return validateScriptDocumentV2({ ...document, activeDraft: { ...document.activeDraft, blocks } }).valid ? snapshot : null;
+          });
+          if (!before || !after || !replayCoverCoverageV2(row, before, after) || !validateScriptDocumentV2(document).valid) {
+            return Response.json({ error: "cover_history_changed" }, { status: 409 });
+          }
+          return Response.json({ ok: true, document });
+        }
+        const body = input as {
           document?: ScriptDocumentV2;
           command?: VisualSequenceEditCommandV2;
           expectedSequenceVersion?: number;
