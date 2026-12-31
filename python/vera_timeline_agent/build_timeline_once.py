@@ -649,7 +649,7 @@ def _require_workflow_status(
             f"{', '.join(sorted({str(item) for item in found}))})"
             if isinstance(found, list) and found
             else ""
-        )
+        ) + "".join(f"; {line}" for line in result.get("sourceRangeDetails") or [])
         raise UncertainResult(
             (
                 "Resolve native write is uncertain; named existing project retained; "

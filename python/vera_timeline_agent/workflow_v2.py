@@ -2634,6 +2634,37 @@ def _native_otio_single_frame_hold(
     )
 
 
+_SOURCE_GETTERS = (
+    "GetSourceStartFrame",
+    "GetSourceEndFrame",
+    "GetSourceStartTime",
+    "GetSourceEndTime",
+    "GetLeftOffset",
+    "GetRightOffset",
+    "GetSpeed",
+)
+
+
+def native_source_readings(item: Any) -> str:
+    """Every source number Resolve reports for one clip. Read only."""
+
+    def reading(owner: Any, name: str, *arguments: str) -> str:
+        try:
+            return repr(getattr(owner, name)(*arguments))
+        except Exception as error:  # A report must not hide the first failure.
+            return type(error).__name__
+
+    parts = [f"{name[3:]}={reading(item, name)}" for name in _SOURCE_GETTERS]
+    try:
+        media = item.GetMediaPoolItem()
+    except Exception:
+        media = None
+    parts += [
+        f"{key}={reading(media, 'GetClipProperty', key)}" for key in ("Frames", "FPS")
+    ]
+    return ", ".join(parts)
+
+
 class PublicResolveAdapter(AcceptedDeliveryAdapter):
     """The accepted #109 target guard with v2-only placement and readback."""
 
@@ -2666,6 +2697,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self._capture_row_map = False
         self._reopened_row_items: list[dict[str, Any]] = []
         self._v2_transition_uids: dict[str, str] = {}
+        self.source_range_details: list[str] = []
         self._bar_removal_runtime_enabled = False
 
     def _locate_v2_boundary(self, plan: Mapping[str, Any]) -> dict[str, Any]:
@@ -2739,6 +2771,21 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             raise WorkflowV2Error("a native transition was already applied; no retry")
         self._v2_transition_uids[ident] = apply_guarded_transition(
             plan, self._locate_v2_boundary
+        )
+
+    def _note_source_range(
+        self,
+        event: Mapping[str, Any],
+        item: Any,
+        handles: Mapping[str, tuple[int, int]],
+    ) -> None:
+        """Say which clip differed and what Resolve reported. Numbers only (#2557)."""
+        record = event["recordRange"]
+        pre, post = handles.get(cast(str, event["id"]), (0, 0))
+        self.source_range_details.append(
+            f"{event['kind']} at frame {record['startFrame']} for "
+            f"{record['durationFrames']}, transition frames {pre}/{post}: "
+            + native_source_readings(item)
         )
 
     def _verify_v2_transitions(self, discrepancies: list[str]) -> None:
@@ -3459,6 +3506,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
 
     def verify(self, view: Mapping[str, Any]) -> tuple[str, ...]:
         discrepancies: list[str] = []
+        self.source_range_details = []
         transition_source_handles: dict[str, tuple[int, int]] = {}
         for plan in self._v2_transition_plans:
             if plan["disposition"] != "apply" or "outgoingEventId" not in plan:
@@ -3622,6 +3670,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                             media_item = item.GetMediaPoolItem()
                             if media_item is None:
                                 discrepancies.append("event-source-range")
+                                self._note_source_range(
+                                    event, item, transition_source_handles
+                                )
                             else:
                                 source_times = {
                                     method_name: getattr(item, method_name)()
@@ -3660,6 +3711,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                 )
                                 if not source_range_matches:
                                     discrepancies.append("event-source-range")
+                                    self._note_source_range(
+                                        event, item, transition_source_handles
+                                    )
                         else:
                             if source_range is not None:
                                 expected_source_range = self.expected_source_ranges.get(
@@ -3736,6 +3790,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                     )
                                     if not source_range_matches:
                                         discrepancies.append("event-source-range")
+                                        self._note_source_range(
+                                            event, item, transition_source_handles
+                                        )
                                 else:
                                     if event["kind"] in _SOUND_KINDS:
                                         discrepancies.extend(
@@ -5428,6 +5485,8 @@ def run_workflow_delivery_v2(
             )
         observe_next(None, succeeded=not discrepancies)
         result["discrepancies"] = list(discrepancies)
+        if details := getattr(adapter, "source_range_details", None):
+            result["sourceRangeDetails"] = list(details)
         result["verified"] = not discrepancies
         result["status"] = "verified" if not discrepancies else "verification_failed"
         if not discrepancies:

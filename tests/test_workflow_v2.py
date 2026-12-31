@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
@@ -4346,6 +4347,11 @@ def test_25fps_exclusive_source_end_requires_bound_video_proof(damage: str) -> N
         item.GetSpeed = lambda: {"Percentage": 99}
 
     assert adapter.verify(view) == ("event-source-range",)
+    # The failure names the clip and what Resolve reported, and starts afresh each time.
+    (detail,) = adapter.source_range_details
+    assert re.match(r"\w+ at frame \d+ for \d+, transition frames 0/0: ", detail)
+    assert f"SourceEndFrame={item.GetSourceEndFrame()}" in detail
+    assert adapter.verify(view) and len(adapter.source_range_details) == 1
 
 
 def test_fractional_narration_source_clock_requires_sample_bound_eof() -> None:
