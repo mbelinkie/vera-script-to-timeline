@@ -297,3 +297,30 @@ it("#2503 pasting within a line keeps one separator on each side", async () => {
     await expect.poll(() => savedTexts(h)).toEqual(["nobody The buoy rang. listened"]);
   });
 }, 60_000);
+
+it.each(["bracket deletion", "extra space"])("#2503 saves the next edit after a refused %s", async action => {
+  const original = "Hello [smiling] world";
+  await studio([original], async ({ h, rows, open }) => {
+    const page = await open("owner");
+    page.on("dialog", dialog => { void dialog.accept(); });
+    await caret(page, rows[0]!, original.indexOf("]"));
+    if (action === "bracket deletion") await page.keyboard.press("Delete");
+    else await page.keyboard.type(" ");
+    await expect.poll(() => status(page)).toContain(action === "bracket deletion" ? "Hello [smiling world" : "Hello [smiling ] world");
+    await shows(page, [original]);
+    const prose = page.locator(`[data-prose="${rows[0]}"]`);
+    await prose.click({ position: { x: await prose.evaluate(node => node.clientWidth - 5), y: 10 } });
+    await page.keyboard.type(" again");
+    const expected = [original + " again"];
+    await expect.poll(() => savedTexts(h)).toEqual(expected);
+    await page.reload();
+    await ready(page);
+    await shows(page, expected);
+  });
+}, 60_000);
+
+it("#2503 keeps every word after Shift+Up in the refused draft", () => editDraft(async page => {
+  await page.keyboard.type(" waited. ");
+  await page.keyboard.press("Shift+ArrowUp");
+  await page.keyboard.type("Someone rang.");
+}, "nobody waited. Someone rang."), 60_000);
