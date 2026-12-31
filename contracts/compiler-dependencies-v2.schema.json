@@ -58,7 +58,7 @@
       "description": "Build computer's frozen inventory evidence for previously seen transition effects now missing.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["Cross Dissolve", "Edge Wipe"] }
+      "items": { "enum": ["Cross Dissolve", "Edge Wipe", "Swish"] }
     },
     "rowAudioLowAttenuationDb": {
       "description": "Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.",

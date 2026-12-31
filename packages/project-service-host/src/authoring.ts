@@ -22,7 +22,7 @@ import {
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
-import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, swishSettingsProblemV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePassageV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
@@ -2966,7 +2966,7 @@ export function createAuthoringHandler(
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
         // No Resolve target is the normal host. Prepared timing alone then decides whether Cross
-        // Dissolve fits, whether or not the project has saved its own transition list.
+        // Dissolve or Swish fits, whether or not the project has saved its own transition list.
         const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
@@ -3017,22 +3017,25 @@ export function createAuthoringHandler(
         const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
           ...entry,
           choices: (["opening", "adjacent"] as const).flatMap(placement => {
-            const timed = byTiming && entry.id === CROSS_DISSOLVE_MENU_ID &&
+            const swish = entry.id === SWISH_MENU_ID;
+            const timed = byTiming && (swish || entry.id === CROSS_DISSOLVE_MENU_ID) &&
               placement === (divider?.fromRowId ? "adjacent" : "opening");
             const short = entry.id === CROSS_DISSOLVE_MENU_ID && (target?.build === "21.1.1.10" || timed) &&
               placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
               ? logicalDefault.settings.durationFrames : 12;
             const starting = savedTransitions?.entries.find(item => item.id === entry.id)?.startingDurationFrames;
-            return (placement === "opening" ? [24] : [...new Set([starting ?? short, short, 12, 24])]).map(durationFrames => {
+            const lengths = swish ? [starting ?? SWISH_FRAMES.default, SWISH_FRAMES.default, SWISH_FRAMES.shortest] : [starting ?? short, short, 12, 24];
+            return (placement === "opening" ? swish ? [] : [24] : [...new Set(lengths)]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
               if (timed && divider) {
                 // The same check the add command makes: this choice, already placed at this divider.
                 const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
                   id: divider.transitionId, ...(divider.fromRowId ? { fromRowId: divider.fromRowId } : {}), toRowId: divider.toRowId,
-                  effect: "Cross Dissolve", state: "active", settings,
+                  effect: entry.descriptor!.effect, state: "active", settings,
                 }] };
-                const fit = inputs === undefined ? { ok: false as const,
+                const problem = swish ? swishSettingsProblemV2({ placement, ...settings }) : null;
+                const fit = problem ? { ok: false as const, reason: problem } : inputs === undefined ? { ok: false as const,
                   reason: "Prepare current project timing and source evidence before choosing a transition." } :
                   resolveAuthoringTransitionSettingsV2(candidate, inputs, divider, settings);
                 return { placement, settings, availability: fit.ok ? { available: true as const } :

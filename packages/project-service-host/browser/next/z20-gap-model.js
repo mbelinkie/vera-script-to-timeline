@@ -1,11 +1,12 @@
 // #1853: one section-local insertion gap and its exact two-sided picture
 // boundary. The host, not this structural mirror, qualifies timing/handles.
-import { rowGaps, rowSections, transitionClipRow } from "../row-model.js";
+import { onCameraRow, rowGaps, rowSections, transitionClipRow } from "../row-model.js";
 
 const sameGap = (a, b) => !!a && !!b && a.sectionId === b.sectionId &&
   a.afterRowId === b.afterRowId && a.beforeRowId === b.beforeRowId;
 const samePair = (intent, from, to) =>
   intent.fromRowId === from.id && intent.toRowId === to.id;
+const transitionRow = row => transitionClipRow(row) || onCameraRow(row);
 const validVersion = value => Number.isSafeInteger(value) && value > 0;
 
 // Only the incoming row owns the boundary, even across empty headings.
@@ -28,7 +29,7 @@ export function gapBoundary(document, requested) {
     (intent.fromRowId !== undefined && intent.state === "active" &&
       [intent.fromRowId, intent.toRowId].some(id => id === from.id || id === to.id)));
   return { gap, from, to, saved: saved ?? null,
-    canAdd: !occupied && transitionClipRow(from) && transitionClipRow(to) };
+    canAdd: !occupied && transitionRow(from) && transitionRow(to) };
 }
 
 export function captureGap(document, destination) {

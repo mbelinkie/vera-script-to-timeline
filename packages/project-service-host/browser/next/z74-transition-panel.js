@@ -1,6 +1,6 @@
 // S18 r2: the transition popover an author opens from one divider.
 // Every executable choice comes from a saved-head host projection.
-import { alignmentText, crossDissolve, transitionChoice, transitionFit } from "./z74-transition-model.js";
+import { alignmentText, crossDissolve, swish, transitionChoice, transitionFit } from "./z74-transition-model.js";
 
 const alignments = [["left", "Ends at cut"], ["center", "Centered"], ["right", "Starts at cut"]]
   .map(([key, label]) => [key, label, alignmentText[key]]);
@@ -123,7 +123,8 @@ export function transitionPanel(root, edits, openMenu) {
         el("span", "z74-mark", {}, on ? "✓" : "")),
       el("span", "z74-choice-sub", {}, sub),
     ], action, { "aria-pressed": on, "aria-disabled": disabled, ...attrs });
-    // Why the host says Cross Dissolve doesn't fit at this divider, when the project has its own list.
+    const byTiming = entry => entry.id === crossDissolve || entry.id === swish;
+    // Why the host says one of these doesn't fit at this divider, when the project has its own list.
     const refusal = entry => projection.transitionMenuEditable ? undefined : entry.choices?.find(choice =>
       choice.placement === "adjacent" && choice.availability?.available === false)?.availability.reason;
     const pick = () => {
@@ -132,9 +133,9 @@ export function transitionPanel(root, edits, openMenu) {
         const preferred = projection.transitionPrefill?.id === entry.id ? "Project default · " : "";
         const sub = mine ? "On this cut now" : saved ? "Choose Cut first, then add " + nameOf(entry) + "." :
           choice ? preferred + settingsLabel(choice.legacy ? projection.legacyTransitionDefault : choice.settings) :
-            entry.id === crossDissolve && refusal(entry) ? refusal(entry) :
+            byTiming(entry) && refusal(entry) ? refusal(entry) :
             entry.availability?.available === false && projection.transitionMenuEditable !== true ? entry.availability.reason :
-              entry.id === crossDissolve ? "Prepare current project timing and source evidence before choosing a transition." :
+              byTiming(entry) ? "Prepare current project timing and source evidence before choosing a transition." :
                 entry.availability?.reason ?? "Not available at this divider.";
         return item(String(index + 1), nameOf(entry), sub, mine, !mine && !choice,
           () => mine ? settings() : submit("add_row_transition", { menuId: entry.id }), { "data-z74-choice": entry.id });
@@ -234,7 +235,7 @@ export function transitionPanel(root, edits, openMenu) {
     };
     const settings = () => {
       const all = [...menu.inMenu, ...menu.outsideMenu], entry = all.find(value => nameOf(value) === saved.effect);
-      const wipe = saved.effect === "Edge Wipe", values = wipe ? saved.settings : projection.transitionEditSettings;
+      const wipe = saved.effect === "Edge Wipe" || saved.effect === "Swish", values = wipe ? saved.settings : projection.transitionEditSettings;
       const legal = wipe ? [] : entry?.recoveries ?? [], fit = transitionFit(projection);
       draw("Transition",
         el("div", "z74-effect", {}, el("div", "z74-effect-line", {}, el("span", "z74-effect-name", {}, saved.effect),
