@@ -511,8 +511,8 @@ export function normalizeCoverageV2(row: NarrationBlockV2): Slot[] | null {
   return normalizeSlots(row);
 }
 
-/** Replay a cover placement against newer word coverage. Slot boundaries and returns
- * can move when a neighbouring card is added, even when its words are disjoint. */
+/** Replay a presenter's picture changes against newer word coverage. Slot
+ * boundaries can move even when two edits affect different words. */
 export function replayCoverCoverageV2(row: NarrationBlockV2, expected: NarrationBlockV2, desired: NarrationBlockV2): boolean {
   const sequence = row.primaryVisualSequence;
   if (!sequence || sequence.version >= Number.MAX_SAFE_INTEGER ||
@@ -545,16 +545,21 @@ export function replayCoverCoverageV2(row: NarrationBlockV2, expected: Narration
   }
   const words = (layout: RowLayout) => {
     const passages = Array<Passage | undefined>(layout.wordCount).fill(undefined);
-    for (const passage of layout.passages) passages.fill(passage, passage.start, passage.end);
+    // Read the effective shots, including implicit slots that inherit a legacy framing.
+    for (const run of rowCameraRuns(layout)) passages.fill(runPassage(run), run.start, run.end);
     return passages;
+  };
+  const framing = (passage: Passage | undefined) => passage && {
+    look: passage.framing, byHand: passage.chosen === "hand", presenterChoiceId: passage.presenterChoiceId,
   };
   const oldWords = words(before), newWords = words(after), currentWords = words(live);
   const passages: Passage[] = [];
   let previous: Passage | undefined;
   for (const [index, currentWord] of currentWords.entries()) {
     const from = oldWords[index], to = newWords[index];
-    const changed = !sameAuthoringJsonV2(from?.slot.payload, to?.slot.payload);
-    if (changed && !sameAuthoringJsonV2(currentWord?.slot.payload, from?.slot.payload)) return false;
+    // Tight can make the surrounding default Wide explicit without editing those words.
+    const changed = !sameAuthoringJsonV2(framing(from), framing(to));
+    if (changed && !sameAuthoringJsonV2(framing(currentWord), framing(from))) return false;
     const word = changed ? to : currentWord;
     if (word && word === previous) passages.at(-1)!.end++;
     else if (word) passages.push({ ...word, start: index, end: index + 1 });
@@ -563,6 +568,15 @@ export function replayCoverCoverageV2(row: NarrationBlockV2, expected: Narration
   const visuals = [...current.values()];
   // A peer's new picture must not consume words restored by this inverse.
   if (visuals.some(visual => passages.some(passage => visual.start < passage.end && passage.start < visual.end))) return false;
+  // Keep default Wide from inheriting Tight when independent shots are joined.
+  if (passages.some(passage => passage.framing === "tight")) {
+    for (const passage of passages) {
+      if (passage.chosen === null) {
+        passage.chosen = "vera";
+        passage.authored = true;
+      }
+    }
+  }
   const slots = buildSlots(row, { ...live, passages }, visuals);
   if (isCoverageRefusalV2(slots)) return false;
   sequence.slots = slots;

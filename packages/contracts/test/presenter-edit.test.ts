@@ -1263,6 +1263,18 @@ describe("r5G jump cut repairs", () => {
     expect(filled).toEqual(prior);
   });
 
+  it("refuses to undo automatic Tight when another editor chose Tight by hand on those words", () => {
+    const document = saved();
+    const command = offers(document).framing[0]!.command;
+    const frame = command.changes[0]!;
+    if (frame.kind !== "frame_reading") throw new Error("Expected a framing change");
+    const automatic = edit(document, { ...command, changes: [{ ...frame, by: "vera" }] });
+    const peer = edit(automatic, command);
+    const prior = structuredClone(peer);
+    expect(replayCoverCoverageV2(rowAt(peer), rowAt(automatic), rowAt(document))).toBe(false);
+    expect(peer).toEqual(prior);
+  });
+
   it("adds a linked Need to Find card, brings back warnings on move or delete, and only removes empty cards when a cut goes", () => {
     const document = saved();
     const command = offers(document).cover!;

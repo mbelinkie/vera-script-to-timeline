@@ -96,7 +96,7 @@ const savedAttempts = 6;
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
 /** Replay the changed records on a newer script, keeping other editors' records. */
-async function mergePresenterHistory(current, expected, desired, replayCover) {
+async function mergePresenterHistory(current, expected, desired, replayPictures) {
   if (current.id !== expected.id || current.activeDraft.id !== expected.activeDraft.id) return null;
   const next = structuredClone(current);
   const fields = ["presenterReadings", "presenterShortlist", "presenterCuts", "presenterPickups"];
@@ -111,7 +111,7 @@ async function mergePresenterHistory(current, expected, desired, replayCover) {
       let pictures = wanted;
       if (!same(row.primaryVisualSequence?.slots, before.primaryVisualSequence?.slots) ||
           row.primaryVisualSequence?.id !== before.primaryVisualSequence?.id || !same(row.unattachedVisuals, before.unattachedVisuals)) {
-        pictures = await replayCover?.(before, wanted);
+        pictures = await replayPictures?.(before, wanted);
         if (!pictures) return null;
       }
       if (pictures.primaryVisualSequence) row.primaryVisualSequence = { ...pictures.primaryVisualSequence,
@@ -797,13 +797,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     changed();
     return headNow();
   }
-  async function replayPresenter(direction, before, after, cover) {
+  async function replayPresenter(direction, before, after, changesPictures) {
     const [expected, desired] = direction === "undo" ? [after, before] : [before, after];
     for (let attempt = 0; attempt < savedAttempts; attempt++) {
       const at = await live.settledHead();
       if (!at) break;
       const next = same(savedContent(at.document), savedContent(expected)) ? desired
-        : await mergePresenterHistory(at.document, expected, desired, cover && (async (before, after) => {
+        : await mergePresenterHistory(at.document, expected, desired, changesPictures && (async (before, after) => {
           const pictures = ({ primaryVisualSequence, unattachedVisuals }) => ({ primaryVisualSequence, unattachedVisuals });
           try {
             const rebased = await applyDocument("/authoring/visual-preview", {
@@ -1796,7 +1796,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const result = await savePresenterDocument(at, next);
         if (!result.ok) return result;
         if (live) live.recordSaved(label, { replay: direction => replayPresenter(direction, prior, next,
-          command.changes.some(change => change.kind === "cover_cut")) });
+          command.changes.some(change => change.kind === "cover_cut" || change.kind === "frame_reading")) });
         else {
           undo.push({ document: prior, label });
           redo.length = 0;

@@ -516,6 +516,48 @@ it("undoes and redoes across a collaborator's different choice, and refuses an o
   } finally { await fixture.stop(); }
 });
 
+it("undoes and redoes a reading and its automatic framing across a peer's separate reframed reading", async () => {
+  const fixture = await takesFixture(false, { choices: true });
+  try {
+    const analysis = await fixture.publish(0);
+    const { document } = await fixture.saved();
+    const row = narrationRow(document, 0);
+    for (const reading of analysis.takes[0]!.readings)
+      choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
+    await fixture.save(document);
+    const [owner, editor] = await Promise.all([open(1280, 800, "owner", "", fixture), open(1280, 800, "editor", "", fixture)]);
+    const chooseSentence = async (page: Page, sentence: number) => {
+      await box(page, 2, sentence).click();
+      await choice(page, `Use sentence ${sentence}`).click();
+      await untilSaved(page);
+    };
+    const tightSentences = async () => {
+      const { document } = await fixture.saved();
+      return presenterEdit(document, { recordings: [], analyses: [] }).rows[0]!.sentences.flatMap((sentence, index) =>
+        sentence.pictures.some(picture => picture.framing === "tight" && picture.framingBy === "vera") ? [index + 1] : []);
+    };
+    try {
+      await opener(owner).click();
+      await opener(editor).click();
+      await chooseSentence(owner, 2);
+      expect(await tightSentences()).toEqual([2]);
+      await expect.poll(() => box(editor, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      await chooseSentence(editor, 5);
+      await expect.poll(() => box(owner, 2, 5).getAttribute("aria-label")).toContain("chosen");
+      expect(await tightSentences()).toEqual([2, 5]);
+
+      await owner.locator("[data-undo]").click();
+      await expect.poll(() => box(editor, 1, 2).getAttribute("aria-label")).toContain("chosen");
+      expect(await box(editor, 2, 5).getAttribute("aria-label")).toContain("chosen");
+      expect(await tightSentences()).toEqual([5]);
+      await owner.keyboard.press("Control+Shift+z");
+      await expect.poll(() => box(editor, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      expect(await box(editor, 2, 5).getAttribute("aria-label")).toContain("chosen");
+      expect(await tightSentences()).toEqual([2, 5]);
+    } finally { await Promise.all([owner.context().close(), editor.context().close()]); }
+  } finally { await fixture.stop(); }
+});
+
 it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads a competing write at %i × %i", async (width, height) => {
   const fixture = await takesFixture(false, { choices: true });
   try {
