@@ -3961,6 +3961,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             self._verify_bins(discrepancies)
             self._verify_media_inventory(view, discrepancies)
             self._verify_v2_transitions(discrepancies)
+        except graphic_background_native.GraphicBackgroundError as error:
+            discrepancies.append(str(error))
         except (AttributeError, KeyError, TypeError, ValueError):
             discrepancies.append("readback-api")
         if discrepancies:
@@ -4971,7 +4973,11 @@ def run_workflow_delivery_v2(
             event.get("kind") == "source_audio" for event in view["events"]
         )
         native_otio = _requires_native_otio(view)
-        graphic_background = graphic_background_native.plan(view)
+        try:
+            graphic_background = graphic_background_native.plan(view)
+        except graphic_background_native.GraphicBackgroundError as error:
+            result["refusal"] = str(error)
+            raise
         source_audio_profile_qualified = _native_source_audio_profile_qualified(
             timeline,
             view,
@@ -5106,8 +5112,7 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
-        # Swish was measured in a version no other Build is cleared for yet. A Swish
-        # that became a named Cut must still build there (#2557).
+        # A Swish that became a named Cut must still build on its measured version.
         accepted_identities: tuple[tuple[str, str], ...] = BUILD_IDENTITIES
         if package.swish_cut or any(is_swish(plan) for plan in transition_plans):
             accepted_identities = (*BUILD_IDENTITIES, *SWISH_IDENTITIES)
@@ -5139,9 +5144,10 @@ def run_workflow_delivery_v2(
             or _frame_rate(timeline) != (24, 1)
             or external_scripting != "Local"
         ):
-            raise WorkflowV2Error(
+            result["refusal"] = (
                 "Graphic backgrounds require a 1920×1080, 24 fps build and Local scripting."
             )
+            raise WorkflowV2Error(result["refusal"])
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (

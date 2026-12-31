@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -53,16 +53,18 @@ def plan(view: Mapping[str, Any]) -> Placement | None:
         if track["kind"] == "video"
     }
     graphic_lane = min(lanes[event["trackId"]] for event in graphics)
-    occupied = {
-        lanes[event["trackId"]] for event in events if event["trackId"] in lanes
-    }
     pictures = [
         event
         for event in events
         if lanes.get(event["trackId"], graphic_lane) < graphic_lane
     ]
     lane = graphic_lane - 1
-    if lane <= max((index for index in occupied if index < graphic_lane), default=0):
+    reserved = [picture for picture in pictures if lanes[picture["trackId"]] == lane]
+    if any(
+        _overlap(_bounds(picture), _bounds(graphic))
+        for picture in reserved
+        for graphic in graphics
+    ):
         raise GraphicBackgroundError("No free video track directly below the graphic")
 
     groups: list[list[Mapping[str, Any]]] = []
@@ -98,15 +100,30 @@ def plan(view: Mapping[str, Any]) -> Placement | None:
                 ]
                 if active:
                     picture = max(active, key=lambda event: lanes[event["trackId"]])
-                    segments.append(
-                        Segment(graphic, picture, first, last, group_start, group_end)
-                    )
+                    previous = segments[-1] if segments else None
+                    if (
+                        previous
+                        and previous.graphic is graphic
+                        and previous.picture is picture
+                        and previous.end == first
+                    ):
+                        segments[-1] = replace(previous, end=last)
+                    else:
+                        segments.append(
+                            Segment(
+                                graphic, picture, first, last, group_start, group_end
+                            )
+                        )
     return Placement(lane, tuple(segments))
 
 
 def _bounds(event: Mapping[str, Any]) -> tuple[int, int]:
     record = event["recordRange"]
     return record["startFrame"], record["startFrame"] + record["durationFrames"]
+
+
+def _overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
 
 
 def source_trim(
@@ -144,7 +161,11 @@ def zoom_inputs(segment: Segment, render_start: int) -> tuple[str, str] | None:
     last_center, last_scale = native_endpoint_from_focus(motion["end"])
     # Comp time is source-relative. Freeze the build-time clock origin so a
     # linked start trim changes the envelope but never restarts picture motion.
-    clock = f"min(1,max(0,(time-({render_start})+{segment.start - start})/{max(1, end - start - 1)}))"
+    # Studio interpolates across the full native clip duration. Its final
+    # displayed frame is one frame before the end of that interval.
+    clock = (
+        f"min(1,max(0,(time-({render_start})+{segment.start - start})/{end - start}))"
+    )
 
     def interpolate(first: float, last: float) -> str:
         return f"({first:.12g}+({last - first:.12g})*{clock})"
@@ -256,10 +277,18 @@ def place(
     guard: Callable[[], None],
 ) -> None:
     lane = placement.lane
-    if timeline.GetTrackCount("video") < lane or timeline.GetItemListInTrack(
-        "video", lane
+    if timeline.GetTrackCount("video") < lane:
+        raise GraphicBackgroundError("Graphic background track is missing")
+    occupied = [
+        (item.GetStart(False), item.GetEnd(False))
+        for item in timeline.GetItemListInTrack("video", lane)
+    ]
+    if any(
+        _overlap((segment.start, segment.end), item)
+        for segment in placement.segments
+        for item in occupied
     ):
-        raise GraphicBackgroundError("Graphic background track is occupied or missing")
+        raise GraphicBackgroundError("Graphic background range is occupied")
     groups: dict[str, list[Any]] = {}
     with TemporaryDirectory(dir=scratch, prefix="graphic-background-") as temporary:
         directory = Path(temporary)
@@ -361,21 +390,22 @@ def place(
 
 def verify(placement: Placement, view: Mapping[str, Any], timeline: Any) -> set[str]:
     """Authenticate the derived copies before filtering authored event readback."""
-    actual = sorted(
-        timeline.GetItemListInTrack("video", placement.lane),
-        key=lambda item: item.GetStart(False),
-    )
-    if len(actual) != len(placement.segments):
-        raise GraphicBackgroundError("Graphic background inventory differs")
+    by_start: dict[int, list[Any]] = {}
+    for item in timeline.GetItemListInTrack("video", placement.lane):
+        by_start.setdefault(item.GetStart(False), []).append(item)
+    copies: set[str] = set()
     groups: dict[str, list[Any]] = {}
-    for item, segment in zip(actual, placement.segments, strict=True):
+    for segment in placement.segments:
+        matches = by_start.get(segment.start, [])
+        if len(matches) != 1:
+            raise GraphicBackgroundError("Graphic background inventory differs")
+        (item,) = matches
         picture = _item(view, timeline, segment.picture)
         media = item.GetMediaPoolItem()
         start, _, still = _copy_trim(segment, picture, view)
         comp = item.GetFusionCompByIndex(1) if item.GetFusionCompCount() == 1 else None
         if (
-            item.GetStart(False) != segment.start
-            or item.GetDuration(False) != segment.end - segment.start
+            item.GetDuration(False) != segment.end - segment.start
             or media is None
             or media.GetMediaId() != picture.GetMediaPoolItem().GetMediaId()
             or (not still and item.GetSourceStartFrame() != start)
@@ -389,6 +419,7 @@ def verify(placement: Placement, view: Mapping[str, Any], timeline: Any) -> set[
         if graphic_id not in groups:
             groups[graphic_id] = [_item(view, timeline, segment.graphic)]
         groups[graphic_id].append(item)
+        copies.add(item.GetUniqueId())
     for items in groups.values():
         uids = {item.GetUniqueId() for item in items}
         for item in items:
@@ -396,4 +427,4 @@ def verify(placement: Placement, view: Mapping[str, Any], timeline: Any) -> set[
             linked = {other.GetUniqueId() for other in item.GetLinkedItems() or ()}
             if linked - {item.GetUniqueId()} != uids - {item.GetUniqueId()}:
                 raise GraphicBackgroundError("Graphic background links differ")
-    return {item.GetUniqueId() for item in actual}
+    return copies

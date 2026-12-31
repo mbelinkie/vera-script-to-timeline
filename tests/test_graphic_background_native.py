@@ -89,6 +89,20 @@ def test_highest_picture_wins_and_gap_restarts_envelope():
     blocked["events"] += (event("other", "other", 50, 100),)
     with pytest.raises(GraphicBackgroundError, match="free video track"):
         plan(blocked)
+    blocked["events"] = (base, first, event("other", "other", 99, 120))
+    assert plan(blocked) is not None
+
+
+def test_a_cut_under_a_visible_overlay_does_not_split_its_copy():
+    before = event("article", "picture", 0, 100)
+    after = event("video", "picture", 100, 200)
+    overlay = event("overlay", "overlay", 75, 125)
+    quote = event("quote", "graphic", 80, 120, graphic=True)
+    placement = plan(view(before, after, overlay, quote))
+    assert placement is not None
+    assert [(s.picture["id"], s.start, s.end) for s in placement.segments] == [
+        ("overlay", 80, 120),
+    ]
 
 
 def test_comp_keeps_source_binding_and_separates_zoom_from_trimmed_envelope():
@@ -111,7 +125,7 @@ def test_comp_keeps_source_binding_and_separates_zoom_from_trimmed_envelope():
     assert 'Gain = Input { Expression = "1-0.4*' in result
     zoom = zoom_inputs(segment, 3)
     assert zoom is not None
-    assert "(time-(3)+50)/199" in zoom[0]
+    assert "(time-(3)+50)/200" in zoom[0]
     assert "RenderStart" not in result.split("VERABackgroundBlur =", 1)[0]
     assert "comp.RenderStart" in result.split("VERABackgroundBlur =", 1)[1]
     with pytest.raises(GraphicBackgroundError, match="unrecognized MediaIn"):
