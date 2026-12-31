@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,11 +7,14 @@ import { join } from "node:path";
 import { chromium, type Browser } from "playwright";
 import { expect, it } from "vitest";
 
+import { applyRowEditV2 } from "../../contracts/src/authoring-v2-rows.js";
+import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { toNarratedPlacementV2, wordlessPlacementsV2 } from "../../contracts/src/authoring-v2-wordless.js";
 import { LocalFileStore } from "../src/local-file-store.js";
 import { accountFixture } from "./account-fixture.js";
 
 const RESEARCH = "22222222-2222-4222-8222-222222222222";
+const replacement = { ...researchCandidate(), projectId: RESEARCH };
 
 it("adds a checked file from this Mac to the Library, places it, undoes it, and finds it after a move", async () => {
   const temp = await mkdtemp(join(tmpdir(), "vera-local-files-browser-"));
@@ -25,7 +29,8 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
   let holdChooser: AbortSignal | undefined;
   const unused = () => Promise.reject(new Error("unused"));
   const h = await accountFixture(false, undefined, undefined, { catalog: {
-    projects: () => Promise.resolve([{ id: RESEARCH, name: "Synthetic research" }]), clips: () => Promise.resolve([]), clip: unused,
+    projects: () => Promise.resolve([{ id: RESEARCH, name: "Synthetic research" }]), clips: () => Promise.resolve([replacement]),
+    clip: async (projectId, clipId) => projectId === RESEARCH && clipId === replacement.id ? replacement : unused(),
   } }, undefined, undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, {
     store: new LocalFileStore(root), tools: { ffmpeg: "ffmpeg", ffprobe: "ffprobe" },
     // The stand-in for the Mac's own Open window.
@@ -143,6 +148,64 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
     await card("dawn").locator("[data-z46-find]").click();
     await card("moved.mov").locator("[data-z46-place]").waitFor();
     expect(await card("moved.mov").textContent()).toContain("Used once");
+
+    // #2271: stash the actual placed video, move its verified original again, and use
+    // the approved controls in the real Stash panel rather than the Library Find button.
+    await page.goto("about:blank");
+    const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const videoRow = head.document.activeDraft.blocks.find(row => row.type === "visual_only" && row.payload.pictureKind === "clip");
+    if (videoRow?.type !== "visual_only" || videoRow.payload.source.kind !== "media_reference") throw Error("Expected a saved local video");
+    const fileId = videoRow.payload.source.mediaReferenceId;
+    const parked = applyRowEditV2(head.document, head.document.rowEditRevision ?? 0,
+      { kind: "stash_rows", rowIds: [videoRow.id], bundleId: randomUUID() });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: head.revision, clientMutationId: randomUUID(), document: parked.document });
+    const savedStash = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const movedAgain = join(temp, "moved-again.mov");
+    await rename(moved, movedAgain);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open("&panel=stash");
+    const stashFind = page.locator("[data-stfind]"), stashReplace = page.locator("[data-streplace]");
+    await stashFind.waitFor();
+    expect(await stashFind.getAttribute("data-z44-unwired")).toBeNull();
+    picks.push(null);
+    await stashFind.click();
+    await expect.poll(() => stashFind.getAttribute("aria-expanded")).toBe("false");
+    expect(await saved()).toEqual(savedStash.document);
+    picks.push(still);
+    await stashFind.click();
+    await expect.poll(() => page.locator("[data-strecmsg]").textContent()).toContain("Nothing changed");
+    expect(await saved()).toEqual(savedStash.document);
+    picks.push(movedAgain);
+    await stashFind.click();
+    await expect.poll(() => stashFind.count()).toBe(0);
+    expect(await saved()).toEqual(savedStash.document);
+    // An available file cannot be declared missing by the browser to force replacement.
+    const stashProof = await page.evaluate(() => localStorage.getItem("vera.authoring.sessionProof"));
+    const refused = await fetch(h.origin + "/authoring/research-insert", { method: "POST",
+      headers: { Origin: h.origin, "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1", "X-VERA-Session": stashProof!,
+        "Content-Type": "application/json" }, body: JSON.stringify({ timelineProjectId: h.projectId,
+        document: savedStash.document, expectedDocumentRevision: savedStash.document.rowEditRevision ?? 0,
+        researchProjectId: RESEARCH, clipId: replacement.id, clipVersion: replacement.version,
+        placement: { kind: "stash_replacement", rowId: videoRow.id, expectedRowVersion: videoRow.version, missingFileId: fileId } }) });
+    expect(refused.status).toBe(409);
+    expect(await saved()).toEqual(savedStash.document);
+    await rename(movedAgain, moved);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await open("&panel=stash");
+    await stashReplace.click();
+    const recovery = page.locator("[data-strecpanel]");
+    await recovery.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(await saved()).toEqual(savedStash.document);
+    await stashReplace.click();
+    await recovery.getByRole("button", { name: "Synthetic research", exact: true }).click();
+    await recovery.getByRole("button", { name: /Frozen research source/ }).click();
+    await recovery.getByRole("button", { name: "Replace clip", exact: true }).click();
+    const replaced = async () => (await saved()).stash?.flatMap(bundle => bundle.rows).find(row => row.id === videoRow.id);
+    await expect.poll(replaced).toMatchObject({ id: videoRow.id, researchClip: { clipId: replacement.id, clipVersion: replacement.version },
+      payload: { pictureKind: "unresolved_visual" }, visualOnlyTiming: { kind: "visual_only" } });
+    expect(await replaced()).not.toMatchObject({ payload: { source: { mediaReferenceId: fileId } } });
+    await expect.poll(() => stashReplace.count()).toBe(0);
 
     // No answer named a place on the disk, and a file name is only ever text.
     expect(bodies.length).toBeGreaterThan(5);

@@ -505,24 +505,6 @@
       ]
     },
     {
-      "id": "stash.find-source",
-      "area": "library",
-      "control": "Find missing source",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2271",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
-      "id": "stash.replace-source",
-      "area": "library",
-      "control": "Replace missing source",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2271",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
       "id": "stash.section-add-clip",
       "area": "library",
       "control": "Add clip to section",

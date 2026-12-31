@@ -270,3 +270,19 @@
 [data-cmt-stash] [data-z44-edit-note] button:focus-visible { outline: 2px solid #c49b50; outline-offset: 1px; }
 [data-cmt-stash] [data-z44-capture-still] { display: grid; gap: 4px; padding: 8px; text-align: left; border: 1px solid #c9cdd3; border-radius: 5px; background: #fff; color: #16181c; cursor: pointer; font: inherit; }
 [data-cmt-stash] [data-z44-capture-still] small { color: #5b626c; }
+
+/* Recovery uses the approved r36 inline panel, with only real catalog choices. */
+[data-df-family="z44-stash"] [data-strecpanel] {
+  display: grid; gap: 5px; padding: 8px; border: 1px solid #dfe2e6;
+  border-radius: 6px; background: #f7f8f9; font: 500 11.5px/1.4 var(--font-ui);
+}
+[data-df-family="z44-stash"] [data-strecpanel] > div { display: grid; gap: 5px; }
+[data-df-family="z44-stash"] [data-strecpanel] button {
+  text-align: left; border: 1px solid #c9cdd3; border-radius: 5px; background: #fff; padding: 5px 7px;
+  overflow-wrap: anywhere; color: #16181c; font: inherit;
+}
+[data-df-family="z44-stash"] [data-strecpanel] button[aria-pressed="true"] { border-color: #a8863a; background: #fbf3e2; }
+[data-df-family="z44-stash"] [data-strecmsg] { font: 500 11.5px/1.4 var(--font-ui); color: #7a2e2a; }
+[data-df-family="z44-stash"] :is([data-stfind], [data-streplace], [data-strecpanel] button):focus-visible {
+  outline: 2px solid #c49b50; outline-offset: 1px;
+}
