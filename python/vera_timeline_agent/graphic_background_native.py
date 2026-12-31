@@ -184,7 +184,8 @@ def composition(seed: str, segment: Segment, render_start: int, height: int) -> 
             Gain = Input {{ Expression = "1-{darken:.12g}*{amount}" }},
         }} }},
         """
-    pattern = r'(MediaOut1\s*=\s*MediaOut\s*\{.*?SourceOp\s*=\s*")MediaIn1(")'
+    # Resolve serializes its timeline MediaOut as a Saver in exported seeds.
+    pattern = r'(MediaOut1\s*=\s*(?:Saver|MediaOut)\s*\{.*?SourceOp\s*=\s*")MediaIn1(")'
     result, changed = re.subn(
         pattern,
         lambda match: nodes + match[1] + "VERABackgroundDarken" + match[2],
@@ -336,26 +337,15 @@ def place(
                     view["timeline"]["height"],
                 )
             )
-            seed_names = item.GetFusionCompNameList()
+            # Import replaces the active seed comp on an ordinary timeline clip.
             imported = item.ImportFusionComp(str(seed_path))
-            if imported is None:
-                raise GraphicBackgroundError(
-                    "Resolve rejected the graphic background comp"
-                )
-            names = [
-                name for name in item.GetFusionCompNameList() if name not in seed_names
-            ]
             if (
-                len(names) != 1
-                or len(seed_names) != 1
-                or not item.DeleteFusionCompByName(seed_names[0])
+                imported is None
+                or item.GetFusionCompCount() != 1
+                or imported.FindTool("VERABackgroundDarken") is None
             ):
                 raise GraphicBackgroundError(
-                    "Resolve did not replace the background source comp"
-                )
-            if item.LoadFusionCompByName(names[0]) is None:
-                raise GraphicBackgroundError(
-                    "Resolve did not activate the graphic background comp"
+                    "Resolve rejected the graphic background comp"
                 )
             graphic_id = segment.graphic["id"]
             if graphic_id not in groups:

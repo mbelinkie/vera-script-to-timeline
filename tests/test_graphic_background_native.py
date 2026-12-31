@@ -100,7 +100,7 @@ def test_comp_keeps_source_binding_and_separates_zoom_from_trimmed_envelope():
     (segment,) = placement.segments
     seed = """Composition { Tools = {
         MediaIn1 = Loader { CustomData = { Binding = "original" } },
-        MediaOut1 = MediaOut { Inputs = {
+        MediaOut1 = Saver { Inputs = {
             Input = Input { SourceOp = "MediaIn1", Source = "Output" }
         } },
     } }"""
