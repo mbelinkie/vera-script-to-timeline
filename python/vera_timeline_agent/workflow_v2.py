@@ -71,6 +71,7 @@ from .studio_spike import (
     _still_source_frame_duration,
 )
 from .transition_delivery_v2 import (
+    MISSING_TRANSITION_CODE,
     SwishRefusal,
     TransitionRefusal,
     add_edge_wipes_to_otio,
@@ -209,6 +210,8 @@ class VerifiedPackageV2:
     quote_bindings: list[dict[str, Any]] = field(default_factory=list)
     lower_third_badge_hashes: dict[str, str] = field(default_factory=dict)
     lower_third_badges: dict[str, BadgeBuildCopy] = field(default_factory=dict)
+    # The script asked for a Swish that was built as a named Cut, so no plan names it.
+    swish_cut: bool = False
 
 
 def _digest(payload: bytes) -> str:
@@ -723,6 +726,12 @@ def load_verified_package_v2(
         dependencies.get("quoteBoxTemplateBindings", []),
         badge_hashes,
         badges,
+        # The warnings were checked against the script just above.
+        swish_cut=any(
+            diagnostic.get("code") == MISSING_TRANSITION_CODE
+            and diagnostic["message"].startswith("Swish ")
+            for diagnostic in report.get("diagnostics", [])
+        ),
     )
 
 
@@ -4999,9 +5008,10 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
-        # Swish was measured in a version no other Build is cleared for yet.
+        # Swish was measured in a version no other Build is cleared for yet. A Swish
+        # that became a named Cut must still build there (#2557).
         accepted_identities: tuple[tuple[str, str], ...] = BUILD_IDENTITIES
-        if any(is_swish(plan) for plan in direct_transitions):
+        if package.swish_cut or any(is_swish(plan) for plan in transition_plans):
             accepted_identities = (*BUILD_IDENTITIES, *SWISH_IDENTITIES)
         if (
             edition != "studio"

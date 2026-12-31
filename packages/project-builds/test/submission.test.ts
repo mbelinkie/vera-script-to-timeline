@@ -2227,14 +2227,33 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
 });
 
 describe("Swish on the Resolve version a computer last reported (#2557)", () => {
-  it("asks for a named Cut in an untested version and leaves an unchecked computer to the Build", async () => {
-    const h = await buildHarness();
-    const job = await h.submissions.submit(h.projectId, h.producer, h.intent([], { mode: "studio" }));
+  it("asks for a named Cut unless this computer was checked in the tested version", async () => {
+    const h = await buildHarness({ anchoredDocument: true });
     const agent = await h.pair(["studio_readback_v1"]);
     const status = h.status();
-    const lease = await status.claim(agent, job.jobId);
-    const missing = async () => (await status.frozenForAgent(agent, job.jobId, lease.leaseEpoch)).missingResolveTransitions;
-    expect(await missing()).toBeUndefined();
+    const start = async (extras: Parameters<typeof h.intent>[1] = {}) => {
+      const job = await h.submissions.submit(h.projectId, h.producer, h.intent([], { mode: "studio", ...extras }));
+      const lease = await status.claim(agent, job.jobId);
+      return async () => (await status.frozenForAgent(agent, job.jobId, lease.leaseEpoch)).missingResolveTransitions;
+    };
+    // A script with no Swish says nothing about it.
+    expect(await (await start())()).toBeUndefined();
+
+    const first = h.document.activeDraft.blocks[0]!;
+    if (first.type !== "narration") throw new Error("fixture requires a narration row");
+    // The same row again, with every identity of its own.
+    const ids = new Map<string, string>();
+    const second = JSON.parse(JSON.stringify(first).replace(/"(id|payloadId)":"([^"]+)"/gu, (_, key: string, old: string) => {
+      if (!ids.has(old)) ids.set(old, randomUUID());
+      return `"${key}":"${ids.get(old)!}"`;
+    })) as typeof first;
+    second.orderKey = "b0";
+    const saved = await h.documents.putDocument(h.projectId, h.producer, { expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...h.document, activeDraft: { ...h.document.activeDraft, blocks: [first, second] },
+        rowTransitions: [{ id: randomUUID(), fromRowId: first.id, toRowId: second.id, effect: "Swish", state: "active",
+          settings: { durationFrames: 16, alignment: "center" } }] } });
+    const missing = await start({ expectedRevision: saved.revision, expectedDigest: saved.digest });
+    expect(await missing()).toEqual(["Swish"]);
     await h.db.query("INSERT INTO stt_resolve_computers(project_id,agent_id,last_attempt_at,last_attempt_outcome,last_check_at,edition,resolve_version) " +
       "SELECT project_id,id,now(),'checked',now(),'studio','21.2.0.6' FROM stt_project_build_agents WHERE project_id=$1", [h.projectId]);
     expect(await missing()).toEqual(["Swish"]);

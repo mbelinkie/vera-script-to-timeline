@@ -9,6 +9,9 @@ uv run --frozen python scripts/issue2557_swish_case.py "$case_dir" \
   --resolve-app "/Applications/DaVinci Resolve/DaVinci Resolve.app"
 ```
 
+Builds sent from the app use Swish only when this computer's last **Check Resolve** found Studio 21.2.1 build 7. Before the first
+check, or in any other version, they use a named Cut.
+
 It makes its own colored clips and a gray On Camera picture, and builds, saves, closes and reopens one throwaway project.
 
 | Cut frame | Rows | Asked for | Must read back after reopening |

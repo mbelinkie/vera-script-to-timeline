@@ -176,7 +176,7 @@ def missing_transition_message(pair: Mapping[str, Any]) -> str:
     if pair["effect"] == "Swish":
         return (
             f"Swish ({pair.get('fromRowId', 'opening')} -> {pair['toRowId']}): "
-            "this computer's Resolve doesn't have it, or isn't Studio 21.2.1 "
+            "this computer's last Resolve check didn't find it in Studio 21.2.1 "
             "build 7, the version it is tested in. Built as Cut."
         )
     return (
