@@ -63,8 +63,8 @@ it("reports a request timeout when a valid request arrives on an expired idle co
   signal.addEventListener("abort", () => socket.destroy(), { once: true });
   try {
     await once(socket, "connect", { signal });
-    const [error]: unknown[] = await once(server, "clientError", { signal });
-    expect(error).toHaveProperty("code", "ERR_HTTP_REQUEST_TIMEOUT");
+    const errors: unknown[] = await once(server, "clientError", { signal });
+    expect(errors[0]).toHaveProperty("code", "ERR_HTTP_REQUEST_TIMEOUT");
     socket.end(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`);
     let response = "";
     for await (const chunk of socket.setEncoding("ascii")) response += chunk;
