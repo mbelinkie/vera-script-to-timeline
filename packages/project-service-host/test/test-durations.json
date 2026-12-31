@@ -82,6 +82,7 @@
   "test/next-first-row.browser.test.ts": 29.4,
   "test/next-font.test.ts": 0.2,
   "test/next-footage-indent.browser.test.ts": 8.6,
+  "test/next-graphic-menu.browser.test.ts": 170.0,
   "test/next-history.test.ts": 3.9,
   "test/next-live-audio.browser.test.ts": 13.6,
   "test/next-live-edits.browser.test.ts": 313.4,
