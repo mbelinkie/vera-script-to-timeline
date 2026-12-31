@@ -213,20 +213,55 @@ export function createEdits({ document, status, remount }) {
     draft.text = draft.text.slice(0, start) + text + draft.text.slice(end);
     draft.caret = start + text.length;
     draft.visible = visible;
-    // Original row boundaries follow the text, including insertions at that boundary.
-    draft.positions = draft.positions.map(at => at < start ? at : at <= end ? draft.caret : at + draft.caret - end);
+    // A selection touching an insertion excludes it at either edge.
+    const move = (at, edge) => at < start ? at : at <= end ? edge : at + draft.caret - end;
+    for (const point of draft.positions) {
+      point.before = move(point.before, start);
+      point.after = move(point.after, draft.caret);
+    }
     refreshRetained(false);
   };
   const preserveRow = (rowId, before, edit) => {
     let draft = drafts.get(rowId);
     if (draft?.before !== before) {
-      draft = { before, text: before, positions: Array.from({ length: before.length + 1 }, (_, i) => i) };
+      draft = { before, text: before, positions: Array.from({ length: before.length + 1 }, (_, i) => ({ before: i, after: i })) };
       drafts.set(rowId, draft);
       retained.push(draft);
     }
     const { startOffset, endOffset, insertedText } = edit;
-    replaceDraft(draft, draft.positions[startOffset], draft.positions[endOffset], insertedText, startOffset);
+    const start = draft.positions[startOffset].after;
+    replaceDraft(draft, start, Math.max(start, draft.positions[endOffset].before), insertedText, startOffset);
     return startOffset;
+  };
+  const stepDraft = (text, at, backward, word) => {
+    const parts = new Intl.Segmenter(undefined, { granularity: word ? "word" : "grapheme" }).segment(text);
+    for (let part = parts.containing(backward ? at - 1 : at); part; part = parts.containing(backward ? at - 1 : at)) {
+      at = backward ? part.index : part.index + part.segment.length;
+      if (!word || part.isWordLike) break;
+    }
+    return at;
+  };
+  // Only Shift navigation from the unmoved caret extends through refused text.
+  // A pointer selection, even one with the same anchor, uses the visible row.
+  let extension;
+  const navigateDraft = (prose, event) => {
+    const previous = extension;
+    extension = null;
+    if (!event?.shiftKey) return;
+    const draft = drafts.get(prose.getAttribute("data-prose"));
+    if (!draft || draft.before !== prose.textContent) return;
+    const selection = document.getSelection();
+    if (previous?.draft !== draft && (!selection?.isCollapsed || caretOffset(prose, selection) !== draft.visible)) return;
+    const from = previous?.draft === draft ? previous.focus : draft.caret;
+    const left = event.key === "ArrowLeft", right = event.key === "ArrowRight";
+    let focus;
+    if (from != null) {
+      if (event.key === "Home" || (left && event.metaKey)) focus = draft.text.slice(0, from).lastIndexOf("\n") + 1;
+      else if (event.key === "End" || (right && event.metaKey)) focus = from + draft.text.slice(from).split("\n")[0].length;
+      else if (left || right) focus = stepDraft(draft.text, from, left, event.ctrlKey || event.altKey);
+    }
+    // Vertical movement depends on line wrapping we cannot see in the draft.
+    extension = { draft, focus };
   };
   // The redraw leaves the original row on screen. Only consult its offsets
   // again when the writer moves the caret or selects a range.
@@ -239,20 +274,21 @@ export function createEdits({ document, status, remount }) {
     const range = type === "insertReplacementText" || type === "insertFromDrop"
       ? inputRange(prose, event) : selectionOffsets(prose, document.getSelection());
     if (!range) return false;
-    const continuing = range.start === range.end && range.start === draft.visible;
-    let start = continuing ? draft.caret : draft.positions[range.start];
-    let end = continuing ? draft.caret : draft.positions[range.end];
-    if (deletion && range.start === range.end) {
-      const word = deletion[1] === "Word", backward = deletion[2] === "Backward";
-      const parts = new Intl.Segmenter(undefined, { granularity: word ? "word" : "grapheme" }).segment(draft.text);
-      let part = parts.containing(backward ? start - 1 : end);
-      while (part) {
-        if (backward) start = part.index;
-        else end = part.index + part.segment.length;
-        if (!word || part.isWordLike) break;
-        part = parts.containing(backward ? start - 1 : end);
-      }
+    const extended = extension?.draft === draft && type !== "insertReplacementText" && type !== "insertFromDrop";
+    const collapsed = range.start === range.end;
+    const continuing = collapsed && range.start === draft.visible;
+    let start = continuing ? draft.caret : draft.positions[range.start].after;
+    let end = collapsed ? start : Math.max(start, draft.positions[range.end].before);
+    if (extended) {
+      if (extension.focus == null) return true;
+      start = Math.min(draft.caret, extension.focus);
+      end = Math.max(draft.caret, extension.focus);
+    } else if (deletion && collapsed) {
+      const word = deletion[1] === "Word";
+      if (deletion[2] === "Backward") start = stepDraft(draft.text, start, true, word);
+      else end = stepDraft(draft.text, end, false, word);
     }
+    extension = null;
     const text = deletion ? "" : intent.kind === "paragraph" ? "\n"
       : intent.kind === "paste" ? pasteBlocks(intent.text).join("\n\n") : intent.text;
     replaceDraft(draft, start, end, text, range.start);
@@ -455,7 +491,7 @@ export function createEdits({ document, status, remount }) {
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
     /** A whole row's words, on a line of their own. */
     retain(text, stored = false) { retained.push({ text, stored }); refreshRetained(stored); },
-    editDraft,
+    editDraft, navigateDraft,
     onRefused(keep) { keepRefused = keep; },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
@@ -1237,9 +1273,15 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
       void edits.structural(prose.getAttribute("data-prose"), { kind: "join" });
       return;
     }
-    if (prose && navigationKeys.has(event.key)) edits.boundary();
+    if (prose && navigationKeys.has(event.key)) {
+      edits.navigateDraft(prose, event);
+      edits.boundary();
+    }
   };
-  const pointerdown = (event) => { if (editableProse(event.target)) edits.boundary(); };
+  const pointerdown = (event) => {
+    edits.navigateDraft(null);
+    if (editableProse(event.target)) edits.boundary();
+  };
   const focusin = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
@@ -1248,6 +1290,7 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
   };
   const focusout = (event) => {
     if (!editableProse(event.target)) return;
+    edits.navigateDraft(null);
     if (!edits.pendingWriting()) edits.boundary();
     if (editableProse(event.relatedTarget)) return;
     note.remove();
