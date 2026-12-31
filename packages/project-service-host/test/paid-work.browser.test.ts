@@ -199,7 +199,7 @@ describe("starting one paid job directly", () => {
     fake.state.limit = 13_500_000;
     await using(await fake.open(browser, "jonah"), async page => {
       await openPaid(page);
-      expect(await page.locator("[data-paid-service] option").allTextContents()).toEqual(["Online transcription"]);
+      await expect.poll(() => page.locator("[data-paid-service] option").allTextContents()).toEqual(["Online transcription"]);
       await choose(page, "Harbor pilots radio log");
       await mode(page, "unpriced");
       expect(await job(page).getByRole("button").allTextContents()).toEqual(["Try again"]);
@@ -323,7 +323,10 @@ describe("a Producer's answer", () => {
       await page.reload();
       await openPaid(page);
       await expect.poll(() => approve.isEnabled()).toBe(true);
-      Object.assign(request, { ...fake.approval("mira"), version: 2 });
+      await page.route("**/paid-service-requests/" + request.id + "/decision", async route => {
+        Object.assign(request, { ...fake.approval("mira"), version: 2 });
+        await route.fallback();
+      }, { times: 1 });
       await approve.click();
       await expect.poll(() => said(page).textContent()).toBe("Nothing was changed. Someone else got to this request first. What you see now is up to date.");
       expect(await approvals(page).innerText()).toContain("Approved by Mira Chen");
