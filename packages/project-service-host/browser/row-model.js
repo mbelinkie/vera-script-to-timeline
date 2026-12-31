@@ -92,9 +92,9 @@ export function gapKey(gap) {
 
 // Mirrors the contract's structural row shape; verified source handles are
 // decided only by the compiler, not by the browser.
-export function transitionClipRow(row) {
+export function transitionClipRow(row, audioPolicy = "mute") {
   const mutedClip = (payload) => payload?.kind === "visual" &&
-    payload.pictureKind === "clip" && payload.audioPolicy === "mute";
+    payload.pictureKind === "clip" && payload.audioPolicy === audioPolicy;
   if (row.type === "visual_only") return !row.additionalVisuals?.length && mutedClip(row.payload);
   if (row.type !== "narration" || row.state !== "active" || row.plainDirection === true ||
       row.overlayEvents?.length !== 0 || row.primaryVisualSequence?.slots.length !== 1) return false;

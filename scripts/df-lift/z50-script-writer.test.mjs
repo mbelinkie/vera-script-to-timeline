@@ -3006,3 +3006,138 @@ test("article preview painter reuses sampled crop and repaints strongest overlap
   assert.deepEqual(calls.filter(c => c[0] === "rect"), [["rect", 200, 20, 100, 20], ["rect", 150, 20, 100, 20]]);
   assert.deepEqual(calls.filter(c => c[0] === "fill" && c[1].startsWith("rgba")).map(c => c[1]), ["rgba(0,0,0,0.55)", "rgba(0,0,0,0.275)", "rgba(0,0,0,0)"]);
 });
+
+function automaticGapFixture({ fail = false, sharedMode = false } = {}) {
+  const f = dragFixture();
+  const rowId = dragId(130), payloadId = dragId(131), mediaReferenceId = dragId(132);
+  const pending = { id: rowId, type: "visual_only", version: 1, researchGapAudioDefaultPending: true,
+    researchClip: { researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: f.item.clipVersion },
+    payload: { kind: "visual", payloadId, pictureKind: "unresolved_visual",
+      source: { kind: "unresolved_visual", description: "Research clip" }, audioPolicy: "mute" },
+    visualOnlyTiming: { kind: "visual_only" } };
+  const destination = { sectionId: null, afterRowId: f.a.id, beforeRowId: f.b.id };
+  const intent = { kind: "library-gap", source: f.copy.source, target: captureLibraryGap(f.document, destination) };
+  const digestFor = rev => "sha256:" + rev.toString(16).padStart(64, "0");
+  let head = { document: f.document, revision: 4, digest: digestFor(4) };
+  const advance = document => { const revision = head.revision + 1; head = { document: structuredClone(document), revision, digest: digestFor(revision) }; };
+  const calls = [], states = [];
+  let release, started;
+  const gate = new Promise(resolve => { release = resolve; });
+  const began = new Promise(resolve => { started = resolve; });
+  const response = (value, status = 200) => ({ ok: status === 200, status, json: async () => value });
+  const live = sharedMode ? {
+    state: () => ({ ...head, settled: true, save: "saved", writable: true }),
+    document: () => head.document, labels: () => [], acknowledged: async () => true,
+    commit: (_entry, next) => { advance(next); return true; },
+    settledHead: async () => head, arrived: async revision => head.revision >= revision, close() {},
+  } : undefined;
+  const w = createScriptWriter({ projectId, head, live, headers: {}, libraryCatalog: f.catalog,
+    newId: () => dragId(150), onChange: state => states.push(state),
+    request: async (path, init) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      if (path === "/authoring/research-insert") {
+        const next = structuredClone(body.document);
+        next.activeDraft.blocks.splice(1, 0, structuredClone(pending));
+        next.rowEditRevision++;
+        return response(success(next));
+      }
+      if (init.method === "PUT") {
+        assert.equal(body.expectedRevision, head.revision);
+        advance(body.document);
+        return response({ revision: head.revision, digest: head.digest });
+      }
+      if (init.method === "GET") return response(head);
+      assert.equal(path, "/authoring/research-media");
+      calls.push(body);
+      started(init.signal);
+      await gate;
+      if (fail) return response({ error: "unavailable" }, 422);
+      if (init.signal.aborted || body.expectedRevision !== head.revision) return response({ error: "research_media_stale" }, 409);
+      const next = structuredClone(head.document), row = next.activeDraft.blocks.find(block => block.id === rowId);
+      assert.deepEqual(row, pending);
+      row.frameBinding = { clipId: f.item.clipId, clipVersion: f.item.clipVersion, mediaReferenceId };
+      row.payload = { ...row.payload, pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId }, audioPolicy: "full" };
+      row.visualOnlyTiming.selectedSourceRange = { startFrame: 0, durationFrames: 111 };
+      delete row.researchGapAudioDefaultPending;
+      row.version++; next.rowEditRevision++;
+      advance(next);
+      return response({ projectId, revision: head.revision, digest: head.digest });
+    } });
+  return { w, intent, rowId, payloadId, calls, states, began, release, advance, getHead: () => head };
+}
+
+test("#2569 acknowledged new gap binds exact saved owner once, refreshes, and is one undo", async () => {
+  const f = automaticGapFixture();
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  assert.deepEqual(f.w.read().gapPreparation, [{ rowId: f.rowId, payloadId: f.payloadId, status: "pending" }]);
+  const joined = f.w.bindFootage(f.w.read(), { clipRowId: f.rowId });
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal((await joined).ok, true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].expectedRevision, 5);
+  assert.equal(f.calls[0].expectedRowEditRevision, 14);
+  assert.equal(f.calls[0].clipRowId, f.rowId);
+  assert.equal(f.w.read().revision, 6);
+  assert.deepEqual(f.w.read().gapPreparation, []);
+  const bound = f.w.read().document;
+  assert.equal(bound.activeDraft.blocks[1].payload.audioPolicy, "full");
+  assert.ok(f.states.some(state => state.revision === 6 && state.document.activeDraft.blocks[1].payload.audioPolicy === "full"));
+  assert.deepEqual(f.w.read().undo, [{ label: "Add footage" }]);
+  await f.w.undo(); await f.w.settled();
+  assert.ok(!f.w.read().document.activeDraft.blocks.some(row => row.id === f.rowId));
+  await f.w.redo(); await f.w.settled();
+  assert.deepEqual(f.w.read().document, bound);
+  assert.equal(f.calls.length, 1);
+});
+
+test("#2569 failure keeps the saved row muted and reports actionable preparation failure", async () => {
+  const f = automaticGapFixture({ fail: true });
+  const placed = await f.w.drag(f.intent);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, false);
+  assert.deepEqual(f.w.read().gapPreparation, [{ rowId: f.rowId, payloadId: f.payloadId, status: "failed" }]);
+  assert.equal(f.w.read().document.activeDraft.blocks[1].payload.audioPolicy, "mute");
+  assert.equal(f.w.read().revision, 5);
+  assert.equal(f.calls.length, 1);
+});
+
+test("#2569 a shared owner removed while preparation runs cancels and never retries", async () => {
+  const f = automaticGapFixture({ sharedMode: true });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  const signal = await f.began;
+  const next = structuredClone(f.getHead().document);
+  next.activeDraft.blocks = next.activeDraft.blocks.filter(row => row.id !== f.rowId);
+  next.rowEditRevision++;
+  f.advance(next);
+  f.w.refresh();
+  assert.equal(signal.aborted, true);
+  f.release();
+  assert.equal((await placed.preparation).ok, false);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.w.read().gapPreparation, []);
+  assert.deepEqual(f.w.read().document, next);
+});
+
+test("#2569 shared stale-head refusal retries only the same unchanged owner once", async () => {
+  const f = automaticGapFixture({ sharedMode: true });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  const next = structuredClone(f.getHead().document);
+  next.activeDraft.blocks[0].text = "A concurrent edit";
+  next.rowEditRevision++;
+  f.advance(next);
+  f.w.refresh();
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.calls.map(call => [call.clipRowId, call.expectedRevision]), [[f.rowId, 5], [f.rowId, 6]]);
+  assert.equal(f.w.read().document.activeDraft.blocks[0].text, "A concurrent edit");
+  assert.equal(f.w.read().document.activeDraft.blocks[1].payload.audioPolicy, "full");
+  assert.deepEqual(f.w.read().gapPreparation, []);
+});

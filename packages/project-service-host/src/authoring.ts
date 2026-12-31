@@ -21,7 +21,7 @@ import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
   findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
-  replayCoverCoverageV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
+  replayCoverCoverageV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, swishSettingsProblemV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
@@ -2975,6 +2975,9 @@ export function createAuthoringHandler(
         const prefill = divider && transitionPrefillV2(projectTransitions,
           rowTransitionDefaultV2(document, divider.fromRowId, divider.toRowId));
         const selectedDivider = divider;
+        const exactDivider = divider && rowTransitionDividerV2(document.activeDraft.blocks, divider.fromRowId, divider.toRowId);
+        const fullSoundReason = exactDivider && !document.rowTransitions?.some(intent =>
+          intent.id === divider!.transitionId) ? fullSoundTransitionReasonV2(exactDivider, "Swish") : undefined;
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
         // No Resolve target is the normal host. Prepared timing alone then decides whether Cross
@@ -3085,6 +3088,7 @@ export function createAuthoringHandler(
           projectTransitions,
           transitionPrefill: prefill ?? null,
           transitionMenuEditable: editable,
+          ...(fullSoundReason ? { transitionFullSoundReason: fullSoundReason } : {}),
           ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
           ...(editSettings ? { transitionEditSettings: editSettings } : {}),
           ...(editFit?.ok === false ? { transitionEditProblem: editFit.reason } : {}),

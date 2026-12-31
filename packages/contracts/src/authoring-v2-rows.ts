@@ -17,7 +17,7 @@ import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, t
   transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { editIntroOutroV2, validIntroOutroCommandV2, type IntroOutroCommandV2 } from "./authoring-v2-intro-outro.js";
-import { rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
+import { fullSoundTransitionReasonV2, rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -2697,7 +2697,8 @@ export function applyRowEditV2(
       const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ||
         command.kind === "edit_row_transition" && transitions[selectedIndex]?.effect === "Swish" ? "Swish" : undefined;
       if (!transitionRowShapeForEffectV2(divider.to, swish) || divider.from && !transitionRowShapeForEffectV2(divider.from, swish)) {
-        return refused(document, "ROW_TRANSITION_INELIGIBLE", swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition.");
+        return refused(document, "ROW_TRANSITION_INELIGIBLE", (command.kind === "add_row_transition" ? fullSoundTransitionReasonV2(divider, swish) : undefined) ??
+          (swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition."));
       }
       const fromId = divider.from?.id;
       const toId = divider.to.id;

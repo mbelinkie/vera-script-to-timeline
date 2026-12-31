@@ -506,3 +506,28 @@ describe("preview plan isolation", () => {
     }
   });
 });
+
+it("#2569 standalone Full produces one source sound over the gap, and unresolved preparation stays silent", () => {
+  const { document, dependencies } = specimen();
+  const block = document.activeDraft.blocks.find((row): row is VisualOnlyBlockV2 => row.type === "visual_only")!;
+  const plan = buildPreviewPlanV2(inputFor(document, dependencies));
+  const row = plan.rows.find(item => item.rowId === block.id)!;
+  const i = plan.rows.indexOf(row);
+  expect(row.startFrame).toBe(plan.rows[i - 1]!.endFrame);
+  expect(row.endFrame).toBe(plan.rows[i + 1]!.startFrame);
+  expect(row.endFrame - row.startFrame).toBe(111);
+  const sounds = plan.sounds.filter(item => item.kind === "clip" && item.rowId === block.id);
+  expect(sounds).toHaveLength(1);
+  expect(sounds[0]).toMatchObject({ startFrame: row.startFrame, endFrame: row.endFrame });
+  expect(compiled(document, dependencies).events.filter(event => event.kind === "source_audio" && event.provenance.blockId === block.id)).toHaveLength(1);
+  block.payload.audioPolicy = "mute";
+  expect(buildPreviewPlanV2(inputFor(document, dependencies)).sounds.filter(item => item.rowId === block.id)).toEqual([]);
+  block.researchGapAudioDefaultPending = true;
+  block.payload = { ...block.payload, pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description: "Research clip" } };
+  delete block.visualOnlyTiming.selectedSourceRange;
+  const unresolved = buildPreviewPlanV2(inputFor(document, dependencies));
+  expect(unresolved.sounds.filter(item => item.rowId === block.id)).toEqual([]);
+  expect(unresolved.pictures.find(item => item.rowId === block.id)).toMatchObject({
+    status: "missing", card: "Couldn’t get this clip ready. Open Footage to try again.",
+  });
+});

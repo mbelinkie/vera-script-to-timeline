@@ -76,7 +76,10 @@ test("r36's labels: the card names its row and ordinal, ⋯ lists the visual act
     "harbour-mouth-wide_0812.mov. Full-frame footage cutaway. Narration is VO until On Camera resumes. — activate for details");
   const wordlessCard = createFootageCard(dom, w1, "1280x800", "editor");
   assert.equal(wordlessCard.getAttribute("aria-label"), "Footage, “Running out through the mouth.”. Visual-only footage row timed " +
-    "by its media. Program sound plays at full level; there are no narration anchors. — activate for details");
+    "by its media. No program sound plays. There are no narration anchors. — activate for details");
+  for (const [audioPolicy, description] of [["full", "Program sound plays at full level."], ["quiet", "Program sound plays quietly."]]) {
+    assert.ok(createFootageCard(dom, { ...w1, audioPolicy }, "1280x800", "editor").getAttribute("aria-label").includes(description));
+  }
   for (const card of [narratedCard, wordlessCard]) {
     const more = card.querySelector("[data-vmore]");
     assert.equal(more.getAttribute("aria-label"), "Visual actions: Trim, Change type, Stash, Comment, Delete");

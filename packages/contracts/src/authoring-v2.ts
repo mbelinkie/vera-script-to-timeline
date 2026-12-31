@@ -658,4 +658,4 @@ export {
   type PresenterChoiceChangeV2, type PresenterChoicesCommandV2, type PresenterWordChoiceV2,
 } from "./presenter-choices.js";
 
-export { hasSavedRowTransitionV2 } from "./authoring-v2-row-transitions.js";
+export { hasSavedRowTransitionV2, fullSoundTransitionReasonV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";

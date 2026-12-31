@@ -33,10 +33,12 @@ function footageText(card) {
     standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";
+  const soundDescription = { mute: "No program sound plays.", quiet: "Program sound plays quietly.",
+    full: "Program sound plays at full level." }[card.audioPolicy] ?? "Program sound is unavailable.";
   const note = card.plain ? duration : card.localVideoId
     ? "Local video in a visual-only row." + (card.audioPolicy === "mute" ? " No sound." : "")
     : standalone
-    ? "Visual-only footage row timed by its media. Program sound plays at full level; there are no narration anchors."
+    ? "Visual-only footage row timed by its media. " + soundDescription + " There are no narration anchors."
     : card.waiting ? "Waiting for words."
       : card.cutaway ? "Full-frame footage cutaway. Narration is VO until On Camera resumes."
         : "Full-frame footage. Narration is VO over this range.";

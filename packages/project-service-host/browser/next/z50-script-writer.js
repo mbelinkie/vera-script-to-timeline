@@ -1,3 +1,4 @@
+import { gapRow, pendingGapRow } from "./gap-clip-preparation.js";
 import { normalizeResearchStillPage } from "../research-still-panel.js";
 // DF-50 (#1157): typing and Undo on /next/. The same local-mode write path the
 // classic editor uses (browser/app.js applyBrowserCommand, saveDocument, undo):
@@ -326,6 +327,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
+  const gapBindings = new Map();
   const recordedReattachments = new Set();
   let labelRefresh = 0;
   // A confirmed inverse restores the metadata at an earlier version. Only
@@ -385,14 +387,33 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
   // `settled`: the document is exactly the saved revision named beside it.
-  const read = () => live ? readLive() : ({
+  const readBase = () => live ? readLive() : ({
     document, settled: !failure && !unsaved(), revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (unsaved() ? "saving" : "saved"),
     message: blocked() ? blockedMessage() : failure === "failed" ? (saveRefused ? refusedSave : failedSave) : refusal,
     writable: !blocked() && !restoreLock && !sortingOwner,
     restoreLocked: !!restoreLock, restoreVerified,
   });
-  const changed = () => onChange(read());
+  const read = () => {
+    const state = readBase();
+    const gapPreparation = [...gapBindings.values()].filter(item =>
+      same(pendingGapRow(state.document, item.row.id), item.row)).map(item => ({
+        rowId: item.row.id, payloadId: item.row.payload.payloadId, status: item.status,
+      }));
+    return { ...state, gapPreparation };
+  };
+  const changed = () => {
+    const state = read();
+    for (const item of gapBindings.values()) {
+      if (item.status !== "pending") {
+        if (!same(pendingGapRow(state.document, item.row.id), item.row)) gapBindings.delete(item.row.id);
+        continue;
+      }
+      if (!state.writable || !same(pendingGapRow(state.document, item.row.id), item.row) &&
+          !confirmedGap(state.document, item.row)) item.controller.abort();
+    }
+    onChange(state);
+  };
   const applyDocument = async (path, body, timeout, evidence) => {
     if (disposed) throw new Error("The script editor has closed.");
     const response = await send(path, "POST", body, undefined, timeout);
@@ -1799,6 +1820,109 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return { ok: true };
     });
   };
+  function confirmedGap(script, chosen) {
+    const row = gapRow(script, chosen.id);
+    return !!row && row.payload?.payloadId === chosen.payload.payloadId &&
+      same(row.researchClip, chosen.researchClip) && !row.researchGapAudioDefaultPending &&
+      !!row.frameBinding && row.frameBinding.clipId === chosen.researchClip.clipId &&
+      row.frameBinding?.clipVersion === chosen.researchClip.clipVersion &&
+      row.payload.pictureKind === "clip" && row.payload.source?.kind === "media_reference" &&
+      row.payload.source.mediaReferenceId === row.frameBinding.mediaReferenceId &&
+      !!row.visualOnlyTiming?.selectedSourceRange;
+  }
+  function currentGap(item, script) {
+    return !item.controller.signal.aborted && !disposed && readBase().writable &&
+      same(pendingGapRow(script, item.row.id), item.row);
+  }
+  async function localBinding(basis, owner, focus, automatic = null) {
+    if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest ||
+        automatic && !currentGap(automatic, document))
+      return refuse("The saved script changed. Reopen this footage.");
+    trustedPending = true; changed();
+    try {
+      const response = await send("/authoring/research-media", "POST", {
+        timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest,
+        expectedRowEditRevision: document.rowEditRevision ?? 0, ...owner, action: "bind",
+      }, automatic?.controller.signal, 125_000);
+      if (disposed) return { ok: false };
+      if (!response.ok) return refuse("Binding was not confirmed.", ![400, 401, 403, 404, 422].includes(response.status));
+      const receipt = await response.json();
+      if (receipt.bound && receipt.revision === revision && receipt.digest === digest) return { ok: !automatic };
+      const saved = await request(`/authoring/projects/${projectId}/document`, {
+        method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+        headers, signal: AbortSignal.timeout(12000),
+      });
+      const head = saved.ok && await saved.json();
+      if (disposed) return { ok: false };
+      if (receipt.projectId !== projectId || receipt.revision !== revision + 1 ||
+          !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) || head.revision !== receipt.revision ||
+          head.digest !== receipt.digest || head.document?.id !== document.id ||
+          head.document.projectId !== projectId || automatic && !confirmedGap(head.document, automatic.row)) return refuse("Binding could not be confirmed. Reload the saved script.", true);
+      if (automatic) {
+        // Binding is preparation of the insertion, not another Undo action.
+        // An earlier unrelated edit may have saved the exact unresolved row
+        // in its snapshot. Carry only this verified occurrence into it.
+        const bound = gapRow(head.document, automatic.row.id);
+        for (const entry of [...undo, ...redo]) {
+          if (same(pendingGapRow(entry.document, automatic.row.id), automatic.row)) {
+            entry.document = { ...entry.document, activeDraft: { ...entry.document.activeDraft,
+              blocks: entry.document.activeDraft.blocks.map(row => row.id === bound.id ? bound : row) } };
+          }
+        }
+      } else {
+        undo.push({ document, label: "Bind verified footage", focus }); redo.length = 0; historyChanged();
+      }
+      document = head.document; revision = head.revision; digest = head.digest;
+      return { ok: true };
+    } catch { return disposed ? { ok: false } : refuse("Binding could not be confirmed. Reload the saved script.", true); }
+    finally { trustedPending = false; changed(); }
+  }
+  // Shared writers can continue typing while a protected worker prepares the cut.
+  // Each attempt takes a fresh saved basis and proves the original active owner;
+  // the host's re-read and CAS refuse changes made during materialization.
+  async function liveGapBinding(item) {
+    const signal = item.controller.signal;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const at = await live.settledHead();
+      if (!at || !currentGap(item, at.document) || !currentGap(item, latest())) return { ok: false };
+      try {
+        const response = await send("/authoring/research-media", "POST", {
+          timelineProjectId: projectId, expectedRevision: at.revision, expectedDigest: at.digest,
+          expectedRowEditRevision: at.document.rowEditRevision ?? 0, clipRowId: item.row.id, action: "bind",
+        }, signal, 125_000);
+        const receipt = await response.json();
+        if (response.status === 409 && ["research_media_stale", "version_conflict"].includes(receipt?.error)) continue;
+        if (!response.ok || receipt.projectId !== projectId || receipt.revision !== at.revision + 1 ||
+            !savedDigest.test(receipt.digest)) return { ok: false };
+        if (!await live.arrived(receipt.revision)) return { ok: false };
+        const saved = await live.settledHead();
+        return { ok: !!saved && saved.revision >= receipt.revision &&
+          (saved.revision !== receipt.revision || saved.digest === receipt.digest) &&
+          confirmedGap(saved.document, item.row) && confirmedGap(latest(), item.row) };
+      } catch { return { ok: false }; }
+    }
+    return { ok: false };
+  }
+  function prepareGap(next, use) {
+    const row = use && pendingGapRow(next, use.rowId);
+    if (!row || use.placementId !== row.id || gapBindings.has(row.id)) return;
+    const item = { row: structuredClone(row), status: "pending", controller: new AbortController() };
+    gapBindings.set(row.id, item);
+    // Do not await a queued edit from inside the placement command. The local
+    // writer serializes its single saved-head mutation; the shared writer uses CAS.
+    const task = live ? Promise.resolve().then(() => liveGapBinding(item)) : run(async () => {
+      if (!await acknowledged() || !currentGap(item, document)) return { ok: false };
+      return localBinding(headNow(), { clipRowId: row.id }, null, item);
+    });
+    item.promise = task.catch(() => ({ ok: false })).then(result => {
+      item.status = result.ok ? "ready" : "failed";
+      if (result.ok || !same(pendingGapRow(latest(), row.id), item.row)) gapBindings.delete(row.id);
+      changed();
+      return result;
+    });
+    changed();
+    return item.promise;
+  }
   const liveTrim = (basis, command, focus) => {
     const { payloadId, clipRowId } = command, refused = "Trim was not applied.";
     return onSavedFootage(basis, { payloadId, clipRowId }, "/authoring/research-trim", { command }, refused, async result => {
@@ -2236,34 +2360,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     bindFootage(basis, owner, focus) {
+      const automatic = gapBindings.get(owner.clipRowId);
+      if (automatic?.status === "pending" && currentGap(automatic, latest())) return automatic.promise;
       return run(async () => {
         group = null;
         if (live) return liveBinding(basis, owner);
-        if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest)
-          return refuse("The saved script changed. Reopen this footage.");
-        trustedPending = true; changed();
-        try {
-          const response = await send("/authoring/research-media", "POST", {
-            timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest,
-            expectedRowEditRevision: document.rowEditRevision ?? 0, ...owner, action: "bind",
-          }, undefined, 125_000);
-          if (!response.ok) return refuse("Binding was not confirmed.", ![400, 401, 403, 404, 422].includes(response.status));
-          const receipt = await response.json();
-          if (receipt.bound && receipt.revision === revision && receipt.digest === digest) return { ok: true };
-          const saved = await request(`/authoring/projects/${projectId}/document`, {
-            method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
-            headers, signal: AbortSignal.timeout(12000),
-          });
-          const head = saved.ok && await saved.json();
-          if (receipt.projectId !== projectId || receipt.revision !== revision + 1 ||
-              !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) || head.revision !== receipt.revision ||
-              head.digest !== receipt.digest || head.document?.id !== document.id ||
-              head.document.projectId !== projectId) return refuse("Binding could not be confirmed. Reload the saved script.", true);
-          undo.push({ document, label: "Bind verified footage", focus }); redo.length = 0; historyChanged();
-          document = head.document; revision = head.revision; digest = head.digest;
-          return { ok: true };
-        } catch { return refuse("Binding could not be confirmed. Reload the saved script.", true); }
-        finally { trustedPending = false; changed(); }
+        return localBinding(basis, owner, focus);
       });
     },
     trim(basis, command, focus, onRetryAcknowledged) {
@@ -3502,7 +3604,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         commit({ document: before, label, focus }, next);
         changed();
         if ((library || picker) && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
-        return { ok: true, focus, ...(library ? { use } : {}), ...(library || picker ? { undoToken: undoEpoch } : {}) };
+        const preparation = intent?.kind === "library-gap" ? prepareGap(next, use) : undefined;
+        return { ok: true, focus, ...(library ? { use } : {}), ...(library || picker ? { undoToken: undoEpoch } : {}),
+          ...(preparation ? { preparation } : {}) };
       });
     },
     /** A label is shared Research state, not a change to the ScriptDocument. */
@@ -3593,7 +3697,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return shot ? retry.then(() => ({ redraw: document === shot })) : retry;
     },
     cancelWallCopy,
-    dispose() { disposed = true; pendingTrim = null; clearRetry(); live?.close(); },
+    dispose() { disposed = true; for (const item of gapBindings.values()) item.controller.abort(); gapBindings.clear(); pendingTrim = null; clearRetry(); live?.close(); },
     /** The shared script or its save state changed without a command here. */
     refresh() { if (!queued) document = latest(); changed(); },
     /** Resolves once every queued edit has run and no save is in flight. */

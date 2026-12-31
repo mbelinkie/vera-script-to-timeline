@@ -1,5 +1,6 @@
 // The script preview's panel (#1921): a picture, a scrub bar and a few buttons around the player of #1920.
 // It holds no timing logic. The region says which row the writer is in; this says which row is playing.
+import { preparationPlan, preparedForPlay, gettingClipReady, clipNeedsFootage } from "./gap-clip-preparation.js";
 import { createPreviewGraphics } from "./script-preview-graphics.js";
 import { createPreviewMedia } from "./script-preview-media.js";
 import { createPreviewPlayer } from "./script-preview-player.js";
@@ -66,6 +67,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   let plan = null, planned = null, basis = null, chosen = null, waiting = null, problem = null, mediaProblem = null;
   // `resume`: the next Play carries on from here. Otherwise the last one ran to its end, and Play starts from the writer's row.
   let closed = false, large = false, starting = 0, presses = 0, resume = false, scrubbed = false, wasPlaying = false;
+  let heldPlay = null, preparationKey = "";
   let timer = null, asking = null, mismatches = 0, clockTimer = null, audio = null, shownRow = null;
 
   const media = createPreviewMedia({ projectId, headers, head: () => basis,
@@ -83,6 +85,8 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
 
   // ---- what is on screen
 
+  const preparation = () => script().gapPreparation ?? [];
+  const pendingGap = () => preparation().some(item => item.status === "pending");
   const busy = () => starting > 0 || ["playing", "loading"].includes(player.state().status);
   const rate = () => plan.frameRate.numerator / plan.frameRate.denominator;
   const currentRow = () => waiting ?? player.state().rowId ?? chosen;
@@ -93,11 +97,13 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     root.dataset.youtubePlaying = String(active);
     const label = active ? "Pause" : "Play";
     if (verb.data !== label) { verb.data = label; symbol.textContent = active ? "❚❚" : "▶"; }
-    for (const element of [play, only]) element.disabled = empty && problem !== messages.failed;
+    for (const element of [play, only]) element.disabled = empty && !pendingGap() && !heldPlay && problem !== messages.failed;
     scrub.disabled = empty;
     const silent = state.soundProblem && plan.sounds.some(sound => sound.kind === "clip" && media.silent(sound.pictureId) &&
       sound.startFrame <= state.frame && state.frame < sound.endFrame);
-    const text = problem ?? (!plan ? messages.loading : empty ? messages.empty : (silent ? null : state.soundProblem) ?? mediaProblem ?? "");
+    const preparing = preparation(), relevant = preparing.find(item => item.rowId === currentRow());
+    const text = problem ?? (pendingGap() || heldPlay ? gettingClipReady :
+      relevant?.status === "failed" ? clipNeedsFootage : null) ?? (!plan ? messages.loading : empty ? messages.empty : (silent ? null : state.soundProblem) ?? mediaProblem ?? "");
     if (note.textContent !== text) note.textContent = text;
     drawTime(state);
     const row = empty ? null : currentRow(), mark = `${row}\n${state.status === "playing"}`;
@@ -129,7 +135,18 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   const current = () => { const now = script(); return !!plan && now.saved && same(planned, now); };
   /** Plan the saved script soon. Called for every change, so it only sets a timer. */
   function changedScript() {
-    if (closed || same(planned, script())) return;
+    if (closed) return;
+    const key = JSON.stringify(preparation());
+    if (preparationKey !== key) {
+      preparationKey = key;
+      if (plan) player.load(preparationPlan(plan, preparation()));
+      draw();
+    }
+    if (heldPlay && preparation().some(item => item.status === "failed" &&
+        heldPlay.rows.some(row => row.rowId === item.rowId && row.payloadId === item.payloadId))) {
+      heldPlay = null; starting = 0; problem = clipNeedsFootage; draw();
+    }
+    if (same(planned, script())) { continueHeldPlay(); return; }
     mismatches = 0;
     ask(SETTLE_MS);
   }
@@ -162,12 +179,16 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
       plan = answer.plan;
       if (problem !== messages.blocked) problem = null;
       if (countdownAsset !== (answer.countdownAssetId ?? null)) { countdownAsset = answer.countdownAssetId ?? null; graphics.forgetCountdown(); }
-      player.load(plan);
+      player.load(preparationPlan(plan, preparation()));
       graphics.load(plan);
       if (waiting && plan.rows.some(item => item.rowId === waiting)) { void player.seek({ rowId: waiting }); waiting = null; }
       draw();
+      continueHeldPlay();
       if ((first || fresh) && !busy()) warm();
-      if (!same(planned, script())) { if ((mismatches += 1) <= MISMATCHES) ask(ASK_AGAIN_MS); }
+      if (!same(planned, script())) {
+        if ((mismatches += 1) <= MISMATCHES) ask(ASK_AGAIN_MS);
+        else if (heldPlay) { heldPlay = null; starting = 0; problem = messages.failed; draw(); }
+      }
       else { mismatches = 0; if (answer.preparing > 0) ask(ASK_AGAIN_MS); }
     } catch {
       if (mine !== asking || closed) return;
@@ -179,6 +200,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     planned = null;
     problem = messages.failed;
     if ((mismatches += 1) <= MISMATCHES) ask(ASK_AGAIN_MS * 2);
+    else if (heldPlay) { heldPlay = null; starting = 0; }
     draw();
   }
   function warm() {
@@ -199,9 +221,28 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
 
   function pause() {
     starting = 0;
+    heldPlay = null;
     resume = true;
     if (["playing", "loading"].includes(player.state().status)) player.pause();
     draw();
+  }
+  function continueHeldPlay() {
+    if (!heldPlay || pendingGap() || !current() || closed) return;
+    const { rowOnly, rows } = heldPlay;
+    heldPlay = null;
+    if (!preparedForPlay(plan, rows)) {
+      starting = 0;
+      problem = clipNeedsFootage;
+      draw();
+      return;
+    }
+    void start(rowOnly);
+  }
+  function holdForGap(rowOnly) {
+    if (!pendingGap()) return false;
+    heldPlay = { rowOnly, rows: preparation().filter(item => item.status === "pending") };
+    draw();
+    return true;
   }
   async function start(rowOnly) {
     // The sound has to be allowed inside the press itself; the plan may arrive after it.
@@ -210,10 +251,12 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     const mine = starting = ++presses, wanted = currentRow();
     void media.warm([]);
     problem = null;
+    if (holdForGap(rowOnly)) return;
     draw();
     // Already planned: go straight on, still inside the press.
     if (!current()) await latest();
     if (closed || starting !== mine) return;
+    if (holdForGap(rowOnly)) return;
     starting = 0;
     if (!plan?.durationFrames) { problem ??= plan ? null : messages.failed; draw(); return; }
     const has = rowId => plan.rows.some(item => item.rowId === rowId);
@@ -227,6 +270,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   /** Move the start to this row; what is playing carries on from there. */
   function choose(rowId) {
     if (closed || !rowId) return;
+    if (heldPlay) pause();
     chosen = rowId;
     resume = true;
     if (problem === messages.emptyRow) problem = null;

@@ -44,6 +44,17 @@ export function qualifiedTransitionRowShapeV2(row: Row): boolean {
     slot.payload.kind === "visual" && slot.payload.pictureKind === "clip" && slot.payload.audioPolicy === "mute";
 }
 
+/** If Full is the only structural problem, explain how to make this divider eligible. */
+export function fullSoundTransitionReasonV2(divider: { from?: Row; to: Row }, effect?: string): string | undefined {
+  const full = (row: Row) => row.type === "visual_only" && !row.additionalVisuals?.length &&
+    row.payload.kind === "visual" && row.payload.pictureKind === "clip" && row.payload.audioPolicy === "full";
+  const rows = divider.from ? [divider.from, divider.to] : [divider.to];
+  if (rows.some(full) && rows.every(row => full(row) || transitionRowShapeForEffectV2(row, effect))) {
+    return "Switch this clip to No sound to add a transition.";
+  }
+  return undefined;
+}
+
 /** The one slot of a row that is On Camera from start to end, without a chosen recorded take. */
 export function onCameraTransitionSlotV2(row: Row) {
   if (row.type !== "narration" || row.state !== "active" || row.plainDirection === true ||

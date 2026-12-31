@@ -462,6 +462,14 @@ export function createEdits({ document, status, remount }) {
     void mine.then(() => { if (tail === mine) tail = null; });
     return result;
   };
+  function followGapBinding(owner, result) {
+    if (!result.preparation || owner.live) return;
+    void result.preparation.then(async prepared => {
+      if (!prepared.ok || owner !== writer) return;
+      if (editableProse(document.activeElement) || writing || composing) typedSinceMount = true;
+      else await redraw(null, { preventScroll: true }, owner);
+    }).catch(() => {});
+  }
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
     // #1979: a collaborator's change (live-script.js). The words are painted into
@@ -1069,6 +1077,7 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
       if (writer !== owner) return result;
       if (result.ok || result.committed) await redraw(after);
+      followGapBinding(owner, result);
       if (writer === owner && result.ok && result.use) document.dispatchEvent(new document.defaultView.CustomEvent("vera:footage-jump", { detail: { use: result.use } }));
       await actionReceipt(owner, sequence, result, "Footage added to script.");
       return result;
@@ -1081,6 +1090,7 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
       if (owner !== writer) return result;
       await redraw(result.ok || result.committed ? after : null);
+      followGapBinding(owner, result);
       if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
       return result;
     },
