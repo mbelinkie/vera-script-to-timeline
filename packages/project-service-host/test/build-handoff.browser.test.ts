@@ -12,6 +12,7 @@ import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { CountdownStore } from "../src/countdown-store.js";
 import { accountFixture } from "./account-fixture.js";
+import { wordAnchor } from "../../contracts/test/support/generate-v2.js";
 import { caret, narration, opened, savedTexts, studio, type Fixture } from "./next-live-studio.js";
 
 const note = "Please check the ending.";
@@ -299,6 +300,36 @@ it("opens an unread request from the same project after collaboration reconnects
     await expect.poll(() => unreadRequests(h, "editor")).toEqual([]);
   }, h);
 }, 60_000);
+
+it.each([true, false])("says before a Build that Resolve can't show the blurred background yet, only when it is on (%s)", async enabled => {
+  const h = await buildFixture();
+  await studio(["The harbor bell rings twice at noon."], async ({ open }) => {
+    await settings(h);
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!), document = structuredClone(saved.document);
+    const row = document.activeDraft.blocks[0]!;
+    if (row.type !== "narration") throw new Error("Expected narration");
+    row.overlayEvents.push({ id: randomUUID(), version: 1,
+      payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "graphic", source: { kind: "graphic_revision", graphicId: randomUUID(), revisionId: randomUUID() },
+        sourceUsage: null, framingPolicy: "native", audioPolicy: "mute" },
+      timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(row, 1) }, end: { kind: "audible_word_end", anchor: { ...wordAnchor(row, 4), affinity: "after" } } },
+      quoteBox: { researchQuoteId: randomUUID(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4",
+        italicSpan: null, templateRevision: sha256("quote"), backgroundPayloadId: randomUUID() },
+      backgroundEffect: { enabled, blur: .015, darken: .4 } });
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+    const words = "The blurred and darkened background behind 1 graphic isn’t available in Resolve yet. The build leaves the background as it is.";
+    const shown = async (page: Page) => {
+      await expect.poll(() => button(page, "Build in Resolve").isEnabled()).toBe(true);
+      expect((await dialog(page).innerText()).includes(words)).toBe(enabled);
+    };
+    const dana = await open("owner"), alex = await open("editor");
+    await press(button(dana, "Build"));
+    await shown(dana);
+    await press(button(dana, "Ask someone to build"));
+    await send(dana, "Rough cut", false);
+    await press(button(alex, "Open request"));
+    await shown(alex);
+  }, h);
+}, 45_000);
 
 it("enables the first keyboard Build after the notice acknowledgement settles", async () => {
   const h = await buildFixture();

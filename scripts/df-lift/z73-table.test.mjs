@@ -14,6 +14,14 @@ const document = () => ({ id: "doc", projectId: "project", activeDraft: { id: "d
 }] } });
 const data = () => pasteTable("A\tB\nx\ty", blankTable(schema), schema).values;
 
+test("a new Table carries the background effect it was placed with, and nothing when none was given", () => {
+  const doc = document(), row = doc.activeDraft.blocks[0], backgroundEffect = { enabled: true, blur: .025, darken: .6 };
+  const snapshot = captureSelection(doc, { rowId: row.id, text: row.text, selection: { start: 0, end: 7 } });
+  const place = extra => tableAction(doc, { type: "place", draftId: "draft", snapshot, values: data(), ...extra }, schema, () => "new").command.row.overlayEvents.at(-1);
+  assert.deepEqual(place({ backgroundEffect }).backgroundEffect, backgroundEffect);
+  assert.equal(Object.hasOwn(place({}), "backgroundEffect"), false);
+});
+
 test("opening a Table resolves the live row, event, payload and pinned template together", () => {
   const doc = document(), row = doc.activeDraft.blocks[0];
   const snapshot = captureSelection(doc, { rowId: row.id, text: row.text, selection: { start: 0, end: 7 } });

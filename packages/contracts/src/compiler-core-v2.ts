@@ -3656,6 +3656,15 @@ export function planYouTubeNarrationShotsV2(documentInput: unknown, dependencies
   }
 }
 
+/** The Build goes ahead without the effect and says so, until #2550 delivers it. New quote boxes and tables start with it on. */
+function graphicBackgroundWarnings(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+  const count = document.activeDraft.blocks.reduce((total, block) => total + (block.type === "narration" && block.state === "active"
+    ? block.overlayEvents.filter(event => event.backgroundEffect?.enabled).length : 0), 0);
+  return count ? [diagnostic("GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
+    `The blurred and darkened background behind ${count === 1 ? "1 graphic" : `${count} graphics`} is not available in Resolve yet. The build leaves the background as it is.`,
+    entity("document", document.id, "backgroundEffect"), undefined, ["none"], "warning")] : [];
+}
+
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
   // A saved Intro or Outro stays visible beside any input precondition that stops the build first.
@@ -3670,7 +3679,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     const walls = document.activeDraft.blocks.filter(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
     const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
-    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableTemplateDiagnostics(document, dependencies), ...introOutroBuildDiagnostics(document));
+    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableTemplateDiagnostics(document, dependencies), ...introOutroBuildDiagnostics(document), ...graphicBackgroundWarnings(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
