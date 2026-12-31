@@ -1053,6 +1053,16 @@ only on that route. The Build still checks the adjacent cut and handles at
 delivery. The [structural replay](verification/issue-1034-edge-wipe.md) generates
 the controlled input and checks the reopened disposable project.
 
+**#2557 Swish.** Measured December 31, 2026, Studio **21.2.1 build 7**, 24 fps,
+throwaway project. Swish is the bundled Fusion transition **Pan Left**
+(`category: "fusion"`). `AddTransition` placed exactly 6 and exactly 16 centered
+frames. Motion blur is off by default: in the comp's `GroupOperator` named
+`PanLeft`, set `Input1` (Motion Blur) to 1, `Input2` (Quality) to 24 and `Input3`
+(Shutter Angle) to 360. Quality 8 shows stepping. Name, range and all three values
+survived save, close and reopen. With no spare frames Resolve returned nothing and
+did not shorten it. VERA offers even lengths from 6 to 16 frames. Untested: other
+versions, rates and directions, and a cut beside an On Camera still.
+
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 
 **Proved domain mechanisms and six bounded native music probes.** The #100

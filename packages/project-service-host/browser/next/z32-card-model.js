@@ -1,3 +1,4 @@
+import { quoteBackgroundPicture } from "./quote-passage.js";
 import { captureStashCard } from "./z51-card-action-model.js";
 import { visualOrdinals, z32Kind } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
@@ -82,7 +83,9 @@ export function z32Rows(document) {
       const model = z32CardData(payload, pin);
       if (!model) return;
       if (!validId(model.payloadId)) throw Error("Missing Z32 payload identity");
+      const picture = placement === "content" && quoteBackgroundPicture(block, payload);
       cards.push({
+        ...(picture ? { quotePictureRevision: picture.revisionId } : {}),
         ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal, cutaway,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
         // The captured Hold input belongs to the standalone Still Image shape.

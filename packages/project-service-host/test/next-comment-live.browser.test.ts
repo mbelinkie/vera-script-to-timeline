@@ -737,3 +737,36 @@ it("Undo of Delete row puts the row's comments back on the row, its words and it
     await expect.poll(() => attached(h)).toEqual(returned);
   });
 }, 120_000);
+
+it("keeps typing in the selected row when a comment finishes posting after Back (#2494)", async () => {
+  await studio(["first row", "other row"], async ({ h, rows, open }) => {
+    // Let the server save the comment, but hold its response until after Back.
+    let release!: () => void;
+    const reply = new Promise<void>(resolve => { release = resolve; });
+    const page = await open("owner", "", async browser => {
+      await browser.exposeFunction("waitForReply", () => reply);
+      await browser.addInitScript(() => {
+        const native = window.fetch.bind(window);
+        window.fetch = async (input, options) => {
+          const response = await native(input, options);
+          if (response.url.endsWith("/comments/operations")) {
+            await (window as unknown as { waitForReply(): Promise<void> }).waitForReply();
+          }
+          return response;
+        };
+      });
+    });
+    await page.locator(`[data-cmt-addrow="${rows[0]}"]`).dispatchEvent("click");
+    await composer(page).fill("Check this row");
+    await page.locator("[data-cmt-post]").dispatchEvent("click");
+    await expect.poll(async () => (await saved(h)).threads.length).toBe(1);
+    await page.locator("[data-cmt-close]").dispatchEvent("click");
+    await caret(page, rows[1]!, 5);
+    release();
+    await page.locator("[data-cmt-msg]").first().waitFor();
+    await page.keyboard.insertText(" draftword2z");
+    expect(await composer(page).inputValue()).toBe("");
+    await shows(page, ["first row", "other draftword2z row"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["first row", "other draftword2z row"]);
+  });
+}, 90_000);

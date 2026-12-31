@@ -6165,3 +6165,96 @@ it("places a production note at the exact graphic overlay, not the picture under
   expect(result.manifest.events.some(event => event.marker?.supportingItemId === id(901))).toBe(false);
   expect(result.report.diagnostics.some(item => item.code === "PRODUCTION_NOTE_OMITTED" && item.entity.id === id(901))).toBe(true);
 });
+
+describe("#2557 Swish", () => {
+  const swishRows = (mode: "apply" | "short", settings: Record<string, unknown> = { durationFrames: 16, alignment: "center" }) => {
+    const { doc, deps } = transitionRowsFixture(mode);
+    Object.assign(doc.rowTransitions![0]!, { effect: "Swish", settings });
+    // Eight frames on each side is all a 16-frame Swish asks for.
+    if (mode === "apply") {
+      deps.preparedMedia[0]!.requestedRange.postHandle = { numerator: 1, denominator: 3 };
+      deps.preparedMedia[1]!.requestedRange.preHandle = { numerator: 1, denominator: 3 };
+      deps.preparedMedia[1]!.timeMapping.sourceOrigin = { numerator: 1, denominator: 6 };
+      for (const item of deps.preparedMedia) item.verification.decodedFrameCount = 104;
+    }
+    return { doc, deps };
+  };
+  /** Make one of the two rows On Camera from start to end, with the temporary presenter still. */
+  const onCamera = (fixture: ReturnType<typeof swishRows>, index: 0 | 1) => {
+    const row = fixture.doc.activeDraft.blocks[index] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content") throw new Error("fixture requires content");
+    slot.payload = { kind: "on_camera", presenterChoiceId: null };
+    fixture.deps.occurrenceResolutions.splice(index, 1);
+    fixture.deps.preparedMedia.splice(index, 1);
+    return row;
+  };
+  const divider = { transitionId: id(200), fromRowId: id(6), toRowId: id(60) };
+
+  it("signs Pan Left at the exact length between two clips", () => {
+    const { doc, deps } = swishRows("apply");
+    const result = compileTimelineV2(doc, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.manifest.transitions).toMatchObject([{ requestedDurationFrames: 16, alignment: "center",
+      boundaryFrame: 96, startFrame: 88, endFrame: 104, disposition: "apply",
+      effectIdentity: { name: "Pan Left", category: "fusion", route: "direct_add_transition", resolveBuild: "21.2.1.7" } }]);
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 16, alignment: "center" })).toMatchObject({ ok: true });
+  });
+
+  it.each([0, 1] as const)("joins an On Camera row on side %i, which Cross Dissolve still refuses", (index) => {
+    const fixture = swishRows("apply");
+    onCamera(fixture, index);
+    const { doc, deps } = fixture;
+    const result = compileTimelineV2(doc, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    const plan = result.manifest.transitions![0]!;
+    expect(plan).toMatchObject({ startFrame: 88, endFrame: 104, disposition: "apply" });
+    const presenter = result.manifest.events.find(event => event.eventId === (index ? plan.incomingEventId : plan.outgoingEventId));
+    expect(presenter).toMatchObject({ kind: "placeholder", pictureTreatment: { kind: "still" } });
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 16, alignment: "center" })).toMatchObject({ ok: true });
+    doc.rowTransitions![0]!.effect = "Cross Dissolve";
+    expect(compileTimelineV2(doc, deps).ok).toBe(false);
+    expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 16, alignment: "center" }).ok).toBe(false);
+  });
+
+  it("names a Cut when the spare frames are too few or this Resolve is untested", () => {
+    const { doc, deps } = swishRows("short");
+    const short = compileTimelineV2(doc, deps);
+    if (!short.ok) throw new Error(JSON.stringify(short.diagnostics));
+    expect(short.manifest.transitions).toMatchObject([{ disposition: "cut_insufficient_handles" }]);
+    expect(short.report.diagnostics.find(item => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES")?.message).toMatch(/^Swish /);
+    deps.missingResolveTransitions = ["Swish"];
+    const untested = compileTimelineV2(doc, deps);
+    if (!untested.ok) throw new Error(JSON.stringify(untested.diagnostics));
+    expect(untested.manifest.transitions).toBeUndefined();
+    expect(untested.report.diagnostics.find(item => item.code === "ROW_TRANSITION_CUT_MISSING_EFFECT")?.message)
+      .toMatch(/^Swish .*21\.2\.1 build 7.*Built as Cut\.$/);
+  });
+
+  it.each([{ durationFrames: 24 }, { durationFrames: 16, alignment: "left" }, { durationFrames: 16, angle: 180 }])(
+    "refuses settings Resolve was never measured with: %o", (settings) => {
+      const { doc, deps } = swishRows("apply", settings);
+      const result = compileTimelineV2(doc, deps);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(/^Swish on .* is unavailable/);
+    });
+
+  it("keeps a lower third clear of the swish", () => {
+    const lower = lowerThirdFixture({
+      country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+    });
+    const fixture = swishRows("apply");
+    const row = onCamera(fixture, 1);
+    const { doc, deps } = fixture;
+    const placed = structuredClone(lower.overlay);
+    placed.timing = JSON.parse(JSON.stringify(placed.timing).replaceAll(id(6), row.id).replaceAll(id(7), row.tokens[0]!.id)) as typeof placed.timing;
+    row.overlayEvents = [placed];
+    deps.lowerThirdTemplateRevision = lowerThirdRevision;
+    deps.roles.overlayTrackIds = lower.deps.roles.overlayTrackIds;
+    deps.tracks = lower.deps.tracks;
+    deps.narrationTimingMaps[1]!.tokens[0].audibleEnd = { numerator: 3, denominator: 1 };
+    const result = compileTimelineV2(doc, deps);
+    expect(result.ok, JSON.stringify(result)).toBe(false);
+    if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(/overlaps a lower third/);
+  });
+});
