@@ -2,7 +2,7 @@
 
 **Status: passed on December 31, 2026**, Studio 21.2.1 build 7, at `46f1d9d1`: built, saved, reopened and verified with exactly the
 read-back below. The first run that day, at `ed18c901`, placed the same Swishes but was refused for how this version reports
-narration (Resolve guide, RK-41). **Not checked:** smooth playback, a Build sent from the app, or a recorded On Camera take.
+narration (Resolve guide, RK-41). **Not checked:** smooth playback, or a recorded On Camera take.
 
 This checks VERA's own Build of the effect. It needs Studio **21.2.1 build 7**, External scripting set to Local, the Edit page open, and no other Resolve job.
 
@@ -12,8 +12,12 @@ uv run --frozen python scripts/issue2557_swish_case.py "$case_dir" \
   --resolve-app "/Applications/DaVinci Resolve/DaVinci Resolve.app"
 ```
 
-Builds sent from the app use Swish only when this computer's last **Check Resolve** found Studio 21.2.1 build 7. Before the first
-check, or in any other version, they use a named Cut.
+This command-line Build is the only route into Resolve today. **An app Build doesn't reach Resolve yet, for any script** (#70). When
+it does, its Swish needs its own Resolve check, and the route has to be cleared in `_require_native_transition_build`. The server side
+is ready: it asks for a named Cut unless this computer's last **Check Resolve** found Studio 21.2.1 build 7.
+
+On another Resolve version this command refuses a Swish and says to change it to Cut. It can't cut by itself: the prepared clips are
+signed for the Swish's spare frames, so the compiler refuses them for a Cut. That choice has to come before preparation.
 
 It makes its own colored clips and a gray On Camera picture, and builds, saves, closes and reopens one throwaway project.
 
