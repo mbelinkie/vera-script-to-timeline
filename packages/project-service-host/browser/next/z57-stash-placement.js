@@ -228,6 +228,8 @@ const noteEditorMounts = new WeakMap();
 export function rehomeStashNoteEditor(edits, root) { noteEditorMounts.get(edits)?.(root); }
 // Opening a clip leaves a new Stash note or section name, whose save then redraws the panel once.
 const carriedPreviews = new WeakMap();
+// The same for a saved note or row opened for editing, and any redraw keeps the words typed in a note.
+const carriedEditors = new WeakMap();
 const savingEditor = "[data-z44-new-note], [data-z44-section-editor]";
 const fresh = press => press && performance.now() - press.at < 1000;
 export function mountStashPlacement({ host, frame, edits, viewport, onResize }) {
@@ -466,7 +468,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     });
   }
   // Notes use the existing text-only command; rows and groups use the staged editor below.
-  function editNote(basis, opener) {
+  function editNote(basis, opener, carried = null) {
     const id = basis.entry.rowId;
     const original = basis.entry.row.text ?? "";
     const form = html(document, "form");
@@ -475,7 +477,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     input.setAttribute("data-noteedit", "");
     input.setAttribute("aria-label", "Edit note");
     input.rows = 3;
-    input.value = original;
+    input.value = carried?.draft ?? original;
     const status = html(document, "p");
     status.setAttribute("role", "status");
     let finished = false, saving = false;
@@ -490,7 +492,13 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     form.append(input, save, cancel, status);
     opener.after(form);
     opener.hidden = true;
-    const state = auxiliary = { id, fromBody: true, destroy() {
+    const state = auxiliary = { id, fromBody: true, carryEditor() {
+      if (saving || finished) return null;
+      const editor = { note: true, original, draft: input.value, selection: [input.selectionStart, input.selectionEnd],
+        focused: form.contains(document.activeElement) };
+      finished = true;
+      return editor;
+    }, destroy() {
       if (!saving) retainDraft();
       form.remove();
       opener.hidden = false;
@@ -531,12 +539,14 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       finished = true;
       closeAuxiliary();
     });
-    input.focus();
+    if (carried) input.setSelectionRange?.(...carried.selection);
+    if (!carried || carried.focused) input.focus({ preventScroll: !!carried });
   }
   // The classic row editor's modules load on first use: no other visitor needs them.
   async function editSaved(basis, actions, fromBody = false) {
     const id = basis.entry.rowId;
-    const waiting = auxiliary = { id, fromBody, destroy() {} };
+    const carryEditor = host.querySelector(savingEditor) ? () => ({ fromBody }) : undefined;
+    const waiting = auxiliary = { id, fromBody, carryEditor, destroy() {} };
     let mountStashRowEditor;
     try { ({ mountStashRowEditor } = await import("../stash-row-editor.js")); }
     catch {
@@ -548,7 +558,16 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (auxiliary !== waiting || disposed) return;
     const current = edits.state()?.document;
     if (!edits.writable || current?.id !== basis.model.id || current?.projectId !== basis.model.projectId ||
-        documentStashSnapshot(current) !== basis.snapshot) { closeAuxiliary(); return; }
+        documentStashSnapshot(current) !== basis.snapshot) {
+      // The new note that was being written may have saved meanwhile; this row must still be the same.
+      const now = carryEditor && current?.id === basis.model.id && edits.writable && stashActionBasis(current, id);
+      if (!now || JSON.stringify([now.entry, now.members, now.groupId]) !== JSON.stringify([basis.entry, basis.members, basis.groupId])) {
+        closeAuxiliary();
+        return;
+      }
+      basis = now;
+      actions = actionsFor(basis, fromBody);
+    }
     const styles = ["/rows-editor.css", "/narration-editor.css", "/stash-row-editor.css"].map(href => {
       const css = html(document, "link");
       css.rel = "stylesheet";
@@ -561,7 +580,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       onSave: (members, meta) => actions.saveMembers(members, meta) });
     const dialog = frame.querySelector("dialog.stash-row-editor");
     dialog?.setAttribute("data-next-stash-editor", "");
-    auxiliary = { id, fromBody, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
+    auxiliary = { id, fromBody, carryEditor, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
     dialog?.addEventListener("close", () => { if (auxiliary?.id === id) closeAuxiliary(); });
     const opened = editor.open({ row: basis.entry.row, members: basis.members, groupId: basis.groupId,
       expectedRevision: current.rowEditRevision ?? 0, expectedRowIds: basis.members.map(row => row.id) });
@@ -899,11 +918,25 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   const carriedPreview = carriedPreviews.get(edits);
   carriedPreviews.delete(edits);
   if (carriedPreview?.project === project) admitPreview(carriedPreview.preview, projectId, project);
+  const carriedEditor = carriedEditors.get(edits);
+  carriedEditors.delete(edits);
+  if (carriedEditor) {
+    const opener = findEditBody(host, carriedEditor.id);
+    const basis = carriedEditor.project === project && edits.writable && !auxiliary &&
+      stashActionBasis(edits.state()?.document, carriedEditor.id);
+    if (carriedEditor.note) {
+      if (basis && opener && basis.entry.kind === "note" && (basis.entry.row.text ?? "") === carriedEditor.original) {
+        editNote(basis, opener, carriedEditor);
+      } else if (carriedEditor.draft !== carriedEditor.original) edits.retain?.(carriedEditor.draft);
+    } else if (basis?.entry.kind === "row") void editSaved(basis, actionsFor(basis, carriedEditor.fromBody), carriedEditor.fromBody);
+  }
   return () => {
     disposed = true;
     if (previewMounts.get(edits) === admitPreview) previewMounts.delete(edits);
     if (editMounts.get(edits) === admitEdit) editMounts.delete(edits);
     if (noteEditorMounts.get(edits) === rehomeNote) noteEditorMounts.delete(edits);
+    const editor = edits.redrawing && edits.writable && auxiliary?.carryEditor?.();
+    if (editor) carriedEditors.set(edits, { ...editor, id: auxiliary.id, project });
     if (auxiliary?.carry) carriedPreviews.set(edits, { preview: auxiliary.preview, project });
     if (edits.writable && !pending && !modal && !auxiliary) {
       const press = fresh(consumed) ? consumed : !open && fresh(pressed) ? pressed : null;
